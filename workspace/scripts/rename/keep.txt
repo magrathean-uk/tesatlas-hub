@@ -1,0 +1,206 @@
+# Frozen history and evidence
+docs/development/archive/**
+docs/review/**
+runtime/forward/**
+.plan/archive/**
+.plan/work/20*/**
+**/Receipts/**
+**/receipts/**
+**/SHA256SUMS
+.gitleaksignore
+docs/development/v7-hub-port/**
+docs/legal/archive/**
+# Vendored third-party snapshots are frozen with their checksums (the dependency gate reads the marker by name)
+vendor/rustsec-advisory-db/**
+# Past entries are history (DEC-160): changelogs keep their text; new entries use the new name by hand
+**/CHANGELOG.md
+**/changelog.md
+# Plan files belong to the orchestrator; it renames the live ones itself (DEC-160)
+.plan/**
+# Immutable store identities
+literal:com.magrathean.TeslatlasApp.direct
+literal:com.magrathean.TeslatlasApp
+literal:com.magrathean.teslatlas.lifetime
+literal:com.magrathean.teslatlas.yearly
+# Hub wire tokens and their checksummed fixtures switch later in lockstep with the Hub (DEC-160); remove these rules in that batch
+**/tests/fixtures/hub/**
+literal:teslatlas-sync
+literal:application/vnd.teslatlas.prepared+sqlite+zstd
+literal:/.well-known/teslatlas-hub
+literal:teslatlas-hub://
+literal:x-teslatlas-
+literal:urn:teslatlas:
+# Hub rename part B (M08-T12, DEC-169): history kept in the packages too
+**/docs/development/archive/**
+**/docs/development/*20[0-9][0-9]*.json
+**/docs/superpowers/**
+docs/maintainers/plans/20*
+# Retired viewer: frozen with its pinned SDK tarball and checksum (excluded product)
+viewer/**
+# Wire profiles the paired App speaks, and their hashed copies: unchanged until the App lockstep batch
+protocol/profiles/**
+home-assistant/custom_components/te*atlas_hub/profile/**
+sdk-swift/Sources/Te*atlasCurrentHub/Binding/**
+sdk-swift/Tests/Te*atlasCurrentHubTests/Fixtures/*.json
+# Service signing identifier: the backup password item's access list trusts it (kept this release)
+literal:uk.magrathean.teslatlas.hub.service
+# App-facing format ids: switch with the App lockstep batch
+literal:teslatlas-physical-v3-delta-v1
+literal:teslatlas-prepared-v1
+# Crypto and stored-format domain strings: their bytes are kept for good (DEC-169)
+literal:teslatlas-hub-host-id/1
+literal:teslatlas-window-trust-endorsement/1
+literal:teslatlas-hub/sign-in-binding/v1
+literal:teslatlas-hub import seam pack plan v1
+literal:teslatlas-hub source fingerprint with the import seam v1
+literal:teslatlas-hub grace successor v1
+literal:teslatlas-hub-schema-22-noop-v1
+literal:teslatlas-hub/physical-comparison-measurement/v1
+literal:teslatlas-hub/schema-2.2/chunk/
+literal:teslatlas-hub-backup-
+# Response headers in their exposed (capitalised) spelling, and the backup staging prefix a backup folder may still hold
+literal:X-Teslatlas-
+literal:teslatlas-data-recovery-
+# Staging, sweep and claim names a data or backup folder may still hold from an earlier build (found and cleaned by these prefixes)
+literal:teslatlas-credential-recovery-
+literal:teslatlas-credential-restore-
+literal:teslatlas-encrypted-restore-
+literal:teslatlas-restore-sweep-
+literal:teslatlas-hub-removals
+# The website domain moves only on G's purchase and DNS (scope); the URL migration note records live external URLs
+literal:teslatlas.eu
+NEXT-RELEASE-URLS.md
+# Media types the Hub emits (described by the kept profiles): unchanged until the App lockstep batch
+literal:application/vnd.teslatlas.physical-delta+sqlite+zstd
+literal:application/vnd.teslatlas.sync-pack
+literal:application/vnd.teslatlas.sync-lineage+json
+# The Protocol package's generators, conformance and profile tests rebuild and check the kept profiles byte for byte
+protocol/tools/**
+protocol/conformance/**
+protocol/tests/**
+# Past release notes are history
+**/release-notes-*
+# The frozen viewer SDK archive's own package name and paths, where other files describe it
+literal:@teslatlas/sdk 2026.36.2
+literal:@teslatlas/sdk)
+literal:viewer/artifacts/teslatlas-sdk.json
+literal:viewer/artifacts/teslatlas-sdk-
+# Paths of archived package snapshots, where the name policy pins them
+literal:2026-09-18-reset/teslatlas-
+# The pairing scheme as a URL protocol value
+literal:"teslatlas-hub:"
+# The pre-upgrade data backup fixture: its kinds and manifest digest are a recorded earlier format
+tests/fixtures/data-backup/**
+# Hub rename repair (M08-T12, REV-CX-M08-T12B): the credential-recovery export marker is a stored format (header and authenticated data)
+literal:TESLATLAS-HUB-CREDENTIAL-RECOVERY-V1
+# Names earlier builds wrote that clean-up and hints still find by their own bytes: import temp folders, the retired installer's system folder, a checkout's private state folder
+literal:teslatlas-hub-import-
+literal:/Library/Application Support/Teslatlas Hub
+literal:/.teslatlas-hub/
+# Dated modification notices inside pinned overlay files: their digests are recorded in the locks and provenance
+literal:Modified by MAGRATHEAN UK LTD for Teslatlas Hub
+# Tesla-facing User-Agent products: the installed Hub sends these bytes today (M08-T12, DEC-181)
+literal:Teslatlas-Hub/
+
+# App rename literal sweep (M05-T12, 17 November 2026): values that are stored, hashed, signed, compared with
+# data an earlier build or the Hub wrote, or held by an install without carrying code. Table: app/.plan/work/M05-T12/literal-sweep.md
+literal:teslatlas.mac.full
+literal:teslatlas-incremental-topup-parity-v1
+literal:teslatlas.changed-drives.v1
+literal:teslatlas_data_provenance
+literal:teslatlas-weatherkit-probe-v1
+literal:teslatlas-debug-physical-t1-t2-ledger
+literal:TESLATLAS_CONTINUED_PROOF_
+literal:TESLATLAS_MAC_V7_KEYCHAIN_PREFLIGHT
+literal:TESLATLAS_PERF_SOURCE
+literal:com.magrathean.TeslatlasApp.driveDetail
+literal:com.magrathean.TeslatlasApp.trip
+literal:com.magrathean.TeslatlasApp.dev
+literal:teslatlas/<private-path>
+literal:teslatlas/debug-prefill.env
+literal:TESLATLAS_MTM_CHARGE_FETCH_CONCURRENCY
+literal:TESLATLAS_MTM_ROUTE_FETCH_CONCURRENCY
+literal:TESLATLAS_MTM_ROUTE_FETCH_CONCURRENCY_FIXED
+literal:TESLATLAS_MTM_ROUTE_IMPORT_FLUSH_SIZE
+literal:TESLATLAS_MTM_ROUTE_IMPORT_POSITION_LIMIT
+literal:TESLATLAS_MTM_CHARGE_IMPORT_SAMPLE_LIMIT
+literal:TESLATLAS_T2_SYNC_PROFILE
+literal:TESLATLAS_T2_MIN_POSITION_COLUMNS
+literal:TESLATLAS_T2_POSITIONS_BINARY_COPY
+literal:TESLATLAS_T2_WINDOW_PAGE_SIZE
+literal:TESLATLAS_T2_PG_WINDOW_WORKERS
+literal:TESLATLAS_BULK_COMMIT_INTERVAL_ROWS
+literal:TESLATLAS_INDEX_FINALIZATION_PROFILE
+literal:TESLATLAS_STAGED_REVISION_TRIGGER_DEFERRAL
+literal:TESLATLAS_STAGED_MULTI_ROW_INSERTS
+literal:TESLATLAS_PARTIAL_POSITION_QUEUE_CAPACITY
+literal:TESLATLAS_DISABLE_UNCHANGED_PULL
+literal:TESLATLAS_T2_RASTER_WORKERS
+literal:teslatlas-support_bundle.json
+literal:teslatlas-incremental-proof.json
+literal:teslatlas-weatherkit-probe.json
+literal:teslatlas-physical-t1-t2-ledger.json
+literal:teslatlas-field-diagnostics.json
+literal:teslatlas_perf_markers.log
+literal:TESLATLAS_ALLOW_CATALYST_PRODUCTION_IDENTITY_STORAGE_PROOF
+literal:TESLATLAS_AUTORUN_AI
+literal:TESLATLAS_AUTORUN_CAR_ID
+literal:TESLATLAS_AUTORUN_EVIDENCE_PROFILE
+literal:TESLATLAS_AUTORUN_FLOW
+literal:TESLATLAS_AUTORUN_FORCE_REFRESH
+literal:TESLATLAS_AUTORUN_INCREMENTAL
+literal:TESLATLAS_AUTORUN_INCREMENTAL_MARKER
+literal:TESLATLAS_AUTORUN_INCREMENTAL_OVERNIGHT
+literal:TESLATLAS_AUTORUN_LOCAL_FIXTURE
+literal:TESLATLAS_AUTORUN_MTM_ONBOARDING
+literal:TESLATLAS_AUTORUN_ONBOARDING
+literal:TESLATLAS_AUTORUN_REQUESTED_SCOPE
+literal:TESLATLAS_AUTORUN_SOURCE
+literal:TESLATLAS_DEBUG_AI_ENABLE_AFTER_UPGRADE
+literal:TESLATLAS_DEBUG_AVAILABLE_DISK_BYTES
+literal:TESLATLAS_DEBUG_WEATHERKIT_PROBE
+literal:TESLATLAS_DEV_CAPTURE_NEXT_LAUNCH
+literal:TESLATLAS_FORCE_AI_SUPPORTED
+literal:TESLATLAS_FORCE_AI_SUPPORT_BLOCK_REASON
+literal:TESLATLAS_INCREMENTAL_TOPUP_BINARY_IDENTITY
+literal:TESLATLAS_INCREMENTAL_TOPUP_BUILD_IDENTITY
+literal:TESLATLAS_INCREMENTAL_TOPUP_CONTAINER_IDENTITY
+literal:TESLATLAS_INCREMENTAL_TOPUP_DEVICE_IDENTITY
+literal:TESLATLAS_INCREMENTAL_TOPUP_RUN_NONCE
+literal:TESLATLAS_MAP_GENERATION_ENGINE
+literal:TESLATLAS_MIGRATION_KILL_SWITCH
+literal:TESLATLAS_MTM_PREFILL_FILE
+literal:TESLATLAS_MTM_STORAGE_DAYS
+literal:TESLATLAS_PERF_MARKER_APPEND
+literal:TESLATLAS_PERF_MARKER_FILE
+literal:TESLATLAS_PHYSICAL_T1_T2_EVIDENCE
+literal:TESLATLAS_PHYSICAL_T1_T2_RUN_NONCE
+literal:TESLATLAS_REAL_SIRI_PROOF
+literal:TESLATLAS_RUST_PGO_CAPTURE
+literal:TESLATLAS_RUST_PGO_RUN_ID
+literal:TESLATLAS_RUST_PGO_STEP
+literal:TESLATLAS_SHOW_BATTERY_HEALTH_TREND
+literal:TESLATLAS_UI_HUB_CURRENT
+literal:TESLATLAS_UI_HUB_FIXTURE
+literal:TESLATLAS_VECTOR_WARMUP_PROBE_TILES
+literal:TESLATLAS_VECTOR_WARMUP_RANGES
+literal:TESLATLAS_WEATHERKIT_PROBE_RUN_NONCE
+literal:teslatlas-rust-pgo-flush
+literal:teslatlas_core_readonly
+# App rename literal sweep, second set (M05-T12 repair, 17 November 2026)
+literal:TESLATLAS_CONTINUED_PROOF_BACKGROUND_ELAPSED_SECONDS
+literal:TESLATLAS_CONTINUED_PROOF_BRANCH
+literal:TESLATLAS_CONTINUED_PROOF_COMPLETED
+literal:TESLATLAS_CONTINUED_PROOF_CONFIG
+literal:TESLATLAS_CONTINUED_PROOF_CREDENTIALS_CLEARED
+literal:TESLATLAS_CONTINUED_PROOF_DOWNSHIFT_PRESERVED
+literal:TESLATLAS_CONTINUED_PROOF_EVENT
+literal:TESLATLAS_CONTINUED_PROOF_ONE_YEAR_STARTED
+literal:TESLATLAS_CONTINUED_PROOF_PRECONDITION_EXECUTION
+literal:TESLATLAS_CONTINUED_PROOF_PRECONDITION_READY
+literal:TESLATLAS_CONTINUED_PROOF_PRECONDITION_SOURCE
+literal:TESLATLAS_CONTINUED_PROOF_RESULT
+literal:TESLATLAS_CONTINUED_PROOF_SCENARIO
+literal:TESLATLAS_CONTINUED_PROOF_SEED_DB_DIR
+literal:TESLATLAS_CONTINUED_PROOF_SNAPSHOT
+literal:teslatlas/<private-path>.

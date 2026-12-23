@@ -1,0 +1,141 @@
+{
+  "created_at": "2026-09-20T15:56:01.235132+00:00",
+  "purpose": "Byte-exact accepted and stale planning records before owner-requested post-completion review; immutable runtime receipts unchanged.",
+  "files": [
+    {
+      "path": "WORKSPACE_AUTHORITY.md",
+      "sha256": "a67860d1ba6fc950c070f9cedc5b54c32a8613ec27551628f04b30eb80277de7",
+      "bytes": 3749
+    },
+    {
+      "path": "docs/development/MASTER_PLAN.md",
+      "sha256": "c51409230fc861830c87b02cc12177498bf834afda2d5a39c451735d8bfa2229",
+      "bytes": 4347
+    },
+    {
+      "path": "docs/development/NEXT_PHASE_PLAN.md",
+      "sha256": "571a827dccecff4d3fdba813f2fb79d91b6b174793b2d50b4e5d4429561a2cb7",
+      "bytes": 9261
+    },
+    {
+      "path": "docs/development/GOAL_PROMPT.md",
+      "sha256": "c9ac5944ee774125fbbb1822452a6a5f23c199f271d892e063862b2e809dafc2",
+      "bytes": 4522
+    },
+    {
+      "path": "docs/development/LAUNCH_MACOS_TASK.md",
+      "sha256": "7898f69c54e083daa33e73c9e17360156ec572f1fbe9d5c43f02aa6fc5f87add",
+      "bytes": 2270
+    },
+    {
+      "path": "docs/development/HANDOFF_PROMPT.md",
+      "sha256": "4698550b65dde6aadf16e8312cde9be69bd3b68d4657dc63f396ccf627c1e015",
+      "bytes": 894
+    },
+    {
+      "path": "docs/development/START_AUTHORIZATION.md",
+      "sha256": "456d558c428b41a7eb1e5ee936218d7e457aafcfaabf05565134d373b68f288d",
+      "bytes": 829
+    },
+    {
+      "path": "docs/development/ACTIVE_SCOPE.md",
+      "sha256": "5e91350acc9069908d54d22a188e26d05de457338e75f94239a9b12714454530",
+      "bytes": 809
+    },
+    {
+      "path": "docs/development/COORDINATION.md",
+      "sha256": "afdf86dff915b538cb4e109af96def6745ad266acf84dcb3eef8d7b1f3a1ec4b",
+      "bytes": 4666
+    },
+    {
+      "path": "docs/development/COORDINATOR_STATUS.json",
+      "sha256": "466f6cdb55273b7390a7878e331cf0ee558559a40742b4554ef3ad056232fc02",
+      "bytes": 53748
+    },
+    {
+      "path": "docs/development/TASKS.json",
+      "sha256": "0439f3566216786af34cc0f5b4ae6896c66a0f87d79ab59c53d676a7c4dcb866",
+      "bytes": 64005
+    },
+    {
+      "path": "docs/development/MACOS_RUNTIME_MANIFEST.json",
+      "sha256": "b5c2582d156b1441837a6cd0c2dd158e741a90e7f75b422dd3cf65f4fb4aeb2f",
+      "bytes": 13612
+    },
+    {
+      "path": "docs/development/MACOS_OPERATOR_GUIDE.md",
+      "sha256": "599bcd5a14495387575150ab6dc8eab00ecd2baa87c5e032de99c61b7b8b6c11",
+      "bytes": 19760
+    },
+    {
+      "path": "hub/docs/development/PLAN.md",
+      "sha256": "7a261ca99f9fe89320bd5b15b640aabf321a528e38c8b6bb90a513b5f4ebc9e9",
+      "bytes": 3640
+    },
+    {
+      "path": "hub/docs/development/STATUS.json",
+      "sha256": "fb6f42b78ff6cfe516677b8de3d3bc474b39e477631d4c6a5581e9f70ca9db3d",
+      "bytes": 63742
+    },
+    {
+      "path": "teslatlas-protocol/docs/development/PLAN.md",
+      "sha256": "49a6c1172fca8de46f698e62f078c2506441a638ae71c4ca4c7e7cc5075198c3",
+      "bytes": 3222
+    },
+    {
+      "path": "teslatlas-protocol/docs/development/STATUS.json",
+      "sha256": "f3272280cc1bf5d58804bf2e7d5972499605283b9456b31e004605f675fe391c",
+      "bytes": 18400
+    },
+    {
+      "path": "teslatlas-sdk-typescript/docs/development/PLAN.md",
+      "sha256": "e32c21832827f0cc50db1a35db9abd0606dac4eeeaac0019bc51151515f24d67",
+      "bytes": 3357
+    },
+    {
+      "path": "teslatlas-sdk-typescript/docs/development/STATUS.json",
+      "sha256": "784fd445f602f7f91d9db6546420514123d35d85ba2af70f9f4687f6c4a04523",
+      "bytes": 18423
+    },
+    {
+      "path": "teslatlas-edge/docs/development/PLAN.md",
+      "sha256": "bb8b93aed57cfb444d38c3e97891b3051629a1e1100ef2c1496ecc1f6c48a111",
+      "bytes": 3106
+    },
+    {
+      "path": "teslatlas-edge/docs/development/STATUS.json",
+      "sha256": "6e114ed1153787292238a398170435fa3943a5cb3c1bda693a8ab78eb138edcb",
+      "bytes": 13527
+    },
+    {
+      "path": "teslatlas-sdk-swift/docs/development/PLAN.md",
+      "sha256": "5e060619c64433457deebf3e6874cd563141519a50c5963ddbfc7448299f23c5",
+      "bytes": 3077
+    },
+    {
+      "path": "teslatlas-sdk-swift/docs/development/STATUS.json",
+      "sha256": "1255bd10e32a92bda5effb4173316c0f3789104fea0d489fb1c9137002ba247c",
+      "bytes": 21739
+    },
+    {
+      "path": "teslatlas-home-assistant/docs/development/PLAN.md",
+      "sha256": "bbaa063c3bcaa541c4037821c3611bd259954bfbcc3edbb43bfa03f0edb64b9e",
+      "bytes": 3240
+    },
+    {
+      "path": "teslatlas-home-assistant/docs/development/STATUS.json",
+      "sha256": "ea51652f56a702acb3ded11f7356301267ccab0c8ec0c4afea655674e095b2eb",
+      "bytes": 14783
+    },
+    {
+      "path": "docs/development/REASSESSMENT.md",
+      "sha256": "81493a507118ef6839efd57049460852dd30edaf81819ee0208967f5ee7698f8",
+      "bytes": 6570
+    },
+    {
+      "path": "docs/development/HISTORY_REVIEW.md",
+      "sha256": "520f74078c28fdf29f2209cce94217a6bf393148628b692843be029749a88c86",
+      "bytes": 2835
+    }
+  ]
+}

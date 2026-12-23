@@ -1,0 +1,7 @@
+## RESULT NOW-2
+status: blocked
+summary: blocked: slot. Lane NOW-2-check-2 waited 10 minutes with load at 117 and three slot holders, then was stopped without running; committed as fda2b8cb. `serve` now checks with the lifetime lock it already holds and moves an orphan keyring aside like preflight; every other command keeps today's check. Round 1 broke a case in tests/fresh_install_journey.rs: a signed-in Hub whose catalogue was replaced by an empty one was quarantined instead of refused. The keyring now moves only if it was written after the catalogue file was created. The unused PermissionsExt test import that failed clippy is removed.
+changes: src/storage/setup_marker.rs, src/application/main/dispatch.rs (serve call site only); notes in the NOW-2 notes.md
+verification: four repository gates (layout, provenance, own-code, name policy --strict) pass. Not run: cargo fmt --check, check --all-targets, test --lib setup_marker, fresh_install_journey, upgrade_start_checks and credential_vault, test --bin tesatlas-hub service_cli (the filter that covers serve's start checks), test --test fresh_install_journey, clippy -D warnings. All are in /Volumes/4TB/dev/jobs/teslatlas-service/now2-lane-2.sh.
+risks: the new check compares the keyring's modified time with the catalogue file's creation time; if both are equal or the file system has no creation time, it refuses as today. Nothing has been compiled yet, so fmt or type errors are possible. Other integration tests that put a keyring beside an empty catalogue have not been checked.
+questions_for_g: none

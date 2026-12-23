@@ -1,0 +1,823 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-09-12",
+  "scope": "R9 current source delta: 41 missing localized keys across 56 App locales",
+  "status": "translation_candidates_prepared_pending_catalog_integration",
+  "inputs": {
+    "sourceDelta": "../source-key-delta.json",
+    "inventory": "../language-source-delta-inventory.json",
+    "canonicalCatalog": "../../../../build/launch-review-2026-09-10/language-swarm/inputs/catalog-snapshot.xcstrings"
+  },
+  "constraints": [
+    "No catalog, generated resources, frozen review inputs or source files modified.",
+    "Preserve placeholder identity and argument order.",
+    "Plural semantics remain caller-owned; charges/drives are count-bearing nouns.",
+    "Do not force English feature labels; proper names remain intact."
+  ],
+  "groups": [
+    {
+      "id": "SDR-01",
+      "keyCount": 8,
+      "keys": [
+        "Could not load notes. Try again.",
+        "Could not save note. Try again.",
+        "Deleting notes…",
+        "Enter a note title.",
+        "Note",
+        "Notes",
+        "Saving note…",
+        "Some notes could not be deleted. Retry the remaining notes."
+      ]
+    },
+    {
+      "id": "SDR-02",
+      "keyCount": 8,
+      "keys": [
+        "Battery health appears after this vehicle has 30 days of drive and charge coverage.",
+        "Battery health needs 30 days of history",
+        "Cached weather is reused when you open a drive.",
+        "Choose a vehicle to see weather cache status.",
+        "Showing the most recent 20,000 drives",
+        "Weather",
+        "Weather is requested when you open a drive. Historical weather is not backfilled.",
+        "Weather unavailable. Open a drive to retry."
+      ]
+    },
+    {
+      "id": "SDR-03",
+      "keyCount": 11,
+      "keys": [
+        "Choose a To date and time after From.",
+        "Choose at least one item",
+        "Load",
+        "Load matching sessions for the selected date and time range.",
+        "Loaded from local history. PDF energy facts freeze only when you create a PDF.",
+        "Loaded from local history. PDF facts freeze only when you create a PDF.",
+        "No local charging sessions were found in this selected range.",
+        "No local journeys were found in this selected range.",
+        "No local sessions in this selected range",
+        "Session loading failed — Retry",
+        "The local session manifest could not be read. Retry loading."
+      ]
+    },
+    {
+      "id": "SDR-04",
+      "keyCount": 14,
+      "keys": [
+        "%@ %@ (%lld %@)",
+        "%@ (%lld/%lld known)",
+        "%@ - %lld route traces omitted by map limit",
+        "Continues with %lld more journeys.",
+        "Cost: %@",
+        "Driving & Charging Summary",
+        "Journey summary",
+        "Local history · locations redacted",
+        "Redacted Journey Summary",
+        "Route map: %lld recorded %@, no labels or addresses",
+        "Rows %lld-%lld of %lld journeys.",
+        "Rows %lld-%lld of %lld selected charging sessions.",
+        "charges",
+        "drives"
+      ]
+    }
+  ],
+  "units": [
+    {
+      "key": "Choose a To date and time after From.",
+      "source": "Choose a To date and time after From.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:633"
+      ],
+      "context": "JourneyAlbumComposerView invalid export-window disabled reason.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Choose at least one item",
+      "source": "Choose at least one item",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:639"
+      ],
+      "context": "JourneyAlbumComposerView disabled reason with no selected drive/charge.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Load",
+      "source": "Load",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:573,583"
+      ],
+      "context": "JourneyAlbumComposerView count button before manifest load.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Load matching sessions for the selected date and time range.",
+      "source": "Load matching sessions for the selected date and time range.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:593,608"
+      ],
+      "context": "JourneyAlbumComposerView pre-load disabled reason.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Loaded from local history. PDF energy facts freeze only when you create a PDF.",
+      "source": "Loaded from local history. PDF energy facts freeze only when you create a PDF.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:612"
+      ],
+      "context": "JourneyAlbumComposerView charging manifest loaded subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Loaded from local history. PDF facts freeze only when you create a PDF.",
+      "source": "Loaded from local history. PDF facts freeze only when you create a PDF.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:597"
+      ],
+      "context": "JourneyAlbumComposerView journey manifest loaded subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "No local charging sessions were found in this selected range.",
+      "source": "No local charging sessions were found in this selected range.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:614"
+      ],
+      "context": "JourneyAlbumComposerView empty charging manifest subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "No local journeys were found in this selected range.",
+      "source": "No local journeys were found in this selected range.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:599"
+      ],
+      "context": "JourneyAlbumComposerView empty journey manifest subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "No local sessions in this selected range",
+      "source": "No local sessions in this selected range",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:628"
+      ],
+      "context": "JourneyAlbumComposerView empty-manifest disabled reason.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Session loading failed — Retry",
+      "source": "Session loading failed — Retry",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:629"
+      ],
+      "context": "JourneyAlbumComposerView failed-manifest disabled reason.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "The local session manifest could not be read. Retry loading.",
+      "source": "The local session manifest could not be read. Retry loading.",
+      "reviewBatch": "SDR-03",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumComposerView.swift:601,616"
+      ],
+      "context": "JourneyAlbumComposerView failed-manifest subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "%@ %@ (%lld %@)",
+      "source": "%@ %@ (%lld %@)",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:259"
+      ],
+      "context": "JourneyAlbumPDFRenderer cost bucket: amount, ISO currency, count, localized session noun.",
+      "signature": {
+        "placeholders": [
+          "string",
+          "string",
+          "int64",
+          "string"
+        ],
+        "placeholderCount": 4,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "%@ (%lld/%lld known)",
+      "source": "%@ (%lld/%lld known)",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:244"
+      ],
+      "context": "JourneyAlbumPDFRenderer metric summary: formatted metric, known count, eligible count.",
+      "signature": {
+        "placeholders": [
+          "string",
+          "int64",
+          "int64"
+        ],
+        "placeholderCount": 3,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "%@ - %lld route traces omitted by map limit",
+      "source": "%@ - %lld route traces omitted by map limit",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:508"
+      ],
+      "context": "JourneyAlbumPDFRenderer map suffix: base subtitle and omitted route count.",
+      "signature": {
+        "placeholders": [
+          "string",
+          "int64"
+        ],
+        "placeholderCount": 2,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Continues with %lld more journeys.",
+      "source": "Continues with %lld more journeys.",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:424"
+      ],
+      "context": "JourneyAlbumPDFRenderer continuation after visible journey rows.",
+      "signature": {
+        "placeholders": [
+          "int64"
+        ],
+        "placeholderCount": 1,
+        "plural": "caller branches singular literal before formatted plural"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Cost: %@",
+      "source": "Cost: %@",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:267"
+      ],
+      "context": "JourneyAlbumPDFRenderer cost heading with joined bucket lines.",
+      "signature": {
+        "placeholders": [
+          "string"
+        ],
+        "placeholderCount": 1,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Driving & Charging Summary",
+      "source": "Driving & Charging Summary",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:38"
+      ],
+      "context": "JourneyAlbumPDFPrivacy fallback subtitle for non-redacted PDF.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Journey summary",
+      "source": "Journey summary",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:650"
+      ],
+      "context": "JourneyAlbumShareCardRenderer redacted PNG heading.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Local history · locations redacted",
+      "source": "Local history · locations redacted",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:657"
+      ],
+      "context": "JourneyAlbumShareCardRenderer redacted PNG privacy subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Redacted Journey Summary",
+      "source": "Redacted Journey Summary",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:16"
+      ],
+      "context": "JourneyAlbumPDFPrivacy generic redacted PDF subtitle.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Route map: %lld recorded %@, no labels or addresses",
+      "source": "Route map: %lld recorded %@, no labels or addresses",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:502"
+      ],
+      "context": "JourneyAlbumPDFRenderer map subtitle with route count and route noun.",
+      "signature": {
+        "placeholders": [
+          "int64",
+          "string"
+        ],
+        "placeholderCount": 2,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Rows %lld-%lld of %lld journeys.",
+      "source": "Rows %lld-%lld of %lld journeys.",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:444"
+      ],
+      "context": "JourneyAlbumPDFRenderer continuation-page row range.",
+      "signature": {
+        "placeholders": [
+          "int64",
+          "int64",
+          "int64"
+        ],
+        "placeholderCount": 3,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Rows %lld-%lld of %lld selected charging sessions.",
+      "source": "Rows %lld-%lld of %lld selected charging sessions.",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:473"
+      ],
+      "context": "JourneyAlbumPDFRenderer charging-page row range.",
+      "signature": {
+        "placeholders": [
+          "int64",
+          "int64",
+          "int64"
+        ],
+        "placeholderCount": 3,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "charges",
+      "source": "charges",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:668"
+      ],
+      "context": "JourneyAlbumShareCardRenderer count-bearing charging noun.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "count-bearing noun selected by caller"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "drives",
+      "source": "drives",
+      "reviewBatch": "SDR-04",
+      "references": [
+        "Teslatlas/Features/Albums/JourneyAlbumPDFRenderer.swift:668"
+      ],
+      "context": "JourneyAlbumShareCardRenderer count-bearing driving noun.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "count-bearing noun selected by caller"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Battery health appears after this vehicle has 30 days of drive and charge coverage.",
+      "source": "Battery health appears after this vehicle has 30 days of drive and charge coverage.",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Battery/BatteryRangeContent.swift:956"
+      ],
+      "context": "BatteryRangeContent insufficient-history message with 30-day drive/charge coverage qualifier.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Battery health needs 30 days of history",
+      "source": "Battery health needs 30 days of history",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Battery/BatteryRangeContent.swift:955"
+      ],
+      "context": "BatteryRangeContent insufficient-history title.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Showing the most recent 20,000 drives",
+      "source": "Showing the most recent 20,000 drives",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Drives/DrivesRangeContent.swift:266"
+      ],
+      "context": "DrivesRangeContent truncation notice for capped list.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Enter a note title.",
+      "source": "Enter a note title.",
+      "reviewBatch": "SDR-01",
+      "references": [
+        "Teslatlas/Features/Settings/LocalNotesView.swift:197"
+      ],
+      "context": "LocalNoteAuthoring empty-title validation error.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Note",
+      "source": "Note",
+      "reviewBatch": "SDR-01",
+      "references": [
+        "Teslatlas/Features/Settings/LocalNotesView.swift:179"
+      ],
+      "context": "Local note editor navigation title and body TextField label.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Notes",
+      "source": "Notes",
+      "reviewBatch": "SDR-01",
+      "references": [
+        "Teslatlas/Features/Settings/LocalNotesView.swift:33"
+      ],
+      "context": "Settings destination and LocalNotesView navigation title.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Cached weather is reused when you open a drive.",
+      "source": "Cached weather is reused when you open a drive.",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Settings/SettingsTab.swift:738"
+      ],
+      "context": "Settings weather subtitle when cached hourly rows exist.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Choose a vehicle to see weather cache status.",
+      "source": "Choose a vehicle to see weather cache status.",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Settings/SettingsTab.swift:726"
+      ],
+      "context": "Settings weather subtitle with no selected car.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Notes",
+      "source": "Notes",
+      "reviewBatch": "SDR-01",
+      "references": [
+        "Teslatlas/Features/Settings/SettingsTab.swift:915"
+      ],
+      "context": "Settings destination and LocalNotesView navigation title.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Weather",
+      "source": "Weather",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Settings/SettingsTab.swift:712"
+      ],
+      "context": "Settings weather status row title.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Short label or noun may require native UI review in target locale.",
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Weather is requested when you open a drive. Historical weather is not backfilled.",
+      "source": "Weather is requested when you open a drive. Historical weather is not backfilled.",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Settings/SettingsTab.swift:732,740"
+      ],
+      "context": "Settings weather subtitle for normal/no-cache state; on-demand and no backfill.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    },
+    {
+      "key": "Weather unavailable. Open a drive to retry.",
+      "source": "Weather unavailable. Open a drive to retry.",
+      "reviewBatch": "SDR-02",
+      "references": [
+        "Teslatlas/Features/Settings/SettingsTab.swift:735"
+      ],
+      "context": "Settings weather subtitle after refresh failure.",
+      "signature": {
+        "placeholders": [],
+        "placeholderCount": 0,
+        "plural": "none"
+      },
+      "sourceResolution": "current-source-copy-preserved",
+      "translationDisposition": "prepared-candidate; catalog-owner-approval-and-native/rendered-review-pending",
+      "uncertainties": [
+        "Caller reachability and final catalog integration remain coordinator-owned."
+      ]
+    }
+  ]
+}

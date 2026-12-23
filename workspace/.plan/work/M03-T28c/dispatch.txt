@@ -1,0 +1,17 @@
+utc: 2026-11-22T08:00:01Z
+task: M03-T28c
+role: terra
+dry-run: no
+launcher: claude-5 (--account)
+model: sonnet (MODELS.md)
+effort: high (--effort)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/M03-T28c (will create branch task/M03-T28c-t28c from task/M03-T28b-t28b)
+branch: task/M03-T28c-t28c
+cwd: /Volumes/4TB/dev/worktrees/hub/M03-T28c
+timeout: 7200
+max-turns: 150
+budget: 20 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/M03-T28c && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T28c/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M03-T28c /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T28c/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T28c/stderr.txt 600 claude-5 -p --model sonnet --effort high --max-turns 150 --max-budget-usd 20 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T28c < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T28c/brief.md

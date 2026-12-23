@@ -1,0 +1,15 @@
+## RESULT REV-M01-T06
+status: done
+summary: verdict: changes-required
+reviewed: 9217497
+One blocking finding: the keyring "exposure suspected" warning is lost once the vault fixes the file's permissions. Two non-blocking: a failed keyring durability check is not recorded, and two secret-drop observation hooks can still be called in release builds.
+The retirement and rule-1 checks found nothing; plaintext, sign-out, refresh and the DEC-068 diagnostics reading pass. Hub main is not an ancestor of 9217497, so the main merge was not reviewed.
+changes: /Users/owner/dev/source/teslatlas-service/hub/.plan/work/REV-M01-T06/findings.md and notes.md (new); no code
+verification: none (read-only review; no builds or tests run); the worktree is clean and reviewed-commit.txt reads 9217497
+risks: the exposure fix needs a new stored field in `credential_format_state`, which is a schema change; findings 2 and 3 can wait without shipped exposure, because the product binary never installs the hooks
+questions_for_g: none
+### Findings
+1. Blocking - `src/auth/credential_keys.rs:392-399` with `src/auth/credential_vault.rs:342` and `src/auth/credential_sign_in/status.rs:91-102`. When the keyring is left at 0644, or has an "everyone read" ACL, the next admitted open silently makes it private. From then on status, the doctor and the App always show `exposureSuspected: false`. The owner never sees the "rotate the credential key" warning, which the C10 spec (R16, R20(a)) requires. The tests check only the in-memory flag. Fix: store the flag under the vault lock (for example in `credential_format_state`), report it in `credential_status`, clear it only when a rotation finishes, and add a status-after-repair test.
+2. Non-blocking - `src/auth/credential_vault.rs:344`. If the keyring or `secrets/` durability check fails at open, the vault becomes read-only but records no cause and no `durability = 'unavailable'`. Status and `/readyz` still look healthy while every refresh, entry and sign-in fails. Fleet keeps retrying (`fleet_credentials.rs:625`) until the access token runs out. Fix: set `resume_error` and record `unavailable` as for a failed probe (R73), and add a fault test.
+3. Non-blocking - `src/auth/credential_sign_in/observe.rs:26` and `buffers.rs:13`. These two test hooks are public with no build-profile gate. In a release build any linked caller can install them and learn the exact byte lengths of the grant secret, state, PKCE values, authorization code, client secret and both tokens. That breaks the DEC-065/066 rule that test bridges are debug-only. Fix: restrict them to test and debug builds (`cfg(any(test, debug_assertions))`).
+Retirement and rule 1 (no failure scenario): the M01-T13 retirement removed only replaced code and dead tests, and the four rewritten tests are stronger than the originals. Stub leftovers in `credential_recovery.rs:137-156` behave as the C10 spec's recovery-export rule (R52) requires and are listed in notes.md. No copied code and no foreign attribution marker were found.

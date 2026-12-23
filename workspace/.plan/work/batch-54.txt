@@ -1,0 +1,2 @@
+# Hub batch 54 (round 7 of approach 1, DEC-036; network on; nice 12; day rules until 23:00): M01-T02 V1 writer, fresh Codex session.
+--task M01-T02 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T02.md --inplace --tags size:L,cross-cutting,hard --timeout 25200

@@ -1,0 +1,26 @@
+{
+  "amended_at": "2026-09-09T13:44:03.429449+00:00",
+  "authority": "ACTIVE_SCOPE.md",
+  "products": [
+    "hub",
+    "teslatlas-protocol",
+    "teslatlas-sdk-typescript",
+    "teslatlas-sdk-swift",
+    "teslatlas-viewer",
+    "teslatlas-home-assistant",
+    "teslatlas-edge"
+  ],
+  "native_goal_states_reported": {
+    "hub": "blocked_historical_full_plan_objective",
+    "teslatlas-protocol": "blocked",
+    "teslatlas-sdk-typescript": "blocked",
+    "teslatlas-sdk-swift": "active",
+    "teslatlas-viewer": "active",
+    "teslatlas-home-assistant": "blocked",
+    "teslatlas-edge": "active_under_owner_scope_override"
+  },
+  "native_objective_limit": "Saved objectives and execution scopes amended in all seven records. Supported native goal tools cannot rewrite original goal strings; no goals were falsely completed or duplicated.",
+  "automation": "Existing hourly heartbeat ACTIVE with ARM64/Mac working-product prompt",
+  "validation": "All seven canonical plans exist and saved objectives name ARM64/Mac; JSON parsed",
+  "runtime_changes": "None by coordinator; paused x86 preserved"
+}

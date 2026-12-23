@@ -1,0 +1,2 @@
+# Hub batch 93: TOOL-PC-02, runner features for independence areas (DEC-055), Codex sol on codex2; start after TOOL-PC-01 ends.
+--task TOOL-PC-02 --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/TOOL-PC-02.md --inplace --tags size:L,cross-cutting,hard --timeout 14400

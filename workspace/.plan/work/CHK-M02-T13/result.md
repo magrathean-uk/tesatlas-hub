@@ -1,0 +1,18 @@
+## RESULT CHK-M02-T13
+status: done
+summary: Verify passed on a06464b with 102 tests and no failures. Finding 1 stays open: the close no longer waits indefinitely, but a write already inside a mutation can still land after the handback. Findings 2, 3 and 4 are closed. Evidence: `.plan/work/CHK-M02-T13/evidence.md`.
+check: fail
+checked: a06464b1d48af21704f9f565e62fbc64e10f1a5f
+- Verify counts: 35 passed (lib credential_sign_in), 9 (lib owner_discovery), 8 (bin teslatlas-hub sign_in), 50 (lib collection_window); 0 failed, 0 ignored.
+- Finding 1 open: `src/collection/window/supervisor.rs` hands the window back at +55 s even while a counted write is running (`(!exchanging && !writing) || wall >= handback_by`). That write cannot be cancelled, so it can land after the handback.
+- Stall point: any single mutation inside `write_under_authority` that stalls more than 15 s past the lapse at +40 s. That covers the binding insert, key publication, `replace_credential_pair_with_commit`, aftercare `phase_b`, discovery's `transaction.commit` and the publication snapshots.
+changes: none
+verification: Worktree at a06464b, clean before and after (pass). The verify was the four-part chain, under `run-job --timeout 6000` and `hostload.sh run --strict --wait 1800` in slot `locks-tesatlas-extra` with `PLAN_HEAVY_SLOTS=1`; it needed no retry, and its exit code was 0 (pass). Every test named for the findings ran and passed in that output. `pgrep -x cargo` shows nothing left running.
+risks: 1) The review wanted no late writes after handback, which is hard to meet while also bounding the handback; the orchestrator may need to rule that the residual is acceptable, because a cancel-free write cannot be stopped from outside. 2) The publication path and the commit-time window check in discovery are only covered through injected faults. 3) After a lapse, a refused sign-in leaves its binding to expire and keeps any key it created.
+questions_for_g: none
+### Findings
+- 1 OPEN: `owner_exchange_window_closes_within_the_grace_whatever_the_write_does` and `collection_window_close_hands_back_within_the_grace_while_a_write_stalls` both pass. The first stalls only before the fence check (`AfterPermitCheck`, `KeyPublication`, `Commit`), after the binding commit (`Binding`) or at the post-commit barrier (`DurabilityBarrier`), never inside a write. The second stalls inside a write, hands back at +55 s, and asserts at `src/collection/window/tests/collection_window.rs:436` that the write completes after the handback. The "closes within grace" half is closed; "no late writes after handback" is not.
+- 2 CLOSED: `owner_discovery_publication_gate_wait_ends_with_the_window` (`src/auth/credential_sign_in/discovery_tests.rs:556`) shows `window_closed` within the bound, custody released, no write once the gate is freed, and a collector restart in the next window.
+- 3 CLOSED: `owner_discovery_failure_keeps_the_existing_configuration` (`discovery_tests.rs:453`) injects faults after the first car, after settings and before commit, on fresh and existing Hubs, for `--vehicle-id` and `--all-vehicles`. The configuration is unchanged, and a publication fault reports pending.
+- 4 CLOSED: `owner_discovery_refuses_conflicting_identities_on_a_fresh_hub` (`discovery_tests.rs:394`) covers five conflict shapes, each with an explicit car and with all cars. All are refused with `discovery_answer_invalid` and nothing is written; an exact repeat counts as one car.
+- Guards with no negative test: the window ending before the discovery commit, the window ending during or after publication (only injected faults are covered), and the `owner-setup-settings` and `owner-setup-seed-car` checks.

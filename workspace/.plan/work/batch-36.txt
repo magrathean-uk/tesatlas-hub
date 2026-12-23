@@ -1,0 +1,2 @@
+# Hub batch 36: M01-T10 Codex shim network option (local listeners in writer test suites).
+--task M01-T10 --role terra --account claude-1 --template terra-implement --branch --slug codex-network --tags size:S --timeout 1800 --var TITLE="Let the Codex shim enable sandbox network for writers whose tests need local listeners" --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M01-goal2-parts.md --var FILES="scripts/dev/codex-shim/codex scripts/dev/test-codex-shim.sh"

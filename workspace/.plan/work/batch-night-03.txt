@@ -1,0 +1,2 @@
+# Hub batch night-03 (night only, heavy): M03-T02 import rehearsal, cold plus three warm runs, parity, B0 ceilings (terra; plan role luna raised for a measured run).
+--task M03-T02 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M03-T02.md --inplace --tags size:M,gate --timeout 14400

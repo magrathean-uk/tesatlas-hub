@@ -1,0 +1,5 @@
+# Hub batch 01 (continue). M07-T01 runs early by G's order (DEC-003). Workspace lines need no --repo.
+--task M07-T01 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T01.md --inplace --tags size:S --account claude-4
+--task M00-T01 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T01.md --readonly --tags size:S --account claude-2 --timeout 1800
+--task M00-T02 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T02.md --inplace --tags size:M --account claude-2 --timeout 7200 --max-turns 40 --budget 3
+--task M00-T11 --role terra --template terra-implement --branch --slug workspace-gate --tags size:S --account claude-1 --var TITLE="Write the workspace local gate script" --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M00-foundation.md --var FILES="scripts/gate.sh"

@@ -1,0 +1,19 @@
+utc: 2026-11-19T04:00:32Z
+task: M08-T32
+role: sol
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high dispatch: worktree created: /Volumes/4TB/dev/worktrees/hub/M08-T32 on task/M08-T32-t32 from main
+dispatch: run M08-T32: claude-1 claude-opus-5-5 effort high placement branch timeout 14400s
+dispatch: worker exit 0 after 8282s
+## RESULT M08-T32
+status: partial
+summary: Serve logs one "Hub start phase" line per phase (lifetime lock with directory flushes, migrations, recovery sweeps, WAL checkpoint, admission, operator channel, bind, credential status) with duration and catalogue opens.
+  One idle catalogue connection is held for the life of Serve, so later opens reuse SQLite's shared memory instead of truncating and rebuilding it; asserted: 1 rebuild in the store opening plus the hold's own, 0 of 7 in the admission.
+  Credential status and the publication and import workers start after the bind; the collector is refused with collector_status_pending until the status is known. /readyz skips the pack-metadata read when the credential store already decides the answer.
+  Committed 709d6b2a; all tests in the acceptance verify line pass on it. Partial only because the guest start (reading the phase line) is a lab run and was not done.
+changes: src/application/main/dispatch.rs, src/application/main/macos_service.rs, src/api/server.rs, src/storage/db/store_opening.rs, src/platform/private_directory.rs, src/platform/hub_user_process.rs, src/platform/macos_launch_agent/tests.rs, src/api/server/tests.rs, src/application/main/service_cli_tests.rs
+verification: on 709d6b2a through the day lane: cargo clippy --locked --all-targets -D warnings pass; cargo test --lib production_start_admission 4 passed; --lib macos_launch_agent 80 passed; --bin tesatlas-hub idle_start_collection_begins_only_after_sign_in_inside_the_window 1 passed; --lib server::tests::admitted_ 3 passed; --lib server::tests::readiness 7 passed; layout, provenance, own-code and name-policy gates pass; guest phase-line read NOT RUN (lab)
+risks: a credential-status read error after the bind is now logged instead of stopping the start (every admission and recovery refusal stays before the bind); /readyz still reads pack metadata when the credential store is healthy, so readiness speed depends mainly on the held connection; the open counter does not see the raw rusqlite opens in authority.rs and setup_marker.rs
+questions_for_g: none

@@ -8,10 +8,11 @@ authors = ["György Bolyki <contact@magrathean.uk>"]
 description = "Self-hosted vehicle telemetry collector and local Tesatlas sync hub"
 repository = "https://github.com/magrathean-uk/tesatlas-hub"
 readme = ".github/README.md"
+exclude = ["/workspace/"]
 
 [workspace]
 members = ["compute"]
-exclude = ["edge"]
+exclude = ["edge", "workspace"]
 
 [lib]
 name = "tesatlas_hub"

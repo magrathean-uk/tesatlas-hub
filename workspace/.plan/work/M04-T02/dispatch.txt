@@ -1,0 +1,16 @@
+utc: 2026-11-11T09:09:48Z
+task: M04-T02
+role: terra
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (--effort)
+placement: branch
+worktree: /Volumes/4TB/dev/worktrees/hub/M04-T02 (will create branch task/M04-T02-delivery-restart-tests from task/M01-T06-admit-v1v2)
+branch: task/M04-T02-delivery-restart-tests
+cwd: /Volumes/4TB/dev/worktrees/hub/M04-T02
+timeout: 7200
+max-turns: 200
+budget: 20 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/M04-T02 && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T02/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M04-T02 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T02/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T02/stderr.txt claude-5 -p --model claude-sonnet-5-5 --effort high --max-turns 200 --max-budget-usd 20 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T02 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T02/brief.md

@@ -1,0 +1,2 @@
+# Hub batch 25: M01-T08 round 2 (REV-M01-T08 r1: TOCTOU snapshot; case-insensitive path matching).
+--task M01-T08 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T08-r2.md --inplace --tags size:M,hard --max-turns 100 --budget 20 --timeout 5400

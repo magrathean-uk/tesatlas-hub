@@ -1,0 +1,6 @@
+# Brief REV-CX-STREAM - one review of the Legacy stream column fix
+
+Hub repository /Users/owner/dev/source/teslatlas-service/hub. Read with git show and git diff; do not check out or build. Change: main..task/FIX-STREAM-COLUMNS-stream (three rounds; notes in /Users/owner/dev/source/teslatlas-service/.plan/work/FIX-STREAM-COLUMNS/notes.md).
+Context: on the owner's real car every Owner API stream row was refused for its element count. The fix subscribes to Tesla's full documented column list in documented order (speed, odometer, soc, elevation, est_heading, est_lat, est_lng, power, shift_state, range, est_range, heading), reads values by documented position, ignores extra trailing elements, refuses short rows, and adds counts-only diagnostics.
+Check: can any value land in the wrong field for either server behaviour (requested order or fixed documented order); are short or malformed rows still refused; do the duplicate check and the stored drive state stay correct with est_heading now present; can a diagnostic leak a value; is anything else in the read loop or recovery changed. Report only P1/P2 with file, line and a concrete failure. One pass.
+Output: /Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-STREAM/findings.md: verdict, then findings.

@@ -1,0 +1,5 @@
+# Hub batch 20: M01-T08 phase 1 - classify the strict-audit hits per part (sol, DEC-011, DEC-012). No builds.
+--task CLS-S --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-S.md --inplace --tags size:M,hard --max-turns 120 --budget 25 --timeout 5400
+--task CLS-M --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-M.md --inplace --tags size:M,hard --max-turns 100 --budget 20 --timeout 5400
+--task CLS-E --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-E.md --inplace --tags size:M --timeout 3600
+--task CLS-K --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-K.md --inplace --tags size:S --timeout 3600

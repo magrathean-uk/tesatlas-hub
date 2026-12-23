@@ -1,0 +1,10 @@
+## RESULT M09-T16
+status: done
+summary: take-over-source-token exits 1 with history_import_required when no car is set up. This is checked after stdin is parsed, before the vault is opened, the source is read or the key is used; nothing is written. It uses the admission's car test (catalogue_check plus configured_tesla_vehicles).
+N1: the awaiting-sign-in admission and preflight refuse an existing key store that cannot be used, with the vault's code; an absent one stays admitted. A group-writable own secrets directory stays admitted because the vault makes it private again.
+N2: the replacement rule is now described as non-descent by refresh with no refresh unresolved, in the code comments and interface.md (code unchanged).
+interface.md: section 2 has the new refusal and how the app should handle it; section 3 has the key-store refusal and the N2 wording. New head b346e40a (commits 4d1015c6, b346e40a).
+changes: src/application/main/source_takeover.rs, src/platform/macos_launch_agent.rs, src/platform/macos_launch_agent/tests.rs, tests/cli_admission.rs, src/storage/db/owner_refresh.rs (comment only, the N2 wording), ~/dev/source/teslatlas-service/.plan/work/M09-T16/interface.md (outside the repository)
+verification: run through hostload with RUSTUP_TOOLCHAIN=1.98.1 (cargo 1.98.1) on a tree identical to b346e40a. cargo check --locked --tests pass; cargo test --locked --lib source_takeover pass (9); cargo test --locked --lib launch_agent pass (59, 2 ignored, including the new key-store test); cargo test --locked --test cli_admission pass (14, including source_takeover_requires_the_history_import_first); cargo test --locked --bin tesatlas-hub source_takeover pass (5); clippy --all-targets -D warnings pass; verify-repository-layout.py pass; verify-name-policy.py --strict pass. Details: .plan/work/M09-T16/evidence.md
+risks: The take-over success tests in cli_admission now seed a car through publish_history, which also creates the cursor key under secrets/. The input-refusal and service_running tests still use an empty store.
+questions_for_g: none

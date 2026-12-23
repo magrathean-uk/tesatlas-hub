@@ -1,0 +1,16 @@
+## RESULT CHK-M05-T02
+status: done
+summary: All five sheets are fix-needed (b 12, d 11, e 12, 11 13, 13 16 items). My independent checker (6-token runs, 12-character literals, 5-token SQL) found real hits in b, 11 and 13 that the writer's 8-token checker missed. SQL is 0 everywhere. Sheet 13 needs a manager decision on how a clean writer can match the exact 2.2 table text. One notes claim is refuted (13: line 2 of the SQL copy names the protocol, not the source project); all others are confirmed.
+changes: .plan/work/CHK-M05-T02/{check.md, evidence.md, nocode_check.py, nocode-{b,d,e,11,13}.json, subbrief.md, area-{b,d,e,11,13}.md}; the subagent also left /tmp/chk13_proto.sql and /tmp/chk13_names.txt (not deleted)
+verification: nocode_check.py over all five sheets ran (raw counts in evidence.md); test -s check.md PASS; key subagent claims re-checked with git show/grep at fdf932b (d1, d2, 11-1, 11-8, notes claims for 13 and b)
+risks: completeness checks ran in Sonnet subagents; I spot-checked their key claims but not every one. Sheet 13's column tables were fully checked, but its validation prose was only partly checked. b-5 widens M05-T05's file list.
+questions_for_g: Sheet 13 item 5: may the clean writer read the published frozen 1.4.0 SQL (and any published 2.2 table text) as an allowed input, or must the sheet carry a full constraint inventory? I recommend allowing the published file. Sheet 13 item 13: may the eleven pinned digests go into Kept names?
+### Findings
+- Verdicts: b fix-needed, d fix-needed, e fix-needed, 11 fix-needed, 13 fix-needed.
+- Checker raw counts as runs/literals/SQL (b 0/3/0, d 0/4/0, e 4/11/0, 11 14/15/0, 13 18/38/0) became, after removing paths and generic phrases: b 0/1/0, d 0/0/0, e 0/0/0, 11 3/4/0 (three messages), 13 8+4 paraphrase/19/0 (11 digests, 8 temp file names, contract prose).
+- U (user-visible): b hidden verb alias `teslamate-check` with a warning; b config table alias `teslamate` with a warning; b refusal when both tables are present; e new error for ambiguous names; e migration at service start; e downgrade refusal and release-note duty; 13 only if error wording is left free.
+- P (persisted): e rename of the current and previous key files, the temp prefix and the handover marker; reads under both names; migrating rename with duplicate removal; neutral-only writes; marker written under both names. 13 rule that no stored value may contain the source name (possible P).
+- O (owner-protected): d D6, the comment edit in `src/collection/fake_tesla.rs` and removal or lowering of its owner-only allow entry `cleanroom-protected-owner-file` (expiry G2-5).
+- Policy growth (not O): b `deprecated-alias` class plus a `G2-9` review date in milestones.json; M05-T05's file list must widen.
+- Top fix items: 13-5 table text for 2.2 packs; d-2 deleting the parity module breaks production; e-1 replacement order and error set wrong; e-7 says 13 existing allow entries don't exist; 11-1 wrong test module path (`b3_c6_i2`); 11-2 missing reader errors; b-4 new config error breaks the name-free display test; b-11 no defined point where the warning is emitted; 13-8 no error message texts.
+- Full numbered items with sheet line, problem and required change: .plan/work/CHK-M05-T02/check.md section 2.

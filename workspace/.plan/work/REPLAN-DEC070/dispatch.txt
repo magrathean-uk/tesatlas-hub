@@ -1,0 +1,16 @@
+utc: 2026-11-10T15:54:56Z
+task: REPLAN-DEC070
+role: sol
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: xhigh (tags)
+placement: inplace
+worktree: none (runs in /Users/owner/dev/source/teslatlas-service)
+branch: main
+cwd: /Users/owner/dev/source/teslatlas-service
+timeout: 7200
+max-turns: 200
+budget: 15 (role sol)
+max-lines: 60 (role sol)
+command: cd /Users/owner/dev/source/teslatlas-service && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/.plan/work/REPLAN-DEC070/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Users/owner/dev/source/teslatlas-service /Users/owner/dev/source/teslatlas-service/.plan/work/REPLAN-DEC070/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/REPLAN-DEC070/stderr.txt claude-1 -p --model claude-opus-5-5 --effort xhigh --max-turns 200 --max-budget-usd 15 --output-format json --permission-mode bypassPermissions < /Users/owner/dev/source/teslatlas-service/.plan/work/REPLAN-DEC070/brief.md

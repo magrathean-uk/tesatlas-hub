@@ -1,0 +1,1625 @@
+{
+  "schema_version": 2,
+  "programme": "2026-09-19-full-hub-ecosystem-completion",
+  "updated_at": "2026-09-20T20:25:00+00:00",
+  "phase": "MACOS_WORKING_PRODUCT_ACCEPTED",
+  "authority": "docs/development/MASTER_PLAN.md",
+  "launch_prompt": "docs/development/GOAL_PROMPT.md",
+  "model_policy": {
+    "coordinator": "gpt-5.6-sol/high",
+    "implementation_default": "gpt-5.6-sol/medium",
+    "integration_and_review": "gpt-5.6-sol/high",
+    "exploration": "gpt-5.6-luna/medium",
+    "mechanical_extraction": "gpt-5.6-luna/low",
+    "escalation": "xhigh/max only for demonstrated difficulty or explicit request",
+    "fast_mode": false,
+    "authority": "AGENTS.md"
+  },
+  "active_targets": [
+    "debian13-arm64",
+    "macos-apple-silicon"
+  ],
+  "paused_targets": [
+    "x86",
+    "x86_64",
+    "amd64",
+    "intel-macos",
+    "azure"
+  ],
+  "delivery_order": [
+    "MR-0 ownership/disk/source identity",
+    "MR-1 Hub data/identity and managed Edge composition; MR-2 consumer gates in parallel",
+    "MR-3 focused combined run, independent review, retained handoff and source-only saving"
+  ],
+  "parallel_foundation": "Protocol/SDK reference checks and consumer preparation; Edge/HA configs and fault cases; one writer per repo, one runtime owner",
+  "secondary_product": "Home Assistant is required for the Mac milestone, hosted in a supported runtime on this Mac; no native macOS daemon",
+  "adoption_state": "APP_V7_ADOPTION_READY",
+  "adoption_gates": [
+    {
+      "id": "G0",
+      "outcome": "fresh shared ARM64 test environment",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "docs/development/VM_ACCESS.md",
+        "/Users/owner/dev/teslatlas-lab/vms/lima/debian13-arm64/g0-evidence/summary-20260918T153546Z.txt"
+      ]
+    },
+    {
+      "id": "G1",
+      "outcome": "Debian ARM64 Hub standalone",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "hub/docs/development/active-debian-arm64-hub-standalone-2026-09-18-r1.json"
+      ]
+    },
+    {
+      "id": "G2",
+      "outcome": "Apple-silicon Mac Hub standalone",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "hub/docs/development/active-macos-arm64-hub-typescript-g2-g4-2026-09-18-r1.json"
+      ]
+    },
+    {
+      "id": "G3",
+      "outcome": "exact shared Protocol bindings",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "teslatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json"
+      ]
+    },
+    {
+      "id": "G4",
+      "outcome": "packed TypeScript Node/browser journey",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "hub/docs/development/active-macos-arm64-hub-typescript-g2-g4-2026-09-18-r1.json",
+        "teslatlas-sdk-typescript/docs/development/macos-arm64-packed-node-browser-g4-2026-09-18-r1.json"
+      ]
+    },
+    {
+      "id": "G5",
+      "outcome": "Edge durable final-cohort delivery/recovery",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "hub/docs/development/g5-debian-arm64-edge-hub-acceptance-2026-09-18-r5.json",
+        "teslatlas-edge/docs/development/g5-debian-arm64-edge-hub-acceptance-2026-09-18-r5.json"
+      ]
+    },
+    {
+      "id": "G6",
+      "outcome": "Swift external final-cohort consumer",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "hub/docs/development/g6-macos-arm64-swift-hub-acceptance-2026-09-19-r2.json",
+        "teslatlas-sdk-swift/docs/development/g6-macos-arm64-external-consumer-acceptance-2026-09-19-r2.json"
+      ]
+    },
+    {
+      "id": "G7",
+      "outcome": "App adoption integration handoff",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "evidence": [
+        "docs/development/APP_V7_READINESS.md"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "repository": "hub",
+      "title": "Hub",
+      "plan": "hub/docs/development/PLAN.md",
+      "status_file": "hub/docs/development/STATUS.json",
+      "objective": "Hub \u2014 native Mac product",
+      "gate_ids": [
+        "G0",
+        "G1",
+        "G2",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "priority": "required_mac_product",
+      "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_objective_state": "ECOSYSTEM_BINDING_ACCEPTED",
+      "assigned_worker": null,
+      "model": "gpt-5.6-sol",
+      "reasoning_effort": "medium",
+      "source": {
+        "head": "b37064c46d7b4a72ad5540a27d7fdc5171b8ac80",
+        "branch": "main",
+        "dirty_entries": 2,
+        "checked_at": "2026-09-20T05:42:09Z"
+      },
+      "next_ready_action": "No current-Mac acceptance work remains; preserve accepted evidence and defer broader F1-F7/package/platform work.",
+      "legacy_task": {
+        "thread_id": "01a082b7-37ed-7ea3-98fc-849284695b63",
+        "state": "ARCHIVED",
+        "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+        "native_goal_state": "historical_not_mutated_by_archival"
+      },
+      "evidence": [
+        "../docs/development/VM_ACCESS.md",
+        "docs/development/active-debian-arm64-hub-standalone-2026-09-18-r1.json",
+        "docs/development/active-macos-arm64-hub-typescript-g2-g4-2026-09-18-r1.json",
+        "docs/development/g5-debian-arm64-edge-hub-acceptance-2026-09-18-r5.json",
+        "docs/development/g6-macos-arm64-swift-hub-acceptance-2026-09-19-r2.json",
+        "../teslatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json",
+        "docs/development/active-macos-typescript-browser-orchestration-source-review-2026-09-18-r3.json",
+        "docs/development/edge-macos-one-event-r11-concrete-preparation-2026-09-18.json",
+        "docs/development/f1-f6-debian13-arm64-package-lifecycle-2026-09-19-r1.json",
+        "docs/development/f6-source-catalog-foundation-2026-09-19-r1.json",
+        "docs/development/f6-arm64-container-runtime-foundation-2026-09-19-r2.json",
+        "docs/development/hub-08-repair-atomicity-source-fix-2026-09-19-r1.json",
+        "docs/development/f1-storage-recovery-debian13-arm64-2026-09-19-r1.json",
+        "docs/development/f6-five-companion-catalog-lifecycle-2026-09-19-r1.json",
+        "docs/development/f6-five-companion-linux-runtime-2026-09-19-r1.json",
+        "docs/development/evidence/f6-five-companion-linux-runtime-2026-09-19-r1/manifest.json",
+        "docs/development/f1-f6-debian13-arm64-package-reproducibility-2026-09-20-r1.json",
+        "docs/development/evidence/f1-f6-debian-arm64-package-reproducibility-2026-09-20-r1/manifest.json",
+        "docs/development/f6-arm64-container-image-reproducibility-2026-09-20-r1.json",
+        "docs/development/evidence/f6-arm64-container-image-reproducibility-2026-09-20-r1/evidence-manifest.sha256",
+        "docs/development/f6-arm64-container-lifecycle-2026-09-20-r1.json",
+        "docs/development/f1-f6-debian13-arm64-package-systemd-lifecycle-2026-09-20-r1.json",
+        "docs/development/f1-pairing-authority-backup-restore-debian13-arm64-2026-09-20-r1.json"
+      ],
+      "remaining": [
+        "The wider F1-F7 feature, package, installer, distribution, predecessor lifecycle, platform-floor and full real-data matrix remain deferred backlog."
+      ],
+      "planning_state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "current_goal": {
+        "id": "MACOS_FIRST_WORKING_PRODUCT",
+        "state": "COMPLETED_ACCEPTED",
+        "execution_authorized": true,
+        "milestones": [
+          "MAC-0",
+          "MAC-1",
+          "MAC-2",
+          "MAC-3",
+          "MAC-4",
+          "MAC-5"
+        ]
+      },
+      "source_at_reconciliation": {
+        "head": "7fe8cb202c0eb7e291901a9b719d3fbe65c675bc",
+        "branch": "main",
+        "dirty_entries": 119,
+        "checked_at": "2026-09-19T10:39:43.190285+00:00",
+        "scope": "Git metadata only, not new runtime acceptance"
+      },
+      "publication": {
+        "branch": "main",
+        "commit": "1b6dc00379819869f4cd8ed8897c2f1f915023a2",
+        "remote_verified_at": "2026-09-19T23:08:06Z",
+        "scope": "Independently accepted exact-five local-unpublished Debian ARM64 source lifecycle with complete retained evidence; no service start, genuine predecessor update/rollback, production admission or full F6 acceptance",
+        "evidence": "hub/docs/development/f6-five-companion-linux-runtime-2026-09-19-r1.json"
+      },
+      "package_reproducibility_publication": {
+        "branch": "main",
+        "implementation_commit": "1e6132aa826aaff83a7c4899604ee4c59e2f852e",
+        "publication_readback_commit": "938d786be6d1d4eb29667fc436230e1ae2a6859f",
+        "remote_verified_at": "2026-09-19T23:56:18Z",
+        "scope": "Independently accepted bounded Debian ARM64 core-package byte reproducibility and exact embedded source identity; complete HUB-03, F1 and F6 remain open",
+        "evidence": "hub/docs/development/f1-f6-debian13-arm64-package-reproducibility-2026-09-20-r1.json"
+      },
+      "container_reproducibility_publication": {
+        "branch": "main",
+        "implementation_commit": "e0b290e9d6d086ff75921596dcddfd497a077c7f",
+        "evidence_commit": "e3d9074c01ead7dad0a9dc10435d30f21652777f",
+        "publication_readback_commit": "a2ae52f8b14433ef69a16116c4ecdc2c3e87967d",
+        "remote_verified_at": "2026-09-20T03:54:14Z",
+        "scope": "Independently accepted bounded native Debian ARM64 Docker image-byte reproducibility and load/source/version/inspect readback; this receipt itself adds no lifecycle assertion, while a later separate lifecycle receipt advances the synthetic no-credential boundary",
+        "evidence": "hub/docs/development/f6-arm64-container-image-reproducibility-2026-09-20-r1.json"
+      },
+      "container_lifecycle_publication": {
+        "branch": "main",
+        "source_commit": "e0b290e9d6d086ff75921596dcddfd497a077c7f",
+        "evidence_commit": "c3259a34fc8e17bf672ace444d82ae1cecc6a821",
+        "publication_readback_commit": "be7afcf3f76d2b6a3628bafd34a37383577fab04",
+        "remote_verified_at": "2026-09-20T04:35:57Z",
+        "scope": "Independently accepted bounded synthetic no-credential ARM64 Compose lifecycle covering pristine first start, TLS/hardening, restart, scoped data backup/restore, invalid-command recovery and data-preserving removal/recreate; genuine update/rollback and full clean-host/F6/F7 remain open",
+        "evidence": "hub/docs/development/f6-arm64-container-lifecycle-2026-09-20-r1.json"
+      },
+      "package_systemd_lifecycle_publication": {
+        "branch": "main",
+        "package_determinism_implementation_commit": "1e6132aa826aaff83a7c4899604ee4c59e2f852e",
+        "metadata_commit": "538a5fc41dc8637b98e314a4071d11e88d10a2f9",
+        "publication_readback_commit": "52a0e64ac7855d8741f579fd88dcec8a8e971143",
+        "remote_verified_at": "2026-09-20T05:04:09Z",
+        "scope": "Independently accepted bounded synthetic no-credential exact reproducible package dpkg/systemd lifecycle covering pristine strict-TLS start, hardening, restart, scoped data backup/restore, corrupt-envelope rejection and data-preserving removal; pairing/credentials, genuine update/rollback and full F1/F6/F7 remain open",
+        "evidence": "hub/docs/development/f1-f6-debian13-arm64-package-systemd-lifecycle-2026-09-20-r1.json"
+      },
+      "pairing_authority_backup_restore_publication": {
+        "branch": "main",
+        "package_determinism_implementation_commit": "1e6132aa826aaff83a7c4899604ee4c59e2f852e",
+        "metadata_commit": "0537185a509a7bdbc71d8d71f37823909758a306",
+        "publication_readback_commit": "b37064c46d7b4a72ad5540a27d7fdc5171b8ac80",
+        "remote_verified_at": "2026-09-20T05:35:42Z",
+        "scope": "Independently accepted bounded synthetic exact-package pairing-authority lifecycle and data-backup exclusion: claim/replay, rotate/revoke, old-bearer rejection after restore and fresh re-pairing; provider credentials, real data, clean-host recovery and full F1/F6/F7 remain open",
+        "evidence": "hub/docs/development/f1-pairing-authority-backup-restore-debian13-arm64-2026-09-20-r1.json"
+      },
+      "required_for_full_solution": true,
+      "full_solution_state": "NOT_ACCEPTED",
+      "execution_order": "Specific API dependencies in MAC-0\u2013MAC-5, not whole F1/F3 gates",
+      "previous_checkpoint": {
+        "state": "G0_G1_G2_G3_G4_G5_G6_ACCEPTED",
+        "planning_state": "F1_STORAGE_PAIRING_F6_CATALOG_EXACT_FIVE_LINUX_PACKAGE_AND_CONTAINER_REPRODUCIBILITY_PLUS_SYNTHETIC_PACKAGE_CONTAINER_LIFECYCLES_BOUNDED_COHORTS_ACCEPTED_FULL_GATES_PENDING",
+        "remaining": [
+          "F0 accepted: the independent review passed the claim-by-claim feature, support-floor, dependency, distribution and evidence ledger.",
+          "F1-F4: complete standalone Hub, Edge, Protocol/SDK and required Home Assistant behavior on every active documented path.",
+          "F5: fresh read-only named-source export and fresh authorized passive capture evidence are mandatory input-dependent acceptance gates.",
+          "F6: prove native/container/source distributions, full lifecycle and the exact six-active-repository no-Viewer companion catalog.",
+          "F7: pass one combined installed end-to-end ecosystem journey from F6 artifacts."
+        ],
+        "next_ready_action": "Hub's next credential-recovery slice needs a safe fake Owner API; no complete five-companion predecessor exists and must not be fabricated. Proceed first with the independent Protocol PRO-04 cold-cache seed/offline-reinstall slice.",
+        "next_goal_draft": {
+          "id": "FULL_HUB_ECOSYSTEM_F0_F7",
+          "state": "ACTIVE_POST_F0",
+          "objective": "Complete all supported Hub and six-product ecosystem behavior, distributions and lifecycle, mandatory real-input parity and final combined installed acceptance.",
+          "prerequisites": [
+            "Owner sent the full-product goal on 2026-09-19.",
+            "F0 accepted exact source/product/profile/dependency identities as the bounded work map; runtime claims remain gated by F1-F7.",
+            "Use fresh Hub-owned cohorts and separately supplied F5 inputs; never reuse closed private material."
+          ],
+          "acceptance_evidence": [
+            "F0 support ledger closed with every claim proven or corrected",
+            "F1-F4 standalone and companion product receipts on documented active targets",
+            "F5 named-source/import and passive-capture parity receipts",
+            "F6 reproducible native/container/source artifacts, lifecycle and six-source catalog receipts",
+            "F7 combined installed end-to-end receipt with recovery and cleanup"
+          ],
+          "execution_authorized": true
+        }
+      },
+      "current_milestones": [
+        "MAC-0",
+        "MAC-1",
+        "MAC-2",
+        "MAC-3",
+        "MAC-4",
+        "MAC-5"
+      ],
+      "source_observation": {
+        "head": "b37064c46d7b4a72ad5540a27d7fdc5171b8ac80",
+        "checked_at": "2026-09-20T07:09:17.596329+00:00",
+        "scope": "Publication HEAD before uncommitted plan edits; not acceptance identity"
+      }
+    },
+    {
+      "repository": "teslatlas-sdk-typescript",
+      "title": "TypeScript SDK",
+      "plan": "teslatlas-sdk-typescript/docs/development/PLAN.md",
+      "status_file": "teslatlas-sdk-typescript/docs/development/STATUS.json",
+      "objective": "TypeScript \u2014 native Node and real browser",
+      "gate_ids": [
+        "G3",
+        "G4"
+      ],
+      "priority": "required_mac_product",
+      "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_objective_state": "PACKED_NODE_BROWSER_AND_BINDING_ACCEPTED",
+      "assigned_worker": null,
+      "model": "gpt-5.6-sol",
+      "reasoning_effort": "medium",
+      "source": {
+        "head": "983e8c4bbdca6158204a21d936cb4324be8621b3",
+        "branch": "main",
+        "dirty_entries": 2,
+        "checked_at": "2026-09-20T00:43:52Z"
+      },
+      "next_ready_action": "No current-Mac acceptance work remains; preserve strict-NSS/no-Keychain evidence and defer broader package/platform/distribution work.",
+      "legacy_task": {
+        "thread_id": "01a082b7-890b-70b3-8a0e-9e964636849f",
+        "state": "ARCHIVED",
+        "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+        "native_goal_state": "historical_not_mutated_by_archival"
+      },
+      "evidence": [
+        "docs/development/macos-browser-supervisor-orchestration-source-package-2026-09-12-r1.json",
+        "docs/development/macos-arm64-packed-node-browser-g4-2026-09-18-r1.json",
+        "../teslatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json",
+        "../hub/docs/development/active-macos-typescript-browser-orchestration-source-review-2026-09-18-r3.json",
+        "docs/development/f3-f6-candidate-package-2026-09-19-r1.json",
+        "docs/development/f3-f6-candidate-package-admission-2026-09-19-r1.json",
+        "docs/development/f6-catalog-source-admission-2026-09-20-r1.json",
+        "docs/development/f6-native-linux-arm64-docker-package-2026-09-20-r1.json",
+        "docs/development/STATUS.json"
+      ],
+      "remaining": [
+        "The wider F3/F5/F6/F7 package reproducibility, predecessor lifecycle, platform-floor, catalog/distribution and production-admission work remains deferred backlog."
+      ],
+      "planning_state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "current_goal": {
+        "id": "MACOS_FIRST_WORKING_PRODUCT",
+        "state": "COMPLETED_ACCEPTED",
+        "execution_authorized": true,
+        "milestones": [
+          "MAC-3",
+          "MAC-5"
+        ]
+      },
+      "source_at_reconciliation": {
+        "head": "b1cd548fef7ddd26be2637c14bb435480166cef7",
+        "branch": "main",
+        "dirty_entries": 57,
+        "checked_at": "2026-09-19T10:39:43.190285+00:00",
+        "scope": "Git metadata only, not new runtime acceptance"
+      },
+      "publication": {
+        "branch": "main",
+        "commit": "983e8c4bbdca6158204a21d936cb4324be8621b3",
+        "remote_verified_at": "2026-09-20T00:43:52Z",
+        "scope": "Independently accepted exact TypeScript package/source/catalog admission and native Linux ARM64 package-only Docker slice; predecessor lifecycle, final-Hub runtime and platform floors remain open",
+        "evidence": "teslatlas-sdk-typescript/docs/development/STATUS.json"
+      },
+      "required_for_full_solution": true,
+      "full_solution_state": "NOT_ACCEPTED",
+      "execution_order": "Specific API dependencies in MAC-0\u2013MAC-5, not whole F1/F3 gates",
+      "previous_checkpoint": {
+        "state": "G3_G4_ACCEPTED",
+        "planning_state": "F3_F6_REPRODUCIBLE_CANDIDATE_CATALOG_AND_NATIVE_DOCKER_ACCEPTED_PREDECESSOR_FINAL_RUNTIME_PENDING",
+        "remaining": [
+          "F0 accepted: TS-02's Node connected-leaf pin enforcement and browser fail-closed boundary are independently accepted at source/test commit 3cc72520c6d857b20e10129be039965f4ca1f4ab.",
+          "F3: prove full public behavior from a clean packed consumer on all declared active runtime/browser floors.",
+          "F5: consume mandatory fresh real-input semantic evidence.",
+          "F6-F7: deliver reproducible package/catalog lifecycle and pass final installed Node/browser journeys."
+        ],
+        "next_ready_action": "Wait for an exact reachable older versioned predecessor before update/rollback, and for the final F1 Hub plus supported browser/platform targets before the remaining F3/F6/F7 consumers; do not substitute same-candidate reinstall or broaden the accepted native ARM64 Docker slice.",
+        "next_goal_draft": {
+          "id": "FULL_TYPESCRIPT_SDK_F0_F7",
+          "state": "ACTIVE_POST_F0",
+          "objective": "Complete all documented SDK contracts and support claims, then prove reproducible package lifecycle and final installed Node/browser consumers.",
+          "acceptance_evidence": [
+            "F0 claim ledger and exact Protocol/generated binding",
+            "F3 clean external Node and real-browser full-surface receipts",
+            "F5 real-input field/unit/null/history semantic receipt",
+            "F6 deterministic archive, docs, update/removal and Hub-catalog receipt",
+            "F7 combined installed consumer and cleanup receipt"
+          ],
+          "execution_authorized": true
+        }
+      },
+      "current_milestones": [
+        "MAC-3",
+        "MAC-5"
+      ],
+      "source_observation": {
+        "head": "983e8c4bbdca6158204a21d936cb4324be8621b3",
+        "checked_at": "2026-09-20T07:09:17.596329+00:00",
+        "scope": "Publication HEAD before uncommitted plan edits; not acceptance identity"
+      }
+    },
+    {
+      "repository": "teslatlas-edge",
+      "title": "Edge",
+      "plan": "teslatlas-edge/docs/development/PLAN.md",
+      "status_file": "teslatlas-edge/docs/development/STATUS.json",
+      "objective": "Edge \u2014 optional native Mac ingestion",
+      "gate_ids": [
+        "G3",
+        "G5"
+      ],
+      "priority": "required_mac_product",
+      "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_objective_state": "DURABLE_FORWARDING_AND_BINDING_ACCEPTED",
+      "assigned_worker": null,
+      "model": "gpt-5.6-sol",
+      "reasoning_effort": "medium",
+      "source": {
+        "head": "bd632c8f800dbf813cc7c1f69968ab4e61153b17",
+        "branch": "main",
+        "dirty_entries": 4,
+        "checked_at": "2026-09-19T20:45:20Z"
+      },
+      "next_ready_action": "No current-Mac acceptance work remains; defer broader package/container, predecessor, additional-target and production work.",
+      "legacy_task": {
+        "thread_id": "01a082b7-9723-7211-b9f0-8b505e450b7e",
+        "state": "ARCHIVED",
+        "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+        "native_goal_state": "historical_not_mutated_by_archival"
+      },
+      "evidence": [
+        "docs/development/g5-debian-arm64-edge-hub-acceptance-2026-09-18-r5.json",
+        "../teslatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json",
+        "docs/development/edge-macos-one-event-r11-concrete-profile-acceptance-2026-09-18.json",
+        "docs/development/edge-macos-one-event-r11-restart-cross-owner-acceptance-2026-09-18.json",
+        "docs/development/f6-current-source-handoff-2026-09-19-r1.json"
+      ],
+      "remaining": [
+        "The wider F2/F5/F6/F7 package, installer, container, predecessor lifecycle, additional-target and production-admission work remains deferred backlog."
+      ],
+      "planning_state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "current_goal": {
+        "id": "MACOS_FIRST_WORKING_PRODUCT",
+        "state": "COMPLETED_ACCEPTED",
+        "execution_authorized": true,
+        "milestones": [
+          "MAC-2",
+          "MAC-5"
+        ]
+      },
+      "source_at_reconciliation": {
+        "head": "67650cd989f25835bd185d0d8c0ff4e3c8ff1bb2",
+        "branch": "main",
+        "dirty_entries": 49,
+        "checked_at": "2026-09-19T10:39:43.190285+00:00",
+        "scope": "Git metadata only, not new runtime acceptance"
+      },
+      "publication": {
+        "branch": "main",
+        "commit": "bd632c8f800dbf813cc7c1f69968ab4e61153b17",
+        "remote_verified_at": "2026-09-19T20:45:20Z",
+        "scope": "Independently accepted current-source catalog input; no Edge artifact, runtime/lifecycle or F2/F6/F7 acceptance",
+        "evidence": "teslatlas-edge/docs/development/f6-current-source-handoff-2026-09-19-r1.json"
+      },
+      "required_for_full_solution": true,
+      "full_solution_state": "NOT_ACCEPTED",
+      "execution_order": "Specific API dependencies in MAC-0\u2013MAC-5, not whole F1/F3 gates",
+      "previous_checkpoint": {
+        "state": "G3_G5_ACCEPTED",
+        "planning_state": "F6_CURRENT_SOURCE_CATALOG_INPUT_ACCEPTED_RUNTIME_PENDING",
+        "remaining": [
+          "F0 accepted: the independent review mapped every Edge, receiver, spool, service, container and recovery claim.",
+          "F2: prove complete optional delivery and fault recovery against the exact F1 Hub.",
+          "F5: a fresh authorized passive capture is mandatory external input for real mapping/parity evidence.",
+          "F6-F7: prove Debian ARM64, Apple-silicon and ARM64 container lifecycle, catalog integration and final combined installation."
+        ],
+        "next_ready_action": "Admit the accepted exact Edge source record into the complete five-companion Hub cohort, then run F2 runtime fault and lifecycle evidence only against the accepted F1 Hub.",
+        "next_goal_draft": {
+          "id": "FULL_EDGE_RECEIVER_F0_F7",
+          "state": "ACTIVE_POST_F0",
+          "objective": "Complete Edge and the pinned receiver across documented delivery, recovery, native/container distribution, passive evidence and final installed integration.",
+          "prerequisites": [
+            "F0 ledger and exact receiver source/version/toolchain/configuration audit",
+            "Accepted F1 Hub and fresh Hub-owned handoffs",
+            "Fresh one-use synthetic cohorts and separately authorized passive input"
+          ],
+          "acceptance_evidence": [
+            "F0 feature/support ledger",
+            "F2 complete ACK/deduplication/outage/restart/backpressure/recovery receipt",
+            "F5 passive mapping and redaction receipt",
+            "F6 native/container install, upgrade, backup/restore, rollback, removal and catalog receipts",
+            "F7 combined installed ecosystem receipt"
+          ],
+          "execution_authorized": true
+        }
+      },
+      "current_milestones": [
+        "MAC-2",
+        "MAC-5"
+      ],
+      "source_observation": {
+        "head": "bd632c8f800dbf813cc7c1f69968ab4e61153b17",
+        "checked_at": "2026-09-20T07:09:17.596329+00:00",
+        "scope": "Publication HEAD before uncommitted plan edits; not acceptance identity"
+      }
+    },
+    {
+      "repository": "teslatlas-sdk-swift",
+      "title": "Swift SDK",
+      "plan": "teslatlas-sdk-swift/docs/development/PLAN.md",
+      "status_file": "teslatlas-sdk-swift/docs/development/STATUS.json",
+      "objective": "Swift \u2014 four public libraries on current macOS",
+      "gate_ids": [
+        "G3",
+        "G6",
+        "G7"
+      ],
+      "priority": "required_mac_product",
+      "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_objective_state": "EXTERNAL_CONSUMER_AND_BINDING_ACCEPTED",
+      "assigned_worker": null,
+      "model": "gpt-5.6-sol",
+      "reasoning_effort": "medium",
+      "source": {
+        "head": "8c254d78392b795b16c25142cfd6d2bf670a33a2",
+        "branch": "main",
+        "dirty_entries": 10,
+        "checked_at": "2026-09-20T01:30:59Z"
+      },
+      "next_ready_action": "No current-Mac acceptance work remains; defer broader source-package, catalog, predecessor and old-platform work.",
+      "legacy_task": {
+        "thread_id": "01a082b7-e4c5-7383-bd9f-25a538c31e86",
+        "state": "ARCHIVED",
+        "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+        "native_goal_state": "historical_not_mutated_by_archival"
+      },
+      "evidence": [
+        "docs/development/g6-macos-arm64-external-consumer-acceptance-2026-09-19-r2.json",
+        "../hub/docs/development/g6-macos-arm64-swift-hub-acceptance-2026-09-19-r2.json",
+        "../teslatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json",
+        "../docs/development/APP_V7_READINESS.md",
+        "docs/development/f3-f6-source-handoff-foundation-2026-09-19-r1.json",
+        "docs/development/f6-current-source-handoff-2026-09-19-r1.json",
+        "docs/development/f3-native-linux-arm64-platform-gate-2026-09-20-r1.json"
+      ],
+      "remaining": [
+        "The wider F3/F5/F6/F7 source-package, catalog, predecessor lifecycle, macOS 14, iOS 17, Linux-floor and production-admission work remains deferred backlog."
+      ],
+      "planning_state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "current_goal": {
+        "id": "MACOS_FIRST_WORKING_PRODUCT",
+        "state": "COMPLETED_ACCEPTED",
+        "execution_authorized": true,
+        "milestones": [
+          "MAC-3",
+          "MAC-5"
+        ]
+      },
+      "source_at_reconciliation": {
+        "head": "51494612db6aa3d0b0dafd08001ce432befa7fbf",
+        "branch": "main",
+        "dirty_entries": 55,
+        "checked_at": "2026-09-19T10:39:43.190285+00:00",
+        "scope": "Git metadata only, not new runtime acceptance"
+      },
+      "publication": {
+        "branch": "main",
+        "commit": "8c254d78392b795b16c25142cfd6d2bf670a33a2",
+        "remote_verified_at": "2026-09-20T01:30:59Z",
+        "scope": "Independently accepted exact current-source catalog handoff, platform preparation and native Linux ARM64 four-product package execution; no live-Hub or final-gate acceptance",
+        "evidence": "teslatlas-sdk-swift/docs/development/f3-native-linux-arm64-platform-gate-2026-09-20-r1.json"
+      },
+      "required_for_full_solution": true,
+      "full_solution_state": "NOT_ACCEPTED",
+      "execution_order": "Specific API dependencies in MAC-0\u2013MAC-5, not whole F1/F3 gates",
+      "previous_checkpoint": {
+        "state": "G3_G6_G7_ACCEPTED",
+        "planning_state": "F3_LINUX_ARM64_SLICE_ACCEPTED_MACOS14_IOS17_AND_LIVE_BEHAVIOR_PENDING",
+        "remaining": [
+          "F0 accepted: the independent review mapped all four public libraries and exact iOS 17, macOS 14, Linux ARM64 and Swift 6 claims.",
+          "F3: native Linux ARM64 package build and four-product consumer execution are accepted; prove live-Hub behavior and the exact macOS 14 and iOS 17 floors.",
+          "F5: consume mandatory fresh named-source and passive semantic evidence.",
+          "F6-F7: prove reproducible SwiftPM source lifecycle, Hub-catalog integration and final combined consumers."
+        ],
+        "next_ready_action": "Native Linux ARM64 package execution is accepted. Run the reviewed iOS 17 gate when an exact iOS 17 simulator runtime exists and the macOS 14 gate when a dedicated floor guest exists; meanwhile continue non-duplicate Hub-catalog/live-consumer work.",
+        "next_goal_draft": {
+          "id": "FULL_SWIFT_SDK_F0_F7",
+          "state": "ACTIVE_POST_F0",
+          "objective": "Complete all four SwiftPM libraries on their declared active platforms and prove reproducible distribution and final installed consumers.",
+          "acceptance_evidence": [
+            "F0 public-surface and platform-floor ledger",
+            "F3 macOS 14, SDK-owned iOS 17 and supported Linux ARM64 external-consumer receipts",
+            "F5 real-input decoding and history semantic receipt",
+            "F6 deterministic SwiftPM source, docs, update/removal and catalog receipt",
+            "F7 combined installed consumer and cleanup receipt"
+          ],
+          "execution_authorized": true
+        }
+      },
+      "current_milestones": [
+        "MAC-3",
+        "MAC-5"
+      ],
+      "source_observation": {
+        "head": "8c254d78392b795b16c25142cfd6d2bf670a33a2",
+        "checked_at": "2026-09-20T07:09:17.596329+00:00",
+        "scope": "Publication HEAD before uncommitted plan edits; not acceptance identity"
+      }
+    },
+    {
+      "repository": "teslatlas-protocol",
+      "title": "Protocol",
+      "plan": "teslatlas-protocol/docs/development/PLAN.md",
+      "status_file": "teslatlas-protocol/docs/development/STATUS.json",
+      "objective": "Protocol \u2014 Mac integration contracts",
+      "gate_ids": [
+        "G3"
+      ],
+      "priority": "required_mac_product",
+      "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_objective_state": "EXACT_BINDING_ACCEPTED",
+      "assigned_worker": null,
+      "model": "gpt-5.6-sol",
+      "reasoning_effort": "medium",
+      "source": {
+        "head": "c8a3ffab9183a428a61a4759c8d72bd405cbd2ca",
+        "branch": "main",
+        "dirty_entries": 1,
+        "checked_at": "2026-09-20T06:20:39Z"
+      },
+      "next_ready_action": "No current-Mac acceptance work remains; defer wider remote-wire, catalog/distribution, offline-installation and additional-target work.",
+      "legacy_task": {
+        "thread_id": "01a082b7-86b3-72d2-b173-dbad9073ec2c",
+        "state": "ARCHIVED",
+        "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+        "native_goal_state": "historical_not_mutated_by_archival"
+      },
+      "evidence": [
+        "docs/development/g3-compatibility-admission-2026-09-19-r2.json",
+        "docs/development/f3-f6-native-developer-bundle-foundation-2026-09-19-r1.json",
+        "docs/development/f3-f6-linux-arm64-docker-checker-2026-09-19-r2.json",
+        "docs/development/f6-current-source-handoff-2026-09-19-r1.json",
+        "docs/development/f3-f6-pro04-current-source-cold-cache-offline-reinstall-2026-09-20-r1.json"
+      ],
+      "remaining": [
+        "The wider F3/F5/F6/F7 remote-wire, catalog/distribution, bundle-contained cold-cache offline installation, additional-target and final-product work remains deferred backlog."
+      ],
+      "planning_state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "current_goal": {
+        "id": "MACOS_FIRST_WORKING_PRODUCT",
+        "state": "COMPLETED_ACCEPTED",
+        "execution_authorized": true,
+        "milestones": [
+          "MAC-2",
+          "MAC-3",
+          "MAC-5"
+        ]
+      },
+      "source_at_reconciliation": {
+        "head": "05225bd5b2f56885025180d68fedf3a42baaa90b",
+        "branch": "main",
+        "dirty_entries": 39,
+        "checked_at": "2026-09-19T10:39:43.190285+00:00",
+        "scope": "Git metadata only, not new runtime acceptance"
+      },
+      "publication": {
+        "branch": "main",
+        "commit": "08b05cfab0f408997b02ec06fbfdb5319e93c487",
+        "runtime_source_commit": "53b5c6483990db84e5214176755f398e93d87b1b",
+        "remote_verified_at": "2026-09-19T21:42:09Z",
+        "scope": "Independently accepted deterministic native/ARM64 Docker foundation and exact current-source catalog handoff pinned to runtime source 53b5c648; full F3/F6 remain open",
+        "evidence": "teslatlas-protocol/docs/development/f6-current-source-handoff-2026-09-19-r1.json"
+      },
+      "cache_provenance_publication": {
+        "branch": "main",
+        "runtime_source_commit": "53b5c6483990db84e5214176755f398e93d87b1b",
+        "metadata_commit": "6d79d4660f0c8495db7344def4ad274d79bac18d",
+        "publication_readback_commit": "c8a3ffab9183a428a61a4759c8d72bd405cbd2ca",
+        "remote_verified_at": "2026-09-20T06:11:27Z",
+        "scope": "Independently accepted bounded current-source empty-cache online locked seed followed by enforced-offline reinstall, full checker and byte-identical developer-bundle reproduction; bundle-contained cold-cache offline install and full F3/F6/F7 remain open",
+        "evidence": "teslatlas-protocol/docs/development/f3-f6-pro04-current-source-cold-cache-offline-reinstall-2026-09-20-r1.json"
+      },
+      "required_for_full_solution": true,
+      "full_solution_state": "NOT_ACCEPTED",
+      "execution_order": "Specific API dependencies in MAC-0\u2013MAC-5, not whole F1/F3 gates",
+      "previous_checkpoint": {
+        "state": "G3_ACCEPTED",
+        "planning_state": "F3_F6_EXACT_53B5_ARM64_DOCKER_AND_CACHE_PROVENANCE_ACCEPTED_REMOTE_WIRE_CATALOG_AND_CONSUMERS_PENDING",
+        "remaining": [
+          "F0 accepted: the independent review mapped every rich, current-Hub and Edge normative and machine-readable claim.",
+          "F3: prove independent adapters and fail-closed compatibility for all active consumers.",
+          "F5: mandatory fresh named-source and passive evidence must validate real semantics and any resulting contract delta.",
+          "F6-F7: deliver the reproducible developer bundle/catalog lifecycle and final product admission."
+        ],
+        "next_ready_action": "Run one fresh PRO-02 remote-wire conformance slice against the exact retained current Hub package; treat the retained interop fixture only as synthetic input and prove discovery, vehicles/current/history pagination and ETag 304 over strict TLS.",
+        "next_goal_draft": {
+          "id": "FULL_PROTOCOL_F0_F7",
+          "state": "ACTIVE_POST_F0",
+          "objective": "Complete all documented source-neutral profiles and conformance surfaces, real-input semantics, reproducible distribution and final ecosystem admission.",
+          "acceptance_evidence": [
+            "F0 conflict-free normative and machine-readable ledger",
+            "F3 independent adapter and compatibility receipts",
+            "F5 redacted real-source/import/passive semantic evidence",
+            "F6 reproducible native/Docker bundle and catalog lifecycle receipt",
+            "F7 exact final product admission/readback receipt"
+          ],
+          "execution_authorized": true
+        }
+      },
+      "current_milestones": [
+        "MAC-2",
+        "MAC-3",
+        "MAC-5"
+      ],
+      "source_observation": {
+        "head": "c8a3ffab9183a428a61a4759c8d72bd405cbd2ca",
+        "checked_at": "2026-09-20T07:09:17.596329+00:00",
+        "scope": "Publication HEAD before uncommitted plan edits; not acceptance identity"
+      }
+    },
+    {
+      "repository": "teslatlas-home-assistant",
+      "title": "Home Assistant",
+      "plan": "teslatlas-home-assistant/docs/development/PLAN.md",
+      "status_file": "teslatlas-home-assistant/docs/development/STATUS.json",
+      "objective": "Home Assistant \u2014 normal use against native Mac Hub",
+      "gate_ids": [],
+      "priority": "required_mac_product",
+      "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_objective_state": "SECONDARY_RUNTIME_ACCEPTED_SCOPED",
+      "assigned_worker": null,
+      "model": "gpt-5.6-sol",
+      "reasoning_effort": "medium",
+      "source": {
+        "head": "b8747341d8d9384ee0925851de96388c5a30ea63",
+        "branch": "main",
+        "dirty_entries": 7,
+        "checked_at": "2026-09-19T20:45:54Z"
+      },
+      "next_ready_action": "No current-Mac acceptance work remains; defer HACS distribution, HA OS matrices, replacement/rollback and broader production work.",
+      "legacy_task": {
+        "thread_id": "01a082b7-9372-7da2-b84b-dc47b626ad83",
+        "state": "ARCHIVED",
+        "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+        "native_goal_state": "historical_not_mutated_by_archival"
+      },
+      "evidence": [
+        "docs/development/ha-debian-arm64-container-lifecycle-acceptance-2026-09-19-r1.json",
+        "../hub/docs/development/ha-debian-arm64-container-hub-handoff-2026-09-19-r1.json",
+        "docs/development/f6-current-source-payload-handoff-2026-09-19-r1.json"
+      ],
+      "remaining": [
+        "HACS distribution, HA OS matrices, package replacement/rollback and new payload-reproducibility work remain deferred."
+      ],
+      "planning_state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+      "current_goal": {
+        "id": "MACOS_FIRST_WORKING_PRODUCT",
+        "state": "COMPLETED_ACCEPTED",
+        "execution_authorized": true,
+        "milestones": [
+          "MAC-4",
+          "MAC-5"
+        ]
+      },
+      "source_at_reconciliation": {
+        "head": "f650331a1af0cf33cec271bc7eefc0f1201ebd4e",
+        "branch": "main",
+        "dirty_entries": 50,
+        "checked_at": "2026-09-19T10:39:43.190285+00:00",
+        "scope": "Git metadata only, not new runtime acceptance"
+      },
+      "publication": {
+        "branch": "main",
+        "commit": "b8747341d8d9384ee0925851de96388c5a30ea63",
+        "remote_verified_at": "2026-09-19T20:45:54Z",
+        "scope": "Independently accepted current-source and component-payload catalog input; no catalog mutation, runtime/lifecycle or F4-F7 acceptance",
+        "evidence": "teslatlas-home-assistant/docs/development/f6-current-source-payload-handoff-2026-09-19-r1.json"
+      },
+      "required_for_full_solution": true,
+      "full_solution_state": "NOT_ACCEPTED",
+      "execution_order": "Specific API dependencies in MAC-0\u2013MAC-5, not whole F1/F3 gates",
+      "previous_checkpoint": {
+        "state": "DEBIAN_ARM64_CONTAINER_ACCEPTED",
+        "planning_state": "F6_CURRENT_SOURCE_PAYLOAD_CATALOG_INPUT_ACCEPTED_RUNTIME_PENDING",
+        "remaining": [
+          "F0 accepted: the independent review mapped every config, entity, lifecycle, runtime-floor and distribution claim.",
+          "F4: prove required headed user and API journeys, replacement/image lifecycle, recovery and registry preservation on supported selected runtimes.",
+          "F5: mandatory fresh named-source and passive Hub evidence must validate entity semantics.",
+          "F6-F7: prove deterministic component/manual/Container/catalog lifecycle and the final combined installed ecosystem."
+        ],
+        "next_ready_action": "Admit the accepted current-source component payload into the complete five-companion Hub cohort, then prepare the headed replacement/rollback harness and F4 runtime evidence against accepted F1/F3 artifacts.",
+        "next_goal_draft": {
+          "id": "FULL_HOME_ASSISTANT_F0_F7",
+          "state": "ACTIVE_POST_F0",
+          "objective": "Complete Home Assistant as a required ecosystem product across supported user behavior, runtime lifecycle, real-input semantics, distribution and final installed acceptance.",
+          "prerequisites": [
+            "F0 support ledger and exact component, HA image, Hub and profile identities",
+            "Accepted F1/F3 Hub and a fresh Hub-owned handoff",
+            "Fresh F5 input-derived Hub evidence; no reuse of closed private inputs"
+          ],
+          "acceptance_evidence": [
+            "F0 integration/runtime/distribution ledger",
+            "F4 headed config/reauth/polling/lifecycle/recovery and registry receipt",
+            "F5 real-input entity semantic receipt",
+            "F6 deterministic manual/Container/component/catalog lifecycle receipt",
+            "F7 combined installed ecosystem and cleanup receipt"
+          ],
+          "execution_authorized": true
+        }
+      },
+      "current_milestones": [
+        "MAC-4",
+        "MAC-5"
+      ],
+      "source_observation": {
+        "head": "b8747341d8d9384ee0925851de96388c5a30ea63",
+        "checked_at": "2026-09-20T07:09:17.596329+00:00",
+        "scope": "Publication HEAD before uncommitted plan edits; not acceptance identity"
+      }
+    }
+  ],
+  "deferred_products": [
+    {
+      "repository": "teslatlas-viewer",
+      "state": "DEFERRED_LAST_NO_ACTIVE_WORK",
+      "legacy_task_id": "01a082b7-8fac-7812-8619-3ce41c8b1961",
+      "legacy_task_state": "ARCHIVED",
+      "start_condition": "Other products working plus later explicit owner start",
+      "active_goal": null
+    }
+  ],
+  "excluded_paths": [
+    "app/",
+    "teslatlas-viewer/"
+  ],
+  "automation": {
+    "id": "teslatlas-hourly-development-coordination",
+    "saved_status": "PAUSED",
+    "target_state": "legacy_coordinator_not_to_be_resumed",
+    "handover": "Keep paused during the sent active goal; bounded workers are coordinated in the current task, not by legacy automation.",
+    "current_tool_state": "automation_update is unavailable in this task; schedule remains paused and was not rebound"
+  },
+  "legacy_task_verification": {
+    "checked_at": "2026-09-18T15:31:00+00:00",
+    "method": "read-only current Codex thread registry query after thread-tool search found no callable thread manager",
+    "archived": 7,
+    "surviving_legacy_product_workers": 0
+  },
+  "historical_task_registry": "docs/development/archive/2026-09-18-reset/docs/development/TASKS.json",
+  "next_action": "Send the drafted Sol/high goal to execute MR-0\u2013MR-3; preserve accepted work and close specific review findings.",
+  "planning_state": "DRAFT_NOT_SENT",
+  "next_programme": {
+    "plan": "docs/development/NEXT_PHASE_PLAN.md",
+    "prompt": "docs/development/GOAL_PROMPT.md",
+    "state": "DRAFT_NOT_SENT",
+    "execution_authorized": false,
+    "objective": "Close specific post-completion gaps and retain usable current Mac product",
+    "gate_ids": [
+      "MR-0",
+      "MR-1",
+      "MR-2",
+      "MR-3"
+    ],
+    "required_repositories": [
+      "hub",
+      "teslatlas-protocol",
+      "teslatlas-sdk-typescript",
+      "teslatlas-edge",
+      "teslatlas-sdk-swift",
+      "teslatlas-home-assistant"
+    ],
+    "publication": "Validated source-only fixes/doc updates after implementation review under existing authority"
+  },
+  "history_review": "docs/development/HISTORY_REVIEW.md",
+  "upload_status": "docs/development/UPLOAD_STATUS.json",
+  "planning_reconciliation_state": "COMPLETE",
+  "source_upload_state": "CURRENT_DEVELOPMENT_AND_REVIEW_PLANS_LOCAL_NOT_PUSHED",
+  "adoption_phase": "PRIMARY_AND_SECONDARY_OBJECTIVES_ACCEPTED",
+  "full_solution_state": "NOT_ACCEPTED",
+  "completion_condition": "Restore MACOS_WORKING_PRODUCT_ACCEPTED only after MR-0\u2013MR-3 close; retain unaffected real-data proof and broader F0\u2013F7 backlog.",
+  "full_solution_gates": [
+    {
+      "id": "F0",
+      "outcome": "Documented feature, target and dependency acceptance ledger",
+      "state": "ACCEPTED",
+      "accepted": true,
+      "mandatory": true,
+      "accepted_at": "2026-09-19T11:45:55Z",
+      "evidence": "docs/development/F0_ACCEPTANCE_LEDGER.md",
+      "evidence_sha256": "e23878e497e13914418558edbf9add6225e02c6ec4f003ec49c143f988f23a74",
+      "review": "independent Sol/high ACCEPT",
+      "scheduling": "HISTORICAL_ACCEPTED"
+    },
+    {
+      "id": "F1",
+      "outcome": "Complete standalone Hub behavior and lifecycle",
+      "state": "IN_PROGRESS",
+      "accepted": false,
+      "mandatory": true,
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    },
+    {
+      "id": "F2",
+      "outcome": "Complete Edge and pinned runtime dependencies",
+      "state": "WAITING_FOR_F1",
+      "accepted": false,
+      "mandatory": true,
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    },
+    {
+      "id": "F3",
+      "outcome": "Complete Protocol and TypeScript/Swift packages and consumers",
+      "state": "IN_PROGRESS",
+      "accepted": false,
+      "mandatory": true,
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    },
+    {
+      "id": "F4",
+      "outcome": "Complete Home Assistant integration and lifecycle",
+      "state": "NOT_STARTED",
+      "accepted": false,
+      "mandatory": true,
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    },
+    {
+      "id": "F5",
+      "outcome": "Fresh named-source parity and passive-data acceptance",
+      "state": "INPUT_REQUIRED",
+      "accepted": false,
+      "mandatory": true,
+      "requires": "Fresh owner-supplied named read-only export and fresh authorized passive-data evidence; no old private fixtures",
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    },
+    {
+      "id": "F6",
+      "outcome": "Usable reproducible source distribution and exact dependency catalog",
+      "state": "IN_PROGRESS",
+      "accepted": false,
+      "mandatory": true,
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    },
+    {
+      "id": "F7",
+      "outcome": "Combined installed end-to-end full-solution acceptance",
+      "state": "NOT_STARTED",
+      "accepted": false,
+      "mandatory": true,
+      "scheduling": "DEFERRED_WIDER_PROGRAMME"
+    }
+  ],
+  "secondary_product_role": "required_current_mac_product",
+  "full_solution_scope_revision": "2026-09-19-owner-full-solution",
+  "full_solution_scope_source": "Owner clarification in this task; G0-G7 is an intermediate milestone only",
+  "prior_full_solution_execution": {
+    "phase": "FULL_SOLUTION_ACTIVE_F1_F3_F6",
+    "planning_state": "FULL_SOLUTION_ACTIVE_F1_F3_F6",
+    "next_programme": {
+      "plan": "docs/development/NEXT_PHASE_PLAN.md",
+      "prompt": "docs/development/GOAL_PROMPT.md",
+      "state": "ACTIVE_F1_F3_F6",
+      "execution_authorized": true,
+      "objective": "Fully working Hub and every active dependency, with all documented supported behavior and ordinary source/native/container install, use and recovery paths",
+      "gate_ids": [
+        "F0",
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "F7"
+      ],
+      "required_repositories": [
+        "hub",
+        "teslatlas-sdk-typescript",
+        "teslatlas-edge",
+        "teslatlas-sdk-swift",
+        "teslatlas-protocol",
+        "teslatlas-home-assistant"
+      ],
+      "implementation_slices": [
+        "L1 Debian installed lifecycle",
+        "L2 Apple-silicon lifecycle and declared SDK floors",
+        "L3 reproducible packages and integration lifecycle"
+      ],
+      "D1": "Required within F5; never optional after completion",
+      "source_publication_when_sent": "Validated source commits/pushes and exact reachable catalog updates to existing GitHub repositories only; no releases/tags/assets/CI/production"
+    },
+    "next_action": "Run one fresh Debian ARM64 Protocol PRO-02 remote-wire conformance slice against the exact retained current Hub package without rebuilding: bind the fixture as synthetic test input only, then prove strict-TLS discovery, authenticated vehicles/current/history pagination and ETag 304 before full cleanup.",
+    "completion_condition": "All F0-F7 accepted and every supported active feature/product in the F0 ledger complete; missing inputs remain blockers.",
+    "delivery_order": [
+      "hub",
+      "teslatlas-sdk-typescript",
+      "teslatlas-edge",
+      "teslatlas-sdk-swift"
+    ],
+    "parallel_foundation": "teslatlas-protocol",
+    "secondary_product": "teslatlas-home-assistant",
+    "full_solution_gates": [
+      {
+        "id": "F0",
+        "outcome": "Documented feature, target and dependency acceptance ledger",
+        "state": "ACCEPTED",
+        "accepted": true,
+        "mandatory": true,
+        "accepted_at": "2026-09-19T11:45:55Z",
+        "evidence": "docs/development/F0_ACCEPTANCE_LEDGER.md",
+        "evidence_sha256": "e23878e497e13914418558edbf9add6225e02c6ec4f003ec49c143f988f23a74",
+        "review": "independent Sol/high ACCEPT",
+        "scheduling": "HISTORICAL_ACCEPTED"
+      },
+      {
+        "id": "F1",
+        "outcome": "Complete standalone Hub behavior and lifecycle",
+        "state": "IN_PROGRESS",
+        "accepted": false,
+        "mandatory": true,
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      },
+      {
+        "id": "F2",
+        "outcome": "Complete Edge and pinned runtime dependencies",
+        "state": "WAITING_FOR_F1",
+        "accepted": false,
+        "mandatory": true,
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      },
+      {
+        "id": "F3",
+        "outcome": "Complete Protocol and TypeScript/Swift packages and consumers",
+        "state": "IN_PROGRESS",
+        "accepted": false,
+        "mandatory": true,
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      },
+      {
+        "id": "F4",
+        "outcome": "Complete Home Assistant integration and lifecycle",
+        "state": "NOT_STARTED",
+        "accepted": false,
+        "mandatory": true,
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      },
+      {
+        "id": "F5",
+        "outcome": "Fresh named-source parity and passive-data acceptance",
+        "state": "INPUT_REQUIRED",
+        "accepted": false,
+        "mandatory": true,
+        "requires": "Fresh owner-supplied named read-only export and fresh authorized passive-data evidence; no old private fixtures",
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      },
+      {
+        "id": "F6",
+        "outcome": "Usable reproducible source distribution and exact dependency catalog",
+        "state": "IN_PROGRESS",
+        "accepted": false,
+        "mandatory": true,
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      },
+      {
+        "id": "F7",
+        "outcome": "Combined installed end-to-end full-solution acceptance",
+        "state": "NOT_STARTED",
+        "accepted": false,
+        "mandatory": true,
+        "scheduling": "DEFERRED_WIDER_PROGRAMME"
+      }
+    ]
+  },
+  "immediate_scope": "Current Apple-silicon Mac source-run product; all six products. Packaging, distribution and older-platform work deferred by owner on 2026-09-20.",
+  "macos_working_product_state": "MACOS_REVIEW_REOPENED",
+  "mac5_real_acceptance": {
+    "state": "ACCEPTED_CURRENT_MAC_READ_ONLY_REAL_DATA",
+    "owner_only_receipt": "/Users/owner/dev/teslatlas-lab/runtime-fixtures/macos-realdata-20260920/mac5-real-acceptance.private.json",
+    "owner_only_receipt_sha256": "a98bebe3aa828ceed3bde30b381690133b6019f44552d75d7a71b3b150e699db",
+    "source_dump_sha256": "ff78fefa7396fe2aac356cda702d7a2b55b70cdc112b94cd43ab13762f12cb09",
+    "source_dump_bytes": 787728,
+    "source_rows": "cars=1 drives=4 positions=5278 states=4 charging=0",
+    "source_safety": "TeslaMate paused read-only, never written, healthy within 15 seconds; temporary database, role and tunnels removed.",
+    "final_hub_binary_sha256": "4749ad918414664d2a55f8bf7c07c23b2cae39ea1789a68e5034b47d752c603e",
+    "canonical_semantic_sha256": "621d88a12417871a8b28d33933083b4e1a7376a4b7e9049d9381bdcc699ba8c8",
+    "canonical_semantic_bytes": 3429,
+    "consumer_result": "Node, strict-NSS Firefox, Swift and restored Node exact; vehicles=4; drive_counts=[4,0,0,0]; boundary=[3,1].",
+    "home_assistant_result": "2026.8.3; 52 enabled entities; primary offline plus 12 unknown; loaded across Container restart; exact 7-entry/3-device/17-entity removal baseline.",
+    "recovery": "Backup, verify and isolated restore reproduced the exact semantic digest after fresh pairing; temporary recovery secrets removed.",
+    "runtime_cleanup": "Real-data test runtime stopped; retained synthetic 21444 runtime remains active.",
+    "independent_review": "ACCEPT_NO_P1_P2_P3"
+  },
+  "macos_milestones": [
+    {
+      "id": "MAC-0",
+      "outcome": "Owned environment and source-run launch",
+      "state": "REOPENED_AFFECTED_CLAIMS",
+      "accepted": false,
+      "depends_on": [
+        "ownership/disk/toolchains"
+      ],
+      "previous_state": "ACCEPTED_CURRENT_MAC_ENVIRONMENT",
+      "previous_accepted": true
+    },
+    {
+      "id": "MAC-1",
+      "outcome": "Native Hub and control UI/CLI functionality",
+      "state": "REOPENED_AFFECTED_CLAIMS",
+      "accepted": false,
+      "depends_on": [
+        "MAC-0"
+      ],
+      "previous_state": "ACCEPTED_CURRENT_SOURCE_NATIVE_UI_CLI_API_AND_RECOVERY",
+      "previous_accepted": true
+    },
+    {
+      "id": "MAC-2",
+      "outcome": "Native Edge/receiver durable delivery and fault recovery",
+      "state": "REOPENED_AFFECTED_CLAIMS",
+      "accepted": false,
+      "depends_on": [
+        "MAC-0",
+        "MAC-1 delivery/storage subset"
+      ],
+      "previous_state": "ACCEPTED_CURRENT_SOURCE_NATIVE_FAULT_AND_RESTART_MATRIX",
+      "previous_accepted": true
+    },
+    {
+      "id": "MAC-3",
+      "outcome": "Protocol and TS/Swift consumers",
+      "state": "REOPENED_AFFECTED_CLAIMS",
+      "accepted": false,
+      "depends_on": [
+        "MAC-0",
+        "MAC-1 auth/read subset; reference checks independent"
+      ],
+      "previous_state": "ACCEPTED_CURRENT_SOURCE_PROTOCOL_NODE_FIREFOX_AND_SWIFT",
+      "previous_accepted": true
+    },
+    {
+      "id": "MAC-4",
+      "outcome": "HA normal UI/entity/lifecycle",
+      "state": "ACCEPTED_CURRENT_SOURCE_HEADED_LIFECYCLE_AND_REMOVAL",
+      "accepted": true,
+      "depends_on": [
+        "MAC-0",
+        "MAC-1 auth/read subset",
+        "private guest-to-host TLS"
+      ],
+      "previous_state": "ACCEPTED_CURRENT_SOURCE_HEADED_LIFECYCLE_AND_REMOVAL",
+      "previous_accepted": true,
+      "review_disposition": "Bounded HA acceptance retained; final affected integration pending."
+    },
+    {
+      "id": "MAC-5",
+      "outcome": "Integrated real use and operator handoff",
+      "state": "REOPENED_AFFECTED_CLAIMS",
+      "accepted": false,
+      "operator_guide": "docs/development/MACOS_OPERATOR_GUIDE.md",
+      "depends_on": [
+        "MAC-1",
+        "MAC-2",
+        "MAC-3",
+        "MAC-4"
+      ],
+      "previous_state": "ACCEPTED_READ_ONLY_REAL_DATA_INTEGRATION_RECOVERY_AND_OPERATOR_HANDOFF",
+      "previous_accepted": true
+    }
+  ],
+  "full_solution_gate_role": "Preserved wider backlog; not immediate acceptance prerequisites after owner macOS-first steering",
+  "reassessment": {
+    "date": "2026-09-20",
+    "state": "REVIEW_COMPLETE_REPAIR_DRAFT_NOT_SENT",
+    "scope": "Completed Mac implementation/transcript, bounded source review and plan correction",
+    "agents": "Three Sol/high technical reviewers and one Luna/medium history reviewer",
+    "report": "docs/development/POST_COMPLETION_REVIEW.md",
+    "goal_started": false
+  },
+  "f0_claim_disposition": [
+    {
+      "id": "HUB-01",
+      "current_milestones": [
+        "MAC-1"
+      ],
+      "deferred_portions": "Other deployment targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-02",
+      "current_milestones": [
+        "MAC-0"
+      ],
+      "deferred_portions": "Reproducible source distributions",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-03",
+      "current_milestones": [],
+      "deferred_portions": "Debian package/systemd certification",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-04",
+      "current_milestones": [
+        "MAC-1"
+      ],
+      "deferred_portions": "macOS13 floor and installer lifecycle",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-05",
+      "current_milestones": [],
+      "deferred_portions": "Hub container distribution/lifecycle",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-06",
+      "current_milestones": [
+        "MAC-1",
+        "MAC-3"
+      ],
+      "deferred_portions": "Other target/artifact matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-07",
+      "current_milestones": [
+        "MAC-1",
+        "MAC-3"
+      ],
+      "deferred_portions": "Other target/artifact matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-08",
+      "current_milestones": [
+        "MAC-1"
+      ],
+      "deferred_portions": "Other target/packaged-store matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-09",
+      "current_milestones": [
+        "MAC-1",
+        "MAC-5"
+      ],
+      "deferred_portions": "Complete named-source parity matrix beyond the selected real-data demonstration",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-10",
+      "current_milestones": [
+        "MAC-1",
+        "MAC-2",
+        "MAC-5"
+      ],
+      "deferred_portions": "Full authorized live-provider matrix; never inferred from emulation/import",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-11",
+      "current_milestones": [
+        "MAC-1",
+        "MAC-5"
+      ],
+      "deferred_portions": "Package predecessor upgrade/rollback and cross-platform clean-host matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-12",
+      "current_milestones": [
+        "MAC-2"
+      ],
+      "deferred_portions": "Packaged dependency lifecycle and other targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HUB-13",
+      "current_milestones": [],
+      "deferred_portions": "Public source catalog/bootstrap admission",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "EDGE-01",
+      "current_milestones": [
+        "MAC-2"
+      ],
+      "deferred_portions": "Other targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "EDGE-02",
+      "current_milestones": [
+        "MAC-2"
+      ],
+      "deferred_portions": "Other targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "EDGE-03",
+      "current_milestones": [
+        "MAC-2"
+      ],
+      "deferred_portions": "Other targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "EDGE-04",
+      "current_milestones": [
+        "MAC-2"
+      ],
+      "deferred_portions": "Native/container distribution and package lifecycle",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "EDGE-05",
+      "current_milestones": [
+        "MAC-2"
+      ],
+      "deferred_portions": "Packaged predecessor rollback/removal matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "PRO-01",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Other runtime/toolchain matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "PRO-02",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Final distributed artifact admission",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "PRO-03",
+      "current_milestones": [
+        "MAC-2",
+        "MAC-3"
+      ],
+      "deferred_portions": "Other targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "PRO-04",
+      "current_milestones": [],
+      "deferred_portions": "Developer bundle/offline distribution/catalog lifecycle",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "TS-01",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Other platform floors",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "TS-02",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Other targets; prior source-level acceptance preserved",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "TS-03",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Package reproducibility/predecessor lifecycle and minimum floors",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "SWIFT-01",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Other targets",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "SWIFT-02",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "macOS14/iOS17/Linux/compiler-floor matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "SWIFT-03",
+      "current_milestones": [
+        "MAC-3"
+      ],
+      "deferred_portions": "Source package/catalog lifecycle",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HA-01",
+      "current_milestones": [
+        "MAC-4"
+      ],
+      "deferred_portions": "Other supported runtime matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HA-02",
+      "current_milestones": [
+        "MAC-4"
+      ],
+      "deferred_portions": "HA OS/manual-distribution/floor matrix",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HA-03",
+      "current_milestones": [
+        "MAC-4"
+      ],
+      "deferred_portions": "Image/component predecessor replacement/rollback certification",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "HA-04",
+      "current_milestones": [],
+      "deferred_portions": "Deterministic HACS-shaped distribution/catalog lifecycle",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "DATA-01",
+      "current_milestones": [
+        "MAC-5"
+      ],
+      "deferred_portions": "Full broader F5 matrix; current demo requires this OR a separately authorized passive path",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "DATA-02",
+      "current_milestones": [
+        "MAC-5"
+      ],
+      "deferred_portions": "Full broader F5 matrix; passive path is authority-gated and is not inferred from a real import",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "DIST-01",
+      "current_milestones": [
+        "MAC-5"
+      ],
+      "deferred_portions": "Package/distribution operator documentation; current source-run guide remains required",
+      "original_claim_acceptance_unchanged": true
+    },
+    {
+      "id": "FINAL-01",
+      "current_milestones": [],
+      "deferred_portions": "Cross-platform full F7; MAC-5 is a separate narrower outcome",
+      "original_claim_acceptance_unchanged": true
+    }
+  ],
+  "previous_mac_completion": {
+    "phase": "MACOS_WORKING_PRODUCT_ACCEPTED",
+    "milestones": [
+      {
+        "id": "MAC-0",
+        "outcome": "Owned environment and source-run launch",
+        "state": "ACCEPTED_CURRENT_MAC_ENVIRONMENT",
+        "accepted": true,
+        "depends_on": [
+          "ownership/disk/toolchains"
+        ]
+      },
+      {
+        "id": "MAC-1",
+        "outcome": "Native Hub and control UI/CLI functionality",
+        "state": "ACCEPTED_CURRENT_SOURCE_NATIVE_UI_CLI_API_AND_RECOVERY",
+        "accepted": true,
+        "depends_on": [
+          "MAC-0"
+        ]
+      },
+      {
+        "id": "MAC-2",
+        "outcome": "Native Edge/receiver durable delivery and fault recovery",
+        "state": "ACCEPTED_CURRENT_SOURCE_NATIVE_FAULT_AND_RESTART_MATRIX",
+        "accepted": true,
+        "depends_on": [
+          "MAC-0",
+          "MAC-1 delivery/storage subset"
+        ]
+      },
+      {
+        "id": "MAC-3",
+        "outcome": "Protocol and TS/Swift consumers",
+        "state": "ACCEPTED_CURRENT_SOURCE_PROTOCOL_NODE_FIREFOX_AND_SWIFT",
+        "accepted": true,
+        "depends_on": [
+          "MAC-0",
+          "MAC-1 auth/read subset; reference checks independent"
+        ]
+      },
+      {
+        "id": "MAC-4",
+        "outcome": "HA normal UI/entity/lifecycle",
+        "state": "ACCEPTED_CURRENT_SOURCE_HEADED_LIFECYCLE_AND_REMOVAL",
+        "accepted": true,
+        "depends_on": [
+          "MAC-0",
+          "MAC-1 auth/read subset",
+          "private guest-to-host TLS"
+        ]
+      },
+      {
+        "id": "MAC-5",
+        "outcome": "Integrated real use and operator handoff",
+        "state": "ACCEPTED_READ_ONLY_REAL_DATA_INTEGRATION_RECOVERY_AND_OPERATOR_HANDOFF",
+        "accepted": true,
+        "operator_guide": "docs/development/MACOS_OPERATOR_GUIDE.md",
+        "depends_on": [
+          "MAC-1",
+          "MAC-2",
+          "MAC-3",
+          "MAC-4"
+        ]
+      }
+    ],
+    "next_action": "No current-Mac acceptance work remains. Preserve accepted evidence and the retained synthetic loopback runtime; broader F0-F7, packaging/distribution, old-platform, App, Viewer, production/public-ingress and vehicle-command work remains separately gated or deferred.",
+    "archive": "docs/development/archive/2026-09-20-post-completion-review/docs/development/TASKS.json"
+  },
+  "macos_review_milestones": [
+    {
+      "id": "MR-0",
+      "state": "DRAFT_NOT_STARTED",
+      "outcome": "Reconcile owned runtime, source/artifact identity and disk",
+      "findings": [
+        "MR-F7"
+      ]
+    },
+    {
+      "id": "MR-1",
+      "state": "DRAFT_NOT_STARTED",
+      "outcome": "Repair Hub data/identity and native managed Edge composition",
+      "findings": [
+        "MR-F1",
+        "MR-F2",
+        "MR-F3",
+        "MR-F6"
+      ]
+    },
+    {
+      "id": "MR-2",
+      "state": "DRAFT_NOT_STARTED",
+      "outcome": "Make Swift restart and TS sync gates decisive",
+      "findings": [
+        "MR-F4",
+        "MR-F5"
+      ]
+    },
+    {
+      "id": "MR-3",
+      "state": "DRAFT_NOT_STARTED",
+      "outcome": "Coherent final integration, retained setup, accurate handoff and source saving",
+      "findings": [
+        "MR-F1",
+        "MR-F2",
+        "MR-F3",
+        "MR-F4",
+        "MR-F5",
+        "MR-F6",
+        "MR-F7"
+      ]
+    }
+  ],
+  "post_completion_review": {
+    "report": "docs/development/POST_COMPLETION_REVIEW.md",
+    "archive": "docs/development/archive/2026-09-20-post-completion-review/manifest.json",
+    "new_native_goal_created": false,
+    "implementation_started": false,
+    "publication": "LOCAL_NOT_PUSHED",
+    "independent_plan_review": "Sol/high ACCEPT; no blocking contradiction"
+  },
+  "previous_reassessment": {
+    "date": "2026-09-20",
+    "scope": "Mac-first directive plus source/evidence/history read-only reassessment",
+    "luna_context_agents": 10,
+    "plan_author": "coordinator",
+    "goal_started": true,
+    "publication": "LOCAL_NOT_PUSHED",
+    "archive": "docs/development/archive/2026-09-20-coordinated-reassessment/manifest.json",
+    "validation_receipt": "docs/development/assessments/macos-first-planning-2026-09-20.json",
+    "state": "MACOS_WORKING_PRODUCT_ACCEPTED"
+  },
+  "previous_next_programme": {
+    "plan": "docs/development/NEXT_PHASE_PLAN.md",
+    "prompt": "docs/development/GOAL_PROMPT.md",
+    "state": "COMPLETED_ACCEPTED",
+    "execution_authorized": true,
+    "objective": "Working integrated source-run product on the current Apple-silicon Mac",
+    "gate_ids": [
+      "MAC-0",
+      "MAC-1",
+      "MAC-2",
+      "MAC-3",
+      "MAC-4",
+      "MAC-5"
+    ],
+    "required_repositories": [
+      "hub",
+      "teslatlas-protocol",
+      "teslatlas-sdk-typescript",
+      "teslatlas-edge",
+      "teslatlas-sdk-swift",
+      "teslatlas-home-assistant"
+    ],
+    "publication": "Source-only fixes permitted when goal sent; not a milestone prerequisite"
+  },
+  "historical_source_upload_state": "FULL_SOLUTION_PLANNING_PUSHED_AND_REMOTE_VERIFIED",
+  "historical_delivery_order": [
+    "MAC-0 ownership/space/source-run baseline",
+    "MAC-1 native Hub function/UI",
+    "MAC-2 Edge; MAC-3 Protocol/SDK; MAC-4 HA as exact API subsets become ready",
+    "MAC-5 integrated real use and operator handoff"
+  ],
+  "tasks_role": "Historical earlier gate tasks; current queue is macos_review_milestones.",
+  "parallel_foundation_role": "Historical earlier foundation; current dispatch follows MR-0\u2013MR-3."
+}

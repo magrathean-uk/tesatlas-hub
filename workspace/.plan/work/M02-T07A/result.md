@@ -1,0 +1,10 @@
+## RESULT M02-T07A
+status: partial
+summary: window: pending from 2026-11-14T11:17:00Z to 2026-11-14T11:47:00Z GMT (seq 2, deadline = W1_END; opens by itself; START was 46 min away when I stopped, so the Done-when check, open or START within 3 min, is not met)
+Cause of the slip: the first grant (seq 1, 10:32-11:02) used the runbook's host-id JSON and was refused (`host_mismatch`); `window void` refuses a published grant; the issuer needs a 15-min gap after it. Fix is to use `window host-id | jq -r .hostId`.
+P0, P1, P2, P4, P5, P6, P7, P8, P9 pass. P3: literal DIFFERENT (installed 1c7aa56, local main 15031ed), taken as pass because G ruled the window runs on 1c7aa56. P10 pass (needed `sudo -n docker exec`; read-only). P11 pass: baseline in tm-baseline.txt.
+Keep-awake: the first hold died at 10:39:20 when the harness stopped its waiter. It was restarted detached at 10:39:29 under run-job in $EV/keepawake-2 (caffeinate pid 7135, -t 30600) and ends itself about 19:09 GMT. Stop with `run-job --kill ~/dev/machine/records/teslatlas/hub-evidence/M02-T07/keepawake-2`.
+changes: ~/dev/machine/records/teslatlas/hub-evidence/M02-T07/{tm-baseline.txt, grant-w1.json, grant-w1-refused-host-mismatch.json, w1-status-open.json, keepawake/, keepawake-2/}; issuer ledger seq 1 and 2 (window-issuer/ledger.jsonl); .plan/work/M02-T07A/{evidence.md, progress.md}
+verification: P0-P11 commands of runbook section 1 (results above); `window issue` seq 2 rc 0; `window open` rc 0; `window status` phase pending, startsAt 1794655020 (11:17:00Z), deadline 1794656820 (11:47:00Z), trusted true; pmset shows the caffeinate assertion for pid 7135
+risks: The runbook still has the host-id fault (sections 3 and 5), the TMQ no-sudo fault and the foreground run-job hold in section 2 (it must be started with nohup and &). Window 2 needs all three fixes. | The dead seq-1 grant stays in the ledger; it can never open on any host. | Opening at 11:17 has not been observed yet.
+questions_for_g: G should not press "Connect Tesla" before 11:17 GMT; the lead should pass on the new time and confirm `phase` `open` at 11:17 with `H window status`.

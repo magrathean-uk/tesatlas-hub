@@ -1,0 +1,2 @@
+# Hub batch 42: M01-T05 round 7 (DEC-024 closure on the branch; Claude writer; no merge).
+--task M01-T05 --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T05.md --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug admit-ekms --tags size:M,cross-cutting,hard --max-turns 140 --budget 30 --timeout 7200

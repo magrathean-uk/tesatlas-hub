@@ -1,0 +1,2 @@
+# Hub batch 56 (day, light; cargo at merge): M07-T02 profile statuses and stale claims (DEC-005), Codex sol in a hub worktree.
+--task M07-T02 --role codex --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug profile-statuses --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T02.md --tags size:S,cross-cutting --timeout 7200

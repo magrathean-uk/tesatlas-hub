@@ -1,0 +1,17 @@
+utc: 2026-11-22T03:09:03Z
+task: CC-1
+role: sol
+dry-run: no
+launcher: claude-4 (--account)
+model: opus (MODELS.md)
+effort: high (tags)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/CC-1 (exists, reuse on task/CC-1-cc1)
+branch: task/CC-1-cc1
+cwd: /Volumes/4TB/dev/worktrees/hub/CC-1
+timeout: 10800
+max-turns: 200
+budget: 50 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/CC-1 && run-job --timeout 10800 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/CC-1/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/CC-1 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/CC-1/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/CC-1/stderr.txt 600 claude-4 -p --model opus --effort high --max-turns 200 --max-budget-usd 50 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/CC-1 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/CC-1/brief.md

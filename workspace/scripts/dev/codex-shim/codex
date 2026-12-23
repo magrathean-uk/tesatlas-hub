@@ -1,0 +1,103 @@
+#!/bin/bash
+# Codex refuses a writable root that contains a symlink, and hub and HA reach the
+# plan through a `.plan` symlink (DEC-004). This shim resolves every --add-dir to its
+# physical path, then runs the next launcher of the same name on PATH.
+# Use: run batch.sh or dispatch.sh with PATH="<workspace>/scripts/dev/codex-shim:$PATH".
+# PLAN_CODEX_EXTRA_WRITABLE (colon-separated) adds resolved --add-dir entries when the
+# arguments select workspace-write. codex2 is a symlink to this file.
+# PLAN_CODEX_NETWORK=1 adds `-c sandbox_workspace_write.network_access=true` (before any
+# `--`) under workspace-write. Why: the Codex sandbox denies local listeners, so test
+# suites with local mock servers fail inside it. Guard: writer briefs that set it forbid
+# fetching external code, and the fence audit flags fenced names in any command.
+set -u
+set -f
+CDPATH=
+unset CDPATH
+
+name="$(basename "$0")"
+self_dir="$(cd "$(dirname "$0")" && pwd -P)"
+
+# Accept launchers only after the shim's own directory; when that directory is not
+# on PATH (shim run by path), accept any launcher outside it.
+seen=1
+old_ifs="$IFS"
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || d=.
+  [ -d "$d" ] || continue
+  p="$(cd "$d" && pwd -P)" || continue
+  [ "$p" = "$self_dir" ] && seen=0
+done
+IFS="$old_ifs"
+
+real=""
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || d=.
+  [ -d "$d" ] || continue
+  p="$(cd "$d" && pwd -P)" || continue
+  if [ "$p" = "$self_dir" ]; then seen=1; continue; fi
+  [ "$seen" = 1 ] || continue
+  if [ -f "$p/$name" ] && [ -x "$p/$name" ]; then
+    real="$p/$name"
+    break
+  fi
+done
+IFS="$old_ifs"
+
+if [ -z "$real" ]; then
+  echo "codex-shim: no real '$name' launcher found on PATH" >&2
+  exit 127
+fi
+
+resolve() {
+  if [ -d "$1" ]; then (cd "$1" && pwd -P); else printf '%s\n' "$1"; fi
+}
+
+out=()
+rest=()
+ws=0
+prev=""
+term=0
+while [ "$#" -gt 0 ]; do
+  a="$1"; shift
+  if [ "$a" = "--" ] && [ -z "$prev" ]; then
+    term=1
+    rest=("$a" "$@")
+    break
+  fi
+  case "$prev" in
+    --add-dir) a="$(resolve "$a")"; prev=""; out+=("$a"); continue ;;
+    -s|--sandbox) [ "$a" = "workspace-write" ] && ws=1 ;;
+  esac
+  prev=""
+  case "$a" in
+    --add-dir=*) a="--add-dir=$(resolve "${a#--add-dir=}")" ;;
+    --add-dir) prev="--add-dir" ;;
+    --sandbox=workspace-write) ws=1 ;;
+    -s|--sandbox) prev="$a" ;;
+  esac
+  out+=("$a")
+done
+
+if [ "$ws" = 1 ] && [ -n "${PLAN_CODEX_EXTRA_WRITABLE:-}" ]; then
+  IFS=:
+  for d in $PLAN_CODEX_EXTRA_WRITABLE; do
+    [ -n "$d" ] || continue
+    out+=(--add-dir "$(resolve "$d")")
+  done
+  IFS="$old_ifs"
+fi
+
+if [ "$ws" = 1 ] && [ "${PLAN_CODEX_NETWORK:-}" = 1 ]; then
+  out+=(-c sandbox_workspace_write.network_access=true)
+fi
+
+if [ "${#out[@]}" -gt 0 ] && [ "${#rest[@]}" -gt 0 ]; then
+  exec "$real" "${out[@]}" "${rest[@]}"
+elif [ "${#out[@]}" -gt 0 ]; then
+  exec "$real" "${out[@]}"
+elif [ "${#rest[@]}" -gt 0 ]; then
+  exec "$real" "${rest[@]}"
+fi
+exec "$real"

@@ -1,0 +1,25 @@
+## RESULT CHK-SEAM5
+status: done
+summary: The whole-library run on efd3c48 passed (3451 passed, 0 failed, 114 ignored). The collector module's 657 tests passed with no socket-path errors. All three CHK-SEAM4 gaps are closed.
+summary: A first run (job S5-2243) was killed with exit 143 when my background wrapper hit its time limit, before any cargo output. I counted it as no result and reran once with the same command in S5-2258 (slot 2, load 6.9, M03-T13 on slot 1).
+check: pass
+checked: efd3c48cd8353d275f0e01ded1c2226beb3f5699
+counts: 3451 passed, 0 failed, 114 ignored (13add19 had 3448, so the 3 new T05 tests account for the difference). No open findings. The worktree was clean at efd3c48 before and after.
+changes: none (wrote only under .plan/work/CHK-SEAM5/: evidence.md, progress.md, verify-*.txt)
+verification: cargo test --locked --lib -- --test-threads=3 via hostload, retry-lock, heavy-build lock, nice and run-worktree (job S5-2258): exit 0, pass
+verification: python3 scripts/verify-name-policy.py --strict: exit 0, pass (2452 paths, errors 0, uncovered 0)
+verification: python3 scripts/verify-repository-layout.py: exit 0, pass
+verification: python3 scripts/verify-provenance.py: exit 0, pass
+risks: The unit tests still call a test helper, import_successor, in src/import/source_db/importer/import_seam_pack_tests.rs. It uses the production route_direct_successor and publish_planned_direct_successor, but not the PostgreSQL entry point. The refusal arm is now covered through route_direct_successor_for_run. The PostgreSQL read and the call site (src/import/source_db/importer.rs:1245) need the integration suite, as the author says.
+risks: The new-base route, taken when the vehicle had no seam history at the decision, relies on the publication finalisation guards if history appears afterwards. No negative test reaches that guard. The author says it is a conflict error, not the clear refusal message, with nothing changed. I read the diff but did not run a negative case.
+risks: SUCCESSOR_DECISION_ATTEMPTS (3) ends in ImportGenerationConflict with nothing applied. No test exhausts the retries.
+questions_for_g: none
+### Findings
+- Judgement 1, ImportBaseReplacementRefused leaves store, packs and head unchanged on every path that reaches it: yes. The refusal is raised only inside route_direct_successor, at src/import/source_db/importer/seam_ahead.rs:318 (the `exhausted && decided.seam_history` branch). It comes straight after a rolled-back dry run and before before_seam and any seam apply. The backstop after planning is removed. A change between decision and seam makes apply_import_seam_ahead_of_packs compare the dry-run results and roll back (src/storage/db/import_seam_ahead.rs, `decided == run`), and the decision is taken again. route_direct_successor_for_run then discards the candidate packs and aborts the run (seam_ahead.rs:243).
+- Judgement 2, import_incremental and rebuild_incremental use the production import path: partly. They go through import_successor, which uses production route_direct_successor and publish_planned_direct_successor. They do not run import_from_postgres_with_updates_capture_policy, so the PostgreSQL read and the entry point are untested here.
+- CHK-SEAM4 gap 1, refusal after the seam is applied (the Hub collects between decision and seam): closed. import_seam_base_replacement_backstop_collection_after_the_decision_is_refused_unchanged ran and passed. The before_seam hook collects, then the test asserts the refusal and observable() equal to its state after the collection (import_seam_pack_tests.rs:1157-1200). The re-decision sees seam_history and refuses before any seam apply.
+- CHK-SEAM4 gap 2, vehicle with no seam history whose own seam would write: closed. import_seam_base_replacement_backstop_own_seam_without_history_applies_nothing ran and passed. The dry run shows changed_the_store, then routing returns NewBase with observable() unchanged and drive 10 kept (import_seam_pack_tests.rs:1210-1262). NewBase applies no seam.
+- CHK-SEAM4 gap 3, importer refusal arm not covered: closed for the arm, open for the entry point. import_seam_base_replacement_refusal_discards_the_candidate_and_aborts_the_run ran and passed. It asserts the candidate pack file is removed, run_guard.run_id is None, the generation row is gone and observable() is unchanged (import_seam_pack_tests.rs:1274-1345). The PostgreSQL call site is not covered. It is non-blocking, as the author lists it as an integration-suite item.
+- Existing refusal test: closed. import_seam_base_replacement_after_a_window_is_refused_clearly ran and passed. It checks the message, unchanged state, and then success with room.
+- Tests per acceptance line, all ran and passed: import_incremental_a_newer_snapshot_adds_only_its_new_rows, rebuild_incremental_one_corrected_drive_is_the_only_row_sent_or_rewritten, import_seam_live_spans_are_bound_to_the_import_base, every_reachable_error_display_omits_the_source_project_name.
+- Guards without a negative test: the NewBase-route finalisation guard, and the exhausted decision attempts (SUCCESSOR_DECISION_ATTEMPTS).

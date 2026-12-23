@@ -1,0 +1,16 @@
+utc: 2026-11-11T08:12:44Z
+task: REPO-03
+role: terra
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (tags)
+placement: branch
+worktree: /Volumes/4TB/dev/worktrees/hub/REPO-03 (will create branch task/REPO-03-ha-matrix-rebind from task/REPO-01-import-satellites)
+branch: task/REPO-03-ha-matrix-rebind
+cwd: /Volumes/4TB/dev/worktrees/hub/REPO-03
+timeout: 3600
+max-turns: 100
+budget: 10 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/REPO-03 && run-job --timeout 3600 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/REPO-03/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/REPO-03 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/REPO-03/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/REPO-03/stderr.txt claude-5 -p --model claude-sonnet-5-5 --effort high --max-turns 100 --max-budget-usd 10 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/REPO-03 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/REPO-03/brief.md

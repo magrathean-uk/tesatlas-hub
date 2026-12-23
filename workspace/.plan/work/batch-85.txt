@@ -1,0 +1,2 @@
+# Hub batch 85 (day, no builds): PREP-M01-T11 round 3, finalise the V2 sheet section 8 against V1 round-3.
+--task PREP-M01-T11 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PREP-M01-T11.md --inplace --tags size:S,hard --max-turns 150 --timeout 7200

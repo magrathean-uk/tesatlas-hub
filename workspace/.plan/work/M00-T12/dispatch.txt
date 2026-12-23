@@ -1,0 +1,16 @@
+utc: 2026-11-08T15:12:31Z
+task: M00-T12
+role: luna
+dry-run: no
+launcher: claude-2 (--account)
+model: claude-haiku-5-5 (MODELS.md)
+effort: low (tags)
+placement: inplace
+worktree: none (runs in /Users/owner/dev/source/teslatlas-service)
+branch: main
+cwd: /Users/owner/dev/source/teslatlas-service
+timeout: 900
+max-turns: 30
+budget: 2 (role luna)
+max-lines: 80 (role luna)
+command: cd /Users/owner/dev/source/teslatlas-service && run-job --timeout 900 /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T12/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Users/owner/dev/source/teslatlas-service /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T12/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T12/stderr.txt claude-2 -p --model claude-haiku-5-5 --effort low --max-turns 30 --max-budget-usd 2 --output-format json --permission-mode bypassPermissions < /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T12/brief.md

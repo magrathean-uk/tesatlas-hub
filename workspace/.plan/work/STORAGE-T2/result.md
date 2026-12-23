@@ -1,0 +1,7 @@
+## RESULT STORAGE-T2
+status: done
+summary: A kept-record key that is not the canonical lower-case hyphenated UUID now makes the vehicle's record refused and sets `unattributable`. A canonical row can no longer overwrite that refusal, so row order does not matter and reclaim keeps every kept file. A new regression test covers a differently cased conflicting key against an archive/source pair and against a legacy pair. Reclaim deletes neither and reports refused. Notes are appended to `.plan/work/STORAGE-T2/notes.md`.
+changes: src/storage/db/physical_v3_admission.rs, src/storage/db/tests/catalogue_maintenance.rs
+verification: I ran everything through the day lane. On the pre-commit tree, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, `catalogue_maintenance` (10 passed), `storage_reclaim` (8 passed) and `kept_archive` (23 passed) all passed. After the final commit, which only rewrapped one test line, I re-ran check, clippy and `catalogue_maintenance` (10 passed), and all passed. I did not re-run `storage_reclaim` or `kept_archive` on the final commit, and I did not run the four repository gates.
+risks: Any non-canonical key now holds every kept file in the store as refused, which is deliberately conservative. The storage_reclaim and kept_archive filters were not re-run on the rewrapped final commit, though the code is unchanged.
+questions_for_g: none

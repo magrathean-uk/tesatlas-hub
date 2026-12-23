@@ -1,0 +1,4 @@
+# STORAGE-T1 continue (same round)
+
+Your previous run hit its turn limit. Same worktree and branch task/STORAGE-T1-st1; continue from the branch state (commit 495149d4 plus 9 uncommitted paths), do not restart or discard anything. Read /Users/owner/dev/source/teslatlas-service/.plan/work/STORAGE-T1/progress.md and notes.md first, then the original brief .plan/work/briefs/STORAGE-T1.md.
+Left: finish the backup/restore inclusion of the archive (check the uncommitted paths first; the subagent may have left it half done), the free-space admission and decoded-size cap on the archive writer and decoder, cargo check --all-targets, clippy -D warnings, the design's six test filters through day-lane, commits with pathspecs, notes. Do the work directly; no subagents. Keep turns lean: targeted reads, no whole-file dumps. End with the RESULT block.

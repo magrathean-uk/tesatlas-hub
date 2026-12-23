@@ -1,0 +1,2 @@
+# Hub batch 37: Codex review of M01-T10 (shim network option).
+--task REV-M01-T10 --role codex --template codex-review --readonly --sha task/M01-T10-codex-network --tags review --var TASK=M01-T10 --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M01-goal2-parts.md --var BRANCH=task/M01-T10-codex-network

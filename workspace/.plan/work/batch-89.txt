@@ -1,0 +1,2 @@
+# Hub batch 89: PREP-M05-T03-12, dirty-side preparation of area 12 (charger type) for the clean rewrite (DEC-050).
+--task PREP-M05-T03-12 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PREP-M05-T03-12.md --inplace --tags size:L,hard --max-turns 300 --timeout 14400

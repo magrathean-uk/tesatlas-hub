@@ -1,0 +1,14 @@
+## RESULT M08-T17
+status: done
+summary: Merged origin/main (06578571), fixed the Clippy line and added an ignored comparison tool. Proof before refresh: in all three packs the schema, rows, application id, user version, page size, manifest fields and lineage are equal. Only decoded bytes 98-99 differ (SQLite 3053002 to 3054000). Bytes 24-27 and 92-95 are unchanged. Each delta also stores its parent pack's digest as text, so those 64 bytes differ raw and match once the old digest is mapped to the new one. Golden set refreshed with `write_delta_v2_fixtures` (the repo's own writer test); old packs removed with git. Final commit b7e8fe48.
+changes: src/storage/db/tests/b3_c9_cc.rs, src/sync/hub_pack/tests/deltas.rs (ignored tool compare_delta_v2_fixtures_with_regenerated_packs), fixtures/delta-v2/manifest.json, fixtures/delta-v2/SHA256SUMS, fixtures/delta-v2/v1/packs/sha256/ (3 added, 3 removed), scripts/name-policy/pins.json
+verification: on b7e8fe48 through the day lane (job /Volumes/4TB/dev/jobs/teslatlas-service/m08-t17-r3-final): scripts/audit-dependencies.sh pass, "dependency audit passed", no vulnerability line, two allowed unsound warnings (rustix RUSTSEC-2026-0486, tokio RUSTSEC-2026-0386); cargo clippy --locked --all-targets -D warnings pass; delta_v2_fixtures_regenerate_deterministically_and_validate_lineage 1 passed; comparison tool 1 passed; sync::hub_pack 68 passed 2 ignored; storage::db 590 passed 1 ignored; cargo check --all-targets after the merge pass; gates layout, provenance, own-code and name-policy --strict pass. Protocol conformance: no check reads these fixtures (hub_sync*.py and hub_http*.py read their own profile packs), so none was run. The whole suite is left for the lead's night run.
+risks: Name policy run with --base origin/main reports the three changed pack pins as unapproved growth; landing on main needs --accept-growth for them. Archived evidence under docs/development/archive/2026-09-25-pre-programme/evidence/ still names the old digests and was left unchanged on purpose. Comparison table and refreshed-file list: .plan/work/M08-T17/round3-notes.md.
+questions_for_g: none
+### Findings
+| Pack | Old digest | New digest | Decoded contents equal | Differing header bytes |
+|---|---|---|---|---|
+| base | f4d2e725...cdf92 | fda1af64...a4015 | yes | 98-99 |
+| delta-0001 | 46d12c7c...e9fb92 | f98c469d...a9129 | yes, after parent digest mapping | 98-99 (raw also 7638-7700: parent digest text) |
+| delta-0002 | f032e300...8aa2b | 124e5374...fb18c | yes, after parent digest mapping | 98-99 (raw also 7637-7700: parent digest text) |
+Other frozen pack digests: none to refresh. The protocol 1.3.0 and 1.4.0 packs are written by Python's sqlite3, and the g2-4 and catalogue stores are test inputs that are never regenerated. No other copies were found in protocol/, sdk-typescript/ or tests/. prepared-pack-v1-contract.json already allows 3054000, so it was not edited.

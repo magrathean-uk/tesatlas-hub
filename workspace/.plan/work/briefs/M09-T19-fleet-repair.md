@@ -1,0 +1,35 @@
+# Brief M09-T19 - the one repair of the Fleet lane after its two reviews
+
+## Context
+- Repository: the Hub. Your worktree is the working directory, on a new branch cut from `int/M09` (the take-over line with its repairs, the Mac app's take-over screens, the docs, Fleet admission M09-T08, the partner library M09-T10, the Fleet sign-in route M09-T09, the partner verbs M09-T18, and main). The merges were clean as text; the first thing you do is `cargo check --locked --all-targets` and fix what the meeting broke, as its own commit.
+- The two reviews to address, both "changes required":
+  - `/Users/owner/dev/source/teslatlas-service/.plan/work/REV-AS-M09-FLEET/findings.md` (GPT-6 Astra on admission, the sign-in route and the partner verbs: B1 to B6, S1 to S4, notes N1 to N5);
+  - `/Users/owner/dev/source/teslatlas-service/.plan/work/REV-CL-M09-T10/findings.md` (a Claude reviewer on the partner library, which Codex wrote: B1, B2, S1 to S8).
+- This is the one repair. One yes or no from Astra follows. Close every item, or say exactly why not.
+- The owner's rules that these findings touch: Fleet is polling only, with the user's own Tesla developer application. No vehicle command is ever sent. No telemetry push is configured. Tesla is contacted only inside a signed collection window, through the egress gate. Secrets never appear in arguments, the environment, logs, reports or files outside the secrets directory.
+- Fleet is not on main and stays off it until this repair is accepted. Nothing here may loosen what main refuses today.
+
+## The lead's rulings
+1. Vehicle commands (Astra B1). Every vehicle action is refused before any send, at the place where the running service would execute it and at the command line, for a Fleet Hub and for a Legacy Hub alike. Prove it with a test that drives a running service inside an open window for each provider. If a Legacy Hub on main can send one today, that is a defect on main as well: fix it in the same place and say so in the RESULT with path:line.
+2. Telemetry (Astra B2). The polling-only offer has no telemetry and no command proxy. A configuration that carries those sections does not lead to a send: decide at configuration admission whether it is refused with a fixed message or ignored, and make sure the automatic maintenance loop cannot start. Tests for both the admission and the loop.
+3. A restartable Fleet set-up (Astra B3). A Fleet Hub that has a stored own grant and no car (discovery failed or was cut off), and a Fleet Hub that was signed out, can both be started in production and brought to a finished sign-in: the Fleet counterpart of the Legacy awaiting-sign-in admission in `/Users/owner/dev/source/teslatlas-service/.plan/work/M09-T16/interface.md`, with the collector off and nothing sent until the owner acts. Car discovery can be run again from the stored own grant inside a window, without another code exchange.
+4. Consent before collection (Astra S4). A successful redeem stores the grant and finds the cars; it does not switch collection on. Collection is switched on by a separate step that the Mac app calls after its consent page. Add that step and say how it is called.
+5. Binding (Astra S1, S2). The redeem carries the binding that its begin returned, as a sixth input key, and is refused when that binding is not the newest unused one for the same application; the acceptance block's "exactly five keys" is changed by this ruling. A failure that is proven to happen before anything is sent neither uses up the attempt nor marks the code as used. The local replay record is kept per issuer, application and slot.
+6. Scopes (Astra B6). The grant's claims and scopes are checked against what the collector needs before the commit that replaces a login; on failure the old login stays and the refusal is fixed and says which scope is missing.
+7. The public-key export (Astra B4, S3). The output path is refused when it is inside the Hub's own data, secrets, configuration or log folders, also when reached through a linked parent. The temporary file has a unique name and is removed only by the run that made it.
+8. Wiping (Astra B5; library S7). Secret fields are held in wiping types from the moment they are decoded, including when parsing fails part-way; buffers that will hold a secret are allocated at their full bounded size before the secret is copied in.
+9. The library (Claude review). B1: the secrets folder is excluded from Time Machine by the same barrier the vault uses before the private key is written. B2, S1, S3: registration counts as done only when the key Tesla holds for the domain has been read back and equals the Hub's; that confirmation lives in the library so every caller gets it, and unknown answer shapes are a plain failure with the status class, not a guessed success or a guessed cause. S2: the key file is written safely against a crash (never a torn file under its final name; a torn or empty one is recognised and recovered or refused clearly). S4: a server error or a timeout at the token endpoint is reported as that, not as wrong credentials. S5: the partner token is asked with the ordinary request permit, with no grace past the window. S8: two first-time callers get "busy", not a storage error. S6: the tests the reviewer lists.
+10. Write the contract for the Mac app's Fleet screens (every verb, its input keys, outputs, refusal codes and exit codes, including the new activation step, the new binding key and the waiting state) into `/Users/owner/dev/source/teslatlas-service/.plan/work/M09-T19/interface.md`.
+
+## Verify
+- `cargo check --locked --all-targets`; `cargo test --locked --lib` filtered to fleet_admission, fleet_sign_in, fleet_partner, credential_sign_in, credential_vault, launch_agent, operator and collector; `cargo test --locked --test cli_admission`; Clippy with `-D warnings`; `python3 scripts/verify-repository-layout.py`; `python3 scripts/verify-name-policy.py --strict`; `python3 scripts/verify-provenance.py`.
+
+## Constraints
+- No Keychain call of any kind on this Mac (never run `security`). No Tesla traffic and no request to any real domain: tests use the stub. No vehicle command is ever sent, in tests or otherwise: the tests prove refusal before the send.
+- Stay out of the Swift files under `macos/`. Install nothing; no launchctl for the Hub's labels.
+- Commit after every step that compiles, with conventional messages. True merges only, never a squash or a rebase: other branches are cut from these commits. Never push or switch branches.
+- Heavy commands go through hostload with `--wait 14400`; wait for the slot. Export RUSTUP_TOOLCHAIN=1.98.1 and print `cargo --version`.
+- A small edit in a neighbouring file that an item needs is yours to make without asking; list each one. Do not stop on a file-list question. No time estimates. UK English, no em dashes.
+
+## Done when
+- Every item of both reviews is closed or answered with path:line, `interface.md` matches the code, the verify list passes, and the RESULT names the head.

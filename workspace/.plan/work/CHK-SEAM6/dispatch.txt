@@ -1,0 +1,16 @@
+utc: 2026-11-14T02:32:13Z
+task: CHK-SEAM6
+role: terra
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (--effort)
+placement: inplace
+worktree: none (runs in /Users/owner/dev/source/teslatlas-service)
+branch: main
+cwd: /Users/owner/dev/source/teslatlas-service
+timeout: 10800
+max-turns: 120
+budget: 6 (role terra)
+max-lines: 150 (role terra)
+command: cd /Users/owner/dev/source/teslatlas-service && run-job --timeout 10800 /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-SEAM6/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Users/owner/dev/source/teslatlas-service /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-SEAM6/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-SEAM6/stderr.txt claude-5 -p --model claude-sonnet-5-5 --effort high --max-turns 120 --max-budget-usd 6 --output-format json --permission-mode bypassPermissions < /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-SEAM6/brief.md

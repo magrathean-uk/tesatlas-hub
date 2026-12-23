@@ -1,0 +1,8 @@
+# Brief REV-CX-RECHECK-ISS98-109 - one bounded re-check of the #98/#109 repair (last review round)
+
+Hub repository /Users/owner/dev/source/teslatlas-service/hub. Branch task/ISS98-109 frozen at 2d14fd51; the repair is `git diff 1a37f16c..2d14fd51` (15 commits; one moves the pack stream helpers unchanged into src/api/server/pack_stream.rs). Original findings: /Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-ISS98-109/findings.md. Lead rulings the repair followed: /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/ISS98-109-r2.md (current-head access unchanged by design; byte caps 1 GiB per device and 4 GiB per store, no lease beyond them). Author table: the end of /Users/owner/dev/source/teslatlas-service/.plan/work/ISS98-109/notes.md.
+Read with git show, git diff, git grep. Do not check out, switch branches or build.
+
+Task: for each of the eleven findings say CLOSED or OPEN with file and line, judged against the rulings. Then report only new P1 or P2 defects the repair introduced. No style, no P3, one pass. Judge explicitly: (1) the head-binding of offers (a head that moves before the lease is written leases nothing; bootstrap picks again once, other routes answer 503) cannot leave a device with a signed offer for an object it cannot fetch; (2) the author's stated risk that a lease deleted on an observed expiry lets reclaim unlink the object before the usual one-hour grace: can that unlink an object a current head or another live lease still needs?
+
+Output: /Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-RECHECK-ISS98-109/findings.md with verdict approve or changes required.

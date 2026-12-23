@@ -1,0 +1,17 @@
+## RESULT M02-T22
+status: done
+summary: Re-check finding 2 fixed. A late window-state reply can no longer bring the idle state back. Leaving the sign-in page invalidates the check still in flight. A page entry or a return to the window that meets an outstanding check now marks a refresh as pending. When the old reply arrives it is thrown away and one fresh read-only check runs, with no polling. Added the held-reply regression: the earlier check is held, then Back, the window opens, the owner returns, the old reply is released, and Connect Tesla comes back with no further navigation or focus change. Finding 6: the whole-row test also clicks the centre of each row's title label. Commit 4ee248f.
+changes: macos/TeslatlasHubApp/TeslatlasHubApp/OnboardingWindowController.swift (new windowObservationPending flag, invalidation on leaving the page in render(), pending-refresh handling in refreshCollectionWindowState); macos/TeslatlasHubApp/TeslatlasHubAppTests/OnboardingWindowControllerTests.swift (new testAWindowAnswerHeldFromAnEarlierVisitCannotRestoreTheIdleState; title point added to testAClickAnywhereOnAChoiceRowSelectsItTheFirstTime)
+verification: PASS: git diff --check. PASS: scripts/test-macos-appkit-focused.sh OnboardingWindowControllerTests HubLocalizationTests HubControllerTests OnboardingWindowControllerEntryTests OnboardingWindowControllerOwnerTests OnboardingHubControllerTests, run once on 4ee248f under run-job (/Volumes/4TB/dev/jobs/teslatlas-service/m02t22-v3) and hostload.sh run --strict --wait 1800 (slot 1/2), nice 12, host gate at step 2c, load 11. xcodebuild exited 0 and the script printed PASS. Its -quiet flag hides the list of passing tests.
+risks: A return to the window while a check is outstanding, with no navigation, now always leads to one extra read-only window check; the old reply is never applied. The before/after screenshots remain the separate step (SHOTS-M02-T22 was waiting for a slot during this run).
+questions_for_g: none
+### Findings
+Tests per acceptance line, all inside the six classes that passed:
+- Idle state (no open window: no error line, actions unavailable, Done closes, service untouched): testFreshMacConnectTeslaStartsHubThenShowsTheIdleNotice, testEnteringTheSignInPageOfARunningHubWithAClosedWindowIsIdleAtOnce, testTheIdleStateFollowsTheWindowWithoutRecreatingThePage, testAWindowAnswerHeldFromAnEarlierVisitCannotRestoreTheIdleState (new, re-check finding 2), testAFaultedOrUnreadableWindowIsNeverTheHealthyNotice
+- Open-window path unchanged, one sign-in action, plain wording, centred header: testSignInPageHasOneSignInActionAndNoJargonAndACentredHeader, plus the open-window sections of the idle tests
+- Notices use the notice style with an icon: testAnInlineErrorUsesTheNoticeStyleWithAnIcon
+- Whole row selects on the first click: testAClickAnywhereOnAChoiceRowSelectsItTheFirstTime (middle, icon, title (new), description, empty space, corner, indicator), testAChoiceRowIgnoresAReleaseOutsideItAndAcceptsTheFirstClickOfAnInactiveWindow
+- No stray focus ring, no vehicle-commands wording: testChooseHowHubConnectsDrawsNoStrayFocusRingAndNamesNoVehicleCommands
+- Close button enabled once the service runs, and its text: testIdleFirstStartEnablesTheCloseButtonAndBackKeepsItWhileHubRuns, testBusyOperationsStillBlockClosingWhileHubRuns
+- Every new line in every locale: HubLocalizationTests
+- Coordinator: one full AppKit suite for the integrated batch.

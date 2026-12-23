@@ -1,0 +1,10 @@
+## RESULT M03-T26
+status: done-unverified
+summary: All three findings and both follow-ups are fixed in four commits, each with a new test: the repair rung moved to v83 (c57b9b1e), v80 read-only open and seam test (f2a85f0e), any protected destination sample now protects the whole component (9ce9da59), and the index is withdrawn before an import can commit (461f9278).
+v83 rung: it runs last and upgrades v80, v81 or v82 stores; when merging with main, keep it after main's two rungs and relax main's `COLLECTOR_RETRY_SCHEMA_VERSION == SCHEMA_VERSION` assertion to `<=` (see notes.md).
+Stale index: each import deletes the index head before it starts, so a failed refresh after commit leaves nothing to plan from; rows and attestations are kept for the next comparison.
+Not compiled or tested: the lane run (/Volumes/4TB/dev/jobs/teslatlas-service/M03-T26-repair1) timed out at 1200 s with no output; details in .plan/work/M03-T26/notes.md under "Review repair".
+changes: src/storage/db.rs, src/storage/db/migrations.rs, src/storage/db/drive_repair.rs, src/storage/db/store_opening.rs, src/storage/db/tests/drive_repair.rs, src/storage/db/tests/import_seam_schema.rs, src/import/source_db/importer.rs, src/import/source_db/importer/tests.rs, .plan/work/M03-T26/notes.md, .plan/work/M03-T26/progress.md
+verification: python3 scripts/verify-repository-layout.py pass; python3 scripts/verify-provenance.py pass; python3 scripts/verify-name-policy.py --strict pass; not run (lane timed out): cargo check --locked --all-targets and cargo test --locked --lib -- broken_drive import_seam_schema at 461f9278
+risks: The new tests have never run; the importer test assumes the first staged import records an index head and that the second import is not skipped. The repair rung's 80-to-82 range is only correct while it runs after main's v81 and v82 rungs, and merging needs the assertion change above. A store from a branch-only build that main marked v81 or v82 gets the repair tables, but this branch cannot run main's compaction or retry-column rungs on it.
+questions_for_g: none

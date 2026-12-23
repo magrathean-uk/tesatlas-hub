@@ -1,0 +1,2 @@
+# Hub batch 29: M01-T09 runner gap for Codex rollouts (sol). No builds.
+--task M01-T09 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T09.md --inplace --tags size:S,hard --max-turns 80 --budget 15 --timeout 3600

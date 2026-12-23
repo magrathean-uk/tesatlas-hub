@@ -1,0 +1,54 @@
+{
+  "checked_at": "2026-09-21T06:06:00.089509+00:00",
+  "review": "docs/development/GROK_COMPLETION_REVIEW.md",
+  "archive_files_verified": 24,
+  "json_parsed": 9,
+  "markdown_links_checked": 58,
+  "source_and_heads_unchanged": [
+    "hub",
+    "teslatlas-protocol",
+    "teslatlas-sdk-typescript",
+    "teslatlas-edge",
+    "teslatlas-sdk-swift",
+    "teslatlas-home-assistant"
+  ],
+  "errors": [],
+  "new_native_goal_created": false,
+  "implementation_started": false,
+  "runtime_mutation": false,
+  "publication": false,
+  "independent_plan_review": {
+    "model": "gpt-5.6-sol",
+    "reasoning_effort": "high",
+    "result": "ACCEPT",
+    "checked_at": "2026-09-21T06:09:11.295161+00:00",
+    "closed_finding": "Made exact-candidate independent review precede push; metadata commits stay separate",
+    "scope": "Replacement directive consistency, not runtime product acceptance"
+  },
+  "source_review_findings": {
+    "GR-F1": "P1 incomplete published native source; related HA source binding gap",
+    "GR-F2": "P2 startup reports launchctl success before owned-process readiness",
+    "GR-F3": "P2 retained job cannot be controlled by Hub.app",
+    "GR-F4": "P2 signed-sync gate admits cross-schema manifest/no-op",
+    "GR-F5": "P2 successful live schema2.2 no-op/pack gate missing",
+    "GR-F6": "P2 contradictory completion/source/runtime ledgers"
+  },
+  "checks_not_run": [
+    "fresh Xcode/native compilation",
+    "full consumer runtime rerun",
+    "HA guest verification",
+    "real data capture"
+  ],
+  "offline_reproduction": {
+    "validator": "teslatlas-sdk-typescript/scripts/hub-sync-contract-evidence.mjs:validateSchema22Noop",
+    "manifest_schema": {
+      "major": 2,
+      "minor": 1
+    },
+    "noop_projection_schema": "2.2",
+    "matching_identity_fields": "x",
+    "matching_pack_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "observed": "FALSE_PASS schema=2.1 malformed_ids=true",
+    "scope": "Pure validator invocation; completion runner has no subsequent manifest schema check"
+  }
+}

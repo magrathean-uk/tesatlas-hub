@@ -1,0 +1,2 @@
+# Hub batch 70 (day, no builds): PREP-M01-T11 round 2, finish evidence and RESULT (terra on claude-5).
+--task PREP-M01-T11 --role terra --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PREP-M01-T11.md --inplace --tags size:S --timeout 5400

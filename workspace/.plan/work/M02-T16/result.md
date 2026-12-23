@@ -1,0 +1,15 @@
+## RESULT M02-T16
+status: done
+summary: Fleet preview now builds its state with `provider: .fleet`, so Fleet stays selected after Back and Continue returns to Fleet.
+  Provider display name, account menu item, removal confirmation and the sign-in page title ("Sign in with Tesla") now say owner sign-in. I also changed the provider card title "Owner Sign-in" to "Owner sign-in" for consistent casing; the brief did not list it explicitly.
+  Lines about tokens as such are unchanged, as are the sign-in behaviour, report parsing, retry and grant handling.
+  The unused "Enter both the access token and refresh token." line and the two unused `TeslaAuthError` descriptions are removed. Nothing reads them: only the enum cases stay, since `HubAppLog` and a test use them.
+  All 56 locale tables carry real translations of every changed line. The English key count goes from 733 to 730 (three keys removed, none added).
+changes: macos/TeslatlasHubApp/TeslatlasHubApp/HubController.swift, macos/TeslatlasHubApp/TeslatlasHubApp/MainWindowController.swift, macos/TeslatlasHubApp/TeslatlasHubApp/OnboardingWindowController.swift, macos/TeslatlasHubApp/TeslatlasHubApp/TeslaAuthWindowController.swift, macos/TeslatlasHubApp/TeslatlasHubApp/Resources/*.lproj/Localizable.strings (56), macos/TeslatlasHubApp/TeslatlasHubAppTests/HubControllerTests.swift, macos/TeslatlasHubApp/TeslatlasHubAppTests/HubLocalizationTests.swift, macos/TeslatlasHubApp/TeslatlasHubAppTests/OnboardingWindowControllerEntryTests.swift, macos/TeslatlasHubApp/TeslatlasHubAppTests/OnboardingWindowControllerOwnerTests.swift, macos/TeslatlasHubApp/TeslatlasHubAppTests/OnboardingWindowControllerTests.swift. `provenance-manifest.json` is unchanged because no files were added or removed.
+verification: `git diff --check` pass; `plutil -lint` on all 56 tables pass; English key count 730 pass; `scripts/test-macos-appkit-focused.sh OnboardingWindowControllerTests HubControllerTests HubLocalizationTests` under run-job and hostload.sh (one heavy slot) on 481f912: pass, exit 0 (job folder /Volumes/4TB/dev/jobs/teslatlas-service/M02-T16-verify). The log has no per-test lines, only the script's final PASS. Per acceptance line:
+  - Fleet preview, Back, Continue: `testTheFleetPreviewKeepsFleetSelectedAcrossBackAndContinue` (new).
+  - Provider name, menu, removal, page title: `testTheOwnerSignInNameIsTranslatedInEveryLocale` (new); `HubControllerTests` account display lines now read "Connected · Owner sign-in".
+  - Page title and card title pins: `OnboardingWindowControllerTests`, `OnboardingWindowControllerOwnerTests`, `OnboardingWindowControllerEntryTests` (account menu "Use owner sign-in").
+  - Removed keys absent and key count: `HubLocalizationTests`.
+risks: Translations are mine and unreviewed by a native speaker; the tests only check that values differ from English, are non-empty and lack "legacy token". The `collector_auth_sign_in_required` diagnostic ("...until the token expires") is left as is, as a token-expiry diagnostic.
+questions_for_g: none

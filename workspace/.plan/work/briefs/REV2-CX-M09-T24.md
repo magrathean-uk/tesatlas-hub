@@ -1,0 +1,7 @@
+# Brief REV2-CX-M09-T24 - one yes or no on the repair of the Fleet refusal lines
+
+Hub repository `/Users/owner/dev/source/teslatlas-service/hub`, branch `task/M09-T24-fleet-refusal-lines` at `bc027bf5`. Your first review: `/Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-M09-T24/findings.md`. The lead's rulings for the repair: `/Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M09-T24-repair.md` (development journal messages and clap usage errors are out of scope by ruling; the doubled code from `setup_refusal` is a later task). The writer's result and notes: `/Users/owner/dev/source/teslatlas-service/.plan/work/M09-T24/result.md`, `notes.md`. Read with `git show`, `git diff fc05e624..bc027bf5` and `git grep`; no checkout or branch switch.
+
+Answer: are your three findings resolved within the rulings, and did the repair introduce a defect (another command's output or an exit code changed, success output changed, a Fleet refusal path left in the old form)? Also check one point the lead names: the Rust test must still FAIL when the binary's lines and the checked-in fixture differ (drift detection); the writer reports that a passing run now leaves a changed fixture in the tree instead. If that is so, say so as a finding.
+
+Output `/Users/owner/dev/source/teslatlas-service/.plan/work/REV2-CX-M09-T24/findings.md`: verdict `approve` or `changes required`, findings with file, line and a concrete failure. Correctness only.

@@ -1,0 +1,17 @@
+utc: 2026-11-18T07:04:35Z
+task: M08-T34
+role: terra
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: low (tags)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/M08-T34 (will create branch task/M08-T34-backup-test-timing from main)
+branch: task/M08-T34-backup-test-timing
+cwd: /Volumes/4TB/dev/worktrees/hub/M08-T34
+timeout: 14400
+max-turns: 200
+budget: 15 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/M08-T34 && run-job --timeout 14400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M08-T34/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M08-T34 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M08-T34/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M08-T34/stderr.txt claude-1 -p --model claude-sonnet-5-5 --effort low --max-turns 200 --max-budget-usd 15 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M08-T34 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M08-T34/brief.md

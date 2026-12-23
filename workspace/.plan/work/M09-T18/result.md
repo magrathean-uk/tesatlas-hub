@@ -1,0 +1,19 @@
+## RESULT M09-T18
+status: done
+summary: All criteria met. (1) `setup-fleet public-key --output PATH`: the service creates the P-256 key pair on first use through the library and returns only the public PEM; the CLI writes it to PATH. Nothing is sent and the private key stays under secrets, which backups exclude. (2) `setup-fleet register` reads exactly clientId, clientSecret, domain and region. A token-named key is refused from the keys alone, before any value is read. It needs an open window (window_closed otherwise), gets the partner token, registers the domain (already registered counts as success), then reads back the key Tesla holds for the domain. A missing key file gives fleet_partner_public_key_unreachable; a different key gives fleet_partner_public_key_mismatch. The client secret is wiped after the token request and never stored. (3) Both verbs go through the running service; no vehicle command or telemetry configuration added. (4) fleet_partner_* lib tests plus cli_admission cases added.
+Review (start.md): item 1 read. Item 2 fixed: true merge c6578eca (no conflicts), checked together with the feature because the merge-only job was replaced before it got the heavy slot. Item 3 done: same shape as setup-fleet; the wire contract for the Mac app is in .plan/work/M09-T18/notes.md. Item 4: macos/ untouched. Item 5: committed per step. Item 6: hostload --wait 14400, toolchain 1.98.1, cargo --version printed. Item 7: edits outside the owned list are under changes. Item 8: the ct062 pair was left alone and main was not merged. Item 9: no Keychain call, no Tesla traffic (in-process stubs only), no vehicle command.
+changes: src/api/fleet_api/partner.rs; src/auth/fleet_credentials.rs; src/runtime/operator/cli.rs; src/application/main/dispatch.rs; tests/cli_admission.rs. Outside the owned list: src/auth/fleet_keys.rs (public point for the key match); src/runtime/operator/{channel.rs,authority.rs,tests.rs}; src/auth/credential_sign_in/protocol.rs and src/auth/credential_sign_in.rs (token-key check made public and re-exported). admission.rs needed no change (setup-fleet already routes to the service). Commits: c6578eca (merge), 05ca925e, c204f696.
+verification: All on c204f696 through hostload, cargo 1.98.1; details in .plan/work/M09-T18/evidence.md.
+- `cargo test --locked --lib fleet_partner`: pass, 26 passed.
+- `cargo test --locked --test cli_admission`: pass, 15 passed.
+- Lint, `cargo clippy --locked --all-targets -- -D warnings`: pass. `cargo check --locked --all-targets`: pass.
+- Wider lib filter (fleet_partner, fleet_sign_in, collection_window_operator, fleet_keys): 51 passed.
+- Gates: layout, provenance, `verify-name-policy.py --strict` and verify-own-code all pass.
+- Negative cases:
+  - `setup-fleet public-key --output X` with no service gives "service_not_running: the Hub service is not running; start Hub and try again", exit 1, no file written.
+  - `setup-fleet register` with token stdin gives the same service_not_running, exit 1.
+  - `setup-fleet register --all-vehicles` gives "error: unexpected argument '--all-vehicles' found", exit 2.
+  - `setup-fleet public-key` without `--output` gives "required arguments were not provided: --output", exit 2.
+  - In tests: token key gives source_credential_disabled with zero sends; bad shapes give fleet_partner_settings_invalid with zero sends and no key made; outside a window gives window_closed; also unreachable, mismatch, and no secret in any file.
+risks: The key match uses Tesla's partner public_key endpoint (GET /api/1/partner_accounts/public_key, answer assumed to be the uncompressed point in hex) rather than the Hub fetching the user's domain; this is unverified against real Tesla until the live run (T-B7). No live run of either verb against a running service: only tests and no-service CLI cases so far. Tier A: the other-vendor review is still to do.
+questions_for_g: none

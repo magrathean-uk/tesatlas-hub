@@ -1,0 +1,7 @@
+## RESULT REPLAN-DEC070
+status: done
+summary: Proposal written: simplified process, M01 finish path, M05 under DEC-070, four-lane plan with two build slots, risks and G items. M01 finish: (1) stage B finishes; T06 copies V1, V2 and area 12 onto 4f98f22 in a hub worktree (hash check, cargo check; claude-1 Sonnet). (2) T13 takes over the rest of T11: remaining V2 tests, removal of replaced code and C10_UNAVAILABLE stubs, library suite green (codex2 or codex, sol xhigh). (3) T07 takes over T12: merge main (4 commits) into the stack, one Opus xhigh review at a frozen commit, gates, fast-forward main.
+changes: .plan/work/REPLAN-DEC070/proposal.md (new, 140 lines)
+verification: wc -l proposal.md = 140 (pass, at most 150); em-dash count 0 (pass); weight sum = 100 (pass); no builds, no git writes
+risks: stage B may end partial, which enlarges T13; the T07 review covers a large stack and must merge 4 newer main commits (possible conflicts); the own-code check cannot see TeslaMate source, so its assurance rests on provenance, markers and reviewer judgement
+questions_for_g: (1) Confirm two concurrent cargo builds at 3 jobs each by day (hub and App slots; default yes under DEC-050). (2) Allow an optional scripted similarity scan, in which a script rather than an agent compares Hub code with TeslaMate source and reports only Hub paths and scores (default no). (3) Approve the weight re-baseline (M02 15, M04 15, M05 5; overall 27.0 to 26.6, still shown as 27%) and the DoD rewrites.

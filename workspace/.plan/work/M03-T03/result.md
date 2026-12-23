@@ -1,0 +1,13 @@
+## RESULT M03-T03
+status: partial
+summary: verify deferred: heavy slot busy (hostload deferred after 120 s; holders M03-T13 and M07-T11), so the task verify on final commit d4931a6 did not run.
+Run 1 after item (a): 766 s wall, 363 s user, 120 s sys, 553 MiB, store 2,411 MiB vs warm median 791 / 380 / 120 / 553 / 2,411: no measurable gain (user within the 367 to 385 s spread).
+Finalizing sample: src/storage owns about 16 s CPU of 251 s; single serialisation and one stage sit in src/import/source_db (excluded), so no further item landed. Item (b) confirmed: temp_store already FILE, default 2 MiB cache, larger cache only raises footprint.
+First verify on 42ac7e4: 628 passed, 1 failed; the tamper test expected the wrong error (cleanup's UnpublishedPackDigestMismatch is reported, pre-existing behaviour). Corrected in d4931a6.
+changes: src/storage/db/physical_v3_admission.rs, src/storage/db.rs, src/storage/db/tests.rs, src/storage/db/tests/import_storage_cost.rs (commits 42ac7e4, d4931a6); notes and progress in .plan/work/M03-T03/
+verification: cargo test --locked --lib storage -- --test-threads=3 on 42ac7e4: fail (628 passed, 1 failed, test assertion only); cargo check --locked --tests on d4931a6: pass; verify on d4931a6: deferred by hostload. Coordinator command, from the workspace root with umask 022: HEAVY_BUILD_SLOT=hub CARGO_BUILD_JOBS=3 RUSTUP_TOOLCHAIN=1.98.1 ~/.agents/skills/plan/scripts/hostload.sh run --strict --wait 120 --label M03-T03 -- scripts/dev/retry-lock.sh scripts/dev/with-heavy-build-lock.sh scripts/dev/run-worktree.sh <worktree> cargo test --locked --lib storage -- --test-threads=3 (wrapped as /Volumes/4TB/dev/jobs/teslatlas-service/M03-T03-verify-20261112T0936Z/verify.sh)
+risks: Item (a) is a one-run before-after with no measurable gain; M03-T07 owns the formal medians. CPU ceilings stay missed and need src/import/source_db and src/sync work outside this block. Out of scope: 24.7 s of F_FULLFSYNC on the purpose check's throwaway staging file in src/sync/hub_pack (wall only; wall ceiling already met).
+questions_for_g: none
+### Findings
+- Tests per acceptance line. One pack verification: storage_import_cost_physical_admission_verifies_each_pack_once_and_keeps_bytes (byte-identical admitted row and pack hashes on a 3-chunk fixture), storage_import_cost_physical_admission_single_verification_rejects_tampering, storage_import_cost_physical_admission_source_has_one_pack_verification. Single serialisation and one stage: not in files (src/import/source_db). temp_store=FILE with bounded cache: not landed, no measurable effect. Credential tables and backup files: untouched.
+- Figures and sample breakdown: .plan/work/M03-T03/notes.md

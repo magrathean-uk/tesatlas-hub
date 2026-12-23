@@ -1,0 +1,16 @@
+utc: 2026-11-08T09:33:57Z
+task: INV-history
+role: luna
+dry-run: no
+launcher: claude-4 (--account)
+model: claude-haiku-5-5 (MODELS.md)
+effort: medium (default)
+placement: readonly
+worktree: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-INV-history (will create detached at 8962c8573988)
+branch: 8962c85
+cwd: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-INV-history
+timeout: 900
+max-turns: 30
+budget: 2 (role luna)
+max-lines: 80 (template luna-explore)
+command: cd /Volumes/4TB/dev/worktrees/teslatlas-service/ro-INV-history && run-job --timeout 900 /Users/owner/dev/source/teslatlas-service/.plan/work/INV-history/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/teslatlas-service/ro-INV-history /Users/owner/dev/source/teslatlas-service/.plan/work/INV-history/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/INV-history/stderr.txt claude-4 -p --model claude-haiku-5-5 --effort medium --max-turns 30 --max-budget-usd 2 --output-format json --tools Read\,Grep\,Glob\,Bash\,WebSearch\,WebFetch --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/.plan/work/INV-history < /Users/owner/dev/source/teslatlas-service/.plan/work/INV-history/brief.md

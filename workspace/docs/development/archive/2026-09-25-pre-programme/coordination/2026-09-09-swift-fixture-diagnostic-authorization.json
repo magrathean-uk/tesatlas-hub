@@ -1,0 +1,20 @@
+{
+  "authorized_at": "2026-09-09T15:11:22.913377+00:00",
+  "owner": "Hub",
+  "authority": "Existing owner-authorized working ARM64/Mac product implementation; routine source debugging is in scope",
+  "problem": "Two fresh full Swift fixture launches fail inside the seed boundary before readiness; standalone exact seed diagnostics pass. Original stderr suppressed, cause unproven.",
+  "authorized_work": [
+    "Preserve failed roots and compare exact full-runner/standalone invocation and resource/exit evidence",
+    "Implement minimal secret-safe subprocess stage/elapsed/exit/signal/timeout diagnostics with controlled failure tests",
+    "One fresh instrumented diagnostic run after those tests with explicit source/overlay identity",
+    "Repair demonstrated cause, verify focused regression, then a fresh acceptance run with real readiness before consumer use"
+  ],
+  "limits": [
+    "No unchanged retry loop",
+    "No profile/credential validation weakening",
+    "No original partial-root/input reuse",
+    "No secret or raw-payload stderr exposure",
+    "Shared heavy-build lock for builds/install; Hub owns guest/runtime"
+  ],
+  "acceptance": "Instrumentation/standalone seed success is diagnostic evidence, not live Swift consumer acceptance."
+}

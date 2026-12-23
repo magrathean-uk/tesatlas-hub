@@ -1,0 +1,2 @@
+# Hub batch 111: M01-T11 stage A continuation 5 under DEC-067 (codex2, xhigh; network on; nice 12; shim PATH).
+--task M01-T11 --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T11.md --inplace --tags size:L,cross-cutting,hard --timeout 28800 --var V2A_APPROVED_SHA256=65c73881e1b99417d0549d23351c4b721e3cf673f8df2a92181d2ca70679a20a --var V2B_APPROVED_SHA256=set-at-stage-B

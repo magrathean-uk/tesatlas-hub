@@ -1,0 +1,3 @@
+# Hub batch 08: narrow round-2 reviews of M00-T15 (orchestrator ruling on the diagnostic run) and M00-T13 (gated by T15 and the routed tools/gate.sh in merge.sh).
+--task REV-M00-T15 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M00-T15-r2.md --readonly --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --sha task/M00-T15-ha-pycache-test --tags review,debug
+--task REV-M00-T13 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M00-T13-r2.md --readonly --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --sha task/M00-T13-ha-receipts --tags review,debug

@@ -76,6 +76,8 @@ LEGACY_DOCUMENT_PREFIXES = (
     "home-assistant/docs/development/archive/",
     "sdk-swift/docs/development/archive/",
 )
+# Programme documents, not part of any release: not checked as repository content.
+EXCLUDED_PREFIX = "workspace/"
 LEGACY_PLAN_POINTER = "docs/development/PLAN.md"
 LEGACY_RUST_LINE_LIMITS = {"src/api/server/tests.rs": 3_200}
 DOC_NAME_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$")
@@ -119,7 +121,7 @@ def tracked_paths(repo: Path) -> set[str]:
         paths = {
             item.decode("utf-8")
             for item in result.stdout.split(b"\0")
-            if item
+            if item and not item.startswith(EXCLUDED_PREFIX.encode())
         }
     except UnicodeDecodeError as exc:
         raise LayoutError("tracked paths must be UTF-8") from exc

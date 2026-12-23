@@ -1,0 +1,7 @@
+## RESULT NOW-FIX
+status: partial
+summary: done-unverified (blocked: slot). Commit 29822d9c fixes the P1 and all four P2 findings, each with a named test: P1 needs a key reservation tied to the current catalogue; a failed set-up read on a current-schema catalogue refuses before any writable open; the move uses F_FULLFSYNC and the next start completes a failed barrier; the app's Start waits up to 5 s for the serve that holds the lock; preflight logs to stderr. Lane check-3 was killed while queued (exit 143) and check-4 got no slot in 1800 s (exit 124), so nothing was compiled or tested this run. Fail-on-base is argued in the notes, not run.
+changes: src/storage/setup_marker.rs, src/platform/private_directory.rs (test seam), src/application/main/control.rs, tests/fresh_install_journey.rs
+verification: verify-repository-layout pass; verify-provenance pass; verify-own-code pass; verify-name-policy --strict pass; git diff --check pass. Not run (no slot): cargo check --locked --all-targets; lib tests setup_marker, fresh_install_journey, upgrade_start_checks, credential_vault, private_directory, fleet_keys; --bin tesatlas-hub service_cli; --test fresh_install_journey; clippy --all-targets -D warnings. Ready lane script: /Volumes/4TB/dev/work/jobs/tesatlas/nowfix-lane.sh
+risks: the code has not been compiled since the restart; a sign-in that stops between publishing the keyring and committing its reservation stays refused (a recorded limit); the v81/v82 preflight mismatch needs checking on the integrated revision that includes eb7d7e4c
+questions_for_g: none

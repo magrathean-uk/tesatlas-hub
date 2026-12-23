@@ -16,6 +16,7 @@
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Repository-maintained root manifests and project notice. This treatment does not prove chain of title.",
       "paths": [
+        ".gitattributes",
         ".gitignore",
         ".gitleaks.toml",
         ".gitleaksignore",

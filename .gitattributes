@@ -1,0 +1,2 @@
+# Programme documents stay out of source archives and of the container build, which uses git archive.
+/workspace/ export-ignore

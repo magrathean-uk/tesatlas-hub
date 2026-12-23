@@ -1,0 +1,10 @@
+version = 1
+id = "teslatlas-hourly-development-coordination"
+kind = "heartbeat"
+name = "Teslatlas hourly development coordination"
+prompt = "Coordinate only the six in-scope existing Teslatlas tasks: Hub, Protocol, TypeScript SDK, Swift SDK, Home Assistant and Edge, in /Users/owner/dev/source/teslatlas-service. The owner resumed them and ecosystem orchestration on 2026-09-18 and explicitly said not to use fast mode. Hub uses gpt-5.6-sol/high; companions use gpt-5.6-luna/max. Resume from preserved checkpoints and revalidate current state plus all expired or one-use inputs before execution. Never resume Viewer or require it for another product; preserve historical source/evidence. All x86/x86_64/amd64/Intel Mac work remains paused. The App has separate authority and is outside this coordinator. Read ACTIVE_SCOPE.md, TASKS.json, START_AUTHORIZATION.md, COORDINATION.md and MASTER_PLAN.md. Preserve dirty main trees, one writer per repository, and Hub ownership of shared runtime work. Do not create new VMs, use closed lanes, run production/vehicle actions, commit, push, publish, enable CI or touch app/. Prefer concrete current evidence over stale status. Avoid repeated polling and unchanged tests. Stay quiet for unchanged state; notify only meaningful completion, failure or required user action. Continue hourly until the owner stops or all six current objectives are accepted."
+status = "ACTIVE"
+rrule = "FREQ=HOURLY;INTERVAL=1"
+target_thread_id = "01a0829e-751f-7d93-9c1f-4b1ffdbfc22e"
+created_at = 1788902050650
+updated_at = 1789231829407

@@ -1,0 +1,17 @@
+utc: 2026-11-08T22:06:42Z
+task: M00-T18
+role: terra
+dry-run: no
+launcher: claude-4 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: low (tags)
+placement: branch
+worktree: /Volumes/4TB/dev/worktrees/teslatlas-service/M00-T18 (exists, reuse on task/M00-T18-codex-shim)
+branch: task/M00-T18-codex-shim
+cwd: /Volumes/4TB/dev/worktrees/teslatlas-service/M00-T18
+timeout: 1800
+max-turns: 60
+budget: 6 (role terra)
+max-lines: 60 (template terra-implement)
+var-rewrite: REVIEW: .plan/work/REV-M00-T18/result-r1.md -> /Users/owner/dev/source/teslatlas-service/.plan/work/REV-M00-T18/result-r1.md
+command: cd /Volumes/4TB/dev/worktrees/teslatlas-service/M00-T18 && run-job --timeout 1800 /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T18/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/teslatlas-service/M00-T18 /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T18/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T18/stderr.txt claude-4 -p --model claude-sonnet-5-5 --effort low --max-turns 60 --max-budget-usd 6 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T18 < /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T18/brief.md

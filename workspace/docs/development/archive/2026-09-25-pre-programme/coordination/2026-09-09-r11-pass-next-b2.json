@@ -1,0 +1,12 @@
+{
+  "received_at": "2026-09-09T04:04:48.565425+00:00",
+  "evidence": {
+    "source": "Hub owner handoff",
+    "status": "passed_empty_collector_probe_and_cleaned",
+    "result": "Reviewed CA trust repair; real EdgeConsumer.poll_once v2 passed1/1 empty batch; zero applications/sequences/pending/ACK; no submission or HA action.",
+    "cleanup": "Owner reports receiver-first stop,20643/20644 closed; r10 and original HA untouched; r11 not reusable.",
+    "scope": "Actual collector transport proof only, not telemetry delivery."
+  },
+  "authorized_next_action": "Fresh isolated identity/runtime: one synthetic record through receiver, Edge spool and durable Hub application/ACK, then normal-scheduler HA visibility and cleanup.",
+  "constraints": "Fresh inputs only; no r10/r11 reuse or failed-record replay; preserve original HA and installed Hub."
+}

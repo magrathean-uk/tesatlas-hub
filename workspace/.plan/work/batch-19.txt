@@ -1,0 +1,2 @@
+# Hub batch 19: Codex review of M00-T18 (Codex launcher shim).
+--task REV-M00-T18 --role codex --template codex-review --readonly --sha task/M00-T18-codex-shim --tags review --var TASK=M00-T18 --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M00-foundation.md --var BRANCH=task/M00-T18-codex-shim

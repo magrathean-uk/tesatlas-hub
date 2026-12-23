@@ -1,0 +1,15 @@
+{
+  "json_records": 9,
+  "local_links_checked": 175,
+  "archive_hashes_checked": 16,
+  "errors": [],
+  "runtime_or_build_run": false,
+  "g3_alignment": "PASS",
+  "typescript_protocol_lock": "PASS",
+  "independent_review": "Sol/high: Protocol L3 boundary and sequential Mac floor requirements clarified",
+  "native_goal_created": false,
+  "final_remote_verification": "6/6 main HEADs equal pushed commits",
+  "final_tracked_worktrees": "6/6 clean; expected excluded local artifacts retained",
+  "secret_scan_findings": 19,
+  "secret_scan_unresolved": 0
+}

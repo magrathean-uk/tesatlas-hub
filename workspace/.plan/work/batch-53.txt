@@ -1,0 +1,2 @@
+# Hub batch 53 (day-safe, no builds): M05-T02 round 5, sheet d selects D1 (a), DEC-035.
+--task M05-T02 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T02.md --inplace --tags size:M,cross-cutting --timeout 3600

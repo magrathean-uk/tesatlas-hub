@@ -1,0 +1,16 @@
+utc: 2026-11-21T21:47:46Z
+task: M05-T09
+role: terra
+dry-run: no
+launcher: claude-2 (--account)
+model: sonnet (MODELS.md)
+effort: medium (default)
+placement: readonly
+worktree: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M05-T09 (will create detached at f96085954036)
+branch: f960859
+cwd: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M05-T09
+timeout: 3600
+max-turns: 100
+budget: 12 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M05-T09 && run-job --timeout 3600 /Users/owner/dev/source/teslatlas-service/.plan/work/M05-T09/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M05-T09 /Users/owner/dev/source/teslatlas-service/.plan/work/M05-T09/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/M05-T09/stderr.txt 600 claude-2 -p --model sonnet --effort medium --max-turns 100 --max-budget-usd 12 --output-format json --tools Read\,Grep\,Glob\,Bash\,WebSearch\,WebFetch --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/.plan/work/M05-T09 < /Users/owner/dev/source/teslatlas-service/.plan/work/M05-T09/brief.md

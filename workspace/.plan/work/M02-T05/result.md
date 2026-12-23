@@ -1,0 +1,7 @@
+## RESULT M02-T05
+status: done
+summary: Release notes corrected as G approved (DEC-085 item 4): line 15 now says no credential is imported, line 40 says the Hub signs in with its own Tesla login and sends Tesla traffic only inside an approved collection window. The Fleet guide says Fleet setup is not available in this beta. The guide's command names already matched the merged CLI, with no name-may-change marks left, so I only added backup-now and backup-status. The pin and allow files are updated, and no tracked file was missing from provenance-manifest.json. Committed as b4c1e05.
+changes: docs/releases/release-notes-v1.0.0-beta.1.md, docs/guides/fleet-setup.md, docs/operations/collection-windows.md, scripts/name-policy/pins.json, scripts/name-policy/allow.json
+verification: the block's rg check (exit 1, no hits), `python3 scripts/verify-name-policy.py --strict` (pass, no growth flag, on b4c1e05), `python3 scripts/verify-provenance.py` (pass), `python3 scripts/verify-repository-layout.py` (pass), `python3 scripts/verify-own-code.py` (pass, 0 hits). No cargo run.
+risks: Release notes lines 12-14 still list Fleet operation and Fleet commands as features; the brief limited edits to lines 15 and 40, and the new line-40 sentence covers it. The commands in collection-windows.md were checked against src/runtime/operator/cli.rs, since the CLI tree has moved out of src/application/main/cli.rs.
+questions_for_g: none

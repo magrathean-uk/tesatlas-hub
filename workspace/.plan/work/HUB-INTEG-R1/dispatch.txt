@@ -1,0 +1,17 @@
+utc: 2026-11-23T19:34:37Z
+task: HUB-INTEG-R1
+role: sol
+dry-run: no
+launcher: claude-5 (--account)
+model: opus (MODELS.md)
+effort: high (--effort)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/work/worktrees/hub/HUB-INTEG-R1 (will create branch task/HUB-INTEG-R1-integr1 from main)
+branch: task/HUB-INTEG-R1-integr1
+cwd: /Volumes/4TB/dev/work/worktrees/hub/HUB-INTEG-R1
+timeout: 14400
+max-turns: 250
+budget: 40 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/work/worktrees/hub/HUB-INTEG-R1 && run-job --timeout 14400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HUB-INTEG-R1/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/work/worktrees/hub/HUB-INTEG-R1 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HUB-INTEG-R1/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HUB-INTEG-R1/stderr.txt 600 claude-5 -p --model opus --effort high --max-turns 250 --max-budget-usd 40 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HUB-INTEG-R1 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HUB-INTEG-R1/brief.md

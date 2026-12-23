@@ -1,0 +1,2 @@
+# Hub batch 80 (day): M00-T19 synthetic car identity in hub fixtures (DEC-046).
+--task M00-T19 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T19.md --branch --slug synthetic-car-identity --tags size:S --timeout 5400

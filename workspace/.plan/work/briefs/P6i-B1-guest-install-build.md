@@ -1,0 +1,18 @@
+# Brief P6i-B1 - the build that would be installed, now main 00c05d06 (with the outside review's 20 fixes): the same guest run again
+
+## Context
+- This repeats the run P6h, which passed at f92404c9 two hours ago: brief `/Users/owner/dev/source/teslatlas-service/.plan/work/briefs/P6h-M08-T25-guest-install-build.md` (read it first: its context, tasks 1 to 6 and constraints all apply here unless this brief says otherwise), result and notes in `/Users/owner/dev/source/teslatlas-service/.plan/work/P6h-M08-T25/`, table "Part 7" in `/Users/owner/dev/source/teslatlas-service/.plan/work/M08-T12/guest-proof.md`, scripts and evidence under `~/dev/machine/records/teslatlas/hub-evidence/M08-T25/guest-proof-f92404c9/` (reuse its scripts).
+- The build to test is main at 00c05d06 of `/Users/owner/dev/source/teslatlas-service/hub` (pushed 18 Nov 03:29 GMT). Beside f92404c9 it holds the first batch of an outside review: 20 pull requests and one repair, 43 files, none of the Mac app. The ones that can change what this run sees: the catalogue paths are now admitted before every connection open (owner, mode, type, symbolic links, side files; `src/storage/db/store_opening.rs`), containing folders are flushed after path creation, the listeners have a resource policy (`src/api/server/connection_policy.rs`), a completed window close survives a restore, `status` no longer prints the current place. The lead plans one install of this build on the owner's Mac (DEC-200): this run is its gate. The old build is the one P6f, P6g and P6h used (`hub-build-172de47`).
+- Lane label `prio-B1-guest`; export `DAY_LANE_NO_APP_TESTS=1` for your lane entries as P6h did; build from a frozen export into `/Volumes/4TB/dev/jobs/teslatlas-service/hub-build-00c05d06/`, never inside your read-only worktree.
+
+## Task
+1. to 5. As P6h's tasks 1 to 5, on this build: the build and its identity; H and H-r cold; the six Start presses and the `preflight` times; H2; E, F and A.
+6. New, because of the path admission: before each hand-over and after it, record owner, group and mode of the data folder, of `hub.sqlite` and of its `-wal`, `-shm` and `-journal` files where they exist, as the old build left them and as the new build has them. Search the new service's log and the app's journal for a refusal that names an unsafe data folder or an unsafe SQLite file; none is expected, and one is a failed case: report its exact text.
+7. New, because of the listener policy: in cases A and F note that the app's own control channel and the readiness and status answers behave as in P6h (same answers, no new refusal, no new delay above one second).
+8. Add a table "Part 8" to `/Users/owner/dev/source/teslatlas-service/.plan/work/M08-T12/guest-proof.md` with the seen values beside Part 7's, and the same two plain lines as P6h plus a third: did any path admission or listener refusal appear. Evidence under `~/dev/machine/records/teslatlas/hub-evidence/B1/guest-proof-00c05d06/`.
+
+## Constraints
+- All of P6h's constraints, unchanged: Keychain only inside the guest; a dialog is a result, never kill a process that waits in one; on this Mac install nothing, start nothing, no launchctl for the Hub's labels, do not open or launch the built app on this Mac, no app tests on this Mac; no real Tesla sign-in, token or traffic; change no source; never mark a case passed that you did not see; the guest starts with `./vm-tart run --no-graphics --no-audio <lab-guest>` and is stopped and confirmed stopped at the end, also when you fail; never touch `macos27-base` or another project's guests.
+
+## Done when
+- Part 8 has seen values for every row of Part 7, the modes of point 6 and the three plain lines; the guest is stopped.

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-09-20T07:12:50.501761+00:00",
+  "scope": "Documentation and planning validation only; no product runtime re-execution",
+  "luna_context_agents": 10,
+  "independent_architecture_review": {
+    "model": "gpt-5.6-sol/high",
+    "result": "No blocking architecture findings"
+  },
+  "archived_files_verified": 39,
+  "local_markdown_links_checked": 155,
+  "active_json_records_parsed": 8,
+  "all_36_f0_claim_ids_preserved": true,
+  "accepted_product_identity_fields_preserved": [
+    "hub",
+    "teslatlas-protocol",
+    "teslatlas-sdk-typescript",
+    "teslatlas-edge",
+    "teslatlas-sdk-swift",
+    "teslatlas-home-assistant"
+  ],
+  "receipt_path_hash_bindings_checked": 23,
+  "receipt_path_hash_bindings_passed": 23,
+  "goal_started": false,
+  "implementation_started": false,
+  "runtime_mutations": false,
+  "publication": "LOCAL_NOT_PUSHED",
+  "errors": []
+}

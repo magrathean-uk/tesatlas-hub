@@ -1,0 +1,16 @@
+utc: 2026-11-08T14:47:12Z
+task: M00-T01
+role: luna
+dry-run: no
+launcher: claude-2 (--account)
+model: claude-haiku-5-5 (MODELS.md)
+effort: low (tags)
+placement: readonly
+worktree: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M00-T01 (will create detached at 6ce2dbe3f79f)
+branch: 6ce2dbe
+cwd: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M00-T01
+timeout: 1800
+max-turns: 30
+budget: 2 (role luna)
+max-lines: 80 (role luna)
+command: cd /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M00-T01 && run-job --timeout 1800 /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T01/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M00-T01 /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T01/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T01/stderr.txt claude-2 -p --model claude-haiku-5-5 --effort low --max-turns 30 --max-budget-usd 2 --output-format json --tools Read\,Grep\,Glob\,Bash\,WebSearch\,WebFetch --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T01 < /Users/owner/dev/source/teslatlas-service/.plan/work/M00-T01/brief.md

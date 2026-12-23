@@ -1,0 +1,17 @@
+utc: 2026-11-23T20:38:22Z
+task: HF-SDK
+role: terra
+dry-run: no
+launcher: claude-4 (--account)
+model: sonnet (MODELS.md)
+effort: high (--effort)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/work/worktrees/hub/HF-SDK (will create branch task/HF-SDK-hfsdk from main)
+branch: task/HF-SDK-hfsdk
+cwd: /Volumes/4TB/dev/work/worktrees/hub/HF-SDK
+timeout: 7200
+max-turns: 150
+budget: 15 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/work/worktrees/hub/HF-SDK && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-SDK/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/work/worktrees/hub/HF-SDK /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-SDK/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-SDK/stderr.txt 600 claude-4 -p --model sonnet --effort high --max-turns 150 --max-budget-usd 15 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-SDK < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-SDK/brief.md

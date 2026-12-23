@@ -1,0 +1,2 @@
+# Hub batch night-04 (night, after night-03): M07-T07 journey 6 on a lab Hub (H2), terra.
+--task M07-T07 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T07.md --inplace --tags size:M,gate --timeout 10800
