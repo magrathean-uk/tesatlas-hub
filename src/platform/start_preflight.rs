@@ -20,7 +20,92 @@ use std::{
 /// place and unread; an open window or a held grant is still refused. Any
 /// other store holding provider credentials, a keyring or window files is
 /// refused.
+///
+/// Outside macOS the stored and the supported schema versions are reported too
+/// (see [`schema_versions`]): in the text of a refusal, and on standard error
+/// when the start is admitted, because the count is the whole answer here.
 pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<usize> {
+    let checked = history_only_checks(config);
+    #[cfg(target_os = "macos")]
+    {
+        checked
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let schema = schema_versions(stored_schema_version(&config.data_dir));
+        match checked {
+            Ok(published) => {
+                eprintln!("{schema}");
+                Ok(published)
+            }
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                RefusedWithSchema { refusal: Box::new(error), schema },
+            )),
+        }
+    }
+}
+
+/// The stored and the supported schema version as the Debian package's
+/// `postinst` reads them, to tell an upgrade that changes the data from one
+/// that does not. `stored` is `0` while there is no catalogue and `unknown`
+/// when it cannot be read. The script matches this text at the end of a line:
+/// change both together.
+#[cfg(not(target_os = "macos"))]
+fn schema_versions(stored: Option<i32>) -> String {
+    let stored = stored.map_or_else(|| "unknown".to_owned(), |version| version.to_string());
+    format!("schema stored={stored} supported={}", crate::db::SCHEMA_VERSION)
+}
+
+/// The catalogue's schema version, whatever it is: read without the version
+/// range, the credentials or the folders that the checks above refuse on.
+#[cfg(not(target_os = "macos"))]
+fn stored_schema_version(data_dir: &Path) -> Option<i32> {
+    let catalogue = data_dir.join("hub.sqlite");
+    match fs::symlink_metadata(&catalogue) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        _ => return None,
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        &catalogue,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let pragma = |sql: &str| connection.query_row(sql, [], |row| row.get::<_, i32>(0)).ok();
+    let version = pragma("PRAGMA user_version")?;
+    match pragma("PRAGMA application_id")? {
+        crate::db::APPLICATION_ID => Some(version),
+        // A file SQLite created and nothing wrote to yet.
+        0 if version == 0 => Some(0),
+        _ => None,
+    }
+}
+
+/// A refusal with the schema versions after its own words. Its causes are the
+/// refusal's, so the command prints nothing twice.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug)]
+struct RefusedWithSchema<E: ?Sized> {
+    schema: String,
+    refusal: Box<E>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl<E: std::error::Error + ?Sized> std::fmt::Display for RefusedWithSchema<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} ({})", self.refusal, self.schema)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl<E: std::error::Error + ?Sized> std::error::Error for RefusedWithSchema<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.refusal.source()
+    }
+}
+
+fn history_only_checks(config: &crate::config::HubConfig) -> io::Result<usize> {
     use crate::{
         auth::credential_envelope::CredentialSlot, collection::window::state::WindowStore,
         db::HubStore, runtime::operator::window_dir, storage::setup_marker,
@@ -212,7 +297,36 @@ pub fn history_lan_certificate_names(
 /// set-up states (`awaiting_sign_in`, `awaiting_vehicles`,
 /// `awaiting_activation`, M09-T19 ruling 3) are that admission's third rule,
 /// decided on the same bounded read, and are macOS-only in the same way.
+///
+/// Outside macOS both the answer (`storedSchemaVersion`, `null` when it cannot
+/// be read, and `supportedSchemaVersion`) and the text of a refusal carry the
+/// schema versions, for the Debian package's `postinst`.
 pub fn start_preflight(config: &crate::config::HubConfig) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let checked = start_checks(config);
+    #[cfg(target_os = "macos")]
+    {
+        checked
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stored = stored_schema_version(&config.data_dir);
+        match checked {
+            Ok(answer) => Ok(answer_with_schema(answer, stored)),
+            Err(refusal) => Err(Box::new(RefusedWithSchema { refusal, schema: schema_versions(stored) })),
+        }
+    }
+}
+
+/// The two keys stay next to each other and in this order when printed, which
+/// the package's `postinst` relies on.
+#[cfg(not(target_os = "macos"))]
+fn answer_with_schema(mut answer: serde_json::Value, stored: Option<i32>) -> serde_json::Value {
+    answer["storedSchemaVersion"] = serde_json::json!(stored);
+    answer["supportedSchemaVersion"] = serde_json::json!(crate::db::SCHEMA_VERSION);
+    answer
+}
+
+fn start_checks(config: &crate::config::HubConfig) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     // A Hub that was set up and lost its catalogue is refused, never idle and
     // never new (M02-T21, DEC-116).
     crate::storage::setup_marker::check_catalogue(&config.data_dir)?;
@@ -526,15 +640,70 @@ mod tests {
                 assert_eq!(answer.expect("idle")["state"], "idle");
             }
         } else {
-            let before = before.expect_err("no catalogue to check");
+            let supported = crate::db::SCHEMA_VERSION;
+            let missing = crate::db::StoreError::InspectCatalogue(std::io::ErrorKind::NotFound.into()).to_string();
+            let before = before.expect_err("no catalogue to check").to_string();
             assert!(
-                matches!(before.downcast_ref(), Some(crate::db::StoreError::InspectCatalogue(_))),
-                "missing catalogue must fail inspection"
+                before.starts_with(missing.split(':').next().expect("words"))
+                    && before.ends_with(&format!(" (schema stored=0 supported={supported})")),
+                "missing catalogue must fail inspection: {before}"
             );
             assert_eq!(
                 after.expect_err("no configured car").to_string(),
-                "at least one configured vehicle is required"
+                format!("at least one configured vehicle is required (schema stored={supported} supported={supported})")
             );
         }
+    }
+
+    /// The Debian package decides from these versions whether an upgrade
+    /// changes the data, so they are reported whatever else is refused: an
+    /// older, a half-migrated and a newer catalogue, and one that is unreadable.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn start_preflight_reports_the_stored_and_supported_schema_with_every_refusal() {
+        use super::{answer_with_schema, preflight_history_only, stored_schema_version};
+
+        let temporary = crate::private_tempdir().expect("temporary directory");
+        let data = temporary.path().join("data");
+        let supported = crate::db::SCHEMA_VERSION;
+        let store = HubStore::initialize(&data).expect("store");
+        let collecting = never_configured(&data);
+        let history: HubConfig = toml::from_str(&format!(
+            "data_dir = {data:?}\nbind = '127.0.0.1:18443'\n[collector.legacy_auth]\nenabled = false\n\
+             [import_source]\nmode = 'history-only'\n"
+        ))
+        .expect("history-only config");
+        let stamp = |version: i32| {
+            store.open().expect("store").pragma_update(None, "user_version", version).expect("stamp");
+        };
+
+        // Newer data goes last: a store at that version is not opened again.
+        for stored in [84, 82, supported + 1] {
+            stamp(stored);
+            let ending = format!(" (schema stored={stored} supported={supported})");
+            let refusal = start_preflight(&collecting).expect_err("no configured car").to_string();
+            assert!(refusal.ends_with(&ending), "{refusal}");
+            // History-only admits v84, and its read-only open refuses the others.
+            match preflight_history_only(&history) {
+                Ok(published) => assert_eq!((stored, published), (84, 0)),
+                Err(refusal) => assert!(refusal.to_string().ends_with(&ending), "{refusal}"),
+            }
+        }
+        let printed = answer_with_schema(serde_json::json!({ "status": "ready", "version": "1" }), Some(84)).to_string();
+        assert!(
+            printed.contains(&format!("\"storedSchemaVersion\":84,\"supportedSchemaVersion\":{supported}")),
+            "{printed}"
+        );
+
+        let unreadable = temporary.path().join("unreadable");
+        std::fs::create_dir(&unreadable).expect("folder");
+        std::fs::write(unreadable.join("hub.sqlite"), [b'x'; 4096]).expect("not a database");
+        assert_eq!(stored_schema_version(&unreadable), None);
+        // Never a number the package could take for unchanged data.
+        let refusal = start_preflight(&never_configured(&unreadable)).expect_err("not a database").to_string();
+        assert!(
+            refusal.ends_with(&format!(" (schema stored=unknown supported={supported})")),
+            "{refusal}"
+        );
     }
 }

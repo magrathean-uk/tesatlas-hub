@@ -12,19 +12,14 @@ flowchart TB
     subgraph Provider
       O[Legacy Owner API + stream]
       F[Fleet API]
-      FT[Fleet Telemetry mTLS]
     end
     subgraph Host
-      R[Supervised Fleet receiver]
-      P[Loopback command proxy]
       H[Resident Tesatlas Hub]
       DB[(Catalogue + current state)]
       PK[(Immutable packs)]
     end
     O --> H
     F --> H
-    FT --> R -->|private bearer| H
-    H --> P --> F
     H --> DB
     H --> PK
     DB --> H
@@ -36,13 +31,7 @@ flowchart TB
 
 - The resident Hub process exclusively owns provider credentials and refresh.
 - The macOS LaunchAgent or Debian systemd owns Hub process lifecycle.
-- The macOS supervisor owns configured companion children. On Debian, Hub's
-  systemd unit pulls in configured command-proxy and Fleet-receiver units.
-  Explicit Hub stops/restarts propagate to both. Direct transient restarts keep
-  healthy companions running; restart exhaustion activates a self-clearing
-  target that stops both.
-- The receiver acknowledges a record only after Hub accepts it.
-- Stopping Hub terminates collection, listeners, and every companion connection.
+- Stopping Hub terminates collection and listeners.
 
 ## Data path
 
@@ -94,6 +83,6 @@ binary is not restored over a database it may no longer understand.
 
 Network and provider failures use bounded retries. The Debian service also
 restarts after an unexpected clean exit, subject to a five-starts-per-five-
-minutes limit. Shutdown cancels collection, streaming, HTTP serving, and
-supervised children, then allows a short grace period for active requests
+minutes limit. Shutdown cancels collection, streaming and HTTP
+serving, then allows a short grace period for active requests
 before exit.

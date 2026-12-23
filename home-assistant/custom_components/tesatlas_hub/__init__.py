@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
@@ -10,7 +11,7 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 
-from .client import create_client
+from .client import create_client, endpoint_requires_tls
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_HUB_ID,
@@ -27,6 +28,8 @@ from .models import HubEndpoint
 
 if TYPE_CHECKING:
     from homeassistant.helpers.typing import ConfigType
+
+_LOGGER = logging.getLogger(__name__)
 
 type TesatlasConfigEntry = ConfigEntry[TesatlasDataCoordinator]
 
@@ -59,6 +62,8 @@ async def async_setup_entry(
         expected_hub_id=entry.data[CONF_HUB_ID],
         bearer_expires_at_ms=entry.data.get(CONF_TOKEN_EXPIRES_AT_MS),
         hass=hass,
+        # An entry from before TLS was required must keep working.
+        allow_plain_http=True,
     )
     coordinator = TesatlasDataCoordinator(hass, entry, client)
     entry.runtime_data = coordinator
@@ -71,6 +76,12 @@ async def async_setup_entry(
     except Exception:
         await coordinator.async_shutdown()
         raise
+    if endpoint_requires_tls(endpoint):
+        # Logged after a successful setup, so that setup retries do not repeat it.
+        _LOGGER.warning(
+            "A Tesatlas Hub entry uses plain HTTP, so other devices on the network "
+            "can read its credential. Reconfigure the entry with TLS"
+        )
     return True
 
 

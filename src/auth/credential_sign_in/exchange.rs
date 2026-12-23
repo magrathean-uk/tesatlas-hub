@@ -340,6 +340,11 @@ fn stub_endpoint(stub: &str) -> Result<Url, CredentialCommandError> {
 
 async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, endpoint: Url, loopback: bool) -> Result<OwnerSignIn, CredentialCommandError> {
     check_material(code, code_verifier, redirect_uri)?;
+    // A vault that cannot store the answer refuses now: the code is sent once,
+    // and the owner would have to start the sign-in again. What the check
+    // records is a write, so it too is made only while the window is open.
+    let open = || egress::ask(endpoint.as_str(), Provider::Legacy, PermitKind::TokenExchange).is_ok();
+    entry.vault().check_sign_in_writable(WriteAuthority::of(&open))?;
     spend_code(&CodeNamespace { slot: CredentialSlot::OwnerApi, issuer: endpoint.as_str(), client_id: OWNER_CLIENT_ID }, code)?;
     let body = request_body(code, code_verifier)?;
     crate::crypto::install_default_provider();
@@ -580,8 +585,9 @@ fn fleet_request_form(settings: &SignInSettings, code: &str) -> Result<(SecretBu
 /// `clientId`, `clientSecret`, `region` and `binding`; the binding must be the
 /// held one's and the application, region and redirect its begin's. Order, so
 /// that a refusal opens no connection and writes nothing:
-/// 1. the input and the binding are checked locally; a refusal here keeps the
-///    held sign-in and leaves the code unused;
+/// 1. the input and the binding are checked locally, and the vault for whether
+///    it can store a login now; a refusal here keeps the held sign-in and
+///    leaves the code unused;
 /// 2. the code is recorded as used in this process, for this issuer,
 ///    application and slot;
 /// 3. the request is built and the window's egress gate is asked for a Fleet
@@ -650,6 +656,10 @@ async fn fleet_exchange_at(entry: &CredentialVaultEntry, held: &mut Option<Fleet
     let issuer = endpoint.as_str().to_owned();
     let (client_id, region) = (settings.client_id().to_owned(), settings.region());
     let namespace = CodeNamespace { slot: CredentialSlot::FleetApi, issuer: &issuer, client_id: &client_id };
+    // As for the owner sign-in: a vault that cannot store the answer refuses
+    // before the code is sent, and the held sign-in stays for another try.
+    let open = || egress::ask(endpoint.as_str(), Provider::Fleet, PermitKind::TokenExchange).is_ok();
+    entry.vault().check_sign_in_writable(WriteAuthority::of(&open))?;
     spend_code(&namespace, code.as_str())?;
     // Until the send, a failure is proven to have sent nothing: the code is
     // forgotten again and the held sign-in stays for another try.

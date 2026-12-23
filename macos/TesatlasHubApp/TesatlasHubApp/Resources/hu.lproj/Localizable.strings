@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub súgó";
 "hub.AppDelegate.227.53" = "A helyi fejlesztői konfigurációt a rendszer elutasította.";
 "hub.AppDelegate.229.54" = "Kilépés";
-"hub.AppDelegate.332.71" = "Az Áttekintés egy helyen mutatja a Hub állapotát. A Járművek részen találhatók az állapotok és parancsok. A Tevékenység egy helyen tartja a legutóbbi eseményeket, a Beállításokban pedig a kapcsolatok, a diagnosztika, az importálás és a szolgáltatás részletei találhatók.";
+"hub.AppDelegate.332.71" = "Az Áttekintés egy helyen mutatja a Hub állapotát. A Tevékenység egy helyen tartja a legutóbbi eseményeket, a Beállításokban pedig a kapcsolatok, a diagnosztika, az importálás és a szolgáltatás részletei találhatók.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Licenc megtekintése";
 "hub.AppDelegate.349.76" = "Kapcsolódó forráskód";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "A Tesatlas Hub használatra kész";
 "hub.OnboardingWindowController.602.1926" = "Saját Tesla-telemetria-adatgyűjtőd, amely privát módon ezen a Macen fut.";
 "hub.OnboardingWindowController.604.1927" = "Állíts be egy új Hubot, vagy hozd át a forrásalkalmazásból az előzményeket.";
-"hub.OnboardingWindowController.606.1928" = "A kezdéshez jelentkezz be a Tesla tulajdonosi fiókoddal. A Fleet Telemetry is elérhető, ha azt szeretnéd.";
+"hub.OnboardingWindowController.606.1928" = "A kezdéshez jelentkezz be a Tesla tulajdonosi fiókoddal.";
 "hub.OnboardingWindowController.608.1929" = "Hozz létre egy Tesla Fleet-alkalmazást, majd illeszd be alább a hitelesítő adatait.";
 "hub.OnboardingWindowController.612.1931" = "Csatlakozz a forrásalkalmazás-kiszolgálóhoz a járműelőzmények importálásához.";
 "hub.OnboardingWindowController.614.1932" = "Ellenőrizzük, hogy minden megfelelően működik-e.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "A Hub nem indult el, és a befejezetlen indítás eltávolítása nem sikerült: %1$@ Az eltávolítás befejezéséhez kattintson a „Tesla csatlakoztatása” gombra.";
 
 "hub.signIn.idle.title" = "A Hub be van állítva, és fut ezen a Macen";
-"hub.signIn.idle.detail" = "A Teslába való bejelentkezés csak gyűjtési ablak idején nyílik meg, és értesítünk, amikor megnyílik egy. Az ablak bezárása után a Hub tovább fut.";
+"hub.signIn.idle.detail" = "A Teslába való bejelentkezés csak gyűjtési ablak idején nyílik meg. Az ablak bezárása után a Hub tovább fut.";
 "hub.signIn.pageSubtitle" = "Jelentkezz be a Teslával, amíg egy gyűjtési ablak nyitva van.";
 "hub.signIn.privacy" = "A Tesla-jelszavad csak a Teslához kerül. A Hub saját bejelentkezést tart fenn, ezen a Macen titkosítva.";
 "hub.signIn.fleetDetail" = "A Tesla hivatalos adatfolyam-API-ja, a saját Fleet API-alkalmazásoddal.";

@@ -78,8 +78,7 @@ database admission, and whether another Hub process holds the user lock.
 
 Check vehicle connectivity before changing Hub. A car without cellular or Wi-Fi
 signal cannot deliver live data. Legacy streaming reconnects with bounded
-recovery; Fleet Telemetry resumes when the vehicle and public receiver can
-communicate. A genuine no-signal interval may remain a route gap.
+recovery. A genuine no-signal interval may remain a route gap.
 
 Confirm only one service owns the provider token pair. Never run the source application and
 Hub concurrently with the same legacy refresh token.
@@ -96,14 +95,8 @@ sudo /usr/bin/tesatlas-hub service status
 The second command is for Debian. On macOS, check service state in the control
 app and use its embedded binary for data commands as described in the CLI reference.
 
-A normal Hub stop closes collection, streaming, supervised children, active
-connections after the bounded grace period, and the listener.
-
-## Fleet commands fail
-
-Confirm Fleet provider mode, virtual-key registration, the loopback command
-proxy, its CA path, and command-proxy service state. Wake uses the direct Fleet
-endpoint; other signed commands require the proxy.
+A normal Hub stop closes collection, streaming, active connections
+after the bounded grace period, and the listener.
 
 ## Source application import fails
 

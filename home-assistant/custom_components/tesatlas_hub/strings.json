@@ -39,6 +39,10 @@
           "device_name": "Device name"
         }
       },
+      "reauth_tls": {
+        "title": "Turn on TLS for Tesatlas Hub",
+        "description": "This entry uses plain HTTP to a host that is not a loopback address, so a new invitation would be readable on the network. Close this dialog, choose Reconfigure for this entry, turn on TLS, enter the certificate fingerprint and pair with a fresh private invitation."
+      },
       "reauth_validate": {
         "title": "Verify repaired Tesatlas Hub access",
         "description": "The fresh invitation was claimed. Retry the authenticated check without creating another device credential."
@@ -65,7 +69,7 @@
       },
       "reconfigure_confirm": {
         "title": "Change Tesatlas Hub endpoint",
-        "description": "The new endpoint must resolve to the same Hub identity.",
+        "description": "The new endpoint must resolve to the same Hub identity. An entry without a saved fingerprint, or a change of certificate, needs TLS and the 64-character lowercase certificate fingerprint of the Hub.",
         "data": {
           "host": "Host",
           "port": "Port",
@@ -79,6 +83,8 @@
       "invalid_auth": "The device credential is invalid",
       "invalid_pairing_secret": "The pairing secret was rejected",
       "invalid_contract": "The endpoint does not implement the supported current-Hub contract",
+      "tls_required": "Plain HTTP is accepted only for a loopback address such as 127.0.0.1. Turn on TLS for this Hub.",
+      "pin_required": "Turn on TLS and enter the certificate fingerprint of the Hub as 64 lowercase hexadecimal characters.",
       "protocol_not_ready": "The released Tesatlas public protocol is not available yet"
     },
     "abort": {

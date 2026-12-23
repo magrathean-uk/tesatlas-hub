@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hubin ohje";
 "hub.AppDelegate.227.53" = "Paikallisen Hubin kehitysmääritys hylättiin";
 "hub.AppDelegate.229.54" = "Lopeta";
-"hub.AppDelegate.332.71" = "Yleiskatsaus näyttää Hubin tilan yhdellä silmäyksellä. Ajoneuvot-osiossa ovat tila ja komennot. Toiminta-osio kokoaa viimeaikaiset tapahtumat, ja Asetukset sisältää yhteydet, diagnostiikan, tuonnit ja palvelun tiedot.";
+"hub.AppDelegate.332.71" = "Yleiskatsaus näyttää Hubin tilan yhdellä silmäyksellä. Toiminta-osio kokoaa viimeaikaiset tapahtumat, ja Asetukset sisältää yhteydet, diagnostiikan, tuonnit ja palvelun tiedot.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Näytä lisenssi";
 "hub.AppDelegate.349.76" = "Vastaava lähdekoodi";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub on valmis";
 "hub.OnboardingWindowController.602.1926" = "Oma Tesla-telemetriakeräimesi toimii yksityisesti tässä Macissa.";
 "hub.OnboardingWindowController.604.1927" = "Määritä uusi Hub tai siirrä historiatiedot lähdesovelluksesta.";
-"hub.OnboardingWindowController.606.1928" = "Aloita kirjautumalla sisään Tesla-omistajan tililläsi. Fleet Telemetry on käytettävissä, jos haluat sen.";
+"hub.OnboardingWindowController.606.1928" = "Aloita kirjautumalla sisään Tesla-omistajan tililläsi.";
 "hub.OnboardingWindowController.608.1929" = "Luo Tesla Fleet -sovellus ja liitä sen käyttöoikeustiedot alle.";
 "hub.OnboardingWindowController.612.1931" = "Muodosta yhteys lähdesovelluksen palvelimeen tuodaksesi sen ajoneuvohistorian.";
 "hub.OnboardingWindowController.614.1932" = "Tarkistetaan, että kaikki on määritetty oikein.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub ei käynnistynyt, ja sen keskeneräisen käynnistyksen poistaminen epäonnistui: %1$@ Viimeistele poisto valitsemalla Yhdistä Tesla.";
 
 "hub.signIn.idle.title" = "Hub on otettu käyttöön ja käynnissä tässä Macissa";
-"hub.signIn.idle.detail" = "Teslan kirjautuminen avautuu vain keruuikkunan ollessa auki, ja saat ilmoituksen, kun ikkuna avautuu. Tämän ikkunan sulkeminen jättää Hubin käyntiin.";
+"hub.signIn.idle.detail" = "Teslan kirjautuminen avautuu vain keruuikkunan ollessa auki. Tämän ikkunan sulkeminen jättää Hubin käyntiin.";
 "hub.signIn.pageSubtitle" = "Kirjaudu sisään Teslan kautta, kun keruuikkuna on auki.";
 "hub.signIn.privacy" = "Tesla-salasanasi menee vain Teslalle. Hub pitää oman kirjautumisensa salattuna tässä Macissa.";
 "hub.signIn.fleetDetail" = "Teslan virallinen suoratoistorajapinta omalla Fleet API -sovelluksellasi.";

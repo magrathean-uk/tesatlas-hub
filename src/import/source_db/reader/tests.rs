@@ -316,6 +316,45 @@ async fn private_source_probe_leaves_time_to_connect_to_an_answered_n_endpoint()
     blackholed_task.abort();
 }
 
+/// A verified-TLS source whose first address accepts the connection and never
+/// answers: only the answering address reaches the driver, inside the budget.
+#[tokio::test]
+async fn a_silent_address_does_not_use_up_the_verified_tls_connect_budget() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("silent listener");
+    let answering = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("answering listener");
+    let addresses = [
+        silent.local_addr().expect("silent address"),
+        answering.local_addr().expect("answering address"),
+    ];
+    let source = ReadOnlySource::parse("postgresql://reader@db.home/sourcedb?sslmode=verify-full")
+        .expect("verified source URL");
+    assert_eq!(
+        source_transport(&source, &addresses, SourceConnectionKind::Reader),
+        SourceTransport::VerifiedTls
+    );
+    let answering_task = tokio::spawn(async move {
+        let (mut server, _) = answering.accept().await.expect("probe accept");
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.expect("SSLRequest");
+        assert_eq!(request, POSTGRES_SSL_REQUEST);
+        server.write_all(b"S").await.expect("TLS response");
+    });
+
+    let connect_budget = Duration::from_secs(2);
+    let usable = timeout(connect_budget, answering_source_addresses(&addresses, connect_budget))
+        .await
+        .expect("the probe leaves time for the connection");
+    assert_eq!(usable, [addresses[1]]);
+    answering_task.await.expect("answering server");
+    drop(silent);
+}
+
 #[tokio::test]
 async fn private_single_endpoint_waits_for_a_delayed_tls_offer_within_connect_budget() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

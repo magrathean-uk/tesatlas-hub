@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "مساعدة Tesatlas Hub";
 "hub.AppDelegate.227.53" = "تم رفض إعداد التطوير المحلي لـ Hub.";
 "hub.AppDelegate.229.54" = "إنهاء";
-"hub.AppDelegate.332.71" = "تعرض النظرة العامة حالة Hub بسرعة. ويضم قسم «المركبات» الحالة والأوامر. ويجمع قسم «النشاط» الأحداث الحديثة، وتضم «الإعدادات» الاتصالات والتشخيص والاستيراد وتفاصيل الخدمة.";
+"hub.AppDelegate.332.71" = "تعرض النظرة العامة حالة Hub بسرعة. ويجمع قسم «النشاط» الأحداث الحديثة، وتضم «الإعدادات» الاتصالات والتشخيص والاستيراد وتفاصيل الخدمة.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub، الإصدار %1$@";
 "hub.AppDelegate.347.75" = "عرض الترخيص";
 "hub.AppDelegate.349.76" = "المصدر المقابل";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub جاهز";
 "hub.OnboardingWindowController.602.1926" = "جامع بيانات القياس عن بُعد من Tesla، يعمل محليًا على هذا الـ Mac وبخصوصية.";
 "hub.OnboardingWindowController.604.1927" = "أعدّ Hub جديدًا أو انقل سجلك من التطبيق المصدر.";
-"hub.OnboardingWindowController.606.1928" = "ابدأ بتسجيل الدخول باستخدام حساب مالك Tesla الخاص بك. يتوفر Fleet Telemetry إن كنت تفضّله.";
+"hub.OnboardingWindowController.606.1928" = "ابدأ بتسجيل الدخول باستخدام حساب مالك Tesla الخاص بك.";
 "hub.OnboardingWindowController.608.1929" = "أنشئ تطبيق Tesla Fleet، ثم الصق بيانات اعتماده أدناه.";
 "hub.OnboardingWindowController.612.1931" = "اتصل بخادم التطبيق المصدر لاستيراد سجل المركبة منه.";
 "hub.OnboardingWindowController.614.1932" = "نتأكد من إعداد كل شيء على النحو الصحيح.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "لم يبدأ Hub، وفشلت إزالة بدئه غير المكتمل: %1$@ اضغط على «الاتصال بـ Tesla» لإكمال الإزالة.";
 
 "hub.signIn.idle.title" = "تم إعداد Hub وهو يعمل على هذا الـ Mac";
-"hub.signIn.idle.detail" = "يُفتح تسجيل الدخول إلى Tesla فقط أثناء نافذة جمع بيانات، وسيتم إعلامك عند فتح واحدة. إغلاق هذه النافذة يُبقي Hub قيد التشغيل.";
+"hub.signIn.idle.detail" = "يُفتح تسجيل الدخول إلى Tesla فقط أثناء نافذة جمع بيانات. إغلاق هذه النافذة يُبقي Hub قيد التشغيل.";
 "hub.signIn.pageSubtitle" = "سجّل الدخول باستخدام Tesla أثناء فتح نافذة جمع بيانات.";
 "hub.signIn.privacy" = "كلمة مرور Tesla الخاصة بك تُرسل إلى Tesla فقط. يحتفظ Hub بتسجيل دخول خاص به، مشفّر على هذا الـ Mac.";
 "hub.signIn.fleetDetail" = "واجهة API الرسمية من Tesla لبث البيانات، مع تطبيق Fleet API الخاص بك.";

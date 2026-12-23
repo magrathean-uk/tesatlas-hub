@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Ajutor Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Configurația locală de dezvoltare pentru Hub a fost respinsă";
 "hub.AppDelegate.229.54" = "Ieși";
-"hub.AppDelegate.332.71" = "Fila „Prezentare generală” afișează dintr-o privire starea Hub-ului. Fila „Vehicule” conține starea și comenzile. Fila „Activitate” reunește evenimentele recente, iar „Configurări” include conexiunile, diagnosticarea, importurile și detaliile serviciului.";
+"hub.AppDelegate.332.71" = "Fila „Prezentare generală” afișează dintr-o privire starea Hub-ului. Fila „Activitate” reunește evenimentele recente, iar „Configurări” include conexiunile, diagnosticarea, importurile și detaliile serviciului.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Vizualizează licența";
 "hub.AppDelegate.349.76" = "Codul sursă corespunzător";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub este gata";
 "hub.OnboardingWindowController.602.1926" = "Colectorul tău de telemetrie Tesla, care rulează în mod privat pe acest Mac.";
 "hub.OnboardingWindowController.604.1927" = "Configurează un Hub nou sau transferă aici istoricul din aplicația sursă.";
-"hub.OnboardingWindowController.606.1928" = "Pentru a începe, autentifică-te cu contul tău de proprietar Tesla. Fleet Telemetry este disponibil dacă preferi.";
+"hub.OnboardingWindowController.606.1928" = "Pentru a începe, autentifică-te cu contul tău de proprietar Tesla.";
 "hub.OnboardingWindowController.608.1929" = "Creează o aplicație Tesla Fleet, apoi lipește mai jos datele de autentificare.";
 "hub.OnboardingWindowController.612.1931" = "Conectează-te la serverul aplicației sursă pentru a importa istoricul vehiculelor.";
 "hub.OnboardingWindowController.614.1932" = "Se verifică dacă toate componentele sunt conectate corect.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub nu a pornit, iar eliminarea pornirii neterminate a eșuat: %1$@ Apăsați „Conectează Tesla” pentru a finaliza eliminarea.";
 
 "hub.signIn.idle.title" = "Hub este configurat și rulează pe acest Mac";
-"hub.signIn.idle.detail" = "Autentificarea la Tesla se deschide doar în timpul unei ferestre de colectare și vei fi anunțat când se deschide una. Dacă închizi această fereastră, Hub continuă să ruleze.";
+"hub.signIn.idle.detail" = "Autentificarea la Tesla se deschide doar în timpul unei ferestre de colectare. Dacă închizi această fereastră, Hub continuă să ruleze.";
 "hub.signIn.pageSubtitle" = "Autentifică-te cu Tesla cât timp este deschisă o fereastră de colectare.";
 "hub.signIn.privacy" = "Parola ta Tesla ajunge doar la Tesla. Hub își păstrează propria autentificare, criptată pe acest Mac.";
 "hub.signIn.fleetDetail" = "API-ul oficial de streaming al Tesla, cu propria ta aplicație Fleet API.";

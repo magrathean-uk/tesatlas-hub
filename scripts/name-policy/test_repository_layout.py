@@ -68,9 +68,8 @@ class LayoutTests(unittest.TestCase):
 
     def test_valid(self):
         self.assertIn('0 root Markdown', self.check(True).stdout)
-        for name in ['AGENTS.md', 'CLAUDE.md']:
-            self.put(name, '# Instructions\n')
-        self.assertIn('2 root Markdown', self.check(True).stdout)
+        self.put('AGENTS.md', '# Instructions\n')
+        self.assertIn('1 root Markdown', self.check(True).stdout)
 
     def test_every_gate_file_is_required(self):
         for name in REQUIRED:
@@ -82,8 +81,11 @@ class LayoutTests(unittest.TestCase):
             path.write_bytes(content)
 
     def test_root_markdown(self):
-        self.put('README.md', '# Disallowed\n')
-        self.check(False)
+        for name in ['README.md', 'CLAUDE.md']:
+            self.put(name, '# Disallowed\n')
+            with self.subTest(path=name):
+                self.check(False)
+            (self.root / name).unlink()
 
     def test_document_name(self):
         self.put('docs/guides/Bad_Name.md', '# Disallowed\n')

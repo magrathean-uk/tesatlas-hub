@@ -1201,14 +1201,9 @@ fn build_vehicle_handback(
             charges: Vec::new(),
         };
         let packs = SeamPackPlan::for_plan(&HubCoverage::default(), &SeamPlan::default());
+        // The recorder may store a charge sample without a value the physical
+        // schema requires; the planner leaves that one sample out.
         let (roots, stored) = RecorderRoots::read(store, vehicle_id)?;
-        if stored.charge_samples.iter().any(|s| {
-            s.charger_power_kw.is_none()
-                || s.charge_energy_added_kwh.is_none()
-                || s.ideal_range_km.is_none()
-        }) {
-            return refuse("a recorded charge sample lacks a required schema 2.2 value".to_owned());
-        }
         (source, Vec::new(), packs, stored, Some(roots))
     };
     // Derive the marker from the same snapshot as the signed roots. If

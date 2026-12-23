@@ -42,14 +42,20 @@ const BIN: &str = env!("CARGO_BIN_EXE_tesatlas-hub");
 const SERVE_START_LIMIT: Duration = Duration::from_secs(90);
 const JOB_LIMIT: Duration = Duration::from_secs(60);
 
-/// A temporary directory short enough for the operator socket path.
+/// A temporary directory short enough for the operator socket path. On macOS a
+/// new folder takes the group of its parent, `wheel` in `/tmp`, and the raw
+/// stage refuses a folder outside the caller's group, so the group is set here
+/// for everything below.
 fn short_tempdir() -> TempDir {
     let base = std::env::temp_dir();
-    if base.as_os_str().len() <= 50 {
+    let tmp = if base.as_os_str().len() <= 50 {
         TempDir::new_in(base).expect("temp dir")
     } else {
         TempDir::new_in("/tmp").expect("temp dir")
-    }
+    };
+    let group = rustix::process::getegid().as_raw();
+    std::os::unix::fs::chown(tmp.path(), None, Some(group)).expect("temp dir group");
+    tmp
 }
 
 struct Hub {

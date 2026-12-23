@@ -67,8 +67,8 @@ enum HubPrivacyNote {
         guard let addressLookup else { return stored }
         var lookup = addressLookup.enabled
             ? HubL10n.format("hub.privacy.lookupOn", fallback: "Address lookup is on and sends positions to %1$@.",
-                             arguments: [HubController.addressLookupProviderName])
-            : HubL10n.text("hub.privacy.lookupOff", fallback: "Address lookup is off, so no positions leave this Mac.")
+                             arguments: [addressLookup.provider])
+            : HubL10n.text("hub.privacy.lookupOff", fallback: "Address lookup is off and sends no positions.")
         if addressLookup.appliesAfterRestart {
             lookup += " " + HubL10n.text("hub.privacy.lookupAfterRestart", fallback: "Applies after restart.")
         }
@@ -478,10 +478,12 @@ final class HubDashboardView: HubSurfaceView {
 
     private func updateHeroActions(snapshot: HubSnapshot, transition: HubServiceTransition?, action: HubOverviewAction) {
         let enabled = interactionsEnabled && transition == nil
-        startStopButton.isHidden = snapshot.health == .running || snapshot.health == .needsInstall
-        restartButton.isHidden = snapshot.health == .running || snapshot.health == .needsInstall
-        diagnosticsButton.isHidden = (snapshot.health == .running || snapshot.health == .needsInstall) && action != .diagnostics
-        setupButton.isHidden = snapshot.health != .needsInstall
+        // The first status read is still running: nothing is known to be wrong yet.
+        let checking = snapshot.checkingStatus
+        startStopButton.isHidden = checking || snapshot.health == .running || snapshot.health == .needsInstall
+        restartButton.isHidden = checking || snapshot.health == .running || snapshot.health == .needsInstall
+        diagnosticsButton.isHidden = checking || (snapshot.health == .running || snapshot.health == .needsInstall) && action != .diagnostics
+        setupButton.isHidden = checking || snapshot.health != .needsInstall
         [startStopButton, restartButton, diagnosticsButton, setupButton].forEach { $0.isEnabled = enabled }
 
         if snapshot.health == .stopped {

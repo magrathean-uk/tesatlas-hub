@@ -51,8 +51,8 @@ pub async fn rebuild_selected_history_with_routes(
 /// drives first.
 const ROUTE_BACKFILL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 const ROUTE_BACKFILL_POSITIONS: usize = 1_500_000;
-/// The most positions one batch of drives may hold; a larger batch is read
-/// again one drive at a time.
+/// The most positions one batch of drives may hold. After a larger batch the
+/// newest drive is read alone and the later batches of the pass are smaller.
 const ROUTE_BACKFILL_BATCH_POSITIONS: usize = 300_000;
 const ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS: usize = 500_000;
 
@@ -90,9 +90,10 @@ async fn backfill_drive_routes(
         };
         let mut written = 0_u64;
         let mut read = 0_usize;
+        let mut batch_drives = crate::db::DRIVE_ROUTE_BACKFILL_DRIVES;
         let outcome: Result<(), SourceDbImportError> = async {
             while !stop.is_cancelled() && started.elapsed() < ROUTE_BACKFILL_DEADLINE && read < ROUTE_BACKFILL_POSITIONS {
-                let mut missing = store.drive_ids_missing_route(vehicle_id, crate::db::DRIVE_ROUTE_BACKFILL_DRIVES)?;
+                let mut missing = store.drive_ids_missing_route(vehicle_id, batch_drives)?;
                 if missing.is_empty() {
                     break;
                 }
@@ -104,6 +105,9 @@ async fn backfill_drive_routes(
                 let routes = match batch {
                     Some(routes) => routes,
                     None => {
+                        // The next drives are about as long: the same batch
+                        // size would read and drop as many rows every turn.
+                        batch_drives = (batch_drives / 2).max(1);
                         let newest = missing[missing.len() - 1];
                         match crate::source_db_direct::read_direct_drive_routes(
                             lane.client(), selected_car_id, selected_car_id_i16, &[newest], limits,

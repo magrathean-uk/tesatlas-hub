@@ -23,7 +23,6 @@ behavior, product truth, and the measured source tokens below take precedence.
 - Onboarding uses a stable 640-point content rail and a fixed action area.
 - Diagnostics, Activity & Logs, and Service Details are embedded destinations with
   directional Back behavior; they are not separate utility windows.
-- Vehicle commands remain grouped by function and preserve confirmation safeguards.
 
 ## Visual language
 

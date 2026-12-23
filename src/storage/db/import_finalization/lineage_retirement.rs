@@ -22,7 +22,7 @@ fn window_only_v2_base_in_connection(
                 "SELECT EXISTS(SELECT 1 FROM v2_base_bindings AS bindings
                                  JOIN sources ON sources.source_id = bindings.account_id
                                 WHERE bindings.vehicle_id = ?1
-                                  AND sources.source_kind = 'owner_api_compat')
+                                  AND sources.source_kind IN ('owner_api_compat', 'fleet_api_compat'))
                     AND NOT EXISTS(SELECT 1 FROM ",
                 crate::db::import_table_names::import_projection_state_heads_table!(),
                 " WHERE vehicle_id = ?1)

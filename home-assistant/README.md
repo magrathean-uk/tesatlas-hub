@@ -38,7 +38,7 @@ The locked development environment uses Home Assistant `2026.9.4`. The minimum v
 1. Back up the Home Assistant configuration and the previous component before replacing an installation.
 2. From this repository, copy only `custom_components/tesatlas_hub` to `/config/custom_components/tesatlas_hub`, including its `profile` and `translations` directories. Exclude generated caches. Restart Home Assistant.
 3. Open **Settings > Devices & services > Add integration > Tesatlas Hub**.
-4. Enter the Hub host, port and TLS settings. Keep TLS enabled; supply the certificate fingerprint when provided with the invitation.
+4. Enter the Hub host, port and TLS settings. Keep TLS enabled; plain HTTP is accepted only for a loopback IP address such as `127.0.0.1`. Supply the certificate fingerprint when provided with the invitation.
 5. Enter the pairing ID, secret and device name. Complete the validation step so the integration can confirm authenticated access before saving the credential.
 
 This is a custom integration, not a Supervisor add-on or a HACS publication. Do not copy the test tools, fixtures or development environment into `/config`.
@@ -47,11 +47,11 @@ For an isolated Linux Container installation, use the [Container guide](docs/gui
 
 ## Everyday operation
 
-Use the entry's reauthentication flow with a fresh invitation when a credential expires or is revoked. Reconfigure an endpoint through Home Assistant; the new endpoint must identify the same Hub. Stop if the certificate, pin or Hub identity is unexpected.
+Use the entry's reauthentication flow with a fresh invitation when a credential expires or is revoked. The Hub decides whether a credential is still valid; the saved expiry only tells the integration when to ask for a rotation. An older entry that uses plain HTTP to another host keeps working and logs a warning. Its reauthentication asks you to reconfigure it with TLS and a certificate fingerprint first. Reconfigure an endpoint through Home Assistant; the new endpoint must identify the same Hub. Stop if the certificate, pin or Hub identity is unexpected.
 
 For an intentional certificate replacement, or to pin an existing unpinned entry, reconfigure with HTTPS and the Hub's lowercase 64-character certificate fingerprint. Verify and approve the displayed fingerprint, then enter a fresh invitation from the same Hub. The integration validates the new credential before updating the saved connection and preserves the entry identity. A connection failure during validation can retry the issued credential without claiming the invitation again; an expired or rejected replacement returns to fresh invitation entry.
 
-A temporary outage makes affected entities unavailable. The integration retries with bounded backoff up to 300 seconds. Missing current-state values stay unknown. See [support](.github/SUPPORT.md) for setup and recovery checks.
+A temporary outage makes affected entities unavailable. An invalid answer for one vehicle affects only that vehicle, and a vehicle time more than five minutes in the future leaves only its telemetry age unknown. The integration retries with bounded backoff up to 300 seconds. Missing current-state values stay unknown. See [support](.github/SUPPORT.md) for setup and recovery checks.
 
 Protect the whole Home Assistant configuration directory, including `core.config_entries`, as credential-bearing data. To roll back, stop Home Assistant and restore the matching configuration backup and component version before restarting. Older components may not understand a newer configuration schema.
 

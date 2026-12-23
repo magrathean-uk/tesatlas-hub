@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hubヘルプ";
 "hub.AppDelegate.227.53" = "ローカルHub開発の設定が拒否されました。";
 "hub.AppDelegate.229.54" = "終了";
-"hub.AppDelegate.332.71" = "「概要」ではHubの状態を一目で確認できます。「車両」には状態と操作コマンドが表示されます。「アクティビティ」には最近のイベントがまとまり、「設定」には接続、診断、インポート、サービスの詳細があります。";
+"hub.AppDelegate.332.71" = "「概要」ではHubの状態を一目で確認できます。「アクティビティ」には最近のイベントがまとまり、「設定」には接続、診断、インポート、サービスの詳細があります。";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "ライセンスを表示";
 "hub.AppDelegate.349.76" = "対応するソースコード";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hubの準備ができました";
 "hub.OnboardingWindowController.602.1926" = "このMac上で非公開に稼働する、あなた専用のTeslaテレメトリー収集サービスです。";
 "hub.OnboardingWindowController.604.1927" = "新しいHubをセットアップするか、移行元アプリケーションから履歴を移行してください。";
-"hub.OnboardingWindowController.606.1928" = "はじめに、Teslaのオーナーアカウントでサインインしてください。ご希望であればFleet Telemetryも利用できます。";
+"hub.OnboardingWindowController.606.1928" = "はじめに、Teslaのオーナーアカウントでサインインしてください。";
 "hub.OnboardingWindowController.608.1929" = "Tesla Fleetアプリケーションを作成し、その認証情報を下に貼り付けてください。";
 "hub.OnboardingWindowController.612.1931" = "車両履歴をインポートするには、移行元アプリケーションのサーバーに接続してください。";
 "hub.OnboardingWindowController.614.1932" = "すべてが正しく設定されていることを確認しています。";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hubは起動せず、未完了の起動の削除にも失敗しました: %1$@ 「Teslaに接続」を押して削除を完了してください。";
 
 "hub.signIn.idle.title" = "HubはこのMacでセットアップ済みで、実行中です";
-"hub.signIn.idle.detail" = "Teslaサインインは、データ収集ウィンドウが開いている間だけ利用できます。ウィンドウが開いたらお知らせします。このウィンドウを閉じても、Hubは実行され続けます。";
+"hub.signIn.idle.detail" = "Teslaサインインは、データ収集ウィンドウが開いている間だけ利用できます。このウィンドウを閉じても、Hubは実行され続けます。";
 "hub.signIn.pageSubtitle" = "データ収集ウィンドウが開いている間に、Teslaでサインインしてください。";
 "hub.signIn.privacy" = "TeslaのパスワードはTeslaにのみ送信されます。Hubは独自のログインを保持し、このMac上で暗号化します。";
 "hub.signIn.fleetDetail" = "Teslaの公式ストリーミングAPIです。ご自身のFleet APIアプリを使用します。";

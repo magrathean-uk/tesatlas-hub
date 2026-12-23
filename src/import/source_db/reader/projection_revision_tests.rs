@@ -752,6 +752,20 @@ const LEDGER: &[Pin] = &[
             "Live callers start the predecessor retention window at commit instead of at the sample time, and charge preflight reads each run of samples with a shared parent once. Retention timing and read cost change; the fragments, packs and served bytes for the same source rows do not.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "05bb5ff90bbcf2cfd40db0bdb5dc0767b964d60d243ca1b69de69156562e0a99",
+        decision: Decision::NoOutputChange(
+            "A charge sample without a required value is left out of a handback that was refused before, so no published state exists that could differ. The read session no longer ends while idle, route batches shrink after an oversized one, and an unused base of a Fleet source retires like an Owner one. Every other row still projects to the same fragments, packs and served bytes.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "eedbb0740d98e5274dd699939a4371c40641e5021cdfe8cf1198d6ac2d460338",
+        decision: Decision::NoOutputChange(
+            "The packs of replaced heads are also reclaimed while the service runs, and such a run may stop between two files. Reclaiming only deletes files that no head, retention, download, recovery path or backup pin needs; it projects and publishes nothing, so the fragments, packs and served bytes for the same source rows do not change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -843,6 +857,8 @@ const LEDGER_CHAIN: &[&str] = &[
     "361c1ffe8be8b18c2530e0bccd321f2a817acb2d959110500ffe52cbf82f42e7",
     "0127d1231fdde0f1c4bca56c616f1514d4863d0f2fcfd8b8b1acf7b9bab81d07",
     "4fd37dccbc863281fb8c4cdc194b19036219359f2b12cc129fba76d4eae2449b",
+    "1d1bfed384191a318a5a4dccc00405fba915347569f9674dcab02f8cfaf10397",
+    "f5252a54cd6bef803ce8f7c72019bc0a6af5e8c8a047a04ccad6d9a58aa43eb6",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

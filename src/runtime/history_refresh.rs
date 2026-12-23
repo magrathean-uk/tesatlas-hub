@@ -482,7 +482,7 @@ impl HistoryRefresh {
         let changes = HistoryChangeFeed::default();
         let task = tokio::spawn(refresh_loop(
             maintenance,
-            Signals { wake: requests, catch_up: catch_ups },
+            Signals { wake: requests, catch_up: catch_ups, mac_wake: MacWake::new() },
             stop.clone(),
             run,
             probing,
@@ -505,7 +505,8 @@ impl HistoryRefresh {
     /// Asks for a turn that only has to bring what the read model already
     /// holds to the App (a first pairing, a device that reads only the
     /// physical head): with a probe it reads the recorder's tail, not the
-    /// whole history. A turn already running or queued covers it.
+    /// whole history, unless the last attempt failed: then it is the retry, a
+    /// full one. A turn already running or queued covers it.
     pub fn catch_up_handle(&self) -> mpsc::Sender<()> {
         self.catch_up.clone()
     }
@@ -553,6 +554,7 @@ fn worse(a: TailVerdict, b: TailVerdict) -> TailVerdict {
 struct Signals {
     wake: mpsc::Receiver<()>,
     catch_up: mpsc::Receiver<()>,
+    mac_wake: MacWake,
 }
 
 async fn refresh_loop<P, Run, Attempt, Ended>(
@@ -568,9 +570,8 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
     Attempt: Future<Output = Ended>,
     Ended: Into<HistoryRefreshTurn>,
 {
-    let Signals { mut wake, mut catch_up } = signals;
+    let Signals { mut wake, mut catch_up, mut mac_wake } = signals;
     let mut is_retry = false;
-    let mut mac_wake = MacWake::new();
     let mut mode = RefreshMode::Sweep;
     let mut last_sweep = tokio::time::Instant::now();
     let mut last_verified = tokio::time::Instant::now();
@@ -583,11 +584,13 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
             turn = maintenance.take_async() => turn,
         };
         // The baseline is read before a full checkpoint: whatever the
-        // recorder does while it runs shows up in the next probe.
+        // recorder does while it runs shows up in the next probe. Without a
+        // baseline that probe has nothing to compare with.
+        let mut baseline_missed = false;
         if mode == RefreshMode::Sweep
             && let Some(probing) = probing.as_mut()
         {
-            let _ = probing.probe.probe().await;
+            baseline_missed = matches!(probing.probe.probe().await, ProbeStep::Unavailable);
         }
         let report = (mode == RefreshMode::Sweep)
             .then(|| super::telemetry::Job::start("history-refresh", sweep_interval.as_secs() / 60));
@@ -655,8 +658,14 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + probe_every, probe_every);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // What the probes have seen since the last attempt; a probe that
-        // could not read the recorder makes it a full checkpoint.
-        let mut pending = TailVerdict::Unchanged;
+        // could not read the recorder, the baseline included, makes it a full
+        // checkpoint. So does an attempt that did not succeed: a tail turn in
+        // its place would call the history current with that change unread.
+        let mut pending = if baseline_missed || outcome != HistoryRefreshOutcome::Current {
+            TailVerdict::Sweep
+        } else {
+            TailVerdict::Unchanged
+        };
         loop {
             tokio::select! {
                 biased;
@@ -730,36 +739,45 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
 /// closed. Both clocks ignore wall-clock adjustments, and only one includes
 /// sleep. The sample makes no network request and never holds off sleep.
 struct MacWake {
-    #[cfg(target_os = "macos")]
     asleep: (i128, i128),
-    #[cfg(target_os = "macos")]
-    awake_origin: std::time::Instant,
+    next_sample: tokio::time::Instant,
+    /// The least and the most time spent asleep so far, in nanoseconds; none
+    /// on a platform whose sleep is not watched.
+    sample: Option<SleepSample>,
 }
+
+type SleepSample = Box<dyn Fn() -> (i128, i128) + Send + Sync>;
+
+const MAC_WAKE_SAMPLE: Duration = Duration::from_secs(15);
 
 impl MacWake {
     fn new() -> Self {
-        let mut wake = Self {
-            #[cfg(target_os = "macos")]
-            asleep: (0, 0),
-            #[cfg(target_os = "macos")]
-            awake_origin: std::time::Instant::now(),
-        };
+        Self::with_sample(sleep_sample())
+    }
+
+    fn with_sample(sample: Option<SleepSample>) -> Self {
+        let mut wake = Self { asleep: (0, 0), next_sample: tokio::time::Instant::now(), sample };
         wake.mark();
         wake
     }
 
     fn mark(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.asleep = self.sample();
+        if let Some(sample) = &self.sample {
+            self.asleep = sample();
         }
+        self.next_sample = tokio::time::Instant::now() + MAC_WAKE_SAMPLE;
     }
 
+    /// Cancel safe: every probe drops this future, so the time of the next
+    /// sample must outlive it.
     async fn wait(&mut self) {
-        #[cfg(target_os = "macos")]
         loop {
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            let sample = self.sample();
+            let Some(sample) = &self.sample else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep_until(self.next_sample).await;
+            let sample = sample();
+            self.next_sample = tokio::time::Instant::now() + MAC_WAKE_SAMPLE;
             let resumed = sample.0 - self.asleep.1 >= 500_000_000;
             if sample.1 - sample.0 < 25_000_000 {
                 self.asleep = sample;
@@ -768,23 +786,29 @@ impl MacWake {
                 return;
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        std::future::pending::<()>().await;
     }
+}
 
-    #[cfg(target_os = "macos")]
-    fn sample(&self) -> (i128, i128) {
-        use rustix::time::{ClockId, clock_gettime};
+#[cfg(target_os = "macos")]
+fn sleep_sample() -> Option<SleepSample> {
+    use rustix::time::{ClockId, clock_gettime};
 
+    let awake_origin = std::time::Instant::now();
+    Some(Box::new(move || {
         // Rust's Darwin Instant uses CLOCK_UPTIME_RAW. CLOCK_MONOTONIC
         // includes sleep. Their difference grows while the Mac is asleep.
-        let awake_before = self.awake_origin.elapsed().as_nanos() as i128;
+        let awake_before = awake_origin.elapsed().as_nanos() as i128;
         let continuous = clock_gettime(ClockId::Monotonic);
         let continuous =
             i128::from(continuous.tv_sec) * 1_000_000_000 + i128::from(continuous.tv_nsec);
-        let awake_after = self.awake_origin.elapsed().as_nanos() as i128;
+        let awake_after = awake_origin.elapsed().as_nanos() as i128;
         (continuous - awake_after, continuous - awake_before)
-    }
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sleep_sample() -> Option<SleepSample> {
+    None
 }
 
 #[cfg(test)]
@@ -1134,6 +1158,49 @@ mod probe_tests {
         h.runner.request_stop();
     }
 
+    /// A full comparison that failed is still owed. A request that comes next
+    /// must not replace it with a tail turn, whose success would hide what the
+    /// comparison never read until the next integrity sweep.
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_request_after_a_failed_comparison_runs_the_full_one() {
+        // The comparison was refused.
+        let mut h = harness(vec![
+            (HistoryRefreshOutcome::NeedsAttention, false, false),
+            (HistoryRefreshOutcome::Current, false, false),
+        ]);
+        let catch_up = h.runner.catch_up_handle();
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the refused comparison is retried in full");
+        settle().await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail), "once it succeeded a request reads the tail again");
+        h.runner.request_stop();
+
+        // The source failed twice; the request waited out the first retry.
+        let mut h = harness(vec![
+            (HistoryRefreshOutcome::SourceUnavailable, false, false),
+            (HistoryRefreshOutcome::SourceUnavailable, false, false),
+            (HistoryRefreshOutcome::Current, false, false),
+        ]);
+        let catch_up = h.runner.catch_up_handle();
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert!(h.attempts.try_recv().is_err(), "a request does not cut the retry wait short");
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the probe saw the recorder answer");
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the waiting request runs the comparison still owed");
+        settle().await;
+        assert!(h.attempts.try_recv().is_err());
+        h.runner.request_stop();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_append_runs_one_tail_attempt_bumps_the_feed_and_leaves_the_sweep_time_alone() {
         let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false), (HistoryRefreshOutcome::Current, true, false)]);
@@ -1247,6 +1314,74 @@ mod probe_tests {
         advance(PROBE).await;
         assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "nothing is known about the gap");
         h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_comparison_without_a_baseline_is_repeated_once_the_probe_answers() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        // The probe before the first comparison fails; the comparison, on a
+        // connection of its own, succeeds.
+        h.script.push(ProbeStep::Unavailable);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        assert!(h.attempts.try_recv().is_err());
+        advance(PROBE).await;
+        assert_eq!(
+            h.attempts.try_recv(),
+            Ok(RefreshMode::Sweep),
+            "nothing covers the time between the comparison and the first answer"
+        );
+        // This time the baseline was read: a quiet recorder runs nothing more.
+        advance(PROBE * 4).await;
+        assert!(h.attempts.try_recv().is_err());
+        h.runner.request_stop();
+    }
+
+    /// A probe every few seconds restarts the wait for a wake each time. The
+    /// Mac's sleep must still be noticed.
+    #[tokio::test(start_paused = true)]
+    async fn a_mac_that_slept_is_noticed_between_frequent_probes() {
+        use std::sync::atomic::AtomicI64;
+
+        let slept_ns = Arc::new(AtomicI64::new(0));
+        let sample: SleepSample = {
+            let slept_ns = Arc::clone(&slept_ns);
+            Box::new(move || {
+                let slept = i128::from(slept_ns.load(Ordering::SeqCst));
+                (slept, slept)
+            })
+        };
+        let (_wake, wake) = mpsc::channel(1);
+        let (_catch_up, catch_up) = mpsc::channel(1);
+        let (seen, mut attempts) = mpsc::unbounded_channel();
+        let stop = CancellationToken::new();
+        let probing = Probing {
+            probe: Script::default(),
+            interval: Duration::from_secs(5),
+            sweep_interval: SWEEP,
+            vehicle_id: Uuid::from_u128(7),
+            verified: Box::new(|| {}),
+        };
+        let runner = tokio::spawn(refresh_loop(
+            MaintenanceExclusion::default(),
+            Signals { wake, catch_up, mac_wake: MacWake::with_sample(Some(sample)) },
+            stop.clone(),
+            move |_, mode| {
+                seen.send(mode).unwrap();
+                std::future::ready(HistoryRefreshOutcome::Current)
+            },
+            Some(probing),
+            HistoryChangeFeed::default(),
+        ));
+        assert_eq!(attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        advance(Duration::from_secs(60)).await;
+        assert!(attempts.try_recv().is_err(), "a Mac that stayed awake runs nothing");
+        slept_ns.store(3_600_000_000_000, Ordering::SeqCst);
+        advance(MAC_WAKE_SAMPLE).await;
+        assert_eq!(attempts.try_recv(), Ok(RefreshMode::Sweep), "the wake runs the full comparison");
+        stop.cancel();
+        runner.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

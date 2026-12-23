@@ -70,29 +70,31 @@ go back before or after the first refresh.
 Provider mode uses `provider = "legacy"` with an `owner_api_base_url`
 outside Tesla's Owner API origins. It needs a compatible service and a
 separate [token endpoint](configuration.md#sign-in-endpoint-and-region)
-under `[collector.legacy_auth]`. Check the service's data handling, charges
-and compatibility first. Hub's Legacy sign-in refuses a different host.
-There is no general-purpose provider token entry screen. Never point a
-Tesla login at a third party.
+under `[collector.legacy_auth]`. This version has no way to enter or store a
+provider's token, so Provider mode collects nothing yet.
+
+A Tesla login is never sent to a provider. With an address outside Tesla's
+origins, Hub refuses a new Tesla sign-in and the take-over of a source login
+(`provider_mode_sign_in_unavailable`) before anything is sent. If a Tesla login
+is already stored, Hub keeps it, sends nothing and reports
+`collector_auth_configuration_error`. To collect with that login, set
+`owner_api_base_url` back to Tesla's address, or remove it, and restart Hub.
 
 ## Path 3: Direct Fleet polling (your own Tesla developer application)
 
 **How it works.** Direct Fleet uses polling with your own Tesla developer
 application. Tesatlas does not supply a shared application or relay. Polling
 needs no inbound connection to Hub; the public key file is hosted on a domain
-you control. It has its own sign-in path for new installations.
+you control. It has its own sign-in path, the `setup-fleet` command.
 
 **What you need.** A Tesla developer application (client ID, client secret and
 one registered redirect URI), a domain that serves the Hub-made public key file,
 and a payment method with a billing limit on the developer account.
 
-**Steps on the Mac.** In the Hub app choose *New installation*, then *Fleet API*. The app
-saves the public key, registers your domain through Hub, shows the cost for you
-to accept, signs you in with Tesla and starts polling on the last page. The
-[Fleet guide](fleet-setup.md) describes each step. No token is ever pasted.
-
-Linux operators can inspect `setup-fleet --help` for the separate registration,
-sign-in and activation steps. A trip between polls may leave no sample.
+**Steps.** The Hub app does not offer a Fleet or Tesla sign-in on a new Mac. On
+Linux, set Fleet up with the `setup-fleet` command: its steps save the public
+key, register your domain, sign you in with Tesla, find the vehicles and start
+polling. `setup-fleet --help` lists them. No token is ever pasted. A trip between polls may leave no sample.
 The Legacy migration procedure does not register a Fleet application.
 
 ## Path 4: Self-hosted Fleet Telemetry (not offered)

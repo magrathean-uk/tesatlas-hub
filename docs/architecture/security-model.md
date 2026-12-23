@@ -4,7 +4,7 @@
 
 - Hub's own Tesla access and refresh tokens;
 - the window issuer key and its ledger;
-- Fleet virtual-key and command-proxy material;
+- the Fleet key pair Hub creates;
 - device pairing bearers and cursor-signing keys;
 - exact vehicle identity, location, and travel history; and
 - backup and recovery keys.
@@ -13,14 +13,13 @@
 
 | Boundary | Control |
 |---|---|
-| Local plaintext HTTP | Loopback only. The owner API checks one matching `Host` header; protected owner routes also require the private local bearer. Health, readiness and discovery require no bearer. Fleet ingress uses its separate private bearer. |
+| Local plaintext HTTP | Loopback only. The owner API checks one matching `Host` header; protected owner routes also require the private local bearer. Health, readiness and discovery require no bearer. |
 | Remote sync | TLS plus paired-device bearer authentication for protected vehicle, history, sync and device routes. Health, readiness and discovery are intentionally public metadata routes. |
 | Pairing | Short-lived, single-use invitation; claim is the only unauthenticated mutation. |
-| Fleet Telemetry ingress | Private bearer on supervised loopback route. |
 | Tesla credentials | Hub uses a login from its own sign-in or takes over the source application's login during migration, with the source application stopped and kept stopped. Hub becomes its only refresher. Only the resident service, inside an open collection window, sends Tesla traffic and refreshes that login; one refresh runs at a time. |
 | Collection window | A grant signed by the Mac's window issuer, naming this host, approved by the owner and ending at a hard expiry. Outside a window Hub sends nothing to Tesla. History-only imports remain available; after take-over the source application stays stopped. See [Collection windows](../operations/collection-windows.md). |
 | history import | Read-only PostgreSQL transaction and exact schema admission. |
-| Vehicle command | Explicit action, confirmation, selected vehicle, bounded proxy. |
+| Vehicle commands and telemetry push | Not offered. Hub sends no vehicle command and takes no telemetry push; a configuration with a telemetry receiver, or a Fleet configuration with a command proxy, does not load. |
 | Source release | Immutable annotated tag, exact version, clean tree, provenance classification, and licence material. |
 
 Health, readiness and discovery remain unauthenticated on both TLS and loopback listeners. Their current response fields support the Mac app, the upgrade serving check and the phone. The registered GET routes also support HEAD with the same public metadata headers and no body. Browser requests still pass CORS admission; an admitted preflight needs no device bearer and grants no data access. Actual protected requests require their bearer. Any later reduction of public metadata requires compatible consumer migration; the [public-field inventory](https://github.com/magrathean-uk/tesatlas-hub/issues/35) records proposals, not a change to this policy.

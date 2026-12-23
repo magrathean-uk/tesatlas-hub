@@ -62,6 +62,43 @@ final class SourceTakeoverFlowTests: XCTestCase {
         XCTAssertFalse(request.usePasswordlessSudo)
     }
 
+    func testTheStopCheckAfterTheImportShowsProgressAndNotAFailure() throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        try fixture.connectAndAcknowledge()
+        fixture.window.enterSourceKeyForTests(Self.key)
+        fixture.stops.holdAfterImport = true
+        fixture.window.continueForTests()
+        try fixture.waitUntil { fixture.stops.heldAnswer != nil }
+
+        XCTAssertTrue(fixture.window.awaitingTakeoverForTests)
+        XCTAssertNil(fixture.window.takeoverFailureCodeForTests)
+        XCTAssertNil(fixture.view(identifier: "onboarding.takeover-failure"), "nothing has failed yet")
+        XCTAssertTrue(fixture.labels().contains("Checking that the source application is stopped…"))
+
+        fixture.stops.heldAnswer?()
+        try fixture.waitUntil { fixture.window.currentRoute == .verify }
+    }
+
+    func testAConnectedDatabaseThatIsNotRecognisedIsNotCalledReady() throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        let report = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/source-check-not-recognised.json"), encoding: .utf8)
+        fixture.runner.checkResult = .failure(HubActionError.commandExited(1, report))
+        fixture.window.connectToSourceForTests(server: "server.local")
+        try fixture.waitUntil { fixture.window.hasMigrationSessionForTests && !fixture.window.isBusyForTests }
+        fixture.window.acknowledgeSourceReleaseForTests()
+        try fixture.waitUntil { fixture.events.all.contains("check") && !fixture.window.isBusyForTests }
+
+        XCTAssertTrue(fixture.window.hasMigrationSessionForTests, "the connection itself stands")
+        XCTAssertNotNil(fixture.view(identifier: "hub.import.notRecognised"))
+        let labels = fixture.labels()
+        XCTAssertTrue(labels.contains { $0.contains("does not match the recognised schema contract") }, "\(labels)")
+        XCTAssertFalse(labels.contains("Found a source database ready to import."), "\(labels)")
+        XCTAssertFalse(fixture.window.continueEnabledForTests)
+    }
+
     func testClosingTheWizardRemovesItsTerminationObserver() throws {
         let fixture = try Fixture()
         defer { fixture.tearDown() }
@@ -840,6 +877,7 @@ private final class TakeoverRunner: HubCommandRunning {
     var statusOutputs: [String] = []
     var durableOrigin: String?
     var progress = "none_sent"
+    var checkResult: Result<String, Error> = .success(TakeoverRunner.compatible)
     var commitEvenOnFailure = false
     var holdNextStatus = false
     var heldStatus: (() -> Void)?
@@ -860,7 +898,7 @@ private final class TakeoverRunner: HubCommandRunning {
             completion(result)
         } else if arguments.contains("source-check") {
             events.append("check")
-            completion(.success(Self.compatible))
+            completion(checkResult)
         } else if arguments.contains("migrate") {
             events.append("migrate")
             completion(.success(#"{"status":"imported","captureMode":"online-snapshot"}"#))
@@ -909,6 +947,9 @@ private final class StopChecks {
     private let events: Events
     var results: [Result<SourceRunState, Error>] = []
     private(set) var requests: [HubSourceStopCheckRequest] = []
+    /// Holds the check that follows the import until the test releases it.
+    var holdAfterImport = false
+    private(set) var heldAnswer: (() -> Void)?
 
     init(events: Events) { self.events = events }
 
@@ -917,6 +958,10 @@ private final class StopChecks {
             events.append("stop-check")
             requests.append(request)
             let result = results.isEmpty ? .success(.stopped) : results.removeFirst()
+            if holdAfterImport, events.all.contains("migrate") {
+                heldAnswer = { completion(result) }
+                return
+            }
             DispatchQueue.global().async { completion(result) }
         }
     }

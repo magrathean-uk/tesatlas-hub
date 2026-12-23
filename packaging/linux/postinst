@@ -5,11 +5,16 @@ set -eu
 service=tesatlas-hub.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
 backup_dir=${TESATLAS_HUB_UPGRADE_BACKUP_DIR:-/run/tesatlas-hub-package-upgrade}
-health_attempts=${TESATLAS_HUB_HEALTH_ATTEMPTS:-10}
+# The Hub answers only after its start-up recovery, which takes longer with a
+# large history, so a healthy start gets a minute before it counts as failed.
+health_attempts=${TESATLAS_HUB_HEALTH_ATTEMPTS:-60}
 health_delay=${TESATLAS_HUB_HEALTH_DELAY_SECONDS:-1}
+# Longer than RestartSec in the unit, so a Hub that exits is seen to restart.
+settle_delay=${TESATLAS_HUB_SETTLE_SECONDS:-7}
 health_timeout=${TESATLAS_HUB_HEALTH_TIMEOUT_SECONDS:-5}
 preflight_timeout=${TESATLAS_HUB_PREFLIGHT_TIMEOUT_SECONDS:-120}
-bootstrap_timeout=${TESATLAS_HUB_BOOTSTRAP_TIMEOUT_SECONDS:-300}
+# A migration may rewrite the whole catalogue, which is slow on a small machine.
+migrate_timeout=${TESATLAS_HUB_MIGRATE_TIMEOUT_SECONDS:-1800}
 hub_binary=${TESATLAS_HUB_BINARY:-/usr/bin/tesatlas-hub}
 unit_file=${TESATLAS_HUB_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-hub.service}
 terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/usr/lib/systemd/system/tesatlas-hub-terminal-failure.target}
@@ -17,6 +22,10 @@ config_file=${TESATLAS_HUB_CONFIG:-/etc/tesatlas-hub/config.toml}
 data_dir=${TESATLAS_HUB_DATA_DIR:-/var/lib/tesatlas-hub}
 runuser_binary=${TESATLAS_HUB_RUNUSER:-/usr/sbin/runuser}
 timeout_binary=${TESATLAS_HUB_TIMEOUT:-/usr/bin/timeout}
+former_data_dir=${TESATLAS_HUB_FORMER_DATA_DIR:-/var/lib/teslatlas-hub} # rename:keep
+former_binary=${TESATLAS_HUB_FORMER_BINARY:-/usr/bin/teslatlas-hub} # rename:keep
+# The commit of the program in this package, filled in by scripts/build-deb.sh.
+package_commit=@SOURCE_COMMIT@
 forward_only=0
 
 unit_available() {
@@ -101,51 +110,130 @@ stop_all_services() {
     systemctl stop "$service" || true
 }
 
-hub_is_ready() {
-    status=$(
-        "$timeout_binary" "$health_timeout" "$runuser_binary" -u tesatlas -- \
-            "$hub_binary" --config "$config_file" status 2>/dev/null
-    ) || return 1
-    printf '%s' "$status" | grep -Fq '"ready":true'
+# Runs one command of the installed Hub as the service user.
+run_hub() {
+    hub_timeout=$1
+    shift
+    "$timeout_binary" "$hub_timeout" "$runuser_binary" -u tesatlas -- \
+        "$hub_binary" --config "$config_file" "$@"
 }
 
-# The output is kept for the same reason as the bootstrap output: a history-only
-# Hub never reaches the store in bootstrap, so the preflight is where "newer data"
-# is told apart from a failed migration.
-preflight_output=
-hub_preflight() {
-    preflight_output=$(
+status=
+read_status() {
+    status=$(run_hub "$health_timeout" status 2>/dev/null) || return 1
+}
+
+status_has() {
+    printf '%s' "$status" | grep -Fq -- "$1"
+}
+
+# A rolled-back upgrade leaves the older program in place while dpkg still holds
+# the newer version as unpacked. Configuring that would record a version that is
+# not installed.
+require_package_program() {
+    installed_source=$(
         "$timeout_binary" "$preflight_timeout" "$runuser_binary" -u tesatlas -- \
-            "$hub_binary" --config "$config_file" preflight 2>&1
-    ) || return 1
+            "$hub_binary" source 2>/dev/null
+    ) || installed_source=
+    case $installed_source in
+        */tree/"$package_commit") return 0 ;;
+    esac
+    {
+        echo "TESATLAS_PROGRAM_NOT_FROM_PACKAGE: $hub_binary is not the program of this package"
+        echo "  (it reports ${installed_source:-no source commit}, this package holds $package_commit)."
+        echo "  An earlier upgrade was probably rolled back. Install the package file again:"
+        echo "  apt install --reinstall ./tesatlas-hub_<version>_<arch>.deb"
+    } >&2
+    # With a backup the Hub was stopped for this upgrade and must come back.
+    [ ! -d "$backup_dir" ] || fail_upgrade "the installed program is not the package's"
+    echo "  The Hub was left as it is." >&2
+    exit 1
+}
+
+# The Hub had another name before; its package, service and data are separate
+# from this one, and nothing is moved without the owner.
+warn_former_name() {
+    [ -e "$former_data_dir" ] || [ -L "$former_data_dir" ] || [ -e "$former_binary" ] || return 0
+    {
+        echo "warning: this machine also has a Hub under its earlier name (data folder $former_data_dir)."
+        echo "  This package does not read or move that data. See docs/releases/upgrade.md"
+        echo "  (Moving from the package's earlier name)."
+    } >&2
+}
+
+print_output() {
+    [ -z "$1" ] || printf '%s\n' "$1" | sed 's/^/  /' >&2
+}
+
+config_output=
+hub_accepts_configuration() {
+    config_output=$(run_hub "$health_timeout" config-data-directory 2>&1) || return 1
+}
+
+# Preflight says whether the Hub would start and collect. That is not the same
+# question as whether the data needs a migration, so its output also carries the
+# stored and the supported schema version, whatever else it refuses.
+preflight_output=
+preflight_ready=0
+stored_schema=
+supported_schema=
+hub_preflight() {
+    preflight_ready=1
+    preflight_output=$(run_hub "$preflight_timeout" preflight 2>&1) || preflight_ready=0
+    schema_versions=$(
+        printf '%s\n' "$preflight_output" | sed -n \
+            -e 's/^.*"storedSchemaVersion":\([0-9]\{1,9\}\),"supportedSchemaVersion":\([0-9]\{1,9\}\)[,}].*$/\1 \2/p' \
+            -e 's/^.*schema stored=\([0-9]\{1,9\}\) supported=\([0-9]\{1,9\}\))\{0,1\}$/\1 \2/p' \
+            | tail -n 1
+    )
+    stored_schema=${schema_versions% *}
+    supported_schema=${schema_versions#* }
+    [ -n "$stored_schema" ] && [ -n "$supported_schema" ]
 }
 
 hub_is_unconfigured() {
-    status=$(
-        "$timeout_binary" "$health_timeout" "$runuser_binary" -u tesatlas -- \
-            "$hub_binary" --config "$config_file" status 2>/dev/null
-    ) || return 1
-    printf '%s' "$status" | grep -Fq '"vehicles":[]' || return 1
-    "$timeout_binary" "$preflight_timeout" "$runuser_binary" -u tesatlas -- \
-        "$hub_binary" --config "$config_file" doctor >/dev/null 2>&1
+    read_status && status_has '"vehicles":[]' || return 1
+    run_hub "$preflight_timeout" doctor >/dev/null 2>&1
 }
 
-hub_is_active_unconfigured() {
-    status=$(
-        "$timeout_binary" "$health_timeout" "$runuser_binary" -u tesatlas -- \
-            "$hub_binary" --config "$config_file" status 2>/dev/null
-    ) || return 1
-    printf '%s' "$status" | grep -Fq '"vehicles":[]'
+# The migration opens the store as the service does and makes no key or sign-in:
+# data restored without its keys must still be able to take the original ones.
+migrate_output=
+hub_migrate() {
+    migrate_output=$(run_hub "$migrate_timeout" init 2>&1) || return 1
 }
 
-# Runs the schema migration as the service user. The output is kept so that
-# "this build is older than the data" can be told apart from a failed migration.
-bootstrap_output=
-hub_bootstrap() {
-    bootstrap_output=$(
-        "$timeout_binary" "$bootstrap_timeout" "$runuser_binary" -u tesatlas -- \
-            "$hub_binary" --config "$config_file" bootstrap 2>&1
-    ) || return 1
+hub_main_pid() {
+    main_pid=$(systemctl show -p MainPID --value "$service" 2>/dev/null) || return 1
+    case $main_pid in ''|0|*[!0-9]*) return 1 ;; esac
+}
+
+# Whether the new process serves. "status" reads the stored data by itself, so
+# only the setting it gets from the running process shows that one is there. The
+# API can serve while nothing is collected: between two collection windows,
+# before the first car, and while the sign-in needs the owner.
+sign_in_attention=0
+hub_is_serving() {
+    read_status || return 1
+    status_has '"effectiveAddressLookupEnabled":' || return 1
+    if status_has '"ready":true' || status_has '"vehicles":[]'; then
+        return 0
+    fi
+    # Between two windows no collector runs. A Hub that died in a window leaves
+    # the lease of its last collector, which only the next one replaces.
+    if status_has '"collectionMode":"windows"' \
+        && { status_has '"readinessReason":"collector_absent"' \
+            || status_has '"readinessReason":"collector_stale"'; }; then
+        return 0
+    fi
+    if status_has '"readinessReason":"collector_auth_terminal"'; then
+        sign_in_attention=1
+        return 0
+    fi
+    [ "$preflight_ready" = 0 ] || return 1
+    status_has '"readinessReason":"collector_absent"' \
+        || status_has '"readinessReason":"collector_stale"' \
+        || status_has '"readinessReason":"credential_store_error"'
 }
 
 # Earlier Linux builds created a macOS-style Library folder in the data
@@ -231,6 +319,8 @@ rollback_upgrade() {
     exit 1
 }
 
+# The recorded service state stays, so that the next "dpkg --configure" or the
+# next package starts a Hub that was running before.
 retain_forward_only_stopped() {
     retained=1
     if [ -d /run/systemd/system ]; then
@@ -244,7 +334,6 @@ retain_forward_only_stopped() {
         fi
     fi
     if [ "$retained" = 1 ]; then
-        rm -f "$state_file"
         remove_upgrade_backup || retained=0
     fi
     [ "$retained" = 1 ]
@@ -257,6 +346,8 @@ fail_forward_only() {
     else
         echo "TESATLAS_FORWARD_ONLY_UPGRADE: $reason; cleanup incomplete at $backup_dir" >&2
     fi
+    echo "  Clear the cause, then run: dpkg --configure tesatlas-hub" >&2
+    echo "  That starts the Hub again if it was running before the upgrade." >&2
     exit 1
 }
 
@@ -273,7 +364,7 @@ begin_forward_only() {
 # configuration and data folder ownership and permissions were set, and
 # the files kept for rolling back to the older build were removed.
 fail_data_newer() {
-    newer_detail=$(printf '%s\n' "$bootstrap_output" | grep -F 'unsupported hub schema version' | head -n 1)
+    newer_detail=$(printf '%s\n' "$preflight_output" | grep -F 'unsupported hub schema version' | head -n 1)
     retain_forward_only_stopped || true
     {
         echo "TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in $data_dir is newer than this package can read."
@@ -288,17 +379,85 @@ fail_data_newer() {
     exit 1
 }
 
+# fail_upgrade REASON [OUTPUT]: OUTPUT is what the Hub printed. Without a backup
+# there is nothing to go back to, so the new program is kept, stopped.
 fail_upgrade() {
     reason=$1
-    if [ "$forward_only" = 1 ] \
-        || { [ -f "$backup_dir/forward-only" ] && [ ! -L "$backup_dir/forward-only" ]; }; then
-        fail_forward_only "$reason"
-    fi
-    if [ -d "$backup_dir" ] && [ ! -L "$backup_dir" ]; then
+    print_output "${2:-}"
+    if [ "$forward_only" = 0 ] && [ -d "$backup_dir" ] && [ ! -L "$backup_dir" ] \
+        && [ ! -e "$backup_dir/forward-only" ] && [ ! -L "$backup_dir/forward-only" ]; then
         rollback_upgrade "$reason"
     fi
-    echo "$reason; service remains stopped" >&2
-    exit 1
+    fail_forward_only "$reason"
+}
+
+# The state preinst recorded, or the one kept by an attempt that failed. Without
+# either the present state is recorded, so that a failure below keeps it too.
+load_service_state() {
+    if [ -e "$state_file" ] || [ -L "$state_file" ]; then
+        read_service_state || fail_upgrade "saved service state is invalid"
+        return 0
+    fi
+    hub_present=0
+    hub_active=0
+    hub_enabled=0
+    unit_available "$service" && hub_present=1
+    systemctl is-active --quiet "$service" && hub_active=1
+    systemctl is-enabled --quiet "$service" && hub_enabled=1
+    (umask 077 && printf '%s %s %s 0 0 0 0 0 0\n' \
+        "$hub_present" "$hub_active" "$hub_enabled" > "$state_file.$$")
+    mv -f "$state_file.$$" "$state_file"
+}
+
+# Decides by the schema versions alone whether this upgrade changes the data.
+# Once it may have, the older program is never put back.
+migrate_data() {
+    if ! hub_preflight; then
+        begin_forward_only
+        fail_upgrade "cannot tell which schema the Hub data has" "$preflight_output"
+    fi
+    if [ "$stored_schema" -gt "$supported_schema" ]; then
+        begin_forward_only
+        fail_data_newer
+    fi
+    if [ "$stored_schema" -lt "$supported_schema" ]; then
+        case $preflight_output in
+            *'is below minimum'*)
+                # Refused before anything is written, so going back is safe.
+                fail_upgrade "the Hub data is too old for this package" "$preflight_output"
+                ;;
+        esac
+        begin_forward_only
+        hub_migrate || fail_upgrade "schema migration failed" "$migrate_output"
+        hub_preflight && [ "$stored_schema" -eq "$supported_schema" ] \
+            || fail_upgrade "schema migration did not finish" "$preflight_output"
+    fi
+    if [ "$preflight_ready" = 0 ] && ! hub_is_unconfigured; then
+        read_status || fail_upgrade "the new Hub cannot open its data" "$preflight_output"
+        echo "warning: the Hub needs attention after this upgrade:" >&2
+        print_output "$preflight_output"
+    fi
+}
+
+# The first good answer is not enough: a Hub that cannot open its listener
+# answers, exits and is started again. The same process must still serve later.
+wait_hub_serving() {
+    attempt=1
+    while [ "$attempt" -le "$health_attempts" ]; do
+        systemctl is-active --quiet "$service" \
+            || fail_upgrade "New Hub failed to remain active"
+        if hub_main_pid && hub_is_serving; then
+            serving_pid=$main_pid
+            sleep "$settle_delay"
+            systemctl is-active --quiet "$service" && hub_main_pid \
+                && [ "$main_pid" = "$serving_pid" ] \
+                || fail_upgrade "New Hub failed to remain active"
+            hub_is_serving && return 0
+        fi
+        [ "$attempt" -eq "$health_attempts" ] || sleep "$health_delay"
+        attempt=$((attempt + 1))
+    done
+    fail_upgrade "New Hub did not become ready"
 }
 
 case "${1:-}" in
@@ -306,6 +465,7 @@ case "${1:-}" in
         if [ "${1:-}" = abort-upgrade ] && [ -d "$backup_dir" ]; then
             if [ -f "$backup_dir/forward-only" ] && [ ! -L "$backup_dir/forward-only" ]; then
                 retain_forward_only_stopped || exit 1
+                rm -f "$state_file"
                 exit 0
             else
                 restore_upgrade_payload || exit 1
@@ -320,6 +480,13 @@ esac
 if ! getent passwd tesatlas >/dev/null 2>&1; then
     adduser --system --group --home /var/lib/tesatlas-hub --no-create-home tesatlas
 fi
+
+upgrading=0
+if [ "${1:-}" = configure ] && [ -n "${2:-}" ]; then
+    upgrading=1
+    require_package_program
+fi
+warn_former_name
 
 install -d -o tesatlas -g tesatlas -m 0700 "$data_dir"
 # The capture area for imports is private from the first install, not whatever
@@ -364,36 +531,17 @@ if [ -e "$config_file" ] || [ -L "$config_file" ]; then
     chmod 0640 "$config_file"
 fi
 
-if [ "${1:-}" = configure ] && [ -n "${2:-}" ] && ! hub_preflight; then
-    begin_forward_only
-    case $preflight_output in
-        *'unsupported hub schema version'*)
-            bootstrap_output=$preflight_output
-            fail_data_newer
-            ;;
-    esac
-    if ! hub_bootstrap; then
-        case $bootstrap_output in
-            *'unsupported hub schema version'*) fail_data_newer ;;
-        esac
-        fail_upgrade "schema migration failed"
-    fi
-    hub_preflight || hub_is_unconfigured \
-        || fail_upgrade "migrated Hub failed read-only admission"
+if [ "$upgrading" = 1 ]; then
+    [ ! -d /run/systemd/system ] || load_service_state
+    # A refused configuration says nothing about the data, which is untouched.
+    hub_accepts_configuration \
+        || fail_upgrade "the new Hub refuses the configuration $config_file" "$config_output"
+    migrate_data
 fi
 
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    if [ "${1:-}" = configure ] && [ -n "${2:-}" ]; then
-        if [ -f "$state_file" ]; then
-            read_service_state || fail_upgrade "saved service state is invalid"
-        else
-            hub_present=1
-            hub_active=0
-            hub_enabled=0
-            systemctl is-active --quiet "$service" && hub_active=1
-        fi
-
+    if [ "$upgrading" = 1 ]; then
         stop_recorded_service "$service" "$hub_present" "$hub_active" \
             || fail_upgrade "Hub service could not remain stopped"
 
@@ -403,26 +551,11 @@ if [ -d /run/systemd/system ]; then
             systemctl reset-failed "$service" 2>/dev/null || true
             systemctl start "$service" \
                 || fail_upgrade "New Hub failed to start"
+            wait_hub_serving
+            [ "$sign_in_attention" = 0 ] \
+                || echo "warning: the Hub serves its history, but its vehicle sign-in has ended; sign in again" >&2
         else
             systemctl stop "$service" || true
-        fi
-        if [ "$hub_active" = 1 ]; then
-            attempt=1
-            ready=0
-            while [ "$attempt" -le "$health_attempts" ]; do
-                systemctl is-active --quiet "$service" || {
-                    fail_upgrade "New Hub failed to remain active"
-                }
-                if hub_is_ready || hub_is_active_unconfigured; then
-                    ready=1
-                    break
-                fi
-                [ "$attempt" -eq "$health_attempts" ] || sleep "$health_delay"
-                attempt=$((attempt + 1))
-            done
-            if [ "$ready" != 1 ]; then
-                fail_upgrade "New Hub did not become ready"
-            fi
         fi
     fi
 fi

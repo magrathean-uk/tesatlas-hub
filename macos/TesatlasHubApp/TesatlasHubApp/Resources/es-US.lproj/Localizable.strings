@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Ayuda de Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Se rechazó la configuración de desarrollo del Hub local";
 "hub.AppDelegate.229.54" = "Salir";
-"hub.AppDelegate.332.71" = "Vista general muestra el estado del Hub de un vistazo. Vehículos incluye el estado y los comandos. Actividad reúne los eventos recientes, y Configuración incluye las conexiones, los diagnósticos, las importaciones y los detalles del servicio.";
+"hub.AppDelegate.332.71" = "Vista general muestra el estado del Hub de un vistazo. Actividad reúne los eventos recientes, y Configuración incluye las conexiones, los diagnósticos, las importaciones y los detalles del servicio.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Ver licencia";
 "hub.AppDelegate.349.76" = "Código fuente correspondiente";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub está listo";
 "hub.OnboardingWindowController.602.1926" = "Tu propio colector de telemetría de Tesla, que se ejecuta de forma local en esta Mac.";
 "hub.OnboardingWindowController.604.1927" = "Configura un Hub nuevo o importa tu historial de la aplicación de origen.";
-"hub.OnboardingWindowController.606.1928" = "Para empezar, inicia sesión con tu cuenta de propietario de Tesla. Fleet Telemetry está disponible si lo prefieres.";
+"hub.OnboardingWindowController.606.1928" = "Para empezar, inicia sesión con tu cuenta de propietario de Tesla.";
 "hub.OnboardingWindowController.608.1929" = "Crea una aplicación de Tesla Fleet y pega sus credenciales a continuación.";
 "hub.OnboardingWindowController.612.1931" = "Conéctate al servidor de la aplicación de origen para importar el historial del vehículo.";
 "hub.OnboardingWindowController.614.1932" = "Verificando que todo esté bien configurado.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "El Hub no se inició y no se pudo eliminar su inicio incompleto: %1$@ Presiona «Conectar Tesla» para terminar de eliminarlo.";
 
 "hub.signIn.idle.title" = "Hub está configurado y funcionando en esta Mac";
-"hub.signIn.idle.detail" = "El inicio de sesión de Tesla solo se abre durante una ventana de recopilación, y se te avisará cuando se abra una. Si cierras esta ventana, Hub sigue funcionando.";
+"hub.signIn.idle.detail" = "El inicio de sesión de Tesla solo se abre durante una ventana de recopilación. Si cierras esta ventana, Hub sigue funcionando.";
 "hub.signIn.pageSubtitle" = "Inicia sesión con Tesla mientras haya una ventana de recopilación abierta.";
 "hub.signIn.privacy" = "Tu contraseña de Tesla solo se envía a Tesla. Hub conserva su propio acceso, cifrado en esta Mac.";
 "hub.signIn.fleetDetail" = "La API oficial de streaming de Tesla, con tu propia aplicación de la API Fleet.";

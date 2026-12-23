@@ -374,11 +374,22 @@ certificate for that address, so the Hub must own a private LAN address.
 Publishing a port is not enough. Options, with their costs:
 
 - Give the container its own LAN address with a macvlan network (the
-  `compose.history-lan.yaml` overlay: `TESATLAS_HUB_LAN_PARENT`,
-  `TESATLAS_HUB_LAN_SUBNET`, `TESATLAS_HUB_LAN_IP`), then run `lan-tls
-  --listen-ip <that address>` and set `bind` and `public_url` to it. The Docker
-  host itself cannot reach a macvlan address (a Linux limitation); other LAN
-  devices can.
+  `compose.history-lan.yaml` overlay). Run `lan-tls --listen-ip <that address>`
+  and set `bind` and `public_url` to it, then set the overlay's four variables
+  and start the Hub with both files:
+
+  ```sh
+  export TESATLAS_HUB_LAN_PARENT=<host interface on the LAN>
+  export TESATLAS_HUB_LAN_SUBNET=<LAN subnet>    # for example 192.168.1.0/24
+  export TESATLAS_HUB_LAN_GATEWAY=<router>       # for example 192.168.1.1
+  export TESATLAS_HUB_LAN_IP=<free private address outside the DHCP range>
+  docker compose -f compose.yaml -f packaging/docker/compose.history-lan.yaml \
+    --profile history up -d hub-history
+  ```
+
+  `-f` replaces `COMPOSE_FILE`, so if you trust a private recorder CA add
+  `-f secrets/recorder-ca.compose.yaml` as well. The Docker host itself cannot
+  reach a macvlan address (a Linux limitation); other LAN devices can.
 - Run the Debian package, which binds the host's own address.
 
 ## ARM64
@@ -469,8 +480,6 @@ runtime evidence.
 The core Hub's published port defaults to `127.0.0.1:8443`. Change the explicit
 host bind only when the certificate, `public_url`, firewall and trusted hostname
 agree.
-The private Fleet ingestion and command-proxy ports are not published by the
-core service. Direct Fleet polling and a self-hosted telemetry receiver are separate collection choices.
 
 `/healthz` reports that the process responds. `/readyz` reports the service's
 actual serving conditions and may remain unavailable while setup or collection

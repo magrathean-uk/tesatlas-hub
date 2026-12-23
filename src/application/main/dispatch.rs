@@ -996,8 +996,9 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         all_vehicles: bool,
     ) -> Result<serde_json::Value, OperatorRefusal> {
         use tesatlas_hub::auth::credential_sign_in as sign_in;
-        // The car choice is checked first: a bad one refuses with nothing
-        // sent and the code unspent.
+        // Both checks come before the exchange, so the code stays unspent.
+        sign_in::owner_sign_in_precondition(tesatlas_hub::config::collector_mode(&self.config.collector))
+            .map_err(|error| OperatorRefusal::new(error.key, sign_in::SignInPreconditionError::TEXT))?;
         let selection = sign_in::owner_car_selection(vehicle_id, all_vehicles).map_err(setup_refusal)?;
         // DEC-088: the service exchanges the owner's code itself, with the
         // standard public owner client, at the owner token endpoint. The
@@ -1005,9 +1006,8 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         // immediately before its one send. Only that exchange's answer is
         // stored, with origin hub_login; any refusal leaves the store as it
         // was and names a fixed code, never the material. M02-T13: the same
-        // material again, while that pair is still stored, resumes the
-        // sign-in with no request to Tesla. Car discovery then runs inside
-        // the same custody and window, with the vault's own pair.
+        // material, while its pair is stored, resumes with no request. Car
+        // discovery runs in the same custody and window, with the vault's pair.
         let report = owner_setup(
             &self.custody,
             &*self.kick,
@@ -1631,6 +1631,14 @@ async fn run_history_only_service(
         }),
     )?;
 
+    // A history rebuild replaces the whole head, so this service frees the
+    // packs of expired heads too.
+    let reclaim = tesatlas_hub::runtime::shutdown::TrackedWorker::new("storage reclaim");
+    let reclaim_store = store.clone();
+    reclaim.start(move |cancelled| {
+        run_storage_reclaim(&reclaim_store, STORAGE_RECLAIM_POLL, STORAGE_RECLAIM_SWEEP, cancelled);
+    })?;
+
     let mut refresh = start_history_service_refresh(config, &store, &admission, &maintenance);
     let stopping_refresh = refresh.as_ref().map(|refresh| refresh.stop_handle());
     let stopping = Arc::clone(&budget);
@@ -1657,9 +1665,11 @@ async fn run_history_only_service(
     budget.begin();
     backup.request_stop();
     let refresh_budget = Arc::clone(&budget);
-    let (channel_stopped, backup_stopped, refresh_stopped) = tokio::join!(
+    let reclaim_budget = Arc::clone(&budget);
+    let (channel_stopped, backup_stopped, reclaim_stopped, refresh_stopped) = tokio::join!(
         tokio::task::spawn_blocking(move || drop(channel)),
         tokio::task::spawn_blocking(move || backup.stop_within(&budget)),
+        tokio::task::spawn_blocking(move || reclaim.stop_within(&reclaim_budget)),
         async {
             if let Some(refresh) = refresh.as_mut() {
                 refresh.stop_within(&refresh_budget).await?;
@@ -1670,6 +1680,7 @@ async fn run_history_only_service(
     result?;
     channel_stopped?;
     backup_stopped??;
+    reclaim_stopped??;
     refresh_stopped?;
     Ok(())
 }
@@ -2390,8 +2401,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 // Issue #51: after the listener is bound, one tracked worker
                 // logs the inventory and then reconciles the pack store in
                 // the background (orphan final names, missing or damaged
-                // objects). Starting it never waits for it, and the service
-                // stop cancels and joins it within the shutdown budget.
+                // objects). It then stays to free the packs of expired heads.
+                // Starting it never waits for it, and the service stop
+                // cancels and joins it within the shutdown budget.
                 let diagnostics_worker = std::sync::Arc::new(
                     tesatlas_hub::runtime::shutdown::TrackedWorker::new("pack reconciliation"),
                 );
@@ -2530,6 +2542,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                                 if !cancelled() {
                                     log_pack_reconciliation(&store, cancelled);
                                 }
+                                run_storage_reclaim(
+                                    &store, STORAGE_RECLAIM_POLL, STORAGE_RECLAIM_SWEEP, cancelled,
+                                );
                             });
                             if let Err(error) = started {
                                 tracing::warn!(%error, "pack reconciliation did not start");
@@ -2973,86 +2988,5 @@ mod observation_outcome_tests {
 
 #[cfg(all(test, unix))]
 mod sign_in_input_tests {
-    use super::*;
-
-    const DEADLINE: Duration = Duration::from_millis(500);
-
-    /// Synthetic input that arrives only after the service's request deadline.
-    struct Typed(&'static [u8]);
-
-    impl Read for Typed {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            std::thread::sleep(DEADLINE * 3 / 2);
-            self.0.read(buffer)
-        }
-    }
-
-    struct Answers;
-
-    impl operator::channel::OperatorHandler for Answers {
-        fn handle(&self, _: OperatorRequest) -> Result<serde_json::Value, OperatorRefusal> {
-            Ok(serde_json::json!({"answered": true}))
-        }
-    }
-
-    #[test]
-    fn input_typed_past_the_request_deadline_still_reaches_the_service() {
-        let root = tempfile::tempdir().expect("synthetic Hub");
-        let _service = operator::channel::ChannelServer::bind_with_deadline(
-            root.path(), std::sync::Arc::new(Answers), DEADLINE,
-        ).expect("channel bound");
-        let proof = operator::channel::connect(root.path()).expect("the service runs");
-        let (bytes, stream) = read_sign_in_input(proof, root.path(), Typed(b"typed"), "setup")
-            .expect("input and a fresh connection");
-        assert_eq!(bytes.as_slice(), b"typed");
-        let answer = operator::channel::exchange(stream, &OperatorRequest::WindowStatus, FORWARD_TIMEOUT)
-            .expect("the service answers");
-        assert_eq!(answer["answered"], true);
-    }
-}
-
-/// Issue #51: the background pack reconciliation of one service run. Logs
-/// its status and counts with diagnostic codes, never a digest or a path.
-#[cfg(unix)]
-fn log_pack_reconciliation(store: &HubStore, cancelled: &dyn Fn() -> bool) {
-    use tesatlas_hub::db::PackReconciliationStatus as Status;
-    tracing::info!(status = "running", "Hub pack reconciliation");
-    let status = match store.reconcile_packs(cancelled) {
-        Ok(report) if report.complete => Status::Completed(report),
-        Ok(report) => Status::Incomplete(report),
-        Err(error) => Status::Failed(error.to_string()),
-    };
-    match status {
-        Status::Completed(report) | Status::Incomplete(report) => {
-            let codes = report.codes().join(",");
-            let fields = (
-                report.final_names,
-                report.unreferenced_finals,
-                report.unclassified_finals,
-                report.referenced_checked,
-                report.missing_objects + report.not_regular_objects,
-                report.size_mismatches,
-                report.digest_mismatches,
-            );
-            let status = if report.complete { "completed" } else { "incomplete" };
-            if codes.is_empty() {
-                tracing::info!(status, final_names = fields.0, checked = fields.3, "Hub pack reconciliation");
-            } else {
-                tracing::warn!(
-                    status,
-                    codes = %codes,
-                    final_names = fields.0,
-                    unreferenced = fields.1,
-                    unclassified = fields.2,
-                    checked = fields.3,
-                    missing = fields.4,
-                    size_mismatches = fields.5,
-                    digest_mismatches = fields.6,
-                    "Hub pack reconciliation"
-                );
-            }
-        }
-        Status::Failed(error) => tracing::warn!(status = "failed", %error, "Hub pack reconciliation"),
-        Status::Pending | Status::Running => {}
-    }
+    include!("sign_in_input_tests.rs");
 }
