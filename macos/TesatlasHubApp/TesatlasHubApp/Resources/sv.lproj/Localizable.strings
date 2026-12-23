@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Arbetar…";
 "hub.repairs.noCars" = "Inga bilar att visa.";
 "hub.repairs.done.noChange" = "Inget behövde repareras.";
+"hub.repairs.done.refused" = "Hub hittade luckor men kan inte reparera dem.";
 "hub.repairs.done.repaired" = "Historiken reparerad (batch %1$@). Du kan ångra den.";
 "hub.repairs.done.deferred" = "Kontrollen sköts upp. Hub tittar igen senare.";
 "hub.repairs.done.protected" = "Skyddad från reparation.";

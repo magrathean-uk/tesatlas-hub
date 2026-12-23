@@ -78,7 +78,7 @@ async fn design_later_98_offered_full_and_changed_set_packs_survive_two_rotation
     let preview =
         crate::db::physical_v3_admission_from_manifest(&second.manifest, binding.selected_car_id)
             .expect("B identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first,
         &preview,
         &binding,
@@ -691,7 +691,7 @@ async fn design_later_98_changed_set_with_a_damaged_signature_is_not_leased() {
     let preview =
         crate::db::physical_v3_admission_from_manifest(&second.manifest, binding.selected_car_id)
             .expect("B identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first,
         &preview,
         &binding,

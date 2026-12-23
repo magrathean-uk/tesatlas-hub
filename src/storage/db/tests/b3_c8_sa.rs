@@ -7,7 +7,7 @@
 //! record alone, so the cases that need the stored row an edit targets (C8
 //! T09, C8 R7, C8 R8) run on the pure function with the stored record passed
 //! in. The id allocation, the same-place rule and the import reconciliation
-//! beyond activation belong to the save flow tests of `b3_c8_sb` (C8 T1 to C8
+//! beyond activation belong to the save flow tests of `geofence_save_and_import` (C8 T1 to C8
 //! T3, C8 T10, C8 T41 to C8 T48); the report lists and `source_owned` of the
 //! activation cases are asserted here (C8 T13, C8 T14). Synthetic data only.
 

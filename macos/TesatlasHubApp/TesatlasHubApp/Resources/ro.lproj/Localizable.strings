@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Se lucrează…";
 "hub.repairs.noCars" = "Nicio mașină de afișat.";
 "hub.repairs.done.noChange" = "Nu era nimic de reparat.";
+"hub.repairs.done.refused" = "Hub a găsit goluri, dar nu le poate repara.";
 "hub.repairs.done.repaired" = "Istoric reparat (lotul %1$@). Poți anula.";
 "hub.repairs.done.deferred" = "Verificarea a fost amânată. Hub va verifica din nou mai târziu.";
 "hub.repairs.done.protected" = "Protejat de reparare.";

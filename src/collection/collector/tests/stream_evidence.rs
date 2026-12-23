@@ -428,44 +428,6 @@ fn a_held_car_keeps_its_hold_and_gets_no_read_from_a_frame() {
     assert_eq!(disabled.scheduler.vehicles[&id].last_in_use, None);
 }
 
-// ---- R37: telemetry evidence ----------------------------------------------------------------
-
-#[test]
-fn telemetry_evidence_applies_the_same_rules_as_the_stream() {
-    let mut core = Core::owner();
-    let id = core_id(1);
-    first_read_parked(&mut core);
-    // Charging makes a read due, within the spacing, from an Online car.
-    core.scheduler.telemetry_evidence(
-        id,
-        Some("P"),
-        Some("DetailedChargeStateCharging"),
-        core.at(30),
-    );
-    assert_eq!(
-        core.scheduler.vehicles[&id].next_read_due,
-        Some(core.at(30))
-    );
-    // Gear D after C1 R40a normalisation is motion.
-    let mut driving = Core::owner();
-    first_read_parked(&mut driving);
-    driving
-        .scheduler
-        .telemetry_evidence(id, Some("ShiftStateD"), None, driving.at(30));
-    assert_eq!(driving.scheduler.vehicles[&id].phase, PollPhase::Driving);
-    assert_eq!(
-        driving.scheduler.vehicles[&id].reason,
-        "use_evidence_telemetry"
-    );
-    // A parked, idle message makes nothing.
-    let mut idle = Core::owner();
-    first_read_parked(&mut idle);
-    let before = idle.scheduler.vehicles[&id].next_read_due;
-    idle.scheduler
-        .telemetry_evidence(id, Some("P"), Some("Disconnected"), idle.at(30));
-    assert_eq!(idle.scheduler.vehicles[&id].next_read_due, before);
-}
-
 // ---- R28: when a stream runs --------------------------------------------------------------------
 
 /// Car 1 online with a first read, in the given mode.

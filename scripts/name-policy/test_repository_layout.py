@@ -107,6 +107,20 @@ class LayoutTests(unittest.TestCase):
         self.put('src/api/oversized.rs', '// line\n' * 3001)
         self.check(False)
 
+    def test_task_code_name(self):
+        self.put('src/api/v2_rows.rs', '// Rows\n')
+        self.check(True)
+        self.put('src/api/m06_t99.rs', '// Tests\n')
+        self.assertIn('src/api/m06_t99.rs', self.check(False).stderr)
+
+    def test_a_module_counts_with_its_fragments(self):
+        names = [f'part_{index}.rs' for index in range(6)]
+        for name in names:
+            self.put('src/api/' + name, '// line\n' * 2900)
+        self.check(True)
+        self.put('src/api/whole.rs', ''.join(f'include!("{name}");\n' for name in names))
+        self.assertIn('src/api/whole.rs (17406)', self.check(False).stderr)
+
     def test_owner_lock(self):
         self.check(True)
         self.put('NOTICE', 'Changed notice\n')

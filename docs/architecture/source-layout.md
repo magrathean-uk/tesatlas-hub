@@ -19,6 +19,12 @@ the narrowest owning domain; `src/lib.rs` is the only Rust file permitted at the
 | Storage | `src/storage/` | SQLite catalogue, recovery, transactions, and durable models |
 | Sync | `src/sync/` | Immutable packs, publication, prepared maps, physical-row scanning, manifests, delivery and logical updates |
 
+The intended direction of use is platform, then storage, sync, import, collection
+and runtime, with the API and the application on top: a domain uses those named before
+it. The code does not keep to this everywhere today, and no check enforces it. New code
+does not add a use in the other direction; what several domains need, such as the check
+that stops a long build, belongs in `src/platform/`.
+
 The `tesatlas_hub` library is internal to this repository: the Hub binaries
 and the tests build on it, and it is not a supported external API. Its public
 items may change or be removed without notice. The crate keeps short module
@@ -40,7 +46,9 @@ binaries and tests use them. New code should use domain paths such as
 
 The layout gate rejects flat source modules, nonconforming Rust names,
 tool-specific repository metadata, missing domains, and source units above the
-line ceiling.
+line ceiling. It also counts a module together with the fragments it includes:
+at most 15,000 lines, with a higher limit for `src/storage/db.rs` and
+`src/collection/collector.rs` that goes down as parts leave them.
 
 ## Understand split modules
 
@@ -50,9 +58,16 @@ so the refactor changes physical navigation without changing privacy or public
 behaviour. Fragment names describe the responsibility they contain; generic
 numbered names are forbidden by convention.
 
+All fragments of a module share its names and its private items, so a fragment
+hides nothing from the others. A new responsibility goes into a child module
+with its own imports, as `src/storage/db/device_grants.rs` does.
+
 Tests follow the same rule. Shared fixtures remain in the parent test module,
 and named fragments group database migration, pairing, projection, scheduler,
-terrain, pack-contract, and delta cases.
+terrain, pack-contract, and delta cases. A test file is named after what it tests,
+so that its name works as a test filter; a task code goes into its header comment.
+The layout gate refuses new names that start with a task code and lists the older
+files that still have one.
 
 ## Packages in this repository
 

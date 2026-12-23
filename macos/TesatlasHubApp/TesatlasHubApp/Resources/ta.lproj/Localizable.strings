@@ -888,6 +888,7 @@
 "hub.repairs.working" = "செயல்பாட்டில்…";
 "hub.repairs.noCars" = "காட்ட கார்கள் இல்லை.";
 "hub.repairs.done.noChange" = "பழுதுநீக்க எதுவும் இல்லை.";
+"hub.repairs.done.refused" = "Hub இடைவெளிகளைக் கண்டறிந்தது, ஆனால் அவற்றைப் பழுதுநீக்க முடியாது.";
 "hub.repairs.done.repaired" = "வரலாறு பழுதுநீக்கப்பட்டது (தொகுதி %1$@). நீங்கள் இதைச் செயல்தவிர்க்கலாம்.";
 "hub.repairs.done.deferred" = "சோதனை ஒத்திவைக்கப்பட்டது. Hub பிறகு மீண்டும் பார்க்கும்.";
 "hub.repairs.done.protected" = "பழுதுநீக்கத்திலிருந்து பாதுகாக்கப்பட்டது.";

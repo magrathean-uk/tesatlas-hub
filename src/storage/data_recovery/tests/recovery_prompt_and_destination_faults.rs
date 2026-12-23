@@ -9,9 +9,9 @@
 // (finding 6, through a seam in the PTY child). Synthetic data only.
 
 #[cfg(target_os = "macos")]
-use super::m06_t14::{Pty, finish_with_next_line, wait_for_prompt};
+use super::recovery_password_prompt::{Pty, finish_with_next_line, wait_for_prompt};
 use super::{
-    m06_t14::{PTY_SCENARIO, pty_child_report},
+    recovery_password_prompt::{PTY_SCENARIO, pty_child_report},
     *,
 };
 use crate::data_recovery::{
@@ -180,7 +180,7 @@ fn data_recovery_pty_child_with_failing_restore() {
 #[cfg(target_os = "macos")]
 #[test]
 fn data_recovery_f6_pty_failed_restoration_is_reported() {
-    let mut pty = Pty::start("m06_t14_seams::data_recovery_pty_child_with_failing_restore", "single");
+    let mut pty = Pty::start("recovery_prompt_and_destination_faults::data_recovery_pty_child_with_failing_restore", "single");
     wait_for_prompt(&mut pty);
     pty.send(b"correct horse battery staple\n");
     let shown = finish_with_next_line(pty);

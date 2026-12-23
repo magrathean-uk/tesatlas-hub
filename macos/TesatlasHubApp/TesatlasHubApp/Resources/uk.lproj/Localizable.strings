@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Виконується…";
 "hub.repairs.noCars" = "Немає автомобілів для показу.";
 "hub.repairs.done.noChange" = "Виправляти не було чого.";
+"hub.repairs.done.refused" = "Hub знайшов прогалини, але не може їх виправити.";
 "hub.repairs.done.repaired" = "Історію виправлено (пакет %1$@). Це можна скасувати.";
 "hub.repairs.done.deferred" = "Перевірку відкладено. Hub перевірить пізніше.";
 "hub.repairs.done.protected" = "Захищено від виправлення.";

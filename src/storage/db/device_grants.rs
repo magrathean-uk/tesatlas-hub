@@ -5,6 +5,11 @@
 // lookup resolves that inside its own SQL, so an ungranted vehicle or pack is
 // indistinguishable from an unknown one.
 
+use rusqlite::{OptionalExtension, params};
+use uuid::Uuid;
+
+use super::{HubStore, PairedDeviceRecord, PublishedVehicle, StoreError, paired_device_from_row};
+
 /// Which vehicles one request may see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VehicleScope {

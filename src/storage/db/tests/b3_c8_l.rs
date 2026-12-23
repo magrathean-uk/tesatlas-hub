@@ -5,12 +5,12 @@
 //! relabel of stored drives and charges after a fence save, delete or import,
 //! its order, its rollback, and the served names of the labelled fields.
 //! Synthetic data only. The relabel half of C8 T15 and C8 T42 and the import
-//! half of C8 T48 are asserted in `b3_c8_sb`.
+//! half of C8 T48 are asserted in `geofence_save_and_import`.
 //! The neutral served-key half of C8 T46 (C6 Part C, C6-C1) is asserted in
 //! `c8_t46_served_names_tariff_snapshot` through the four item routes.
 
 use super::b3_c8_sa::{Fence, c8_store, c8_vehicle, fence, imported};
-use super::b3_c8_sb::{
+use super::geofence_save_and_import::{
     Durable, H, drive_labels, drive_row, durable, end_label, export_revision,
     geofence_entity_mutations, imp, mutation_log, relabel_page_reads, save, seed_drive, with_cost,
     with_radius,

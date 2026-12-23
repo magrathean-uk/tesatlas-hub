@@ -888,6 +888,7 @@
 "hub.repairs.working" = "کام جاری ہے…";
 "hub.repairs.noCars" = "دکھانے کے لیے کوئی گاڑی نہیں۔";
 "hub.repairs.done.noChange" = "مرمت کے لیے کچھ نہیں تھا۔";
+"hub.repairs.done.refused" = "Hub کو خلا ملے، لیکن وہ ان کی مرمت نہیں کر سکتا۔";
 "hub.repairs.done.repaired" = "ہسٹری کی مرمت ہو گئی (بیچ %1$@)۔ آپ اسے واپس کر سکتے ہیں۔";
 "hub.repairs.done.deferred" = "جانچ مؤخر کر دی گئی۔ Hub بعد میں دوبارہ دیکھے گا۔";
 "hub.repairs.done.protected" = "مرمت سے محفوظ کر دیا گیا۔";

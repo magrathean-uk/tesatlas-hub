@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Đang xử lý…";
 "hub.repairs.noCars" = "Không có xe để hiển thị.";
 "hub.repairs.done.noChange" = "Không có gì cần sửa.";
+"hub.repairs.done.refused" = "Hub tìm thấy khoảng trống nhưng không thể sửa.";
 "hub.repairs.done.repaired" = "Đã sửa lịch sử (lô %1$@). Bạn có thể hoàn tác.";
 "hub.repairs.done.deferred" = "Lần kiểm tra đã hoãn. Hub sẽ xem lại sau.";
 "hub.repairs.done.protected" = "Đã bảo vệ khỏi việc sửa chữa.";

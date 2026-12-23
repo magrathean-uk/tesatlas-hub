@@ -289,6 +289,8 @@ final class BrokenDriveRepairTests: XCTestCase {
         XCTAssertEqual(HubRepairAction.protect(entity: .drive, id: 3).arguments,
                        ["protect", "--entity", "drive", "--entity-id", "3", "--reason", "protect"])
         XCTAssertEqual(HubRepairResult.parse(.checkNow, result: ["outcome": "deferred", "reason": "backup"]), .deferred)
+        XCTAssertEqual(HubRepairResult.parse(.checkNow, result: ["outcome": "refused", "refused": ["samples_not_materialised": 4]]),
+                       .refused)
         XCTAssertEqual(HubRepairResult.parse(.attest([1]), result: ["requested": 1, "attested": 1]),
                        .attested(requested: 1, attested: 1))
         XCTAssertNil(HubRepairResult.parse(.undo(.batch(1)), result: ["outcome": "other"]))

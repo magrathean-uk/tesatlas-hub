@@ -363,7 +363,7 @@ impl SourceDbStage {
             let mut buffer = vec![0_u8; BLOCK_BYTES];
             let mut offset = 0_u64;
             loop {
-                crate::runtime::operator::authority::HandbackBuildStop::check().map_err(io)?;
+                crate::platform::build_stop::HandbackBuildStop::check().map_err(io)?;
                 let read = source.read_at(&mut buffer, offset).map_err(io)?;
                 if read == 0 {
                     break;
@@ -501,7 +501,7 @@ impl SourceDbStage {
             let mut buffer = vec![0_u8; BLOCK_BYTES];
             let mut offset = 0_u64;
             loop {
-                crate::runtime::operator::authority::HandbackBuildStop::check().map_err(io)?;
+                crate::platform::build_stop::HandbackBuildStop::check().map_err(io)?;
                 let read = decoder.read(&mut buffer).map_err(corrupt)?;
                 if read == 0 {
                     break;

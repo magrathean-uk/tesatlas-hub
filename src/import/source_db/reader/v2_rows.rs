@@ -172,7 +172,6 @@ fn retain_row(total: &mut usize, maximum: usize) -> Result<(), SourceDbReaderErr
     Ok(())
 }
 
-#[allow(dead_code)] // reached only from the intentionally unlinked candidate reader.
 fn decode_settings_v2_2(row: &Row) -> Result<SourceDbSettingsPhysicalV2_2, SourceDbReaderError> {
     Ok(SourceDbSettingsPhysicalV2_2 {
         id: required_i64(row, "settings", "id")?,
@@ -205,7 +204,6 @@ fn decode_settings_v2_2(row: &Row) -> Result<SourceDbSettingsPhysicalV2_2, Sourc
     })
 }
 
-#[allow(dead_code)] // reached only from the intentionally unlinked candidate reader.
 fn decode_car_and_car_settings_v2_2(
     row: &Row,
 ) -> Result<(SourceDbCarPhysicalV2_2, SourceDbCarSettingsPhysicalV2_2), SourceDbReaderError> {

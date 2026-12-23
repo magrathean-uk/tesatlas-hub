@@ -888,6 +888,7 @@
 "hub.repairs.working" = "בעבודה…";
 "hub.repairs.noCars" = "אין רכבים להצגה.";
 "hub.repairs.done.noChange" = "לא היה מה לתקן.";
+"hub.repairs.done.refused" = "Hub מצא פערים, אך אינו יכול לתקן אותם.";
 "hub.repairs.done.repaired" = "ההיסטוריה תוקנה (אצווה %1$@). אפשר לבטל זאת.";
 "hub.repairs.done.deferred" = "הבדיקה נדחתה. Hub יבדוק שוב מאוחר יותר.";
 "hub.repairs.done.protected" = "מוגן מפני תיקון.";

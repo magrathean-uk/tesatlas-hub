@@ -888,6 +888,7 @@
 "hub.repairs.working" = "In corso…";
 "hub.repairs.noCars" = "Nessuna auto da mostrare.";
 "hub.repairs.done.noChange" = "Non c'era nulla da riparare.";
+"hub.repairs.done.refused" = "Hub ha trovato lacune, ma non può ripararle.";
 "hub.repairs.done.repaired" = "Storico riparato (lotto %1$@). Puoi annullarlo.";
 "hub.repairs.done.deferred" = "Il controllo è stato rinviato. Hub controllerà di nuovo più tardi.";
 "hub.repairs.done.protected" = "Protetto dalla riparazione.";

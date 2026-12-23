@@ -34,16 +34,16 @@
 //! - [`LiveChange::Live`]: the live journal reached a sequence (adopted when it
 //!   is ahead of the current one).
 //!
-//! Until the refresh calls the publisher itself, an interim sampler feeds the
-//! same trait: while a vehicle has at least one waiter, one task looks at the
-//! catalogue every [`SAMPLE_INTERVAL`] on one held connection, reads nothing unless
-//! SQLite's `data_version` says another connection committed, and then reads
+//! The history refresh reports through [`forward_change_feed`]. For a change
+//! that nothing reports, a sampler feeds the same trait: while a vehicle has at
+//! least one waiter, one task looks at the catalogue every [`SAMPLE_INTERVAL`]
+//! on one held connection, reads nothing unless SQLite's `data_version` says another connection committed, and then reads
 //! the vehicle's physical head, lineage head and history refresh basis and
 //! publishes what changed. It also reads where the live overlay's journal
 //! stands (its own store, one row) on every sample, so a live step is news
 //! even when nothing in the catalogue moved with it. It stops when the last waiter leaves, so an idle Hub
-//! does no sampling at all. A publisher call makes the sampler redundant but not wrong
-//! (a change seen twice only wakes a waiter twice).
+//! does no sampling at all. A change that is both reported and sampled only wakes
+//! a waiter twice.
 
 use super::*;
 use rusqlite::OptionalExtension;
@@ -66,7 +66,7 @@ const MAX_TIMEOUT_S: u64 = 25;
 /// more CPU than the same reads in turn.
 const AUTH_RECHECK: Duration = Duration::from_secs(5);
 const RECHECK_SPREAD_MS: u64 = 2_500;
-/// The interim sampler's period; a wake after a change is at most this late.
+/// The sampler's period; a wake after a change is at most this late.
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const BUSY_RETRY_AFTER_S: &str = "5";
 /// Whether the request selected hub-sync-v1@1.7.0, exactly once.
@@ -94,7 +94,7 @@ pub(crate) enum LiveChange {
     /// moves the live sequence by one.
     Head { head_sequence: u64 },
     /// The live journal reached `live_sequence`; adopted when ahead of ours.
-    #[allow(dead_code)] // fed by the live journal once it publishes; tested through the trait
+    #[allow(dead_code)] // only tests report it; the sampler reads the live journal itself
     Live { live_sequence: u64 },
 }
 
@@ -104,7 +104,6 @@ pub(crate) trait LivePublisher: Send + Sync {
 }
 
 /// The process-wide publisher every router of this process waits on.
-#[allow(dead_code)] // the seam of the history refresh, which has not been wired to it yet
 pub(crate) fn publisher() -> Arc<dyn LivePublisher> {
     process()
 }
@@ -133,16 +132,16 @@ struct Channel {
     /// Waiters currently reading this vehicle; the sampler runs while above zero.
     users: usize,
     sampler_running: bool,
-    /// What the interim sampler last saw. `None` until its first sample.
+    /// What the sampler last saw. `None` until its first sample.
     sampled: Option<Sampled>,
     /// Whether the head in the state came from a publisher or a sample, so a
     /// first sample never overwrites one a publisher already set.
     head_known: bool,
-    /// The interim sampler's held connection and last reading.
+    /// The sampler's held connection and last reading.
     reader: Arc<Mutex<SamplerReader>>,
 }
 
-/// The interim sampler's held read connection and what it last read.
+/// The sampler's held read connection and what it last read.
 #[derive(Default)]
 struct SamplerReader {
     connection: Option<rusqlite::Connection>,
@@ -150,7 +149,7 @@ struct SamplerReader {
     last: Option<Sampled>,
 }
 
-/// What one interim sample read. The heads are compared whole (a rotation to
+/// What one sample read. The heads are compared whole (a rotation to
 /// another snapshot is a change), but only the sequence is reported.
 #[derive(Clone, PartialEq)]
 struct Sampled {
@@ -324,7 +323,7 @@ impl LiveWait {
         self.channel(&mut inner, vehicle_id).sender.subscribe()
     }
 
-    /// One interim sample of the vehicle, published as changes (the first
+    /// One sample of the vehicle, published as changes (the first
     /// sample only sets the baseline).
     async fn sample_and_apply(self: &Arc<Self>, store: &Arc<HubStore>, vehicle_id: Uuid) {
         let store = Arc::clone(store);
@@ -371,7 +370,7 @@ impl LiveWait {
         self.sample_and_apply(store, vehicle_id).await;
     }
 
-    /// The interim sampler of one vehicle; see the module documentation.
+    /// The sampler of one vehicle; see the module documentation.
     fn spawn_sampler(self: &Arc<Self>, store: Arc<HubStore>, vehicle_id: Uuid) {
         let live = Arc::clone(self);
         tokio::spawn(async move {
@@ -426,7 +425,7 @@ impl LivePublisher for LiveWait {
     }
 }
 
-/// What the interim sampler reads, on the held connection: nothing at all when
+/// What the sampler reads, on the held connection: nothing at all when
 /// `PRAGMA data_version` is the one of the last read (no other connection has
 /// committed), else the physical head's row, the lineage head's row and the
 /// history refresh basis. `None` when the catalogue could not be read (the next

@@ -888,6 +888,7 @@
 "hub.repairs.working" = "કામ ચાલુ છે…";
 "hub.repairs.noCars" = "બતાવવા માટે કોઈ કાર નથી.";
 "hub.repairs.done.noChange" = "સુધારવા જેવું કંઈ નહોતું.";
+"hub.repairs.done.refused" = "Hub ને ખાલી જગ્યાઓ મળી, પણ તે તેને સુધારી શકતું નથી.";
 "hub.repairs.done.repaired" = "ઇતિહાસ સુધારાયો (બૅચ %1$@). તમે તેને પાછો ફેરવી શકો છો.";
 "hub.repairs.done.deferred" = "તપાસ મુલતવી રાખવામાં આવી. Hub પછીથી ફરી જોશે.";
 "hub.repairs.done.protected" = "સુધારાથી સુરક્ષિત કર્યું.";

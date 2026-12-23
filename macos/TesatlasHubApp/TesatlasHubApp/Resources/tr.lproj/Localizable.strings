@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Çalışıyor…";
 "hub.repairs.noCars" = "Gösterilecek araç yok.";
 "hub.repairs.done.noChange" = "Onarılacak bir şey yoktu.";
+"hub.repairs.done.refused" = "Hub boşluklar buldu ancak bunları onaramıyor.";
 "hub.repairs.done.repaired" = "Geçmiş onarıldı (parti %1$@). Bunu geri alabilirsiniz.";
 "hub.repairs.done.deferred" = "Denetim ertelendi. Hub daha sonra yeniden bakacak.";
 "hub.repairs.done.protected" = "Onarımdan korundu.";

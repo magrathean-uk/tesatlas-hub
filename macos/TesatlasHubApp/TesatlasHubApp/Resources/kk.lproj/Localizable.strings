@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Орындалуда…";
 "hub.repairs.noCars" = "Көрсететін көлік жоқ.";
 "hub.repairs.done.noChange" = "Жөндейтін ештеңе болмады.";
+"hub.repairs.done.refused" = "Hub олқылықтарды тапты, бірақ оларды жөндей алмайды.";
 "hub.repairs.done.repaired" = "Тарих жөнделді (пакет %1$@). Мұны болдырмауға болады.";
 "hub.repairs.done.deferred" = "Тексеру кейінге қалдырылды. Hub кейінірек қайта қарайды.";
 "hub.repairs.done.protected" = "Жөндеуден қорғалды.";

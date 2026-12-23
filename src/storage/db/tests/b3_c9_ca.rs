@@ -473,7 +473,7 @@ fn c9_st24_to_st27_commit() {
     }
     assert_eq!(log[4].2["ascent"], 8);
     assert_eq!(log[4].2["descent"], 2);
-    assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 1);
+    assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 1);
     assert_eq!(
         store
             .open()
@@ -565,7 +565,7 @@ fn c9_st24_to_st27_commit() {
         assert_eq!(recomputes(&store, 1), 0, "C9 R39: dropped-only drive");
         assert!(provenance(&store, vehicle, 1).is_none());
         assert!(mutations(&store, vehicle).is_empty());
-        assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 0);
+        assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 0);
     }
 
     // C9 section 6.1: a stale retry stays due, and never caps a forward frontier.
@@ -798,7 +798,7 @@ fn c9_r38_r39_fill_lifecycle_written_rows() {
         })
         .unwrap();
     let before_mutations = mutations(&store, vehicle).len();
-    let before_export = b3_c8_sb::export_revision(&store, vehicle);
+    let before_export = geofence_save_and_import::export_revision(&store, vehicle);
     observe_recomputes(&store);
     let outcomes: Vec<_> = selected(&store, vehicle)
         .into_iter()
@@ -842,7 +842,7 @@ fn c9_r38_r39_fill_lifecycle_written_rows() {
     assert_eq!(added[2].2["ascent"], 10);
     assert_eq!(added[2].2["descent"], 0);
     assert_eq!(
-        b3_c8_sb::export_revision(&store, vehicle),
+        geofence_save_and_import::export_revision(&store, vehicle),
         before_export + 1
     );
 }
@@ -1207,7 +1207,7 @@ fn c9_st50_readers() {
         );
     }
     assert_eq!(pair(&store, vehicle, 1), (Some(8), Some(2)));
-    assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 1);
+    assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 1);
     assert_eq!(mutations(&store, vehicle).len(), 5);
 }
 
@@ -1250,7 +1250,7 @@ fn c9_st57_unchanged_pair() {
             .collect::<Vec<_>>(),
         [("position", 3), ("drive", 1)]
     );
-    assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 2);
+    assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 2);
 }
 
 #[test]
@@ -1372,7 +1372,7 @@ fn c9_st65_boundary_race() {
                 .collect::<Vec<_>>(),
             [("position", 3)]
         );
-        assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 1);
+        assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 1);
         assert_eq!(current_vehicle(&store, vehicle).cursor_position_id, 3);
     }
 }
@@ -1475,7 +1475,7 @@ fn c9_r10_retirement_rechecks_current_qualification() {
         assert_eq!(after[index], before[index]);
     }
     assert_eq!(elevation(&store, vehicle, 4), Some(0));
-    assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 0);
+    assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 0);
 }
 
 #[test]
@@ -1585,7 +1585,7 @@ fn c9_r16_queue_matrix_and_stored_attempts() {
                 );
                 assert_eq!(pair(&store, vehicle, 1), (None, None), "{context}");
                 assert_eq!(
-                    b3_c8_sb::export_revision(&store, vehicle),
+                    geofence_save_and_import::export_revision(&store, vehicle),
                     i64::from(kind == "filled"),
                     "{context}"
                 );
@@ -1770,7 +1770,7 @@ fn c9_r39_interleaved_drives_recompute_once_after_positions() {
         (log[5].2["ascent"].as_i64(), log[5].2["descent"].as_i64()),
         (Some(0), Some(4))
     );
-    assert_eq!(b3_c8_sb::export_revision(&store, vehicle), 1);
+    assert_eq!(geofence_save_and_import::export_revision(&store, vehicle), 1);
 }
 
 fn design_later_32_elevations(store: &HubStore, vehicle: Uuid, elevations: &[Option<i64>]) {

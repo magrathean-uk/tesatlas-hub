@@ -1197,7 +1197,7 @@ fn open_read_only_sqlite_from_descriptor(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
-    crate::runtime::operator::authority::HandbackBuildStop::watch_sql(&mut connection)?;
+    crate::platform::build_stop::HandbackBuildStop::watch_sql(&mut connection)?;
     Ok(connection)
 }
 

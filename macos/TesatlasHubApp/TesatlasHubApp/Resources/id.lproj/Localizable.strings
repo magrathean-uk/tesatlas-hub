@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Memproses…";
 "hub.repairs.noCars" = "Tidak ada mobil untuk ditampilkan.";
 "hub.repairs.done.noChange" = "Tidak ada yang perlu diperbaiki.";
+"hub.repairs.done.refused" = "Hub menemukan celah, tetapi tidak dapat memperbaikinya.";
 "hub.repairs.done.repaired" = "Riwayat diperbaiki (batch %1$@). Anda dapat membatalkannya.";
 "hub.repairs.done.deferred" = "Pemeriksaan ditunda. Hub akan melihat lagi nanti.";
 "hub.repairs.done.protected" = "Dilindungi dari perbaikan.";
