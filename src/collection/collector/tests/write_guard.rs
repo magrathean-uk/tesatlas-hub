@@ -728,7 +728,7 @@ fn p3bf2_a_frame_is_refused_when_the_admission_is_gone_and_the_fence_is_clear() 
         task: None,
         held_frame: None,
     };
-    let result = store_queued_stream_frames(
+    let result = guard_block_on(store_queued_stream_frames(
         &second.store,
         &mut core.scheduler,
         &mut stream,
@@ -736,7 +736,7 @@ fn p3bf2_a_frame_is_refused_when_the_admission_is_gone_and_the_fence_is_clear() 
         Some(&second.guard),
         None,
         &mut UnwrittenFrames::default(),
-    );
+    ));
     refused_with_the_sensitive_failure("queued-flush-admission", &result);
     assert!(second.guard.audit().refused("stream-frame") >= 1);
 }
@@ -1377,32 +1377,6 @@ fn p3bf2_enrichment_writes_nothing_after_the_fence() {
     }
 }
 
-// ---- the Fleet Telemetry counter flush ---------------------------------------------------------------------
-
-fn p3bf2_telemetry_flush(point: &'static str) {
-    let (_temporary, bed) = GuardBed::new();
-    let core = Core::fleet();
-    let ledger = core.scheduler.request_ledger();
-    ledger.record_completed(RequestCategory::State, true);
-    bed.trip_at(point);
-    let result = flush_telemetry_request_counts(&bed.store, &ledger, &bed.guard);
-    refused_with_the_sensitive_failure(point, &result);
-    bed.assert_held(point);
-}
-
-#[test]
-fn p3bf2_the_telemetry_counter_flush_writes_nothing_after_the_fence() {
-    p3bf2_telemetry_flush("telemetry-counter-flush");
-    // The control: with nothing armed the flush writes the counts.
-    let (_temporary, bed) = GuardBed::new();
-    let core = Core::fleet();
-    let ledger = core.scheduler.request_ledger();
-    ledger.record_completed(RequestCategory::State, true);
-    let before = whole_store_stamp(&bed.store);
-    flush_telemetry_request_counts(&bed.store, &ledger, &bed.guard).expect("the flush");
-    assert_ne!(whole_store_stamp(&bed.store), before, "the counts were written");
-}
-
 // ---- the starts of the Owner loop, the Fleet loop and the configuration wait --------------------------------
 
 /// What a supervised start came to: the run's result, the store before it, at the armed
@@ -1629,7 +1603,6 @@ fn p3bf2_fleet_start(trip: Option<(&'static str, usize)>, deny: bool) -> StartOu
                     supervised_restart_test_cadence(),
                     api,
                     auth_api,
-                    None,
                     manager,
                     cursor_key,
                     ready_tx,
@@ -2086,61 +2059,6 @@ async fn p3bf2_the_running_owner_loop_writes_no_frame_after_the_fence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn p3bf2_the_running_owner_loop_writes_no_frame_after_the_fence_while_a_list_is_held() {
     p3bf2_loop_frames(true).await;
-}
-
-// ---- the Fleet Telemetry maintenance loop's iteration ---------------------------------------------------
-
-#[test]
-#[ignore = "DEC-187: Fleet telemetry push is not offered; this test drives the telemetry maintenance loop"]
-fn p3bf2_the_telemetry_maintenance_loop_ends_at_the_fence_though_the_admission_holds() {
-    // The loop used to look at the admission only: a fence the supervisor set with the
-    // admission intact did not end it. Now its first look is the guard's.
-    crate::crypto::install_default_provider();
-    guard_block_on(async {
-        let (temporary, store, cursor_key, _generation) = p3_unresolved_fleet_hub();
-        let config = supervised_restart_test_config(temporary.path());
-        let bed = GuardBed::over(&store, temporary.path());
-        let manager = {
-    let runtime_store = store.clone();
-    let runtime_path = temporary.path();
-    let runtime_admission = Arc::clone(&bed.admission);
-    let runtime_loss = None;
-    crate::auth::credential_vault::CredentialVault::open_for_runtime(
-        runtime_store.clone(), std::sync::Arc::clone(&runtime_admission), runtime_path, runtime_loss.as_ref(),
-    )
-    .map_err(crate::fleet_credentials::FleetCredentialError::from)
-    .and_then(|vault| FleetAuthManager::from_store_for_supervised_start(vault, runtime_path, runtime_admission, runtime_loss))
-}
-        .expect("the supervised start admits it");
-        let manager = Arc::new(tokio::sync::Mutex::new(manager));
-        let auth_api = FleetAuthApi::for_fake_http(
-            url::Url::parse("http://127.0.0.1:9/oauth2/v3/token").expect("token URL"),
-            Duration::from_secs(1),
-        )
-        .expect("auth client");
-        let (terrain_wake, _terrain_rx) = mpsc::channel(8);
-        let ledger = Core::fleet().scheduler.request_ledger();
-        let before = whole_store_stamp(&store);
-        bed.guard.fence().set();
-        assert!(assert_runtime_sensitive_access(Some(&*bed.admission)).is_ok());
-        let result = run_fleet_telemetry_maintenance_loop(
-            &store,
-            &config,
-            &auth_api,
-            &manager,
-            &cursor_key,
-            &terrain_wake,
-            &bed.admission,
-            false,
-            &ledger,
-            &bed.guard,
-        )
-        .await;
-        refused_with_the_sensitive_failure("telemetry-iteration", &result);
-        assert_eq!(bed.guard.audit().refused("telemetry-iteration"), 1);
-        assert_eq!(bed.guard.audit().total_passed(), 0, "no boundary let anything through");
-        assert_eq!(whole_store_stamp(&store), before);
-    });
 }
 
 // ---- the stream run's audit, as the loop wires it ------------------------------------------------------------

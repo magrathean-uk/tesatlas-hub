@@ -11,6 +11,8 @@ TESATLAS_HUB_SENTRY_DSN='https://<key>@<host>/<project>' tesatlas-hub serve
 
 Both steps are needed. Without the feature the variable is ignored; with the feature but no variable nothing is sent. `TESATLAS_HUB_SENTRY_ENVIRONMENT` names the environment (default `self-hosted`).
 
+A build with the feature says once at the start of `serve` whether reporting works: `error reporting is active`, or a warning that the address in the variable is not valid. The address itself is never logged. Check this line after a change: a monitor that has never received a check-in cannot tell you that the Hub stopped.
+
 ## What is sent
 
 - Errors and panics (all of them, no sampling). No traces, spans or performance data.

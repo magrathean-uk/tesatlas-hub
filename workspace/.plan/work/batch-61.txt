@@ -1,4 +1,0 @@
-# Hub batch 61 (day, light): M07-T05 r2 (codex), M07-T06 r2 (sol), REV-M07-T03 (sol).
---task M07-T05 --role codex --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug prepared-invalidation --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T05.md --tags size:M,cross-cutting --timeout 7200
---task M07-T06 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T06.md --inplace --tags size:S --timeout 5400
---task REV-M07-T03 --role sol --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --readonly --sha 63c764b --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M07-T03.md --tags size:S,review --timeout 5400

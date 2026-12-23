@@ -20,7 +20,10 @@
 //!   removed, and the run fails when the new generation itself changed.
 //! - An older generation counts against a removal, or is removed, only after
 //!   full authentication. A damaged one is neither counted nor removed. When
-//!   there is nothing beyond the keep count, no older one is read in full.
+//!   there is nothing beyond the keep count, no older one is read in full, and
+//!   one that a recent run read in full counts without another read while
+//!   nothing about the file has changed ([`full_reads`]). The one to be
+//!   removed is always read.
 //! - An older generation dated after the newest one was made under a wrong
 //!   clock. It is kept and reported, and takes no place in the keep count.
 //! - An archive under the Hub's name that cannot be opened is kept and
@@ -57,6 +60,7 @@ use rustix::{
     fs::{AtFlags, Dir, Mode, OFlags, RenameFlags, fsync, mkdirat, openat, renameat_with, unlinkat},
     io::Errno,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use sha2::{Digest, Sha256};
@@ -67,6 +71,9 @@ use super::{
     canonical_archive_name, cancelled, current_epoch_ms, hook, invalid, io_error,
     open_archive_file, pin_error, stream_members,
 };
+
+mod full_reads;
+use full_reads::FullReads;
 
 /// The protected directory a removal claims its candidate into.
 pub(super) const CLAIMS_DIRECTORY: &str = ".teslatlas-hub-removals";
@@ -93,7 +100,7 @@ const UNPROTECTED: &str = "older generations were kept: this destination does no
                            a removal cannot be protected";
 
 /// A file's identity on its volume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct FileIdentity {
     device: u64,
     inode: u64,
@@ -109,7 +116,7 @@ impl FileIdentity {
 }
 
 /// Everything a change to a file's content, size, links or attributes moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
     identity: FileIdentity,
     len: u64,
@@ -258,6 +265,25 @@ fn hold_authenticated(
         manifest,
         manifest_bytes,
     ))
+}
+
+/// The candidate held without another full read: a recent run read it in full,
+/// and it is the same file, unchanged since then.
+fn hold_unchanged(
+    destination: &AdmittedDirectory,
+    candidate: &Candidate,
+    reads: &FullReads,
+) -> Option<Held> {
+    let path = destination.path.join(&candidate.name);
+    let file = open_entry(&destination.fd, &candidate.name).ok()?;
+    let metadata = backup_admission::admit_archive_file(&file, &path, destination.trust).ok()?;
+    let stamp = Stamp::of(&metadata);
+    (stamp == candidate.stamp && reads.recent(&stamp)).then(|| Held {
+        file,
+        name: candidate.name.clone(),
+        stamp,
+        created_at_ms: candidate.created_at_ms,
+    })
 }
 
 /// The protected directory, held open.
@@ -888,15 +914,17 @@ struct Candidate {
     created_at_ms: i64,
     generation: Uuid,
     name: String,
-    identity: FileIdentity,
+    stamp: Stamp,
 }
 
 /// After [`confirm_publication`]: remove this Hub's generations beyond `keep`
 /// (the confirmed new one counts as one), oldest first. Returns how many went
 /// and the first failure or doubt, if any; the new generation is good either
-/// way.
+/// way. `live_data` is the Hub's own folder, which keeps the record of the
+/// last full reads.
 pub(super) fn rotate_after_publish(
     destination: &AdmittedDirectory,
+    live_data: &Path,
     keep: usize,
     newest: &Held,
     password: &str,
@@ -909,7 +937,19 @@ pub(super) fn rotate_after_publish(
     if let Err(error) = hook("rotate_confirmed", &destination.path.join(&newest.name)) {
         return (0, Some(error.to_string()));
     }
-    rotate(destination, keep, newest, password, installation_id, cancel)
+    let mut reads = FullReads::load(live_data, newest.created_at_ms);
+    reads.note(newest.stamp);
+    let outcome = rotate(
+        destination,
+        keep,
+        newest,
+        password,
+        installation_id,
+        &mut reads,
+        cancel,
+    );
+    reads.save();
+    outcome
 }
 
 fn rotate(
@@ -918,6 +958,7 @@ fn rotate(
     newest: &Held,
     password: &str,
     installation_id: Uuid,
+    reads: &mut FullReads,
     cancel: Option<&AtomicBool>,
 ) -> (usize, Option<String>) {
     let mut doubt: Option<String> = None;
@@ -962,6 +1003,9 @@ fn rotate(
     let (mut candidates, ahead): (Vec<_>, Vec<_>) = found
         .into_iter()
         .partition(|candidate| candidate.created_at_ms <= newest.created_at_ms);
+    reads.keep_only(|stamp| {
+        *stamp == newest.stamp || candidates.iter().any(|candidate| candidate.stamp == *stamp)
+    });
     candidates.sort_by(|left, right| {
         (right.created_at_ms, right.generation).cmp(&(left.created_at_ms, left.generation))
     });
@@ -1020,6 +1064,10 @@ fn rotate(
             break;
         }
         if retaining {
+            if let Some(held) = hold_unchanged(destination, &candidate, reads) {
+                kept.push(held);
+                continue;
+            }
             match hold_authenticated(
                 &destination.fd,
                 &destination.path,
@@ -1030,10 +1078,11 @@ fn rotate(
                 "rotation_member",
             ) {
                 Ok((held, manifest, _))
-                    if held.stamp.identity == candidate.identity
+                    if held.stamp.identity == candidate.stamp.identity
                         && manifest.generation == candidate.generation
                         && manifest.installation_id == installation_id =>
                 {
+                    reads.note(held.stamp);
                     kept.push(held);
                 }
                 _ => note(format!(
@@ -1160,7 +1209,7 @@ fn ranked_candidates(
             created_at_ms: manifest.created_at_ms,
             generation: manifest.generation,
             name: name.to_owned(),
-            identity: FileIdentity::of(&metadata),
+            stamp: Stamp::of(&metadata),
         });
     }
     Ok(ranked)
@@ -1217,7 +1266,7 @@ fn remove_candidate(
     )
     .map_err(|error| error.to_string())
         .and_then(|(held, manifest, _)| {
-            let same = held.stamp.identity == candidate.identity
+            let same = held.stamp.identity == candidate.stamp.identity
                 && manifest.generation == candidate.generation
                 && manifest.installation_id == installation_id
                 && canonical_archive_name(&manifest).ok().as_deref() == Some(name);

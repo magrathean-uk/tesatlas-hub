@@ -53,6 +53,25 @@ stay out. After `advance` and a refresh: drives 1101 and 1102, charges 1201 and
 1203. [`scripts/test-linux-history.sh`](../../scripts/test-linux-history.sh)
 runs exactly this against a fresh Debian 13 guest.
 
+## Import and refresh tests
+
+`cargo test` reports the tests that need a recorder database as ignored. The
+incremental refresh, live head and hand-over tests and the golden replay corpus
+(`tests/fixtures/replay`) run with one script, which starts its own throwaway
+PostgreSQL server and needs no Docker:
+
+```sh
+scripts/test-history-postgres.sh                 # all of them
+scripts/test-history-postgres.sh replay_corpus   # the tests whose name holds this text
+```
+
+It loads this fixture for a reader called `fixture_reader`, gives every test a
+fresh copy, with the scale data where the test's `#[ignore]` text asks for it,
+and fails unless each test ran once and passed. It needs `cargo` and the
+PostgreSQL server tools (`initdb`, `pg_ctl`, `psql`; `PG_BIN` names their
+folder), and does not run as root. One test needs a statement to exceed 150 ms;
+set `TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS` lower on a faster machine.
+
 ## Native PostgreSQL import and restore
 
 Use an empty, disposable PostgreSQL cluster on isolated loopback. The two

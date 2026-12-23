@@ -208,12 +208,8 @@ pub enum StoreError {
     VehicleIdentityConflict,
     #[error("invalid stored source identity")]
     InvalidSourceId,
-    #[error("terrain materialised car is missing for {0}")]
-    TerrainCarMissing(Uuid),
     #[error("the caller's write guard refused the store write at {0}")]
     WriteRefused(&'static str),
-    #[error("cannot publish terrain projection pack: {0}")]
-    TerrainPack(ProjectionPackError),
     #[error("cannot repair projection pack staging: {0}")]
     PackStartupRepair(ProjectionPackError),
     #[error("cannot register source: {0}")]
@@ -555,12 +551,8 @@ pub enum StoreError {
     InvalidOutboundRequestHttpStatus,
     #[error("outbound request Retry-After does not fit a signed epoch-safe integer")]
     InvalidOutboundRequestRetryAfter,
-    #[error("outbound request watermark must be non-negative")]
-    InvalidOutboundRequestWatermark,
     #[error("stream audit diagnostic window must be non-negative")]
     InvalidStreamAuditWindow,
-    #[error("outbound request query limit {actual} must be between 1 and {maximum}")]
-    InvalidOutboundRequestQueryLimit { actual: u32, maximum: u32 },
     #[error("outbound request audit has no room without deleting an unresolved receipt")]
     OutboundRequestAuditCapacityExhausted,
     #[error("cannot access stream session receipt: {0}")]
@@ -612,7 +604,7 @@ pub enum NoWakeVerificationError {
 }
 
 #[cfg(test)]
-mod n1_src_storage_db_errors_rs_display_tests {
+mod storage_db_errors_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 
@@ -722,9 +714,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::InvalidVehicleIdentity => (),
                 StoreError::VehicleIdentityConflict => (),
                 StoreError::InvalidSourceId => (),
-                StoreError::TerrainCarMissing(..) => (),
                 StoreError::WriteRefused(..) => (),
-                StoreError::TerrainPack(..) => (),
                 StoreError::PackStartupRepair(..) => (),
                 StoreError::RegisterSource(..) => (),
                 StoreError::RegisterVehicle(..) => (),
@@ -870,9 +860,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::OutboundRequestClockOverflow => (),
                 StoreError::InvalidOutboundRequestHttpStatus => (),
                 StoreError::InvalidOutboundRequestRetryAfter => (),
-                StoreError::InvalidOutboundRequestWatermark => (),
                 StoreError::InvalidStreamAuditWindow => (),
-                StoreError::InvalidOutboundRequestQueryLimit { .. } => (),
                 StoreError::OutboundRequestAuditCapacityExhausted => (),
                 StoreError::StreamSessionReceipt(..) => (),
                 StoreError::InvalidStreamSessionReceiptId => (),
@@ -990,9 +978,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::InvalidVehicleIdentity);
         check_store_error(StoreError::VehicleIdentityConflict);
         check_store_error(StoreError::InvalidSourceId);
-        check_store_error(StoreError::TerrainCarMissing(example()));
         check_store_error(StoreError::WriteRefused(example()));
-        check_store_error(StoreError::TerrainPack(example()));
         check_store_error(StoreError::PackStartupRepair(example()));
         check_store_error(StoreError::RegisterSource(example()));
         check_store_error(StoreError::RegisterVehicle(example()));
@@ -1180,12 +1166,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::OutboundRequestClockOverflow);
         check_store_error(StoreError::InvalidOutboundRequestHttpStatus);
         check_store_error(StoreError::InvalidOutboundRequestRetryAfter);
-        check_store_error(StoreError::InvalidOutboundRequestWatermark);
         check_store_error(StoreError::InvalidStreamAuditWindow);
-        check_store_error(StoreError::InvalidOutboundRequestQueryLimit {
-            actual: example(),
-            maximum: example(),
-        });
         check_store_error(StoreError::OutboundRequestAuditCapacityExhausted);
         check_store_error(StoreError::StreamSessionReceipt(example()));
         check_store_error(StoreError::InvalidStreamSessionReceiptId);

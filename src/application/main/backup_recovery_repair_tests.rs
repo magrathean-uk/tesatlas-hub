@@ -177,7 +177,10 @@ async fn backup_f2_command_refuses_a_destination_link() {
 #[tokio::test]
 async fn backup_f4_command_destination_must_be_owner_only() {
     let Some(base) = ownership_enforcing_base() else {
-        eprintln!("skipped: no temporary folder on a volume that enforces ownership");
+        assert!(
+            std::env::var_os("TESATLAS_HUB_ALLOW_SKIPPED_TESTS").is_some(),
+            "no temporary folder on a volume that enforces ownership; set TMPDIR to one, or set TESATLAS_HUB_ALLOW_SKIPPED_TESTS to go without this check"
+        );
         return;
     };
     let hub = fixture_in(Some(&base));

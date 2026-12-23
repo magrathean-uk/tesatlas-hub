@@ -27,7 +27,6 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-extend-exclude = ["docs/superpowers"]
 
 [tool.ruff.lint]
 select = ["ASYNC", "B", "E", "F", "I", "RUF", "SIM", "UP"]

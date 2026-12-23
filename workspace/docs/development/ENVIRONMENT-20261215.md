@@ -4,7 +4,7 @@
 
 The workspace holds two repositories, the public hub and the private App. The hub carries seven package directories: `compute/`, `protocol/` and `sdk-typescript/` (active), `home-assistant/` (parked, kept working) and `edge/`, `sdk-swift/` and `viewer/` (retired with source preserved, not built by the hub gates). The seven old checkouts (`teslatlas-compute`, `teslatlas-edge`, `teslatlas-home-assistant`, `teslatlas-protocol`, `teslatlas-sdk-swift`, `teslatlas-sdk-typescript`, `teslatlas-viewer`) are archived stale copies and must not be edited.
 
-Operating guidance for the existing workspace: script behaviour and owner constraints, not a live inventory. The [plan](../../.plan/archive/MASTER_PLAN.md) holds ownership, runtime identities and evidence; recheck processes, disk space and artefact identity before using them.
+Operating guidance for the existing workspace: script behaviour and owner constraints, not a live inventory. The first master plan, which is [private](../../.plan/archive/README.md), holds ownership, runtime identities and evidence; recheck processes, disk space and artefact identity before using them.
 
 ## Product commands
 

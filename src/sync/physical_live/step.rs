@@ -89,7 +89,7 @@ pub(crate) struct PreparedLiveStep {
     pub to_revision: i64,
     pub receipt_json: Vec<u8>,
     pub packs: Vec<StepPack>,
-    pub total_rows: u64,
+    #[cfg(test)]
     pub impacted_roots: u64,
     pub total_compressed_bytes: u64,
     mark: Vec<(&'static str, i64)>,
@@ -122,7 +122,8 @@ fn root_table(kind: &str) -> &'static str {
 pub(crate) enum PrepareOutcome {
     Nothing,
     Step(Box<PreparedLiveStep>),
-    NeedsRotation(RotationReason),
+    /// The overlay folds the live rows whatever the reason; tests check it.
+    NeedsRotation(#[allow(dead_code)] RotationReason),
 }
 
 type Key = (&'static str, i64);
@@ -496,7 +497,7 @@ impl LiveStore {
             to_revision,
             receipt_json,
             packs: packs.into_packs(),
-            total_rows,
+            #[cfg(test)]
             impacted_roots: roots.len() as u64,
             total_compressed_bytes: total_compressed,
             mark: marked,
@@ -675,6 +676,9 @@ fn open_output(staging: &Path, metadata: &[(&'static str, String)]) -> Result<(t
     let connection = Connection::open(sqlite.path())?;
     connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;")?;
     connection.pragma_update(None, "max_page_count", (MAX_DECODED / 4096) as i64)?;
+    // One transaction for the whole pack: a commit for each row would cost far
+    // more than the row. `PackWriter::publish` ends it.
+    connection.execute_batch("BEGIN")?;
     connection.execute_batch(DELTA_SQL)?;
     for (key, value) in metadata {
         connection.execute("INSERT INTO delta_metadata(key,value) VALUES (?1,?2)", params![key, value])?;
@@ -729,10 +733,9 @@ impl<'a> PackWriter<'a> {
         self.connection
             .prepare_cached(&format!("INSERT INTO {} VALUES ({placeholders})", row.table))?
             .execute(params_from_iter(values.iter()))?;
-        self.connection.execute(
-            "INSERT INTO row_roles VALUES (?1, ?2, ?3)",
-            params![row.table, row.id, if changed { "changed" } else { "context" }],
-        )?;
+        self.connection
+            .prepare_cached("INSERT INTO row_roles VALUES (?1, ?2, ?3)")?
+            .execute(params![row.table, row.id, if changed { "changed" } else { "context" }])?;
         self.evidence_rows += 1;
         self.rotate_if_full()
     }
@@ -755,6 +758,7 @@ impl<'a> PackWriter<'a> {
         if decoded_bytes(&connection)? > MAX_DECODED {
             return Err(LiveStoreError::Pack("a live pack exceeds the decoded bound".into()));
         }
+        connection.execute_batch("COMMIT")?;
         drop(connection);
         let mut pack = publish_pack(sqlite.path(), &self.packs_dir, self.minimum_free_bytes)?;
         pack.ordinal = u32::try_from(self.done.0.len()).map_err(|_| LiveStoreError::Pack("too many packs".into()))?;
@@ -818,7 +822,7 @@ fn publish_pack(source: &Path, packs_dir: &Path, minimum_free_bytes: u64) -> Res
     let created = match fs::hard_link(compressed.path(), &path) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            crate::import::source_db::physical_delta_pack::verified_immutable_pack(&path, bytes, sha256, MAX_COMPRESSED)?;
+            crate::sync::physical_delta_pack::verified_immutable_pack(&path, bytes, sha256, MAX_COMPRESSED)?;
             false
         }
         Err(error) => return Err(error.into()),

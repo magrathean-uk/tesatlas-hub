@@ -15,18 +15,54 @@ git clone https://github.com/magrathean-uk/tesatlas-hub.git
 cd tesatlas-hub
 cargo check --locked
 cargo test --locked --lib TEST_FILTER
-cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Replace `TEST_FILTER` with the affected test name. Run broader tests when a
-change affects shared behaviour. The maintained Tesatlas workspace has its own
-runner and heavy-build coordination; use those existing controls when working
-there instead of these standalone commands. The workspace pins Rust 1.98.1.
+change affects shared behaviour. `rust-toolchain.toml` pins Rust 1.98.1 with
+Clippy, and rustup installs and selects it for every `cargo` command below this
+folder. The Rust source is not formatted with rustfmt: match the code around
+your change and do not reformat a file.
 
-On macOS, the Docker packaging checks (`scripts/test-docker-packaging.sh` and
-`scripts/test-docker-volume-init.sh`) require GNU coreutils (`gstat`, `gln`):
-install it with `brew install coreutils`.
+On Linux the tests need `iproute2`, `acl`, a writable `/dev/shm` and unprivileged
+user namespaces. A test that misses one of them fails and names it. Set
+`TESATLAS_HUB_ALLOW_SKIPPED_TESTS=1` to accept a run without those checks, and say
+so in the report. A few tests also refuse a folder below a shared `/tmp`: set
+`TMPDIR` to a short path that only your account can write to.
+
+### Repository checks
+
+`scripts/gate.sh --dry-run full` prints every check with its command and says
+which ones this machine cannot run and why. The gate itself needs the
+maintainer's build lock and environment, so run the commands one by one
+elsewhere. `quick` holds the source checks, `full` adds the whole test suite,
+the interop fixture, the packaging, Docker, legal and evidence tests, the parked
+Home Assistant integration and, on a Mac, the control app.
+
+- The name policy is compared with the commit where the branch left
+  `origin/main`, so fetch `origin/main` first. An intended new exception needs
+  `HUB_GATE_ACCEPT_GROWTH="reason"` for the gate, or `--accept-growth "reason"`
+  for the check alone.
+- `scripts/audit-dependencies.sh` works offline and refuses an advisory database
+  older than seven days. `scripts/audit-dependencies.sh --fetch` updates it.
+- On macOS, the Docker packaging checks (`scripts/test-docker-packaging.sh` and
+  `scripts/test-docker-volume-init.sh`) require GNU coreutils (`gstat`, `gln`):
+  install it with `brew install coreutils`.
+- `scripts/test-linux-imports-swap.sh` checks the root-run Debian install step in
+  a disposable container. It needs Docker, and the gate runs it only when the
+  `debian:13` image is already on the machine (`docker pull debian:13`).
+- `scripts/test-history-postgres.sh` runs the import and refresh tests that
+  `cargo test` reports as ignored, against a throwaway PostgreSQL server. It
+  needs the PostgreSQL server tools and an account other than root; see the
+  [fixture](../../fixtures/history-recorder/README.md#import-and-refresh-tests).
+
+Two tests are in no gate, because they need more than a checkout:
+
+- `scripts/test-linux-history.sh` installs a built package in a Debian guest and
+  walks the history-only route; see [its guide](../../scripts/vm/README.md).
+- `scripts/test-physical-v3-capture-postgres.sh` runs one capture test against a
+  private dump of a real recorder's schema (`TESATLAS_TEST_SOURCE_SCHEMA_DUMP`).
+  It needs macOS, PostgreSQL 18 from Homebrew and the maintainer's build lock.
 
 ## Tesatlas Compute
 
@@ -89,42 +125,31 @@ and notarised download.
 
 The source includes an AppKit control app and an app-only builder
 for Apple-silicon macOS, with a macOS 13 deployment target. The current
-`scripts/build-macos-app.sh` is workspace-specific: it requires the parent
-workspace runner, external output locations and a reviewed Go host identity.
-A standalone clone does not contain that runner. There is no complete portable
-Mac app build recipe in this checkout.
+`scripts/build-macos-app.sh` is not portable: it requires output folders outside
+the checkout and the maintainer's signing identity for the embedded service
+binary.
 
-The packager checks Xcode, XcodeGen, rustup and exactly Go 1.27.4. It accepts
-Cargo output only in the checkout's git-ignored `target/` directory or, when
-`clean-development status --json` reports an absolute `buildRoot`, under that
-root's managed Hub directory (`hub-*/cargo/target`).
-Do not hard-code a cache path or set Cargo's target directory around the runner.
-
-`scripts/tesla-proxy-lock.json` records the Go 1.27.4 command-proxy subjects
-and the reviewed build host: the selected Go executable and its binary, Xcode
-27.2 (27B52), its Apple Clang toolchain and the macOS 27.2 SDK (26B118). `TESATLAS_GO` may
-select only a Go executable recorded there; another Go 1.27.4 installation is
-insufficient. The lock covers the proxy component only. It does not establish a
-working app or installed Hub.
+The packager checks Xcode, XcodeGen and rustup. It expects
+Cargo output in the checkout's git-ignored `target/` directory, so leave
+`CARGO_TARGET_DIR` unset.
 
 The packaging source checks select exactly the maintained Rust 1.98.1 toolchain
 for `Cargo.toml`'s `1.98.1` minimum and reject incompatible minimum changes. That
 check proves the source-level toolchain selection only; a successful local
 app build and ordinary-user install or upgrade acceptance remain required.
 
-Within the maintained workspace, the entry point is:
-
 ```sh
-TESATLAS_GO=/absolute/reviewed/path/to/go \
-  TESATLAS_HUB_SOURCE_COMMIT="$HUB_SOURCE_COMMIT" \
-  ../scripts/dev/run.sh hub ./scripts/build-macos-app.sh
+TESATLAS_HUB_SOURCE_COMMIT="$HUB_SOURCE_COMMIT" \
+  TESATLAS_LAB=/absolute/path/to/output \
+  TESATLAS_DERIVED_DATA=/absolute/path/to/xcode-staging \
+  ./scripts/build-macos-app.sh
 ```
 
 The script prints one app path on success, under `$TESATLAS_LAB/build/hub/dist`.
-Xcode staging goes under the runner's `$TESATLAS_DERIVED_DATA` (from
-`$XCODE_DERIVED_DATA_PATH`); it is removed after a successful build and kept after
-a failure for diagnosis. Inspect the printed path instead of assuming a location
-under the source checkout. Mac builds are not
+Xcode staging goes under `$TESATLAS_DERIVED_DATA`; it is removed after a
+successful build and kept after a failure for diagnosis. Inspect the printed path
+instead of assuming a location under the source checkout. The service binary and
+the app are signed with the hardened runtime. Mac builds are not
 automatically Developer ID signed or notarised. Do not disable macOS security
 controls to install one. Copy the validated app to `/Applications` or
 `~/Applications`, then follow
@@ -134,32 +159,24 @@ unsigned development mode separately.
 
 ## Mac to Debian ARM64 development build
 
-The maintained workspace can cross-build the Rust service on Apple silicon with
+The Rust service can be cross-built on Apple silicon with
 Rust 1.98.1, cargo-zigbuild 0.23.4 and Zig 0.16.0. Install the official Rust target
 `aarch64-unknown-linux-gnu` on the build host; no guest toolchain is needed.
 The `.2.28` suffix below selects the glibc ABI baseline.
 
-Run from the workspace root after loading the Debian ARM64 cross-build tool setup
-that the workspace's `docs/development/ENVIRONMENT.md` points to (cargo-zigbuild and
-Zig are not on the default PATH). That parent-workspace document, its runners and
-the recipe are not part of a standalone Hub clone. Cargo writes to the checkout's
-git-ignored `target/` directory, which is a declared build directory; do not set
-Cargo's target directory around the runner. Keep Zig caches outside the source
-tree, and invoke Cargo directly through the managed runner:
+Put cargo-zigbuild and Zig on the `PATH`, keep Zig's caches outside the source
+tree, and run from the repository root. Cargo writes to the checkout's git-ignored
+`target/` directory:
 
 ```sh
-source ~/dev/machine/env.zsh
-scripts/dev/with-heavy-build-lock.sh scripts/dev/run.sh hub \
-  cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.28 \
+cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.28 \
   --bin tesatlas-hub --message-format json-render-diagnostics
-scripts/dev/with-heavy-build-lock.sh scripts/dev/run.sh hub \
-  cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.28 \
+cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.28 \
   --test tls_import_e2e --message-format json-render-diagnostics
 ```
 
 The second command builds the existing TLS test executable without running it.
-Resolve each executable from Cargo's JSON artifact record; do not assume a managed
-target path or wrap Cargo inside another shell command. Copy the regular executable
+Resolve each executable from Cargo's JSON artifact record. Copy the regular executable
 files to the Debian guest. On the guest, select the copied CLI explicitly and run
 the copied test harness directly:
 
@@ -183,7 +200,7 @@ app and its development-mode admission remain separate. See
 ## Debian core package
 
 `scripts/build-deb.sh` accepts a prebuilt service binary, legal bundle, exact
-source commit, version, architecture and output path. It supports `amd64` and
+source commit, version, architecture and output folder. It supports `amd64` and
 `arm64` package metadata. Package construction does not prove the resulting
 binary works on Debian 13 or on either architecture.
 
@@ -194,8 +211,7 @@ it does not package a Linux executable directly on macOS. Keep its source and
 provenance checks intact.
 
 The following recipe is for a standalone native Debian build host with Python 3,
-Rust, a C toolchain and Debian packaging tools. The owner's test VMs run host-built
-artifacts and are not build hosts. Use a new, absolute directory outside the
+Rust, a C toolchain and Debian packaging tools. Use a new, absolute directory outside the
 checkout for `HUB_BUILD`; legal generation refuses to overwrite an existing bundle.
 
 ```sh
@@ -216,8 +232,13 @@ scripts/build-deb.sh \
   --legal-bundle "$HUB_BUILD/dependency-legal" \
   --version "$HUB_VERSION" --architecture "$HUB_ARCH" \
   --source-commit "$HUB_SOURCE_COMMIT" \
-  --output "$HUB_BUILD/tesatlas-hub_${HUB_VERSION}_${HUB_ARCH}.deb"
+  --output-dir "$HUB_BUILD"
 ```
+
+The package file is named after the full Debian version,
+`tesatlas-hub_<Debian version>_<architecture>.deb`, so it can stand beside the
+package of an earlier build that you keep for a rollback. `--output PATH` sets
+the file name yourself instead.
 
 The Debian version carries the build identity
 (`<version>-1+build<N>.<commit as letters>`), where `N` is the number of commits

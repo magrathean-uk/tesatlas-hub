@@ -213,6 +213,7 @@ hub_main_pid() {
 # API can serve while nothing is collected: between two collection windows,
 # before the first car, and while the sign-in needs the owner.
 sign_in_attention=0
+pack_attention=0
 hub_is_serving() {
     read_status || return 1
     status_has '"effectiveAddressLookupEnabled":' || return 1
@@ -228,6 +229,12 @@ hub_is_serving() {
     fi
     if status_has '"readinessReason":"collector_auth_terminal"'; then
         sign_in_attention=1
+        return 0
+    fi
+    # A missing or damaged history pack is no fault of the new program, and
+    # everything else is served. Stopping the Hub would not bring it back.
+    if status_has '"readinessReason":"published_content_unservable"'; then
+        pack_attention=1
         return 0
     fi
     [ "$preflight_ready" = 0 ] || return 1
@@ -554,6 +561,8 @@ if [ -d /run/systemd/system ]; then
             wait_hub_serving
             [ "$sign_in_attention" = 0 ] \
                 || echo "warning: the Hub serves its history, but its vehicle sign-in has ended; sign in again" >&2
+            [ "$pack_attention" = 0 ] \
+                || echo "warning: the Hub runs, but a stored history pack is missing or damaged; run doctor, then import again or restore a backup" >&2
         else
             systemctl stop "$service" || true
         fi

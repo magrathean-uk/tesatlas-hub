@@ -1,7 +1,7 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHubClient } from "../../src/node.js";
 import type { HubCredential, HubCredentialStore, HubInvitation } from "../../src/index.js";
 
@@ -176,11 +176,46 @@ describe("Node current-Hub invitation pinning", () => {
       await fixture.close();
     }
   });
+
+  it("ends a claim that the Hub never answers at its overall deadline", async () => {
+    const fixture = await startClaimServer(undefined, "silent");
+    // Only the deadline is faked: the sockets keep working on real time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const credentials = new MemoryCredentials();
+      const client = createHubClient({
+        endpoint: fixture.endpoint,
+        expectedHubId: hubId,
+        credentials,
+        fetch: discoveryFetch,
+        nodeTls: { ca: fixture.certificate },
+      });
+      let finished = false;
+      const claim = captureError(client.claimPairing(fixture.invitation, "Silent Hub"));
+      void claim.then(() => {
+        finished = true;
+      });
+      while (fixture.claimBodies.length === 0 && !finished) await nextTurn();
+
+      vi.advanceTimersByTime(29_999);
+      await nextTurn();
+      expect(finished).toBe(false);
+
+      vi.advanceTimersByTime(1);
+      expect(await claim).toMatchObject({ code: "transport_error" });
+      expect(fixture.claimBodies).toHaveLength(1);
+      expect(credentials.credential).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await fixture.close();
+    }
+  });
 });
 
 async function startClaimServer(
   invitationPin?: string,
-  responseStatus = 200,
+  responseStatus: number | "silent" = 200,
 ): Promise<{
   readonly certificate: string;
   readonly claimBodies: string[];
@@ -198,6 +233,7 @@ async function startClaimServer(
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       claimBodies.push(Buffer.concat(chunks).toString("utf8"));
+      if (responseStatus === "silent") return;
       response.writeHead(responseStatus, { "Content-Type": "application/json" });
       response.end(
         responseStatus === 200
@@ -250,6 +286,10 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
   } catch (error) {
     return error;
   }
+}
+
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 function listen(server: Server): Promise<void> {

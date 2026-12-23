@@ -122,6 +122,42 @@ fn refresh_fence_serialises_legacy_and_fleet() {
     store.release_supervised_collector_lease(lease).expect("release");
 }
 
+/// A refresh cut off by a stop or a crash never gets an outcome. After the next
+/// start it keeps its own login fenced, and the other login refreshes.
+#[test]
+fn refresh_fence_attempt_cut_off_before_a_restart_leaves_the_other_login_free() {
+    for (cut_off, other) in [
+        (CredentialSlot::OwnerApi, CredentialSlot::FleetApi),
+        (CredentialSlot::FleetApi, CredentialSlot::OwnerApi),
+    ] {
+        let (directory, store) = fenced_store();
+        let mut connection = store.take_credential_connection().expect("connection");
+        let admission = admit(directory.path(), &mut connection);
+        let (cut_off_input, other_input) = (Uuid::new_v4(), Uuid::new_v4());
+        seed(&mut connection, cut_off, cut_off_input, b"fence-refresh-cut-off").expect("first pair");
+        seed(&mut connection, other, other_input, b"fence-refresh-other").expect("second pair");
+        let lease = store.acquire_supervised_collector_lease(now_ms()).expect("lease");
+        connection.begin_credential_refresh(cut_off, cut_off_input).expect("begin");
+        assert!(matches!(
+            connection.begin_credential_refresh(other, other_input),
+            Err(StoreError::WriteRefused(REFRESH_FENCE_OTHER_ORIGIN))
+        ), "{cut_off:?}: one refresh at a time while it may be running");
+        drop(connection);
+
+        let mut connection = store.take_credential_connection().expect("reopened connection");
+        connection.bind_vault_admission(admission.take_credential_vault().expect("vault admission"));
+        assert!(connection.has_unresolved_credential_refresh(cut_off).expect("status"), "{cut_off:?}: still without an outcome");
+        let receipt = connection.begin_credential_refresh(other, other_input).expect("the other login refreshes");
+        assert_eq!(attempts(&connection), 2);
+        connection.cancel_unsent_credential_refresh(receipt, other_input).expect("cancel unsent");
+        assert!(matches!(
+            connection.begin_credential_refresh(cut_off, cut_off_input),
+            Err(StoreError::RefreshOutcomeUnknown { reason: BeginRefusal::AttemptInFlight })
+        ), "{cut_off:?}: its token is never sent again");
+        store.release_supervised_collector_lease(lease).expect("release");
+    }
+}
+
 #[test]
 fn refresh_reuse_rejected_token_is_never_presented_again() {
     let (directory, store) = fenced_store();

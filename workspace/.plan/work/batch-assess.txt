@@ -1,3 +1,0 @@
-# Assessment and cleanup grading for the plan v2 reset. In place, because product checkouts and untracked root entries are not in a detached umbrella worktree; both tasks are read-only by contract and write only under .plan/work/.
---task ASSESS-v2 --role terra --template terra-compress --inplace --tags cross-cutting --var SLICES=".plan/work/INV-*/result.md" --var OUT=.plan/work/assessment.md
---task CLEAN-01-verify --role terra --template terra-verify --inplace --var PATHS=.plan/work/INV-dead/result.md

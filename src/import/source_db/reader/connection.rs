@@ -242,6 +242,49 @@ async fn resolve_source_addresses(
     Ok(addresses)
 }
 
+/// How the sources of this process were reached, by host and port.
+#[derive(Default)]
+struct SourceTransportHistory {
+    verified_tls: std::collections::BTreeSet<(String, u16)>,
+    warned_of_clear: std::collections::BTreeSet<(String, u16)>,
+}
+
+fn transport_history() -> std::sync::MutexGuard<'static, SourceTransportHistory> {
+    static HISTORY: std::sync::LazyLock<std::sync::Mutex<SourceTransportHistory>> =
+        std::sync::LazyLock::new(Default::default);
+    HISTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn transport_key(source: &ReadOnlySource) -> (String, u16) {
+    (source.connection_host().to_ascii_lowercase(), source.port())
+}
+
+/// Say once per source that its history crosses the network in clear.
+fn note_clear_connection(source: &ReadOnlySource, addresses: &[std::net::SocketAddr]) {
+    if addresses.iter().all(|address| address.ip().is_loopback()) {
+        return;
+    }
+    if transport_history().warned_of_clear.insert(transport_key(source)) {
+        tracing::warn!(
+            "the source database declined TLS and is read in clear on the private network; if its server has a trusted certificate, add ?sslmode=verify-full to the source URL"
+        );
+    }
+}
+
+/// The URL to keep for later reads of an imported source. Once a connection
+/// used verified TLS the kept URL demands it, so that a later refusal of TLS
+/// ends the read instead of turning it into clear text.
+pub fn source_url_to_keep(source: &ReadOnlySource, source_url: &str) -> String {
+    if source.requires_verified_tls()
+        || !transport_history().verified_tls.contains(&transport_key(source))
+    {
+        return source_url.to_owned();
+    }
+    format!("{source_url}?sslmode=verify-full")
+}
+
 async fn connect_private_source(
     source: &ReadOnlySource,
     user: &str,
@@ -260,6 +303,12 @@ async fn connect_private_source(
         return connect_source_with_tls(source, user, password, limits, &tls_addresses).await;
     }
     if !plaintext_addresses.is_empty() {
+        // The refusal of TLS is not authenticated. From a server that proved
+        // itself before, it may come from someone else on the network.
+        if transport_history().verified_tls.contains(&transport_key(source)) {
+            return Err(SourceDbReaderError::SourceTlsDeclined);
+        }
+        note_clear_connection(source, &plaintext_addresses);
         return connect_source_without_tls(source, user, password, limits, &plaintext_addresses)
             .await;
     }
@@ -388,6 +437,13 @@ async fn probe_source_addresses(
     (tls_addresses, plaintext_addresses, last_probe_error)
 }
 
+/// Whether the server answered the TLS request with "no". The driver says so in
+/// this text only; the test with a declining server holds it.
+fn declined_tls(error: &tokio_postgres::Error) -> bool {
+    std::error::Error::source(error)
+        .is_some_and(|cause| cause.to_string() == "server does not support TLS")
+}
+
 async fn connect_source_with_tls(
     source: &ReadOnlySource,
     user: &str,
@@ -398,7 +454,12 @@ async fn connect_source_with_tls(
     let configuration =
         source_configuration(source, user, password, limits, addresses, SslMode::Require);
     let tls = verified_source_tls()?;
-    let (client, connection) = configuration.connect(tls).await?;
+    let (client, connection) = match configuration.connect(tls).await {
+        Ok(connected) => connected,
+        Err(error) if declined_tls(&error) => return Err(SourceDbReaderError::SourceTlsDeclined),
+        Err(error) => return Err(error.into()),
+    };
+    transport_history().verified_tls.insert(transport_key(source));
     let connection_task = tokio::spawn(drive_source_connection(connection));
     Ok((client, connection_task))
 }
@@ -858,6 +919,24 @@ mod source_wire_tests {
         }
     }
 
+    /// The statement that opens each checkpoint read ends at the reply deadline
+    /// of its limits when the source stops answering before it.
+    #[tokio::test(start_paused = true)]
+    async fn a_source_silent_before_a_checkpoint_ends_with_the_typed_deadline_error() {
+        let (client, _driver) = silent_after_authentication().await;
+        let limits = SourceDbReadLimits::default();
+        let opened = timeout(
+            checkpoint_reply_deadline(limits) + Duration::from_secs(1),
+            limit_checkpoint_statements(&client, limits),
+        )
+        .await
+        .expect("the checkpoint setup is bounded by the reply deadline");
+        assert!(
+            matches!(opened, Err(SourceDbReaderError::SourceReplyTimedOut)),
+            "{opened:?}"
+        );
+    }
+
     /// A page read ends at the reply deadline of the limits its budget came
     /// from when the source never answers it.
     #[tokio::test(start_paused = true)]
@@ -874,6 +953,48 @@ mod source_wire_tests {
             matches!(read, Err(SourceDbReaderError::SourceReplyTimedOut)),
             "{read:?}"
         );
+    }
+
+    /// A server that answers every SSLRequest with "no TLS".
+    async fn declining_server() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("listener address");
+        tokio::spawn(async move {
+            while let Ok((mut server, _)) = listener.accept().await {
+                let mut request = [0; 8];
+                if server.read_exact(&mut request).await.is_ok() {
+                    let _ = server.write_all(b"N").await;
+                }
+            }
+        });
+        address
+    }
+
+    /// Once a source proved itself with verified TLS, a refusal of TLS ends
+    /// the connection, and the URL kept for later reads demands TLS.
+    #[tokio::test]
+    async fn a_source_that_used_verified_tls_is_not_read_in_clear_later() {
+        let address = declining_server().await;
+        let url = format!("postgresql://reader@127.0.0.1:{}/sourcedb", address.port());
+        let source = ReadOnlySource::parse(&url)
+            .expect("valid source")
+            .require_history_role();
+        let password = SourceDbPassword::from_bytes(b"fixture-password").expect("password");
+        assert_eq!(source_url_to_keep(&source, &url), url);
+
+        transport_history().verified_tls.insert(transport_key(&source));
+        let refused = connect_source(&source, &password, SourceDbReadLimits::default()).await;
+        assert!(matches!(refused, Err(SourceDbReaderError::SourceTlsDeclined)));
+
+        let kept = source_url_to_keep(&source, &url);
+        assert_eq!(kept, format!("{url}?sslmode=verify-full"));
+        let kept_source = ReadOnlySource::parse(&kept).expect("valid kept URL");
+        assert!(kept_source.requires_verified_tls());
+        assert_eq!(source_url_to_keep(&kept_source, &kept), kept);
+        let refused = connect_source(&kept_source, &password, SourceDbReadLimits::default()).await;
+        assert!(matches!(refused, Err(SourceDbReaderError::SourceTlsDeclined)));
     }
 
     /// A silent address beside answering ones does not use up the probe's

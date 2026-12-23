@@ -31,7 +31,6 @@ fn state_for(store: &HubStore, key: &CursorKey, live: &Arc<LiveWait>) -> AppStat
         Some(ManifestSigning::from_cursor_key(key)),
         Some(key.clone()),
         None,
-        None,
     )
     .with_live_wait(Arc::clone(live))
 }
@@ -82,6 +81,18 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// Until `count` waits are held. Each checks its bearer off this thread first,
+/// so how soon it registers depends on the host.
+async fn held(live: &LiveWait, count: usize) {
+    for _ in 0..400 {
+        if live.waiting() == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{} of {count} waits are held", live.waiting());
+}
+
 /// Until the vehicle's first catalogue sample is taken (a first wait reads it
 /// before it starts waiting), so a change made next is a change to be seen.
 async fn sampled(live: &LiveWait, vehicle: Uuid) {
@@ -101,6 +112,7 @@ async fn a_wait_wakes_under_a_second_after_a_publication() {
     let LiveState { live_sequence: before, head_sequence } = f.live.state(f.vehicle_id);
     let started = StdInstant::now();
     let waiting = start_wait(&f.app, f.vehicle_id, &format!("after_live_sequence={before}&timeout_s=20"), &phone);
+    held(&f.live, 1).await;
     settle().await;
     assert!(!waiting.is_finished(), "nothing was published, so the wait stays open");
 
@@ -309,7 +321,7 @@ async fn a_second_wait_of_a_device_replaces_the_first() {
     let current = f.live.state(f.vehicle_id).live_sequence;
     let query = format!("after_live_sequence={current}&timeout_s=20");
     let first = start_wait(&f.app, f.vehicle_id, &query, &phone);
-    settle().await;
+    held(&f.live, 1).await;
     let second = start_wait(&f.app, f.vehicle_id, &query, &phone);
     let (replaced, _) = tokio::time::timeout(Duration::from_secs(2), first).await.expect("the first wait ends at once").unwrap();
     assert_eq!(replaced.status(), StatusCode::CONFLICT);
@@ -332,29 +344,27 @@ async fn the_global_waiter_cap_refuses_a_further_device_and_frees_with_each_wait
     let current = f.live.state(f.vehicle_id).live_sequence;
     let query = format!("after_live_sequence={current}&timeout_s=20");
     let phones: Vec<Phone> = (0..5).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
-    let mut held: Vec<_> = phones[..3].iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
-    settle().await;
-    assert_eq!(f.live.waiting(), 3);
+    let mut open: Vec<_> = phones[..3].iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
+    held(&f.live, 3).await;
 
     let refused = f.app.clone().oneshot(authorised_get(&wait_uri(f.vehicle_id, &query), &phones[3].bearer)).await.unwrap();
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.headers()[header::RETRY_AFTER], "5");
     // A device that already waits replaces its own waiter instead of being refused.
     let again = start_wait(&f.app, f.vehicle_id, &query, &phones[0]);
-    let (replaced, _) = held.remove(0).await.unwrap();
+    let (replaced, _) = open.remove(0).await.unwrap();
     assert_eq!(replaced.status(), StatusCode::CONFLICT);
-    held.push(again);
+    open.push(again);
     assert_eq!(f.live.waiting(), 3);
 
     // One waiter leaves; the refused device now gets in.
     f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
-    for waiting in held.drain(..) {
+    for waiting in open.drain(..) {
         assert_eq!(waiting.await.unwrap().0.status(), StatusCode::OK);
     }
     assert_eq!(f.live.waiting(), 0);
     let admitted = start_wait(&f.app, f.vehicle_id, &format!("after_live_sequence={}&timeout_s=1", current + 1), &phones[3]);
-    settle().await;
-    assert_eq!(f.live.waiting(), 1);
+    held(&f.live, 1).await;
     assert_eq!(admitted.await.unwrap().0.status(), StatusCode::NO_CONTENT);
 }
 
@@ -366,8 +376,7 @@ async fn a_client_that_disconnects_frees_its_slot() {
     let phone = pair_phone(&f.store, "phone");
     let other = pair_phone(&f.store, "other");
     let waiting = start_wait(&f.app, f.vehicle_id, &query, &phone);
-    settle().await;
-    assert_eq!(f.live.waiting(), 1);
+    held(&f.live, 1).await;
     assert_eq!(f.live.users(f.vehicle_id), 1);
     let full = f.app.clone().oneshot(authorised_get(&wait_uri(f.vehicle_id, &query), &other.bearer)).await.unwrap();
     assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -393,8 +402,7 @@ async fn waiters_use_no_pack_slot_and_no_in_flight_slot() {
     // More waiters than the 32 in-flight requests the other routes share.
     let phones: Vec<Phone> = (0..40).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
     let waits: Vec<_> = phones.iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
-    settle().await;
-    assert_eq!(f.live.waiting(), 40);
+    held(&f.live, 40).await;
     assert!(waits.iter().all(|waiting| !waiting.is_finished()), "all forty are open");
     assert_eq!(f.state.pack_stream_slots.available_permits(), MAX_ACTIVE_PACK_STREAMS);
     assert!(f.state.pack_streams_by_device.lock().unwrap().is_empty());
@@ -577,6 +585,29 @@ async fn a_publication_after_a_revocation_is_not_answered_to_the_held_wait() {
     let (response, _) = waiting.await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(f.live.waiting(), 0);
+}
+
+/// A catalogue that cannot be read while a wait is held says nothing about the
+/// bearer or the car: the wait ends with the 503 of the other routes, and the
+/// App does not ask its owner to pair again.
+#[tokio::test]
+async fn an_unreadable_catalogue_ends_a_held_wait_as_unavailable() {
+    let f = fixture();
+    let phone = pair_phone(&f.store, "phone");
+    let current = f.live.state(f.vehicle_id).live_sequence;
+    let waiting = start_wait(&f.app, f.vehicle_id, &format!("after_live_sequence={current}&timeout_s=25"), &phone);
+    held(&f.live, 1).await;
+    sampled(&f.live, f.vehicle_id).await;
+    settle().await;
+    let catalogue = f.store.database_path().to_path_buf();
+    let away = catalogue.with_extension("away");
+    fs::rename(&catalogue, &away).expect("take the catalogue away");
+    f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
+    let (response, _) = waiting.await.unwrap();
+    fs::rename(&away, &catalogue).expect("put it back");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!response.headers().contains_key(header::RETRY_AFTER));
+    assert!(body_is_empty(response).await);
 }
 
 /// Review H-6, second round: a wait whose first catalogue sample is still

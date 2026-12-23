@@ -8,9 +8,14 @@ import subprocess
 import sys
 import unittest
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from conformance.receiver_payload import validate_envelope  # noqa: E402
+
 PARENT = ROOT / "profiles/receiver-v1/1.0.0"
 PROFILE = ROOT / "profiles/receiver-v1/1.0.1"
 LIMIT = 262144
@@ -137,6 +142,18 @@ class ReceiverProfile101Tests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     json.loads(case["body"])
         self.assertEqual(self.profile["wire_number_tokens"]["fields"], list(FIELDS))
+
+    def test_the_sender_check_gives_the_same_outcome_for_each_token(self):
+        for case in self.cases["version_token_cases"]:
+            if case["id"] in ("version-leading-zero", "version-plus-sign"):
+                continue  # not JSON, so there is no decoded envelope to check
+            with self.subTest(case=case["id"]):
+                envelope = json.loads(case["body"])
+                if case["outcome"] == "accepted":
+                    validate_envelope(envelope)
+                else:
+                    with self.assertRaises(ValidationError):
+                        validate_envelope(envelope)
 
     def test_sized_cases_recompute_from_their_descriptors(self):
         limits = self.profile["limits"]["stored_event_record"]

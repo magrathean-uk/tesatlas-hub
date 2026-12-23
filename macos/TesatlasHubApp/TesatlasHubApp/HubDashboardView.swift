@@ -547,8 +547,8 @@ final class HubDashboardView: HubSurfaceView {
             $0.removeFromSuperview()
         }
         let entries = vehicles.isEmpty
-            ? [HubControlVehicle(id: UUID(), displayName: statusUnavailable ? "Vehicle status unavailable" : HubL10n.text("hub.HubDashboardView.430.1384", fallback: "No vehicles yet"),
-                                 status: statusUnavailable ? "Hub has not returned a status report." : HubL10n.text("hub.HubDashboardView.431.1385", fallback: "Connect a Tesla account to see vehicles here."))]
+            ? [HubControlVehicle(id: UUID(), displayName: statusUnavailable ? HubVehiclesView.statusUnavailableTitle : HubL10n.text("hub.HubDashboardView.430.1384", fallback: "No vehicles yet"),
+                                 status: statusUnavailable ? HubL10n.text("hub.vehicles.noStatusReport", fallback: "Hub has not returned a status report.") : HubL10n.text("hub.HubDashboardView.431.1385", fallback: "Connect a Tesla account to see vehicles here."))]
             : vehicles
         for (index, vehicle) in entries.enumerated() {
             if index > 0 {

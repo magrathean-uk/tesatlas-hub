@@ -226,7 +226,10 @@ async fn assert_supervised_shutdown_drains_publication(case: DrainCase) {
     let (started_tx, started_rx) = oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let publisher_store = store.clone();
+    let replay_job = ReplayJob::default();
+    let running = replay_job.begin().await;
     let publisher = tokio::task::spawn_blocking(move || {
+        let _running = running;
         let _gate = gate;
         started_tx.send(()).expect("publisher started");
         release_rx
@@ -302,6 +305,7 @@ async fn assert_supervised_shutdown_drains_publication(case: DrainCase) {
                 },
                 AdmissionLoss::default(),
                 Some(&*finish_admission),
+                &replay_job,
             )
             .await
         },
@@ -902,7 +906,6 @@ fn p3_fleet_clients(base: &url::Url) -> Result<FleetClients, CollectorError> {
     Ok(FleetClients {
         api: FleetApi::for_fake_http(base.clone(), timeout)?,
         auth_api: FleetAuthApi::for_fake_http(base.clone(), timeout)?,
-        command_proxy: None,
     })
 }
 

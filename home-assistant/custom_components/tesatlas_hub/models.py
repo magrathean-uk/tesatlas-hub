@@ -68,7 +68,7 @@ class VehicleState:
     access_state: str | None = None
     software_version: str | None = None
     software_update_state: str | None = None
-    telemetry_age_seconds: int | None = None
+    observed_at: datetime | None = None
     data_quality: str | None = None
     current_read_failed: bool = False
 

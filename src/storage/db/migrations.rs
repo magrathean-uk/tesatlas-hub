@@ -54,16 +54,23 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
 
 const IMPORT_CHARGE_BACKFILL_KEY: &str = "import_charge_history_backfill_v1";
 
+/// Set for a vehicle whose part is done while another vehicle is still owed.
+fn import_charge_backfill_vehicle_key(vehicle_key: &str) -> String {
+    format!("{IMPORT_CHARGE_BACKFILL_KEY}:{vehicle_key}")
+}
+
 impl HubStore {
     /// Earlier direct imports published the charge history in compatibility
     /// packs without building its HTTP read model. Fold their local heads
     /// once, with the publication gate held, and keep any existing Hub rows.
+    /// A vehicle whose packs cannot be folded (one is missing or damaged) never
+    /// stops the start: the readiness check reports the pack, the Hub serves
+    /// everything else, and the next writable open tries again. A vehicle is
+    /// folded once: a history refresh removes rows that its packs still hold.
     fn backfill_import_charge_history(
         &self,
         connection: &mut Connection,
     ) -> Result<(), StoreError> {
-        use crate::db::hub_ids::HUB_ID_BASE;
-
         let done: bool = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)",
@@ -74,55 +81,32 @@ impl HubStore {
         if done {
             return Ok(());
         }
+        let (mut failed, mut waiting) = (0_usize, 0_usize);
         for vehicle_key in published_import_vehicles(connection)? {
-            let vehicle_id = vehicle_key
-                .parse()
-                .map_err(|_| StoreError::LineageCatalogConflict)?;
-            let (fold, selected_car_id) =
-                self.fold_import_charge_lineage(connection, vehicle_id)?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(StoreError::Migrate)?;
-            {
-                let mut insert_charge = transaction.prepare(
-                    "INSERT INTO materialised_charges (vehicle_id, charge_id, car_id, charge_json)
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (vehicle_id, charge_id) DO NOTHING",
-                ).map_err(StoreError::Migrate)?;
-                let mut insert_sample = transaction.prepare(
-                    "INSERT INTO materialised_charge_samples (vehicle_id, sample_id, charge_id, sample_json)
-                     SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
-                         SELECT 1 FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id = ?3
-                     ) ON CONFLICT (vehicle_id, sample_id) DO NOTHING",
-                ).map_err(StoreError::Migrate)?;
-                fold.for_each_source_charge::<StoreError>(
-                    HUB_ID_BASE,
-                    |charge| {
-                        if charge.car_id != selected_car_id {
-                            return Err(StoreError::LineageCatalogConflict);
-                        }
-                        let json = serde_json::to_string(&charge)
-                            .map_err(StoreError::SerializeLifecycleRow)?;
-                        insert_charge
-                            .execute(params![vehicle_key, charge.id, charge.car_id, json])
-                            .map_err(StoreError::Migrate)?;
-                        Ok(())
-                    },
-                    |sample| {
-                        let json = serde_json::to_string(&sample)
-                            .map_err(StoreError::SerializeLifecycleRow)?;
-                        insert_sample
-                            .execute(params![
-                                vehicle_key,
-                                sample.id,
-                                sample.charge_process_id,
-                                json
-                            ])
-                            .map_err(StoreError::Migrate)?;
-                        Ok(())
-                    },
-                )?;
+            if metadata_value_in(connection, &import_charge_backfill_vehicle_key(&vehicle_key))?.is_some() {
+                continue;
             }
-            transaction.commit().map_err(StoreError::Migrate)?;
+            // The error can name a pack path, so only the count is logged.
+            match self.backfill_vehicle_charge_history(connection, &vehicle_key) {
+                Ok(true) => {}
+                Ok(false) => waiting += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        if failed != 0 {
+            tracing::warn!(
+                vehicles = failed,
+                "the charge history of an imported vehicle could not be completed from its stored packs; the next start tries again"
+            );
+        }
+        if waiting != 0 {
+            tracing::info!(
+                vehicles = waiting,
+                "the charge history of an imported vehicle is newer than its stored packs; the next full import completes it"
+            );
+        }
+        if failed + waiting != 0 {
+            return Ok(());
         }
         connection
             .execute(
@@ -131,6 +115,71 @@ impl HubStore {
             )
             .map_err(StoreError::Migrate)?;
         Ok(())
+    }
+
+    /// One vehicle's part of the backfill: all of its rows with its marker, or
+    /// none. `false` while an incremental history refresh leads the packs: they
+    /// can hold rows the recorder has deleted since. The next full import writes
+    /// the whole charge history itself and brings the packs up to it.
+    fn backfill_vehicle_charge_history(
+        &self,
+        connection: &mut Connection,
+        vehicle_key: &str,
+    ) -> Result<bool, StoreError> {
+        use crate::db::hub_ids::HUB_ID_BASE;
+
+        if current_history_refresh_view_in(connection, vehicle_key)?.is_some_and(|view| !view.superseded) {
+            return Ok(false);
+        }
+        let vehicle_id = vehicle_key
+            .parse()
+            .map_err(|_| StoreError::LineageCatalogConflict)?;
+        let (fold, selected_car_id) = self.fold_import_charge_lineage(connection, vehicle_id)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Migrate)?;
+        {
+            let mut insert_charge = transaction.prepare(
+                "INSERT INTO materialised_charges (vehicle_id, charge_id, car_id, charge_json)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (vehicle_id, charge_id) DO NOTHING",
+            ).map_err(StoreError::Migrate)?;
+            let mut insert_sample = transaction.prepare(
+                "INSERT INTO materialised_charge_samples (vehicle_id, sample_id, charge_id, sample_json)
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
+                     SELECT 1 FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id = ?3
+                 ) ON CONFLICT (vehicle_id, sample_id) DO NOTHING",
+            ).map_err(StoreError::Migrate)?;
+            fold.for_each_source_charge::<StoreError>(
+                HUB_ID_BASE,
+                |charge| {
+                    if charge.car_id != selected_car_id {
+                        return Err(StoreError::LineageCatalogConflict);
+                    }
+                    let json = serde_json::to_string(&charge)
+                        .map_err(StoreError::SerializeLifecycleRow)?;
+                    insert_charge
+                        .execute(params![vehicle_key, charge.id, charge.car_id, json])
+                        .map_err(StoreError::Migrate)?;
+                    Ok(())
+                },
+                |sample| {
+                    let json = serde_json::to_string(&sample)
+                        .map_err(StoreError::SerializeLifecycleRow)?;
+                    insert_sample
+                        .execute(params![
+                            vehicle_key,
+                            sample.id,
+                            sample.charge_process_id,
+                            json
+                        ])
+                        .map_err(StoreError::Migrate)?;
+                    Ok(())
+                },
+            )?;
+        }
+        put_metadata_in(&transaction, &import_charge_backfill_vehicle_key(vehicle_key), "done")?;
+        transaction.commit().map_err(StoreError::Migrate)?;
+        Ok(true)
     }
 
     fn fold_import_charge_lineage(
@@ -540,9 +589,10 @@ fn import_state_compaction_checkpoint(
 ///    holding the journal open can only defer that last stage.
 ///
 /// The old catalogue, the replacement and the journal stay on disk together
-/// until the verified cut-over, and the compaction writes a further copy of
-/// the catalogue (through the temporary directory and the journal), so the
-/// rung refuses before writing when the free space cannot hold them.
+/// until the verified cut-over, so a store with rows to rebuild is refused
+/// before anything is written when the free space cannot hold them. The
+/// compaction needs further copies but only reclaims space: once the cut-over
+/// is committed, a shortfall leaves it owed and the start goes on.
 fn import_state_compaction_rung(connection: &Connection) -> Result<(), StoreError> {
     if schema_version(connection)? == SEAM_SCHEMA_VERSION {
         rebuild_import_state_rows(connection)?;
@@ -557,10 +607,23 @@ fn import_state_compaction_rung(connection: &Connection) -> Result<(), StoreErro
             Err(StoreError::CatalogueCheckpointIncomplete) => tracing::warn!(
                 "catalogue WAL checkpoint is busy after import-state compaction; retrying on the next open"
             ),
+            Err(error) if compaction_lacks_space(&error) => tracing::warn!(
+                "too little free space to compact the catalogue after the import-state upgrade; the data is complete and the next start tries again"
+            ),
             other => other?,
         }
     }
     Ok(())
+}
+
+/// Whether the compaction stopped because the disk is full: refused by its
+/// budget, or part way, which SQLite rolls back.
+fn compaction_lacks_space(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Migrate(source) | StoreError::CatalogueCheckpoint(source)
+            if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+    )
 }
 
 fn rebuild_import_state_rows(connection: &Connection) -> Result<(), StoreError> {

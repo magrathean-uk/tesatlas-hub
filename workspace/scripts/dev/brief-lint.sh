@@ -1,6 +1,6 @@
 #!/bin/bash
 # brief-lint.sh BRIEF...
-# Fails (exit 1) on: plain "op read|op item|op inject|op run" not preceded by "never" on the line;
+# Fails (exit 1) on: any plain "op" subcommand without "never" directly before it ("never plain op read");
 # a "small" job size with Xcode/simulator/Hostman suite words; a brief with no commit-early line.
 # Prints why, with file and line. Secrets belong behind op-cached.
 set -uo pipefail
@@ -11,10 +11,12 @@ for f in "$@"; do
   bad=0
   # 1. plain op use
   hits=$(awk '{
-      line=$0; low=tolower(line)
-      if (match(line, /(^|[^A-Za-z0-9_-])op (read|item|inject|run)([^A-Za-z0-9_-]|$)/)) {
-        before=tolower(substr(line,1,RSTART))
-        if (before !~ /never/) printf "%d: %s\n", NR, line
+      rest=$0; seen=""
+      # Options, with or without a value, may stand between op and its subcommand.
+      while (match(rest, /(^|[^A-Za-z0-9_-])op( +--?[A-Za-z][A-Za-z-]*([= ][^ ]+)?)* +(account|connect|document|environment|events-api|group|inject|item|plugin|read|run|service-account|signin|signout|update|user|vault|whoami)([^A-Za-z0-9_-]|$)/)) {
+        before=tolower(seen substr(rest, 1, RSTART - (substr(rest, RSTART, 2) == "op")))
+        if (before !~ /(^|[^a-z])never( (use|run|call))?( (a )?plain)?[ `"*]+$/) { printf "%d: %s\n", NR, $0; break }
+        seen=seen substr(rest, 1, RSTART + RLENGTH - 1); rest=substr(rest, RSTART + RLENGTH)
       } }' "$f")
   if [ -n "$hits" ]; then
     bad=1; echo "$f: plain 1Password CLI (use op-cached; dev-tripwire refuses these):"

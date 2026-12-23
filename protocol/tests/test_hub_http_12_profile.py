@@ -2084,7 +2084,7 @@ class OfflineConformanceTests(Scratch):
             raise conf.NotRun('a-tool')
 
         checks = (('boom', boom), ('unreadable', unreadable), ('skipped', skipped), ('fine', lambda profile: None))
-        with mock.patch.object(conf, 'OFFLINE_CHECKS', checks):
+        with mock.patch.object(conf.Profile, 'offline_checks', checks):
             results = conf.check_offline(PROFILE)
         self.assertEqual(results, [
             {'scope': 'offline', 'case_id': 'offline/boom', 'status': 'failed', 'detail': 'check raised an unexpected error'},
@@ -2644,7 +2644,7 @@ class NativeTests(unittest.TestCase):
 
     def start(self, hub, *, drop=(), timeout=None, clock=time.monotonic, receipt_mode='atomic', overrides=None):
         descriptor = self.environment(hub, drop=drop, receipt_mode=receipt_mode, overrides=overrides)
-        patcher = mock.patch.object(conf, 'NativeClient', lambda *arguments, **options: hub)
+        patcher = mock.patch.object(conf.checks, 'NativeClient', lambda *arguments, **options: hub)
         patcher.start()
         self.addCleanup(patcher.stop)
         return conf.NativeRun(self.profile, descriptor, timeout=timeout, clock=clock, client=hub)
@@ -2767,7 +2767,7 @@ class NativeFullRunTests(NativeTests):
     def test_a_receipt_that_never_gets_content_fails_as_unreadable(self):
         run = self.start(FakeHub(), receipt_mode='empty')
         run.execute('discovery-success')
-        with mock.patch.object(conf, 'RECEIPT_WAIT_SECONDS', 0.5):  # the harness's own limit, not the run budget
+        with mock.patch.object(conf.checks, 'RECEIPT_WAIT_SECONDS', 0.5):  # the harness's own limit, not the run budget
             run.execute('later-current')
         self.assertEqual(run.results['later-current'], {'scope': 'native', 'case_id': 'later-current', 'status': 'failed',
                                                         'detail': 'update receipt is unreadable'})
@@ -2775,7 +2775,7 @@ class NativeFullRunTests(NativeTests):
     def test_a_receipt_that_never_arrives_fails_the_harness_not_the_budget(self):
         run = self.start(FakeHub(), receipt_mode='never')
         run.execute('discovery-success')
-        with mock.patch.object(conf, 'RECEIPT_WAIT_SECONDS', 0.5):
+        with mock.patch.object(conf.checks, 'RECEIPT_WAIT_SECONDS', 0.5):
             run.execute('later-current')
         self.assertEqual(run.results['later-current'], {'scope': 'native', 'case_id': 'later-current', 'status': 'failed',
                                                         'detail': 'the harness did not confirm the update'})
@@ -3050,7 +3050,7 @@ class NativeBreakageTests(NativeTests, Scratch):
     # -- checks that need a changed profile, a changed descriptor or a long history ------------------------------------
     def run_with_profile(self, hub, profile, case_ids, **options):
         descriptor = self.environment(hub, **options)
-        patcher = mock.patch.object(conf, 'NativeClient', lambda *arguments, **keywords: hub)
+        patcher = mock.patch.object(conf.checks, 'NativeClient', lambda *arguments, **keywords: hub)
         patcher.start()
         self.addCleanup(patcher.stop)
         run = conf.NativeRun(profile, descriptor, client=hub)
@@ -3888,7 +3888,7 @@ class ExitStatusTests(NativeTests):
         path = Path(temp.name) / 'descriptor.json'
         write_private(path, {'schema_version': 1, 'kind': 'hub-http-v1-actual-hub', 'profile_id': PROFILE_ID, 'endpoint': descriptor['endpoint'],
                              'certificate_path': descriptor['certificate_path'], 'inputs': descriptor['inputs']})
-        patcher = mock.patch.object(conf, 'NativeClient', lambda *args, **options: hub)
+        patcher = mock.patch.object(conf.checks, 'NativeClient', lambda *args, **options: hub)
         patcher.start()
         self.addCleanup(patcher.stop)
         output = io.StringIO()
@@ -4010,7 +4010,7 @@ class RunGuardTests(Scratch):
         write_private(path, {'schema_version': 1, 'kind': 'hub-http-v1-actual-hub', 'profile_id': PROFILE_ID, 'endpoint': 'https://127.0.0.1:8443',
                              'certificate_path': str(certificate), 'inputs': {'bearer': token('guard'), 'vehicle_id': VEHICLE_MAIN}})
         built = []
-        with mock.patch.object(conf, 'NativeClient', lambda *arguments, **options: built.append(arguments)), \
+        with mock.patch.object(conf.checks, 'NativeClient', lambda *arguments, **options: built.append(arguments)), \
                 mock.patch.object(conf.NativeRun, 'run', side_effect=AssertionError('a native case started')):
             summary = conf.run(str(path), profile_dir=root)
         failed = {item['case_id']: item for item in summary['results'] if item['status'] == 'failed'}
@@ -4113,9 +4113,9 @@ class DocumentationTests(unittest.TestCase):
                 '`hub-sync-v1@1.3.0` lists the JSON `vehicle_not_found` `404` on changes-since and an empty `404` on signing-keys and prepared-artefacts',
                 '(its `status-tables.json`; `hub-sync-v1@1.4.0` publishes no status table and its OpenAPI lists no `404` on changes-since or the manifest)',
                 'It lists no `404` on manifest and no-op', '`1.2.0` asserts those two statuses (it does not inherit them)',
-                # the current drives route parses the query before it looks the vehicle up (r4-reality-N1)
-                'The current drives route does not check the vehicle before it reads the query yet: it parses the query first, so an unknown or ungranted vehicle '
-                'with an invalid query is `400` today, and the later Hub batch must move the check first, as the case `ungranted-vehicle-404` holds a Hub to.',
+                # the grant check comes before the query on every vehicle route, the drives route included (r4-reality-N1)
+                'An unknown or ungranted vehicle with an invalid query is therefore that `404` and never `400`, on the drives route too, '
+                'as the case `ungranted-vehicle-404` holds a Hub to.',
                 'whether or not `sync.packs` is advertised',
                 # one grace row per device (HR3-4)
                 'Only the bearer replaced by the latest rotation has a grace window: a further rotation ends the earlier bearer\'s grace, and it is then `401`',
@@ -4148,8 +4148,8 @@ class DocumentationTests(unittest.TestCase):
                 'the other sync routes answer as `access.sync_routes` of `profile.json` says',
                 'Only the lowercase hyphenated form of a `vehicle_id` and the plain decimal form of a `drive_id` or `charge_id` are specified',
                 'a UUID in upper case, without hyphens, in braces or as `urn:uuid:`; an integer with a plus sign or leading zeros', 'client must not rely on being refused',
-                'axum answers `400` with a `text/plain` body for an undecodable segment before the handler runs, so before authentication',
-                '`Result<Path<_>, PathRejection>`', 'the nil UUID is `503` on `/current` and the sync routes (the drives route already answers it as unknown)',
+                'The current Hub does this: its handlers authenticate first, then read the raw path segment, answer one they cannot decode with the '
+                'route\'s not-found form, and treat the nil UUID as an unknown vehicle on every vehicle-scoped route',
                 # a request with an Origin the Hub does not admit (r4-reality-N4)
                 '**Browser origins.**', 'is answered `403` with an empty body and `Cache-Control: no-store`, before the route runs, on any route',
                 'Which routes admit browser origins, and how the Hub answers a CORS preflight (an `OPTIONS` request), are set by the Hub and lie outside this profile',

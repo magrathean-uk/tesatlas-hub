@@ -32,7 +32,7 @@ fn current_vehicle_status_fields(
             .activity_state
             .map(|state| state.as_str().to_owned()),
         battery_level: summary.battery_level,
-        // Status is a redacted diagnostic: a geofence label may be an address.
+        // A place label may be the owner's address, so status leaves it out.
         location_name: None,
         // Current observations are durable history. They prove cached telemetry,
         // not a live vehicle or provider connection.
@@ -50,14 +50,15 @@ fn current_vehicle_status_fields(
 /// service tier only; `collectionAttention` is the single owner-resolvable
 /// condition, `readinessDetail` the healthy-only detail, `collectorRunning` the
 /// lease witness, and `collectorCadenceError` appears only for an active invalid
-/// cadence. The redacted lease timing stays in `collector`.
+/// cadence. The redacted lease timing stays in `collector`. The car's name and
+/// the database path are for the owner and the Mac app; Tesla's own id of the
+/// car is not reported (`doctor` has it).
 fn build_status_report(
     store: &HubStore,
     config: &HubConfig,
     now_ms: i64,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let vehicles = store.published_vehicles()?;
-    let configured = store.configured_tesla_vehicles()?;
     let mut vehicle_summaries = Vec::with_capacity(vehicles.len());
     for vehicle in &vehicles {
         let binding = store.v2_projection_binding(vehicle.vehicle_id)?;
@@ -71,14 +72,10 @@ fn build_status_report(
                 config.collector.offline_drive_timeout_seconds,
             ),
         )?;
-        let tesla_eid = configured
-            .iter()
-            .find_map(|(vehicle_id, eid, _)| (*vehicle_id == vehicle.vehicle_id).then_some(*eid));
         vehicle_summaries.push(serde_json::json!({
             "vehicleId": vehicle.vehicle_id,
             "displayName": vehicle.display_name,
             "sourceCarId": binding.selected_car_id,
-            "teslaEid": tesla_eid,
             "latestObservationId": latest.as_ref().map_or(0, |observation| observation.observation_id),
             "latestObservedAtMs": latest.as_ref().map(|observation| observation.observed_at_ms),
             "latestReceivedAtMs": latest.as_ref().map(|observation| observation.received_at_ms),
@@ -187,7 +184,11 @@ fn build_status_report(
         let binding = selected.map(|id| store.v2_projection_binding(id)).transpose()?;
         let mut freshness = store.history_freshness(binding.as_ref(), now_ms)?;
         freshness.rebuild = store.history_rebuild_state().ok().and_then(|state| state.status(now_ms));
-        report["historyFreshness"] = serde_json::to_value(freshness)?;
+        let mut freshness = serde_json::to_value(freshness)?;
+        if let Some(left_out) = selected.and_then(|id| store.history_rows_left_out(id).ok().flatten()) {
+            freshness["rowsLeftOut"] = serde_json::to_value(left_out)?;
+        }
+        report["historyFreshness"] = freshness;
     }
     // Refused credentials are kept until the owner removes them (DEC-083);
     // status names the command while any is kept.
@@ -858,90 +859,6 @@ struct HubServiceBackend {
     fleet_sign_in: tesatlas_hub::auth::credential_sign_in::FleetSignInSlot,
 }
 
-/// The collection interval the fresh-install setup sets (M02-T21, DEC-116):
-/// the `[collector] interval_seconds` value the configuration guide documents.
-#[cfg(unix)]
-const SUPPORTED_COLLECTION_INTERVAL_SECONDS: u64 = 300;
-
-/// Sets `[collector] interval_seconds` line by line, by the same rule as the
-/// Mac app's `settingCollectorInterval`, so every other line stays as written.
-#[cfg(unix)]
-fn setting_collector_interval(content: &str, seconds: u64) -> String {
-    fn uncommented(line: &str) -> &str {
-        line.split('#').next().unwrap_or_default().trim()
-    }
-    fn is_table_header(line: &str) -> bool {
-        let value = uncommented(line);
-        value.starts_with('[') && value.contains(']')
-    }
-    fn is_interval(line: &str) -> bool {
-        uncommented(line)
-            .split_once('=')
-            .is_some_and(|(key, _)| key.trim() == "interval_seconds")
-    }
-    let mut lines: Vec<String> = content.split('\n').map(str::to_owned).collect();
-    let setting = format!("interval_seconds = {seconds}");
-    if let Some(table) = lines.iter().position(|line| uncommented(line) == "[collector]") {
-        let end = lines[table + 1..]
-            .iter()
-            .position(|line| is_table_header(line))
-            .map_or(lines.len(), |offset| table + 1 + offset);
-        match lines[table + 1..end].iter().position(|line| is_interval(line)) {
-            Some(offset) => {
-                let line = &mut lines[table + 1 + offset];
-                let indentation: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-                *line = format!("{indentation}{setting}");
-            }
-            None => lines.insert(table + 1, setting),
-        }
-    } else {
-        if lines.last().is_some_and(|line| !line.is_empty()) {
-            lines.push(String::new());
-        }
-        lines.push("[collector]".to_owned());
-        lines.push(setting);
-    }
-    if content.ends_with('\n') && lines.last().is_some_and(|line| !line.is_empty()) {
-        lines.push(String::new());
-    }
-    lines.join("\n")
-}
-
-/// Writes the collection interval into the configuration file: the result is
-/// parsed as a Hub configuration before it replaces the file, written 0600
-/// through a synced temporary file beside it, and returned.
-#[cfg(unix)]
-fn write_collector_interval(
-    config_path: &Path,
-    seconds: u64,
-) -> Result<HubConfig, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let content = fs::read_to_string(config_path)?;
-    let updated = setting_collector_interval(&content, seconds);
-    let folder = config_path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staged = folder.join(format!(".config.{}.tmp", uuid::Uuid::new_v4()));
-    let written = (|| -> Result<HubConfig, Box<dyn std::error::Error>> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staged)?;
-        file.write_all(updated.as_bytes())?;
-        file.sync_all()?;
-        let config = HubConfig::load(&staged)?;
-        fs::rename(&staged, config_path)?;
-        fs::File::open(folder)?.sync_all()?;
-        Ok(config)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&staged);
-    }
-    written
-}
-
 #[cfg(unix)]
 impl HubServiceBackend {
     fn recovery_key(
@@ -967,7 +884,7 @@ impl HubServiceBackend {
         #[allow(unused_mut)]
         let mut config = if current.collector.interval_seconds == 0 {
             write_collector_interval(&self.config_path, SUPPORTED_COLLECTION_INTERVAL_SECONDS)
-                .map_err(|error| refusal(format!("the collection interval could not be written: {error}")))?
+                .map_err(|error| interval_write_refusal(&*error, SUPPORTED_COLLECTION_INTERVAL_SECONDS))?
         } else {
             current
         };
@@ -1011,10 +928,11 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         let report = owner_setup(
             &self.custody,
             &*self.kick,
-            || open_command_credential_vault(
+            || sign_in::open_credential_vault_for_sign_in(
                 self.store.clone(),
                 std::sync::Arc::clone(&self.admission),
                 &self.data_dir,
+                open_command_credential_vault,
             ),
             |entry| run_owner_exchange(|| async {
                 // A test build's journey doubles name a loopback token
@@ -1069,7 +987,12 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         let report = with_vault_custody(
             &self.custody,
             &*self.kick,
-            || open_command_credential_vault(self.store.clone(), std::sync::Arc::clone(&self.admission), &self.data_dir),
+            || sign_in::open_credential_vault_for_sign_in(
+                self.store.clone(),
+                std::sync::Arc::clone(&self.admission),
+                &self.data_dir,
+                open_command_credential_vault,
+            ),
             |entry| {
                 let binding = sign_in::begin_fleet_sign_in(entry, input.0.as_bytes())?;
                 let report = serde_json::json!({
@@ -1088,8 +1011,7 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
     }
 
     /// `setup-fleet public-key` (M09-T18): the Hub's Fleet public key as PEM,
-    /// the key pair made on first use. The private key stays in the secrets
-    /// folder; nothing is sent.
+    /// made on first use. Its private half is not kept; nothing is sent.
     fn fleet_public_key(&self) -> Result<serde_json::Value, OperatorRefusal> {
         let pem = tesatlas_hub::auth::fleet_credentials::fleet_public_key_pem(&self.data_dir).map_err(partner_refusal)?;
         Ok(serde_json::json!({ "publicKeyPem": pem }))
@@ -1146,7 +1068,12 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         let report = fleet_setup(
             &self.custody,
             &*self.kick,
-            || open_command_credential_vault(self.store.clone(), std::sync::Arc::clone(&self.admission), &self.data_dir),
+            || sign_in::open_credential_vault_for_sign_in(
+                self.store.clone(),
+                std::sync::Arc::clone(&self.admission),
+                &self.data_dir,
+                open_command_credential_vault,
+            ),
             // The input, with the client secret, is wiped as soon as the
             // exchange returns, before the discovery runs (review N5).
             move |entry| {
@@ -1210,17 +1137,14 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         match hub_awaits_fleet_setup(&current)
             .map_err(|error| OperatorRefusal::new("fleet_activation_unavailable", error.to_string()))?
         {
-            Some(FleetSetupPending::SignIn) => return Err(OperatorRefusal::new(
-                "fleet_sign_in_required",
-                "sign in with your Fleet application (setup-fleet begin, then setup-fleet) before collection is switched on",
-            )),
-            Some(FleetSetupPending::Vehicles) => return Err(OperatorRefusal::new(
-                "fleet_vehicles_required",
-                "no car is configured; find the cars (setup-fleet discover) before collection is switched on",
-            )),
-            Some(FleetSetupPending::Activation) | None => {}
+            Some(FleetSetupPending::SignIn) => fleet_activation_refusal(false, false),
+            Some(FleetSetupPending::Vehicles) => fleet_activation_refusal(true, false),
+            Some(FleetSetupPending::Activation) | None => None,
         }
+        .map_or(Ok(()), Err)?;
         }
+        #[cfg(not(target_os = "macos"))]
+        require_fleet_sign_in_and_car(&self.store, &self.data_dir)?;
         let seconds = self.complete_fresh_install()?;
         Ok(serde_json::json!({
             "status": "collection_activated",
@@ -1489,12 +1413,7 @@ fn open_command_credential_vault(store: HubStore, admission: std::sync::Arc<Admi
 {
     #[cfg(test)]
     if let Some(open) = COMMAND_ENTRY_OPENER.with(std::cell::Cell::get) { return open(store, admission, data); }
-    #[cfg(feature = "credential-relocation-fixture")]
-    { tesatlas_hub::CredentialVaultEntry::open_for_test(store, admission, data, true) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     tesatlas_hub::open_credential_vault_for_entry(store, admission, data)
-    }
 }
 
 /// Serve's start, phase by phase (M08-T32): one log line per phase with its
@@ -1685,12 +1604,128 @@ async fn run_history_only_service(
     Ok(())
 }
 
+/// The commands that open the writable store.
+enum StoreCommand {
+    Init,
+    #[cfg(unix)]
+    Bootstrap,
+    #[cfg(unix)]
+    Serve,
+    #[cfg(unix)]
+    Observe {
+        duration_seconds: u64,
+    },
+    Pair {
+        label: String,
+        expires_in_seconds: u64,
+        json: bool,
+        qr: PairingQrFlags,
+        vehicles: Vec<uuid::Uuid>,
+        all_vehicles: bool,
+    },
+    Repair,
+    StorageCensus {
+        reclaim: bool,
+    },
+    Backup {
+        destination: PathBuf,
+    },
+    BackupPlaintextDirectory {
+        destination: PathBuf,
+    },
+}
+
+impl StoreCommand {
+    /// Sorts every command into those that open the writable store and those that
+    /// are answered before it. One of the latter that arrives here is refused while
+    /// the store is still closed, so it can neither create nor migrate one.
+    fn from_command(command: Command) -> Result<Self, OperatorRefusal> {
+        Ok(match command {
+            Command::Init => Self::Init,
+            #[cfg(unix)]
+            Command::Bootstrap => Self::Bootstrap,
+            #[cfg(unix)]
+            Command::Serve => Self::Serve,
+            #[cfg(unix)]
+            Command::Observe { duration_seconds } => Self::Observe { duration_seconds },
+            Command::Pair {
+                label,
+                expires_in_seconds,
+                json,
+                qr,
+                vehicles,
+                all_vehicles,
+            } => Self::Pair {
+                label,
+                expires_in_seconds,
+                json,
+                qr,
+                vehicles,
+                all_vehicles,
+            },
+            Command::Repair => Self::Repair,
+            Command::StorageCensus { reclaim } => Self::StorageCensus { reclaim },
+            Command::Backup { destination } => Self::Backup { destination },
+            Command::BackupPlaintextDirectory { destination } => {
+                Self::BackupPlaintextDirectory { destination }
+            }
+            #[cfg(not(unix))]
+            Command::Serve => return Err(command_needs_no_store()),
+            #[cfg(unix)]
+            Command::Setup { .. }
+            | Command::SetupFleet { .. }
+            | Command::ConfigureFleetTelemetry
+            | Command::SourceCheck { .. }
+            | Command::Preflight { .. }
+            | Command::Migrate { .. }
+            | Command::TakeOverSourceToken { .. } => return Err(command_needs_no_store()),
+            #[cfg(target_os = "macos")]
+            Command::ServePreflight { .. } => return Err(command_needs_no_store()),
+            #[cfg(target_os = "linux")]
+            Command::Service { .. } => return Err(command_needs_no_store()),
+            Command::Legal
+            | Command::Source
+            | Command::Healthcheck { .. }
+            | Command::LanTls { .. }
+            | Command::ServingCheck { .. }
+            | Command::Doctor
+            | Command::Status
+            | Command::ConfigDataDirectory
+            | Command::Control { .. }
+            | Command::Collector { .. }
+            | Command::ObservationWatermark { .. }
+            | Command::VerifyObservation { .. }
+            | Command::Window { .. }
+            | Command::ExportRecoveryCredentials { .. }
+            | Command::RestoreRecoveryCredentials { .. }
+            | Command::PurgeRefusedCredentials { .. }
+            | Command::BackupNow { .. }
+            | Command::BackupResult { .. }
+            | Command::BackupStatus
+            | Command::Repairs { .. }
+            | Command::VerifyBackup { .. }
+            | Command::RestoreData { .. }
+            | Command::BackupPassword { .. }
+            | Command::BackupConfigCheck
+            | Command::GenerateBackupPassword => return Err(command_needs_no_store()),
+        })
+    }
+}
+
+fn command_needs_no_store() -> OperatorRefusal {
+    OperatorRefusal::new(
+        "command_not_answered",
+        "this command does not open the Hub's store and was not answered before it",
+    )
+}
+
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let run_started = Instant::now();
-    #[cfg(feature = "credential-relocation-fixture")]
-    credential_relocation_fixture::require_dispatch(&cli)?;
     if matches!(cli.command, Command::BackupConfigCheck) {
         return run_backup_config_check(std::io::stdin().lock());
+    }
+    if matches!(cli.command, Command::GenerateBackupPassword) {
+        return run_generate_backup_password();
     }
     // The packager reads these directly from the binary. A machine's
     // configuration must neither be required nor migrated to identify a build.
@@ -2065,13 +2100,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Command::Status => {
-            #[cfg(feature = "credential-relocation-fixture")]
-            tesatlas_hub::platform::r78_recording::with_fixture_backend(|backend| {
-                backend.loaded_query()?;
-                backend.pid_query()?;
-                backend.plist_decode()?;
-                Ok(())
-            })?;
             let config = HubConfig::load(&config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
             #[allow(unused_mut)]
@@ -2194,6 +2222,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     }
 
+    // From here on only a command that needs the writable store goes on.
+    let command = StoreCommand::from_command(cli.command)?;
     #[cfg(unix)]
     if let Some(admission) = admitted_user_hub.as_ref() {
         admission.assert_sensitive_access()?;
@@ -2209,9 +2239,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // `serve` holds the lifetime lock already, so it moves an orphan keyring
     // aside itself (NOW-2) and a start by launchd recovers without the app.
     #[cfg(unix)]
-    if let (Command::Serve, Some(admission)) = (&cli.command, admitted_user_hub.as_ref()) {
+    if let (StoreCommand::Serve, Some(admission)) = (&command, admitted_user_hub.as_ref()) {
         if config.is_history_only() {
-            tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
+            tesatlas_hub::platform::start_preflight::admit_history_only_serve(&config, admission)?;
         } else {
             tesatlas_hub::storage::setup_marker::check_catalogue_holding_lifetime_lock(&config.data_dir, admission)?;
         }
@@ -2228,12 +2258,12 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => HubStore::initialize(&config.data_dir)?,
     };
     let mut catalogue_checkpoint = CatalogueCheckpointGuard::new(store.clone());
-    match cli.command {
-        Command::Init => {
+    match command {
+        StoreCommand::Init => {
             println!("initialized {}", store.database_path().display());
         }
         #[cfg(unix)]
-        Command::Bootstrap => {
+        StoreCommand::Bootstrap => {
             let admission = admitted_user_hub.as_ref().cloned().ok_or("Bootstrap reached runtime without user admission")?;
             let profile = if config.is_history_only() {
                 // A history-only Hub holds its catalogue identity and the
@@ -2259,420 +2289,20 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         #[cfg(unix)]
-        Command::Setup { .. } | Command::SetupFleet { .. } | Command::ConfigureFleetTelemetry => {
-            unreachable!("setup and setup-fleet are forwarded to the service and configure-fleet-telemetry is refused before Hub state opens")
-        }
-        Command::Legal
-        | Command::Source
-        | Command::Healthcheck { .. }
-        | Command::LanTls { .. }
-        | Command::ServingCheck { .. }
-        | Command::Doctor
-        | Command::Status
-        | Command::ConfigDataDirectory
-        | Command::SourceCheck { .. }
-        | Command::Control { .. }
-        | Command::Collector { .. }
-        | Command::ObservationWatermark { .. }
-        | Command::VerifyObservation { .. }
-        | Command::Window { .. } => {
-            unreachable!("read-only commands return before opening writable Hub state")
-        }
-        #[cfg(target_os = "linux")]
-        Command::Service { .. } => {
-            unreachable!("service control returns before opening writable Hub state")
+        StoreCommand::Serve => {
+            run_serve(
+                store,
+                config,
+                config_sha256,
+                &config_path,
+                admitted_user_hub.ok_or("Serve reached runtime without user admission")?,
+                serve_start.take().ok_or("Serve reached runtime without its start phases")?,
+                &mut catalogue_checkpoint,
+            )
+            .await?;
         }
         #[cfg(unix)]
-        Command::Preflight { .. } => {
-            unreachable!("preflight returns before opening writable Hub state")
-        }
-        #[cfg(target_os = "macos")]
-        Command::ServePreflight { .. } => {
-            unreachable!("serve preflight returns before opening writable Hub state")
-        }
-        Command::Serve => {
-            tesatlas_hub::runtime::telemetry::spawn_heartbeat();
-            #[cfg(unix)]
-            {
-                let mut phases =
-                    serve_start.take().ok_or("Serve reached runtime without its start phases")?;
-                // One idle connection keeps the catalogue's shared memory
-                // mapped for the start and the life of Serve, so every later
-                // open of this process reuses it rather than truncating and
-                // rebuilding it (M08-T32, guest run P6j).
-                let catalogue_hold = store.hold_catalogue()?;
-                // The owner's hand-back: a start that does not collect
-                // always-on ends the store's recording, a history-only
-                // Hub's too (it starts no window controller), so its
-                // history refresh imports the source again.
-                operator::authority::require_recorder_handback_at_start(&config)?;
-                if config.is_history_only() {
-                    let admission = admitted_user_hub.ok_or("Serve reached runtime without user admission")?;
-                    let budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();
-                    let outcome = run_history_only_service(
-                        store, &config, config_sha256, admission, std::sync::Arc::clone(&budget),
-                    ).await;
-                    drop(catalogue_hold);
-                    let checkpointed = catalogue_checkpoint.finish_within(&budget);
-                    outcome?;
-                    if !checkpointed? {
-                        return Err("history-only Hub final checkpoint did not finish".into());
-                    }
-                    return Ok(());
-                }
-                #[cfg(target_os = "macos")]
-                let (summary_now_ms, admitted_idle) = {
-                    store.checkpoint_catalogue_for_immutable_read()?;
-                    phases.phase("wal_checkpoint");
-                    let development_mode =
-                        tesatlas_hub::macos_launch_agent::development_serve_mode(
-                            tesatlas_hub::platform::name_migration::env::var_os(
-                                tesatlas_hub::macos_launch_agent::DEVELOPMENT_SERVE_ENV,
-                            )
-                            .as_deref(),
-                            tesatlas_hub::platform::name_migration::env::var_os(
-                                tesatlas_hub::macos_launch_agent::DEVELOPMENT_SERVE_MODE_ENV,
-                            )
-                            .as_deref(),
-                        )?;
-                    // M02-T21: whether the production admission starts this
-                    // Hub idle (never configured).
-                    let admitted_idle = development_mode.is_none()
-                        && tesatlas_hub::macos_launch_agent::hub_is_never_configured(&config)?;
-                    tesatlas_hub::macos_launch_agent::preflight_hub_for_serve(
-                        &config,
-                        development_mode,
-                    )?;
-                    // A Hub the full production admission passed is set up:
-                    // recorded outside its catalogue (DEC-116, finding 2).
-                    if development_mode.is_none() && !admitted_idle {
-                        tesatlas_hub::storage::setup_marker::record(
-                            &config.data_dir,
-                            store.installation_id()?,
-                        )?;
-                    }
-                    // The Fixture mode serves the fixture's own measurement
-                    // time (C6 R28 (c)); every other mode keeps the system clock.
-                    let summary_now_ms = tesatlas_hub::macos_launch_agent::fixture_summary_now_ms(
-                        development_mode,
-                        &config.data_dir,
-                    )?;
-                    phases.phase("admission");
-                    (summary_now_ms, admitted_idle)
-                };
-                #[cfg(not(target_os = "macos"))]
-                let (summary_now_ms, admitted_idle): (Option<i64>, bool) = (None, false);
-                // A test build's journey doubles put the stream double in the
-                // served configuration (test builds only).
-                #[cfg(feature = "journey-doubles")]
-                let config = {
-                    let mut config = config;
-                    if let Some(doubles) = journey_doubles::active()? {
-                        doubles.apply(&mut config);
-                    }
-                    config
-                };
-                let admission =
-                    admitted_user_hub.ok_or("Serve reached runtime without user admission")?;
-                admission.assert_sensitive_access()?;
-                use tokio::signal::unix::{SignalKind, signal};
-                let mut sigterm = signal(SignalKind::terminate())?;
-
-                // The service holds the window authority: one controller on
-                // the process-wide egress gate. The collector runs only inside
-                // an Open window, under the supervisor; the API is served
-                // whatever the collector does (design 2.8, ruling R5). Its
-                // credential status is read once the listener is bound, and
-                // the collector is held until then (M08-T32).
-                // Issue #51: after the listener is bound, one tracked worker
-                // logs the inventory and then reconciles the pack store in
-                // the background (orphan final names, missing or damaged
-                // objects). It then stays to free the packs of expired heads.
-                // Starting it never waits for it, and the service stop
-                // cancels and joins it within the shutdown budget.
-                let diagnostics_worker = std::sync::Arc::new(
-                    tesatlas_hub::runtime::shutdown::TrackedWorker::new("pack reconciliation"),
-                );
-                // A data-only restore leaves signed data without its cursor
-                // key: the service then waits in its recovery state, before
-                // the API could create a new key, until the operator's
-                // restore-recovery-credentials restores it (review finding 2).
-                let recovery = operator::authority::RecoveryGate::new(
-                    operator::authority::credential_recovery_pending(&config.data_dir),
-                );
-                let (authority, resumed) = if config.collector.mode
-                    == tesatlas_hub::config::CollectionMode::AlwaysOn
-                {
-                    // Always-on collection (non-macOS builds; the
-                    // configuration refuses it on macOS): no window authority
-                    // is needed, the collector runs from service start.
-                    (
-                        operator::authority::start_always_on_authority(&config.data_dir)?,
-                        None,
-                    )
-                } else {
-                    let (authority, resumed) =
-                        start_window_authority(&config.data_dir, &operator_home()?)?;
-                    (authority, Some(resumed))
-                };
-                tracing::info!(
-                    collection_mode = config.collector.mode.code(),
-                    window = ?authority.status().phase,
-                    resumed = ?resumed,
-                    provider = ?config.collector.provider,
-                    interval_seconds = config.collector.interval_seconds,
-                    bind = %config.bind,
-                    source_db_current_enabled = config.import_source.current.is_some(),
-                    "Hub serve starting"
-                );
-                // Repair passes and backups take turns (REV-CX-T28).
-                let maintenance =
-                    tesatlas_hub::runtime::broken_drive_repair::MaintenanceExclusion::default();
-                let backup_schedule =
-                    start_backup_schedule(&config, &store, &recovery, &maintenance)?;
-                let repair_schedule = start_repair_schedule(
-                    &config,
-                    &store,
-                    &authority,
-                    &maintenance,
-                    &recovery,
-                )?;
-                let collector_slot = ServiceCollectorSlot::new(
-                    tokio::runtime::Handle::current(),
-                    store.clone(),
-                    config.clone(),
-                    std::sync::Arc::clone(&admission),
-                    std::sync::Arc::clone(&recovery),
-                )
-                .held_until_status_known();
-                let supervisor = operator::authority::SupervisorThread::spawn(
-                    std::sync::Arc::clone(&authority),
-                    collector_slot.clone(),
-                )?;
-                let held_collector = collector_slot.clone();
-                let collector_status_kick = supervisor.reload_kicker();
-                // One shutdown budget for the whole stop (issue #38): it
-                // starts on the first accepted stop, during the recovery
-                // wait too, and every stage below takes from it. Accepting
-                // the stop closes operator admission at once.
-                let shutdown_budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();
-                let stop_supervisor = supervisor.stopper();
-                let channel = operator::channel::ChannelServer::bind(
-                    &config.data_dir,
-                    std::sync::Arc::new(operator::authority::OperatorService::new(
-                        std::sync::Arc::clone(&authority),
-                        std::sync::Arc::new(HubServiceBackend {
-                            store: store.clone(),
-                            data_dir: config.data_dir.clone(),
-                            config: config.clone(),
-                            admission: std::sync::Arc::clone(&admission),
-                            backup: std::sync::Arc::clone(&backup_schedule),
-                            repair: operator::authority::RepairControl::new(
-                                store.clone(),
-                                config.data_dir.clone(),
-                                std::sync::Arc::clone(&repair_schedule),
-                            ),
-                            custody: tesatlas_hub::collection::window::CredentialCustody::process_wide().clone(),
-                            kick: supervisor.kicker(),
-                            reload_kick: supervisor.reload_kicker(),
-                            config_path: config_path.clone(),
-                            admitted_idle,
-                            collector: collector_slot,
-                            fleet_sign_in: Default::default(),
-                        }),
-                        supervisor.kicker(),
-                        window_trust_authority(authority.host_id())?,
-                        &config.data_dir,
-                    )
-                    .with_recovery(std::sync::Arc::clone(&recovery))
-                    .with_shutdown(std::sync::Arc::clone(&shutdown_budget))),
-                )?;
-                phases.phase("operator_channel");
-                // Once the listener is bound and accepting, on a blocking
-                // task, never delaying serving: the collector's credential
-                // status, which then releases the held collector, and the
-                // runtime inventory, which counts every observation and pack
-                // reference, so its cost grows with the store (M08-T22).
-                let on_listening: server::ListeningHook = {
-                    let store = store.clone();
-                    let config = config.clone();
-                    let worker = std::sync::Arc::clone(&diagnostics_worker);
-                    let repair_ready = std::sync::Arc::clone(&repair_schedule);
-                    Box::new(move || {
-                        phases.phase("bind");
-                        // Repairs start only once the API is served.
-                        repair_ready.mark_ready();
-                        drop(tokio::task::spawn_blocking(move || {
-                            match collector_can_start(&store, &config) {
-                                Ok(collector_ready) => {
-                                    phases.phase("credential_status");
-                                    tracing::info!(collector_ready, "collector credential status read");
-                                    if collector_ready {
-                                        // Once per start: a clamped stream
-                                        // timeout or an ignored key (C3 R21).
-                                        config.collector.log_start_notices();
-                                    }
-                                }
-                                Err(error) => {
-                                    phases.phase("credential_status");
-                                    tracing::warn!(%error, "collector credential status unavailable; each collector start reads it again");
-                                }
-                            }
-                            // Each collector start reads the status again
-                            // itself; the hold only kept that read behind the
-                            // listener.
-                            held_collector.status_known();
-                            collector_status_kick();
-                            let started = worker.start(move |cancelled| {
-                                log_runtime_inventory(&store, &config);
-                                if !cancelled() {
-                                    log_pack_reconciliation(&store, cancelled);
-                                }
-                                run_storage_reclaim(
-                                    &store, STORAGE_RECLAIM_POLL, STORAGE_RECLAIM_SWEEP, cancelled,
-                                );
-                            });
-                            if let Err(error) = started {
-                                tracing::warn!(%error, "pack reconciliation did not start");
-                            }
-                        }));
-                    })
-                };
-                let quiesce_backup = std::sync::Arc::clone(&backup_schedule);
-                let quiesce_repair = std::sync::Arc::clone(&repair_schedule);
-                let recovery_stop = if recovery.pending() {
-                    tracing::warn!(
-                        "this Hub's signed data has no cursor key; the API starts after restore-recovery-credentials"
-                    );
-                    tokio::select! {
-                        () = recovery.restored() => None,
-                        error = admission.wait_until_invalid() => {
-                            Some(Err(std::io::Error::other(error)))
-                        }
-                        _ = tokio::signal::ctrl_c() => Some(Ok(())),
-                        _ = sigterm.recv() => Some(Ok(())),
-                    }
-                } else {
-                    None
-                };
-                if recovery_stop.is_some() {
-                    shutdown_budget.begin();
-                    quiesce_backup.request_stop();
-                    quiesce_repair.request_stop();
-                    stop_supervisor(&shutdown_budget);
-                }
-                let control_budget = std::sync::Arc::clone(&shutdown_budget);
-                let server_config = config;
-                let server_admission = std::sync::Arc::clone(&admission);
-                let control_admission = std::sync::Arc::clone(&admission);
-                #[cfg(target_os = "macos")]
-                let command_proxy = mac_command_proxy_spec(&server_config)?;
-                #[cfg(not(target_os = "macos"))]
-                let command_proxy = None;
-                let serve_result = if let Some(stopped) = recovery_stop {
-                    stopped
-                } else {
-                    run_macos_serve_with_optional_proxy(
-                        std::sync::Arc::clone(&shutdown_budget),
-                        command_proxy,
-                        false,
-                        |_ready, _shutdown| async { Ok(()) },
-                        move |cursor_key, shutdown| async move {
-                            server::serve_for_admitted_user_at(
-                                store,
-                                &server_config,
-                                config_sha256,
-                                server_admission,
-                                cursor_key,
-                                summary_now_ms,
-                                Some(on_listening),
-                                async move {
-                                    let _ = shutdown.await;
-                                },
-                            )
-                            .await
-                        },
-                        async move {
-                            let control = tokio::select! {
-                                error = control_admission.wait_until_invalid() => {
-                                    MacServeControl::AdmissionInvalidated(std::io::Error::other(error))
-                                }
-                                _ = tokio::signal::ctrl_c() => MacServeControl::Shutdown,
-                                _ = sigterm.recv() => MacServeControl::Shutdown,
-                            };
-                            // Accept the stop: operator admission closes
-                            // (the budget is stopping), new backups are
-                            // refused and the window supervisor stops its
-                            // collector, all before the listener drains.
-                            control_budget.begin();
-                            quiesce_backup.request_stop();
-                            quiesce_repair.request_stop();
-                            stop_supervisor(&control_budget);
-                            control
-                        },
-                    )
-                    .await
-                };
-                // The operator channel, the backup schedule and the window
-                // supervisor (with its collector and handback publications)
-                // stop together, each within what is left of the budget.
-                shutdown_budget.begin();
-                backup_schedule.request_stop();
-                repair_schedule.request_stop();
-                diagnostics_worker.request_stop();
-                let backup_budget = std::sync::Arc::clone(&shutdown_budget);
-                let supervisor_budget = std::sync::Arc::clone(&shutdown_budget);
-                let diagnostics_budget = std::sync::Arc::clone(&shutdown_budget);
-                let repair_budget = std::sync::Arc::clone(&shutdown_budget);
-                let (channel_stop, backup_stop, supervisor_stop, diagnostics_stop, repair_stop) = tokio::join!(
-                    tokio::task::spawn_blocking(move || drop(channel)),
-                    tokio::task::spawn_blocking(move || backup_schedule.stop_within(&backup_budget)),
-                    tokio::task::spawn_blocking(move || supervisor.stop_within(&supervisor_budget)),
-                    tokio::task::spawn_blocking(move || diagnostics_worker.stop_within(&diagnostics_budget)),
-                    tokio::task::spawn_blocking(move || repair_schedule.stop_within(&repair_budget)),
-                );
-                drop(authority);
-                drop(catalogue_hold);
-                let mut cleanup_errors = Vec::new();
-                if let Err(error) = channel_stop {
-                    cleanup_errors.push(format!("operator channel stop failed: {error}"));
-                }
-                for stop in [backup_stop, supervisor_stop, diagnostics_stop, repair_stop] {
-                    match stop {
-                        Ok(Ok(())) => {}
-                        Ok(Err(timeout)) => cleanup_errors.push(timeout.to_string()),
-                        Err(error) => cleanup_errors.push(format!("a shutdown stage failed: {error}")),
-                    }
-                }
-                for error in &cleanup_errors {
-                    tracing::warn!(%error, "Hub serve shutdown stage");
-                }
-                // The final checkpoint runs only with budget left; the stop
-                // is reported clean only after it succeeded.
-                let checkpointed = catalogue_checkpoint.finish_within(&shutdown_budget);
-                match (&serve_result, cleanup_errors.is_empty(), &checkpointed) {
-                    (Ok(()), true, Ok(true)) => tracing::info!("Hub serve stopped cleanly"),
-                    (Err(error), _, _) => tracing::error!(%error, "Hub serve stopped unexpectedly"),
-                    (Ok(()), _, Err(error)) => {
-                        tracing::error!(%error, "Hub serve stopped; the final checkpoint failed")
-                    }
-                    (Ok(()), _, _) => tracing::warn!(
-                        "Hub serve stopped within its shutdown budget, not cleanly; the store recovers at its next open"
-                    ),
-                }
-                serve_result?;
-                checkpointed?;
-                if !cleanup_errors.is_empty() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        cleanup_errors.join("; "),
-                    )
-                    .into());
-                }
-            }
-        }
-        #[cfg(unix)]
-        Command::Observe { duration_seconds } => {
+        StoreCommand::Observe { duration_seconds } => {
             let admission =
                 admitted_user_hub.ok_or("Observe reached runtime without user admission")?;
             admission.assert_sensitive_access()?;
@@ -2732,11 +2362,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             drop(authority);
             observation_outcome(observe_result, handback)?;
         }
-        #[cfg(unix)]
-        Command::Migrate { .. } | Command::TakeOverSourceToken { .. } => {
-            unreachable!("migration and the source-token take-over return before opening common Hub state")
-        }
-        Command::Pair {
+        StoreCommand::Pair {
             label,
             expires_in_seconds,
             json,
@@ -2760,11 +2386,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         }
-        Command::Repair => {
+        StoreCommand::Repair => {
             let report = store.repair()?;
             println!("{}", serde_json::to_string(&report)?);
         }
-        Command::StorageCensus { reclaim } => {
+        StoreCommand::StorageCensus { reclaim } => {
             if reclaim {
                 println!("{}", serde_json::to_string(&store.reclaim_storage()?)?);
             } else {
@@ -2773,7 +2399,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         // Encrypted by default (M06-T08): one authenticated bundle in the
         // destination folder, keeping every earlier generation.
-        Command::Backup { destination } => {
+        StoreCommand::Backup { destination } => {
             let password = recovery_password(true)?;
             let mut request =
                 tesatlas_hub::data_recovery::EncryptedBackupRequest::new(&destination, &password);
@@ -2785,28 +2411,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             request.scratch_budget_bytes = config.backup.scratch_budget_bytes;
             request.scratch_directory = config.backup.scratch_directory.as_deref();
             let needs = tesatlas_hub::data_recovery::encrypted_backup_space_needs(&store, &request)
-                .map_err(|error| backup_refusal(&store, error))?;
+                .map_err(|error| offline_backup_refusal(&store, &request, error))?;
             eprintln!("{}", backup_space_needs_text(&needs));
             let report = tesatlas_hub::data_recovery::create_encrypted_backup(&store, &request)
-                .map_err(|error| backup_refusal(&store, error))?;
+                .map_err(|error| offline_backup_refusal(&store, &request, error))?;
             println!("{}", serde_json::to_string(&report)?);
         }
-        Command::BackupPlaintextDirectory { destination } => {
+        StoreCommand::BackupPlaintextDirectory { destination } => {
             let report = create_data_backup(&store, &destination)
                 .map_err(|error| backup_refusal(&store, error))?;
             println!("{}", serde_json::to_string(&report)?);
-        }
-        Command::ExportRecoveryCredentials { .. }
-        | Command::RestoreRecoveryCredentials { .. }
-        | Command::PurgeRefusedCredentials { .. }
-        | Command::BackupNow { .. }
-        | Command::BackupResult { .. }
-        | Command::BackupStatus
-        | Command::Repairs { .. } => {
-            unreachable!("credential recovery, the purge, the backup and the repair verbs are forwarded to the running service")
-        }
-        Command::VerifyBackup { .. } | Command::RestoreData { .. } | Command::BackupPassword { .. } | Command::BackupConfigCheck => {
-            unreachable!("immutable data-recovery commands return before writable Hub state")
         }
     }
     catalogue_checkpoint.finish()?;
@@ -2946,7 +2560,7 @@ mod status_privacy_tests {
 
         let status = current_vehicle_status_fields(&store, vehicle.vehicle_id, 2_001, 600_000)
             .expect("diagnostic fields");
-        assert_eq!(status.location_name, None, "redacted status must not reveal the current address");
+        assert_eq!(status.location_name, None, "status must not reveal the current address");
         assert_eq!(status.battery_level, Some(81));
     }
 }

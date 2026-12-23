@@ -39,7 +39,7 @@ use crate::{
         MAX_TEXT_BYTES, ProjectionBinding, ProjectionCar, ProjectionCarSettings,
         ProjectionCarSettingsPatch, ProjectionDelta, ProjectionDeltaEntity, ProjectionDrive,
         ProjectionPackError, ProjectionPackRequest, ProjectionPackWriter, ProjectionPosition,
-        ProjectionSnapshot, ProjectionTombstone, cleanup_stale_pack_staging,
+        ProjectionTombstone, cleanup_stale_pack_staging,
     },
     import_projection_state::{
         MAX_PAGE_SIZE, PriorProjectionStateLookup, SourceDbProjectionState,
@@ -94,6 +94,7 @@ pub(crate) const EXPORT_OUTBOX_VEHICLE_PAGE: usize = 256;
 
 /// Record type of a receiver alert or error event kept as one raw observation
 /// (G2-6 6A S5). It has no current row and the processed-row prune keeps it.
+#[cfg(test)]
 pub(crate) const RECEIVER_EVENT_RECORD_TYPE: &str = "fleet_telemetry_event_v1";
 
 /// The read API is deliberately capped so callers cannot accidentally turn a
@@ -162,10 +163,6 @@ const PUBLIC_CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT sample_id, charge_id, sampl
        AND (CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER), sample_id) > (?5, ?6)
      ORDER BY CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER) ASC, sample_id ASC
      LIMIT ?7";
-/// Request-ledger reads are metadata-only and bounded independently from raw
-/// observation reads so proof commands cannot accidentally load an unbounded
-/// audit history into memory.
-pub const MAX_OUTBOUND_REQUEST_QUERY_LIMIT: u32 = 10_000;
 /// Completed request receipts are eligible for normal retention cleanup after
 /// this period. Unresolved `started` receipts are never deleted automatically.
 pub const OUTBOUND_REQUEST_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -457,11 +454,6 @@ pub(crate) struct StoreCounts {
 
 #[cfg(test)]
 impl StoreCounts {
-    /// Every connection this store opened, writable or read-only.
-    pub(crate) fn opens(self) -> usize {
-        self.writable_opens + self.read_only_opens
-    }
-
     /// Both registration implementations together.
     pub(crate) fn registration_calls(self) -> usize {
         self.source_registration_calls + self.vehicle_registration_calls
@@ -1570,12 +1562,22 @@ macro_rules! next_observation_id_sql {
     };
 }
 
+mod device_grants;
+mod geocoder_provider_state;
+
+pub use device_grants::{
+    PairedDeviceListing, PairingScope, PendingPairingListing, VehicleScope, VehicleVisibility,
+};
+#[cfg(test)]
+pub(crate) use geocoder_provider_state::GEOCODER_PROVIDER_STATE_KEY;
+
 include!("db/store_opening.rs");
 include!("db/credential_pairs.rs");
 include!("db/credential_migration.rs");
 
 
 include!("db/maintenance.rs");
+include!("db/backup_pack_references.rs");
 include!("db/publication.rs");
 include!("db/physical_v3_admission.rs");
 include!("db/import_publication.rs");
@@ -1583,6 +1585,7 @@ include!("db/history_view_refresh.rs");
 include!("db/live_overlay_input.rs");
 include!("db/history_rebuild.rs");
 include!("db/pack_offers.rs");
+include!("db/served_head_check.rs");
 include!("db/stable_chunks.rs");
 include!("db/frozen_physical_base.rs");
 include!("db/live_sync.rs");
@@ -1592,9 +1595,9 @@ include!("db/import_finalization.rs");
 include!("db/lineage_verification.rs");
 include!("db/lineage_digest_cache.rs");
 include!("db/identity_and_audit.rs");
+include!("db/stream_unresolved.rs");
 include!("db/source_key_guards.rs");
 include!("db/device_credentials.rs");
-include!("db/device_grants.rs");
 include!("db/observations_and_lifecycle.rs");
 include!("db/collector_state.rs");
 include!("db/recorder_progress.rs");
@@ -1602,6 +1605,9 @@ include!("db/auth_state.rs");
 include!("db/owner_refresh.rs");
 include!("db/readiness.rs");
 include!("db/geofences_and_terrain.rs");
+include!("db/lifecycle_commit.rs");
+include!("db/charge_closing.rs");
+include!("db/catalogue_repair.rs");
 include!("db/catalogue_models.rs");
 include!("db/domain_models.rs");
 include!("db/catalogue_helpers.rs");
@@ -1631,7 +1637,6 @@ include!("db/terrain_tidy.rs");
 include!("db/geofence_models.rs");
 include!("db/geofence_storage.rs");
 include!("db/geofence_relabel.rs");
-include!("db/geocoder_provider_state.rs");
 include!("db/v2_lineage_rebase.rs");
 
 #[cfg(test)]
@@ -1639,12 +1644,12 @@ include!("db/v2_lineage_rebase.rs");
 mod tests;
 
 #[cfg(test)]
-#[path = "db/tests/g24_m2_s.rs"]
-mod g24_m2_s;
+#[path = "db/tests/credential_pairs.rs"]
+mod credential_pairs;
 
 #[cfg(test)]
-#[path = "db/tests/g24_m1_suffix.rs"]
-mod g24_m1_suffix;
+#[path = "db/tests/schema_steps.rs"]
+mod schema_steps;
 
 #[cfg(test)]
 #[path = "db/terrain_background_tests.rs"]

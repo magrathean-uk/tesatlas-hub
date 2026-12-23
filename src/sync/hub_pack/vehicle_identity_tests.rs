@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// C6 Part I, pure descriptor tests (module `b3_c6_i1`). Synthetic VINs and
+// C6 Part I, pure descriptor tests (module `vehicle_identity`). Synthetic VINs and
 // texts only; no store, no clock, no network.
 
 use super::{

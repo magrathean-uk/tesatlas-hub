@@ -5,9 +5,10 @@
 //!
 //! The service binds one Unix socket inside a private directory of its data
 //! directory and answers one bounded JSON request per connection, which must
-//! arrive whole within an absolute deadline. Each end authenticates the
-//! other as this user's Hub executable: the command before it reads its
-//! input, the service before it reads or acts on a request. A command
+//! arrive whole within an absolute deadline. Each end checks that the other is
+//! a process of this user that runs this Hub executable (see `verify_peer`
+//! for what that does not cover): the command before it reads its input, the
+//! service before it reads or acts on a request. A command
 //! connects before it reads a secret path or standard input: no socket, or no
 //! listener behind it, is `service_not_running`, so a refused command has read
 //! nothing and opened no network connection. Requests carry bounded material
@@ -47,8 +48,18 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 /// Requests the service handles at once; one more is refused busy, so a slow
 /// client never stands between the operator and `window close`.
 pub const MAX_ACTIVE_REQUESTS: usize = 4;
+/// How long a new connection waits for a place before it is refused as busy. A
+/// command that refuses its own input leaves at once, but its place is only free
+/// when the service has looked up who it was; a few in a row must not shut out the
+/// next one.
+const PLACE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 /// How long a stopping service waits for active requests it has interrupted.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// How long a connection refused as busy stays open after its answer, and how
+/// many do: closed at once, a command that has not identified the service or
+/// sent its request yet would see a failure instead of the answer.
+const REFUSAL_LINGER: Duration = Duration::from_secs(1);
+const MAX_LINGERING_REFUSALS: usize = 16;
 /// Accept poll interval of the service thread.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// Longest socket path macOS accepts, less its terminator.
@@ -451,19 +462,24 @@ fn peer_identity(stream: &UnixStream) -> Result<(u32, i32), PeerFault> {
     Ok((credentials.uid(), pid))
 }
 
-/// The executable a process runs, from the kernel's record of its exec path.
+/// The file a process runs, as the kernel knows it. Never taken from the
+/// process's arguments: the program that starts it chooses those.
+#[cfg(not(target_os = "macos"))]
 fn process_executable(pid: i32) -> Option<PathBuf> {
-    if cfg!(target_os = "linux") {
-        return std::fs::read_link(format!("/proc/{pid}/exe")).ok();
-    }
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-ww", "-o", "comm=", "-p", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    let path = text.trim();
-    (output.status.success() && path.starts_with('/')).then(|| PathBuf::from(path))
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+/// The file a process runs, from the system's code signing service, which asks
+/// the kernel. Never taken from what `ps` prints: that is the process's own
+/// argument area, which the program that starts it chooses.
+#[cfg(target_os = "macos")]
+fn process_executable(pid: i32) -> Option<PathBuf> {
+    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode};
+    let mut process = GuestAttributes::new();
+    process.set_pid(pid);
+    let code = SecCode::copy_guest_with_attribues(None, &process, Flags::NONE).ok()?;
+    let path = code.path(Flags::NONE).ok()?.to_path()?;
+    path.is_absolute().then_some(path)
 }
 
 /// The same file, or a copy with the same bytes (the app may carry its own).
@@ -484,13 +500,16 @@ fn same_executable(left: &Path, right: &Path) -> bool {
     matches!((digest(left), digest(right)), (Some(a), Some(b)) if a == b)
 }
 
-/// Authenticates the process at the other end of `stream` as the Hub: a
-/// process of this user running this Hub executable (the same file, or a
-/// copy with the same bytes). Both ends apply it: a command to the listener
-/// before it reads any input (review finding 7), and the service to every
-/// requester before it reads or acts on a request (M02-T11 review), so a
-/// process of the same user that is not the Hub can neither receive a
-/// command's input nor have the service act for it.
+/// Checks that the process at the other end of `stream` is one of this user
+/// that runs this Hub executable (the same file, or a copy with the same
+/// bytes). Both ends apply it: a command to the listener before it reads any
+/// input (review finding 7), and the service to every requester before it reads
+/// or acts on a request (M02-T11 review), so another program of the same user
+/// is refused, whatever name it gives itself.
+///
+/// It looks at what the process runs now. It does not stop a program of the same
+/// user that connects and then runs the Hub in its own place, or that controls a
+/// Hub process: such a program already has the user's own rights.
 fn verify_peer(stream: &UnixStream) -> Result<(), PeerFault> {
     let (uid, pid) = peer_identity(stream)?;
     if uid != rustix::process::getuid().as_raw() {
@@ -584,18 +603,31 @@ fn exchange_with(
     let _ = stream.set_read_timeout(Some(timeout));
     let written = stream.write_all(&bytes);
     drop(bytes);
-    written.map_err(|_| failed("request could not be sent"))?;
+    if let Err(error) = &written
+        && !matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected)
+    {
+        return Err(failed("request could not be sent"));
+    }
     let _ = stream.shutdown(std::net::Shutdown::Write);
+    // A refusal such as busy is sent before the request is read, and the
+    // connection then closed: the write or the end of the read may fail, but
+    // the whole answer has arrived and says what happened.
     let mut answer = Vec::new();
-    (&mut stream)
+    let read = (&mut stream)
         .take(RESPONSE_MAX_BYTES as u64 + 1)
-        .read_to_end(&mut answer)
-        .map_err(|_| failed("answer did not arrive"))?;
+        .read_to_end(&mut answer);
     if answer.len() > RESPONSE_MAX_BYTES {
         return Err(failed("answer is too large"));
     }
-    let response: OperatorResponse =
-        serde_json::from_slice(&answer).map_err(|_| failed("answer is malformed"))?;
+    let response: OperatorResponse = serde_json::from_slice(&answer).map_err(|_| {
+        failed(if written.is_err() {
+            "request could not be sent"
+        } else if read.is_err() {
+            "answer did not arrive"
+        } else {
+            "answer is malformed"
+        })
+    })?;
     if response.ok {
         Ok(response.result.unwrap_or(serde_json::Value::Null))
     } else {
@@ -654,7 +686,7 @@ impl fmt::Debug for ChannelServer {
 #[derive(Default)]
 struct Active {
     streams: Mutex<Vec<(u64, UnixStream)>>,
-    idle: Condvar,
+    left: Condvar,
     next: std::sync::atomic::AtomicU64,
 }
 
@@ -665,9 +697,12 @@ impl Active {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Registers a connection, or `None` when the service is at capacity.
-    fn enter(&self, stream: &UnixStream) -> Option<u64> {
-        let mut streams = self.lock();
+    /// Registers a connection, or `None` when no place became free within `wait`.
+    fn enter(&self, stream: &UnixStream, wait: Duration) -> Option<u64> {
+        let (mut streams, _) = self
+            .left
+            .wait_timeout_while(self.lock(), wait, |streams| streams.len() >= MAX_ACTIVE_REQUESTS)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if streams.len() >= MAX_ACTIVE_REQUESTS {
             return None;
         }
@@ -680,9 +715,7 @@ impl Active {
     fn leave(&self, id: u64) {
         let mut streams = self.lock();
         streams.retain(|(other, _)| *other != id);
-        if streams.is_empty() {
-            self.idle.notify_all();
-        }
+        self.left.notify_all();
     }
 
     /// Shuts down every active connection, so blocked reads and writes end,
@@ -699,11 +732,25 @@ impl Active {
                 break;
             }
             streams = self
-                .idle
+                .left
                 .wait_timeout(streams, left)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+    }
+}
+
+/// One worker's place among the active connections. It is given back on drop, so
+/// also when the worker unwinds: a lost place would never come back, and a few
+/// of them would shut every command out, `window close` included.
+struct Slot {
+    active: Arc<Active>,
+    id: u64,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.active.leave(self.id);
     }
 }
 
@@ -767,7 +814,12 @@ fn serve_one(mut stream: UnixStream, handler: &dyn OperatorHandler, deadline: Du
     // reaches the handler.
     let result = authenticate_requester(&stream)
         .and_then(|()| read_request(&mut stream, deadline))
-        .and_then(|request| handler.handle(request));
+        .and_then(|request| {
+            // A fault ends this request only. What the handler had done by then is
+            // not known, so the command is not told that nothing happened.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.handle(request)))
+                .unwrap_or_else(|_| Err(failed("request stopped on an internal error; check the state before trying again")))
+        });
     answer(&mut stream, result);
 }
 
@@ -822,11 +874,13 @@ impl ChannelServer {
             std::thread::Builder::new()
                 .name("hub-operator-channel".to_owned())
                 .spawn(move || {
+                    let mut refused: Vec<(Instant, UnixStream)> = Vec::new();
                     while !stop.load(Ordering::SeqCst) {
+                        refused.retain(|(since, _)| since.elapsed() < REFUSAL_LINGER);
                         match listener.accept() {
                             Ok((mut stream, _)) => {
                                 let _ = stream.set_nonblocking(false);
-                                let Some(id) = active.enter(&stream) else {
+                                let Some(id) = active.enter(&stream, PLACE_WAIT) else {
                                     answer(
                                         &mut stream,
                                         Err(OperatorRefusal::new(
@@ -834,19 +888,24 @@ impl ChannelServer {
                                             "the service is answering other requests; try again",
                                         )),
                                     );
+                                    // The command reads to the end of the answer.
+                                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                                    if refused.len() == MAX_LINGERING_REFUSALS {
+                                        refused.remove(0);
+                                    }
+                                    refused.push((Instant::now(), stream));
                                     continue;
                                 };
                                 let handler = handler.clone();
-                                let worker_active = active.clone();
+                                let slot = Slot { active: active.clone(), id };
                                 let spawned = std::thread::Builder::new()
                                     .name("hub-operator-request".to_owned())
                                     .spawn(move || {
+                                        let _slot = slot;
                                         serve_one(stream, handler.as_ref(), deadline);
-                                        worker_active.leave(id);
                                     });
-                                if spawned.is_err() {
-                                    active.leave(id);
-                                }
+                                // A thread that could not start drops its slot.
+                                drop(spawned);
                             }
                             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                                 std::thread::sleep(ACCEPT_POLL);
@@ -881,3 +940,7 @@ impl Drop for ChannelServer {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+
+#[cfg(test)]
+#[path = "channel_tests.rs"]
+mod tests;

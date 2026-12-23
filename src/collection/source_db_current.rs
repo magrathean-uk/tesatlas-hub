@@ -165,6 +165,7 @@ impl PollError {
         match error {
             SourceDbReaderError::ConnectTimedOut
             | SourceDbReaderError::SourceAddressesUnavailable
+            | SourceDbReaderError::SourceTlsDeclined
             | SourceDbReaderError::SourceIo(_) => Self::Connection,
             SourceDbReaderError::NativeTrustStoreUnavailable => Self::TrustStore,
             SourceDbReaderError::PrivateSchemaUsageGranted
@@ -230,7 +231,14 @@ async fn poll(
         // is too old for, or supplies no fields to, the live current view.
         if sample.position_id > 0 && valid_source_time(&sample, now_ms) {
             admission.assert_sensitive_access().map_err(|_| PollError::Access)?;
-            store.record_source_recorder_observation(config.vehicle_id, &config.source_key, sample.observed_at_ms)
+            // A future time that an earlier Hub saved gives way to this one.
+            store
+                .record_source_recorder_observation_until(
+                    config.vehicle_id,
+                    &config.source_key,
+                    sample.observed_at_ms,
+                    now_ms.saturating_add(crate::runtime::recorder_freshness::RECORDER_CLOCK_SKEW_MS),
+                )
                 .map_err(|_| PollError::Store)?;
         }
         return Ok(false);

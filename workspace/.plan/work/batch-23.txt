@@ -1,2 +1,0 @@
-# Hub batch 23: M01-T08 phase 2 - merge dispositions, runner honours them (DEC-014). No builds.
---task M01-T08 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T08.md --inplace --tags size:M,hard --max-turns 100 --budget 20 --timeout 5400

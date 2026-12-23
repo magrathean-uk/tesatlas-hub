@@ -775,13 +775,17 @@ pub(crate) mod test_seam {
 mod repair_tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
-    use super::{FolderRepair, dedicated_folder_fix, folder_repair, login_homes, ownership_fix};
+    use super::{FolderRepair, folder_repair, login_homes};
+    #[cfg(target_os = "linux")]
+    use super::{dedicated_folder_fix, ownership_fix};
 
+    #[cfg(target_os = "linux")]
     fn assert_no_root_repair(advice: &str, shown: &str) {
         assert!(!advice.contains("chown"), "{shown}: {advice}");
         assert!(!advice.contains("chmod"), "{shown}: {advice}");
     }
 
+    #[cfg(target_os = "linux")]
     fn assert_dedicated(advice: &str, shown: &str) {
         assert_no_root_repair(advice, shown);
         assert!(

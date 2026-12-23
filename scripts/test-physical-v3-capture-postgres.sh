@@ -8,7 +8,6 @@ postgres_bin=/opt/homebrew/opt/postgresql@18/bin
 schema_dump=${TESATLAS_TEST_SOURCE_SCHEMA_DUMP:?set TESATLAS_TEST_SOURCE_SCHEMA_DUMP to the private source custom dump}
 lab_tmp_root=${TESATLAS_TEST_PRIVATE_TMP_ROOT:-${TESATLAS_LAB:?set TESATLAS_LAB or TESATLAS_TEST_PRIVATE_TMP_ROOT}/tmp}
 hub_root=${0:A:h:h}
-workspace_root=${hub_root:h}
 
 [[ -f ${schema_dump} ]] || {
   print -u2 'physical V3 test schema dump is not a regular file'
@@ -115,8 +114,7 @@ export TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_ADMIN_URL="postgresql://fixtu
 # The test is #[ignore]d, so a cargo exit of zero is not enough: a filter that
 # matches nothing would also exit zero. Require exactly one test run and passed.
 test_log=${fixture_root}/cargo-test.log
-"${workspace_root}/scripts/dev/with-heavy-build-lock.sh" \
-  "${workspace_root}/scripts/dev/run.sh" hub cargo test --locked --lib \
+cargo test --locked --manifest-path "${hub_root}/Cargo.toml" --lib \
     import::source_db::reader::tests::physical_v3_capture_uses_one_exported_snapshot_and_discards_hook_failures_when_configured \
     -- --ignored --exact --nocapture 2>&1 | tee "${test_log}"
 if ! grep -qxF 'running 1 test' "${test_log}" ||

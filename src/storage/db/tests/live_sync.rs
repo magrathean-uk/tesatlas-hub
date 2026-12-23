@@ -860,6 +860,147 @@ fn live_delta_compaction_preserves_the_base_and_rebuilds_from_durable_journal_pa
     );
 }
 
+/// Two published live deltas on an imported base: the car, then its settings.
+fn two_live_spans(store: &HubStore) -> (Uuid, ProjectionBinding) {
+    let (vehicle, binding, _) = imported_v2_base(store);
+    for enabled in [None, Some(false)] {
+        if let Some(enabled) = enabled {
+            store
+                .upsert_car_settings(
+                    vehicle.vehicle_id,
+                    binding.selected_car_id,
+                    &ProjectionCarSettings {
+                        enabled,
+                        ..ProjectionCarSettings::default()
+                    },
+                )
+                .expect("second live mutation");
+        }
+        let (claim, delta) = claimed_collector_delta(store, vehicle.vehicle_id, &binding);
+        store
+            .commit_v2_delta_claim(
+                &claim,
+                &delta,
+                &import_delta_test_cursor_key(),
+                &import_delta_test_cursor(&binding, delta.to_sequence),
+            )
+            .expect("publish live delta");
+    }
+    (vehicle.vehicle_id, binding)
+}
+
+/// A suffix over the memory budget is left to a fresh base, unless its head
+/// was refused one: then the compaction is the only way to free pack slots.
+#[test]
+fn live_delta_compaction_over_its_budget_is_left_to_a_fresh_base() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (vehicle_id, _) = two_live_spans(&store);
+    let planned = |rows: i64, bytes: i64| {
+        store
+            .plan_live_delta_compaction_within(vehicle_id, rows, bytes)
+            .expect("compaction plan")
+            .map(|plan| plan.mutations.len())
+    };
+
+    assert_eq!(planned(2, i64::MAX), Some(2));
+    assert_eq!(planned(1, i64::MAX), None);
+    assert_eq!(planned(2, 1), None);
+
+    let (_, _, head) = store.v2_head(vehicle_id).expect("head").expect("published head");
+    store
+        .request_v2_lineage_rebase(vehicle_id, head, "no_compaction_plan", 1_000)
+        .expect("request");
+    assert_eq!(planned(1, i64::MAX), None, "a waiting request changes nothing");
+    assert!(store.refuse_v2_lineage_rebase(vehicle_id, head, "oversized").expect("refuse"));
+    assert_eq!(planned(1, 1), Some(2));
+}
+
+/// The journal keeps what a compaction, drive repair and the always-on marks
+/// read, and what is not published yet; the rest goes once no span holds it.
+#[test]
+fn published_journal_rows_go_only_below_the_live_spans() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (vehicle_id, binding) = two_live_spans(&store);
+    let mut connection = store.open().expect("catalogue");
+    let rows = |connection: &Connection| {
+        connection
+            .prepare("SELECT revision, entity FROM sync_mutations ORDER BY revision")
+            .expect("statement")
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .expect("rows")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("journal")
+    };
+    let spans = rows(&connection);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(
+        prune_published_sync_mutations(&mut connection, 1, &|| false).expect("prune"),
+        0
+    );
+    assert_eq!(rows(&connection), spans, "a live span needs its whole range");
+    assert!(
+        store
+            .plan_live_delta_compaction(vehicle_id)
+            .expect("compaction plan")
+            .is_some()
+    );
+
+    // A base swap takes the spans away. Later rows: a drive written twice, a
+    // position and one row that still waits for its publication.
+    connection
+        .execute("DELETE FROM sync_live_delta_spans", [])
+        .expect("spans retired");
+    let transaction = connection.transaction().expect("journal transaction");
+    for (entity, entity_id) in [("drive", 5), ("position", 6), ("drive", 5)] {
+        record_sync_mutation_in_transaction(
+            &transaction,
+            vehicle_id,
+            entity,
+            entity_id,
+            binding.selected_car_id,
+            "upsert",
+            "{}",
+        )
+        .expect("journal row");
+    }
+    transaction
+        .execute("UPDATE sync_mutations SET published = 1", [])
+        .expect("published");
+    record_sync_mutation_in_transaction(
+        &transaction,
+        vehicle_id,
+        "position",
+        7,
+        binding.selected_car_id,
+        "upsert",
+        "{}",
+    )
+    .expect("waiting row");
+    transaction.commit().expect("journal rows");
+    let marks = always_on_vehicle_marks(&connection).expect("marks");
+    let first = spans[0].0;
+
+    assert_eq!(
+        prune_published_sync_mutations(&mut connection, 1, &|| true).expect("stopped prune"),
+        0
+    );
+    assert_eq!(
+        prune_published_sync_mutations(&mut connection, 1, &|| false).expect("prune"),
+        4
+    );
+    assert_eq!(
+        rows(&connection),
+        vec![(first + 4, "drive".to_owned()), (first + 5, "position".to_owned())]
+    );
+    assert_eq!(always_on_vehicle_marks(&connection).expect("marks"), marks);
+    assert_eq!(
+        prune_published_sync_mutations(&mut connection, 1, &|| false).expect("second prune"),
+        0
+    );
+}
+
 #[test]
 fn live_delta_compaction_coalesces_cross_table_settings_and_tombstones_by_revision() {
     let temporary = crate::private_tempdir().expect("temporary store");

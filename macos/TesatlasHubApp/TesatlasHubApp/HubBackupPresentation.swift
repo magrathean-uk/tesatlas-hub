@@ -288,6 +288,8 @@ struct HubBackupStatus: Equatable {
     var lastAttempt: Date?
     var lastSuccess: Date?
     var lastGeneration: String?
+    /// Why the last good backup removed no older ones, or not all of them; nil when it did.
+    var retentionCode: String?
     var lastFailureCode: String?
     var lastFailureMessage: String?
     var consecutiveScheduledFailures = 0
@@ -310,6 +312,7 @@ struct HubBackupStatus: Equatable {
         lastAttempt = HubCollectionStatus.date(root["lastAttemptMs"])
         lastSuccess = HubCollectionStatus.date(root["lastSuccessMs"])
         lastGeneration = root["lastGeneration"] as? String
+        retentionCode = root["retentionCode"] as? String
         lastFailureCode = root["lastFailureCode"] as? String
         lastFailureMessage = root["lastFailureMessage"] as? String
         consecutiveScheduledFailures = root["consecutiveScheduledFailures"] as? Int ?? 0
@@ -364,11 +367,24 @@ struct HubBackupStatus: Equatable {
         return HubL10n.format("hub.backup.lastFailedCode", fallback: "Last attempt failed (%1$@)", arguments: [code])
     }
 
+    /// Why the folder holds more backups than Keep says after the last good one.
+    var retentionText: String? {
+        switch retentionCode {
+        case "backup_retention_unprotected":
+            return HubL10n.text("hub.backup.retention.unprotected", fallback: "None are removed: this folder is on a network share or a disk that ignores ownership. Delete old backups yourself.")
+        case .some:
+            return HubL10n.text("hub.backup.retention.incomplete", fallback: "Not all were removed as Keep says. Check the folder's space and permissions.")
+        case .none:
+            return nil
+        }
+    }
+
     func rows(date: (Date) -> String = HubCollectionStatus.defaultDateText) -> [(label: String, value: String)] {
         var rows: [(label: String, value: String)] = [
             (HubL10n.text("hub.backup.row.lastGood", fallback: "Last good backup"), lastGoodText(date: date)),
             (HubL10n.text("hub.backup.row.next", fallback: "Next backup"), running ? HubL10n.text("hub.backup.row.running", fallback: "A backup is running now") : nextRunText(date: date))
         ]
+        if let text = retentionText { rows.insert((HubL10n.text("hub.backup.row.older", fallback: "Older backups"), text), at: 1) }
         if let text = lastResultText() { rows.append((HubL10n.text("hub.backup.row.lastAttempt", fallback: "Last attempt"), text)) }
         return rows
     }

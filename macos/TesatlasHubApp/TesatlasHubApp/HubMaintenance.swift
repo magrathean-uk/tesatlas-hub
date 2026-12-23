@@ -24,6 +24,8 @@ protocol HubMaintenanceBackend: AnyObject {
                             completion: @escaping (Result<HubBackupSchedule, Error>) -> Void)
     func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void)
     func backUpNow(completion: @escaping (HubBackupRunState) -> Void)
+    /// A new random recovery password from the Hub program. It is never logged or written.
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void)
     func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void)
     func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void)
     /// Pair a phone (DEC-152): sets up the LAN TLS identity when missing, then one
@@ -39,6 +41,10 @@ extension HubMaintenanceBackend {
     func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
                             completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
         completion(saveBackupSchedule(schedule, password: password))
+    }
+
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+        completion(.failure(HubMaintenanceError.unreadableReport))
     }
 
     func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
@@ -112,6 +118,8 @@ protocol HubBackupPasswordStore: AnyObject {
     func compare(_ password: [UInt8], account: String) throws -> HubBackupPasswordComparison
     /// Whether the item for `account` holds a password the service can use.
     func hasPassword(account: String) throws -> Bool
+    /// A new random password, which is saved nowhere.
+    func generate() throws -> String
 }
 
 /// The bundled service binary keeps the item (DEC-123, option A): the app runs
@@ -159,6 +167,15 @@ final class HubServiceBackupPasswordStore: HubBackupPasswordStore {
         }
     }
 
+    /// The one line `generate-backup-password` prints: eight groups of four characters.
+    func generate() throws -> String {
+        let password = try run(["generate-backup-password"], nil).get().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard password.range(of: "^[A-Z2-7]{4}(-[A-Z2-7]{4}){7}$", options: .regularExpression) != nil else {
+            throw HubMaintenanceError.unreadableReport
+        }
+        return password
+    }
+
     private func outcome(_ action: String, account: String, password: [UInt8]?) throws -> String {
         var input: String?
         if let password {
@@ -192,18 +209,8 @@ final class HubServiceBackupPasswordStore: HubBackupPasswordStore {
         guard let executable = Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil) else {
             return .failure(HubActionError.missingResource("tesatlas-hub"))
         }
-        final class Outcome: @unchecked Sendable {
-            var value: Result<String, Error> = .failure(HubMaintenanceError.unreadableReport)
-        }
-        let outcome = Outcome()
-        let done = DispatchSemaphore(value: 0)
-        HubProcessExecutor.run(executable: executable, arguments: arguments, stdin: standardInput,
-                               timeout: 30) { result in
-            outcome.value = result
-            done.signal()
-        }
-        done.wait()
-        return outcome.value
+        return HubProcessExecutor.runAndWait(executable: executable, arguments: arguments,
+                                             stdin: standardInput, timeout: 30)
     }
 
     static func validateConfigEdit(_ original: String, _ updated: String) throws {
@@ -471,8 +478,12 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         performBackupSettingsWork({ self.saveBackupSchedule(schedule, password: password) }, completion: completion)
     }
 
-    private func performBackupSettingsWork(_ work: @escaping () -> Result<HubBackupSchedule, Error>,
-                                           completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+        performBackupSettingsWork({ Result { try self.passwordStore.generate() } }, completion: completion)
+    }
+
+    private func performBackupSettingsWork<Value>(_ work: @escaping () -> Result<Value, Error>,
+                                                  completion: @escaping (Result<Value, Error>) -> Void) {
         Self.backupSettingsQueue.async {
             let result = work()
             DispatchQueue.main.async { completion(result) }
@@ -577,6 +588,9 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         guard fileManager.fileExists(atPath: configPath.path) else { return .failure(HubMaintenanceError.configurationMissing) }
         do {
             let original = try String(contentsOf: configPath, encoding: .utf8)
+            // The schedule is edited as one `[backup]` table; the Hub checks the result below.
+            do { try HubConfigEditor.requireOwnTable(["backup"], in: original) }
+            catch { throw HubMaintenanceError.backupConfigEditRefused }
             let current = HubBackupSchedule(config: original)
             var saved = schedule
             saved.passwordNotice = nil
@@ -799,6 +813,8 @@ enum HubRepairAction: Equatable {
 /// What a finished repair verb reports.
 enum HubRepairResult: Equatable {
     case noChange
+    /// Gaps were found, and none of them can be repaired.
+    case refused
     case repaired(batchId: Int64)
     case deferred
     case automatic(on: Bool)
@@ -814,6 +830,7 @@ enum HubRepairResult: Equatable {
         case .checkNow:
             switch result?["outcome"] as? String {
             case "no_change": return .noChange
+            case "refused": return .refused
             case "repaired":
                 guard let batch = (result?["batchId"] as? NSNumber)?.int64Value else { return nil }
                 return .repaired(batchId: batch)

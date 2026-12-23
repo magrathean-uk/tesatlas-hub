@@ -5,6 +5,8 @@ weight: 11
 status: planned
 ---
 # M03 import
+> **Historical milestone.** The status columns are out of date. The last check of what was finished is the [open list](../work/PLAN-AUDIT/open.md): its section 3 names tasks that are merged but still read "todo" or "unmerged" here. The [reconciliation of 15 December](../release-reconciliation-20261215.md#programme-decisions-and-earlier-schedules) decides what is kept and what is held, and the [plan](../master-plan.md) sets the work. Raw logs were not kept. Some cited receipts, designs and reviews are private. Where a cited file is missing, the commit, the counts and the task's `result.md` are the record. A new check cites a short committed receipt with its command, commit and counts, not a log.
+
 TeslaMate stays untouched: the import reads TeslaMate's PostgreSQL read-only (a restored copy for the rehearsal; the beta source per G's ruling) and never writes to any source or reads its token columns.
 
 ## Goal

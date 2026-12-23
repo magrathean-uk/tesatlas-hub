@@ -42,25 +42,7 @@ fn validate_request(
             request.binding.selected_car_id,
             "drive.car_id",
         )?;
-        validate_interval(drive.start_date_ms, drive.end_date_ms, "drive")?;
-        validate_optional_positive(drive.optimized_at_ms, "drive.optimized_at_ms")?;
-        validate_optional_nonnegative(drive.distance_km, "drive.distance_km")?;
-        validate_optional_nonnegative(drive.efficiency, "drive.efficiency")?;
-        validate_optional_nonnegative(drive.start_rated_range_km, "drive.start_rated_range_km")?;
-        validate_optional_nonnegative(drive.end_rated_range_km, "drive.end_rated_range_km")?;
-        validate_optional_finite(drive.outside_temp_avg, "drive.outside_temp_avg")?;
-        validate_coordinate_pair(drive.start_latitude, drive.start_longitude, "drive.start")?;
-        validate_coordinate_pair(drive.end_latitude, drive.end_longitude, "drive.end")?;
-        validate_optional_soc(drive.start_soc, "drive.start_soc")?;
-        validate_optional_soc(drive.end_soc, "drive.end_soc")?;
-        for (value, name) in [
-            (drive.start_address.as_deref(), "drive.start_address"),
-            (drive.end_address.as_deref(), "drive.end_address"),
-            (drive.start_geofence.as_deref(), "drive.start_geofence"),
-            (drive.end_geofence.as_deref(), "drive.end_geofence"),
-        ] {
-            validate_optional_text(value, name)?;
-        }
+        validate_drive_row(drive)?;
     }
 
     let mut charge_ids = HashSet::with_capacity(request.snapshot.charges.len());
@@ -71,42 +53,7 @@ fn validate_request(
             request.binding.selected_car_id,
             "charge.car_id",
         )?;
-        require_positive(charge.start_date_ms, "charge.start_date_ms")?;
-        if charge
-            .end_date_ms
-            .is_some_and(|end| end < charge.start_date_ms)
-        {
-            return Err(invalid("charge.end_date_ms precedes charge.start_date_ms"));
-        }
-        validate_optional_nonnegative(charge.charge_energy_added, "charge.charge_energy_added")?;
-        validate_optional_finite(charge.cost, "charge.cost")?;
-        validate_optional_finite(charge.cost_per_unit, "charge.cost_per_unit")?;
-        validate_optional_finite(charge.session_fee, "charge.session_fee")?;
-        validate_optional_nonnegative(
-            charge.charge_energy_used_kwh,
-            "charge.charge_energy_used_kwh",
-        )?;
-        validate_optional_nonnegative(
-            charge.charge_rate_km_per_hour,
-            "charge.charge_rate_km_per_hour",
-        )?;
-        validate_optional_nonnegative(charge.max_charger_power_kw, "charge.max_charger_power_kw")?;
-        validate_optional_nonnegative(charge.start_rated_range_km, "charge.start_rated_range_km")?;
-        validate_optional_nonnegative(charge.end_rated_range_km, "charge.end_rated_range_km")?;
-        validate_optional_finite(charge.outside_temp_avg, "charge.outside_temp_avg")?;
-        validate_optional_soc(charge.start_battery_level, "charge.start_battery_level")?;
-        validate_optional_soc(charge.end_battery_level, "charge.end_battery_level")?;
-        for (value, name) in [
-            (charge.address.as_deref(), "charge.address"),
-            (charge.location_name.as_deref(), "charge.location_name"),
-            (charge.geofence.as_deref(), "charge.geofence"),
-            (
-                charge.fast_charger_type.as_deref(),
-                "charge.fast_charger_type",
-            ),
-        ] {
-            validate_optional_text(value, name)?;
-        }
+        validate_charge_row(charge)?;
     }
 
     let mut position_ids = HashSet::with_capacity(request.snapshot.positions.len());
@@ -117,79 +64,23 @@ fn validate_request(
             request.binding.selected_car_id,
             "position.car_id",
         )?;
-        require_positive(position.date_ms, "position.date_ms")?;
         if let Some(drive_id) = position.drive_id
             && !drive_ids.contains(&drive_id)
         {
             return Err(invalid("position.drive_id is not present in this pack"));
         }
-        validate_coordinate(position.latitude, position.longitude, "position")?;
-        validate_optional_soc(position.battery_level, "position.battery_level")?;
-        validate_optional_soc(
-            position.usable_battery_level,
-            "position.usable_battery_level",
-        )?;
-        validate_optional_nonnegative(position.odometer, "position.odometer")?;
-        validate_optional_nonnegative(
-            position.ideal_battery_range_km,
-            "position.ideal_battery_range_km",
-        )?;
-        validate_optional_nonnegative(
-            position.rated_battery_range_km,
-            "position.rated_battery_range_km",
-        )?;
-        validate_optional_finite(position.inside_temp, "position.inside_temp")?;
-        validate_optional_finite(position.outside_temp, "position.outside_temp")?;
+        validate_position_row(position)?;
     }
 
     let mut sample_ids = HashSet::with_capacity(request.snapshot.charge_samples.len());
     for sample in &request.snapshot.charge_samples {
         require_unique_positive(&mut sample_ids, sample.id, "charge_sample.id")?;
-        require_positive(sample.timestamp_ms, "charge_sample.timestamp_ms")?;
         if !charge_ids.contains(&sample.charge_process_id) {
             return Err(invalid(
                 "charge_sample.charge_process_id is not present in this pack",
             ));
         }
-        validate_optional_soc(sample.battery_level, "charge_sample.battery_level")?;
-        validate_optional_soc(
-            sample.usable_battery_level,
-            "charge_sample.usable_battery_level",
-        )?;
-        for (value, name) in [
-            (
-                sample.charge_energy_added_kwh,
-                "charge_sample.charge_energy_added_kwh",
-            ),
-            (sample.charger_power_kw, "charge_sample.charger_power_kw"),
-            (sample.charger_voltage, "charge_sample.charger_voltage"),
-            (
-                sample.charger_actual_current,
-                "charge_sample.charger_actual_current",
-            ),
-            (
-                sample.charger_pilot_current,
-                "charge_sample.charger_pilot_current",
-            ),
-            (sample.ideal_range_km, "charge_sample.ideal_range_km"),
-            (sample.rated_range_km, "charge_sample.rated_range_km"),
-        ] {
-            validate_optional_nonnegative(value, name)?;
-        }
-        validate_optional_finite(sample.outside_temp_c, "charge_sample.outside_temp_c")?;
-        for (value, name) in [
-            (
-                sample.fast_charger_brand.as_deref(),
-                "charge_sample.fast_charger_brand",
-            ),
-            (
-                sample.fast_charger_type.as_deref(),
-                "charge_sample.fast_charger_type",
-            ),
-            (sample.charge_cable.as_deref(), "charge_sample.charge_cable"),
-        ] {
-            validate_optional_text(value, name)?;
-        }
+        validate_charge_sample_row(sample)?;
     }
     Ok(())
 }
@@ -775,89 +666,41 @@ fn validate_delta(
     for drive in &delta.drives {
         require_unique_positive(&mut drive_ids, drive.id, "drive.id")?;
         require_same_car(drive.car_id, selected_car_id, "drive.car_id")?;
-        validate_interval(drive.start_date_ms, drive.end_date_ms, "drive")?;
-        validate_optional_nonnegative(drive.distance_km, "drive.distance_km")?;
-        validate_optional_finite(drive.efficiency, "drive.efficiency")?;
-        validate_optional_finite(drive.power_max, "drive.power_max")?;
-        validate_optional_finite(drive.power_min, "drive.power_min")?;
-        validate_coordinate_pair(drive.start_latitude, drive.start_longitude, "drive.start")?;
-        validate_coordinate_pair(drive.end_latitude, drive.end_longitude, "drive.end")?;
-        validate_optional_soc(drive.start_soc, "drive.start_soc")?;
-        validate_optional_soc(drive.end_soc, "drive.end_soc")?;
-        for (value, name) in [
-            (drive.start_address.as_deref(), "drive.start_address"),
-            (drive.end_address.as_deref(), "drive.end_address"),
-            (drive.start_geofence.as_deref(), "drive.start_geofence"),
-            (drive.end_geofence.as_deref(), "drive.end_geofence"),
-        ] {
-            validate_optional_text(value, name)?;
-        }
+        validate_drive_row(drive)?;
     }
 
     let mut charge_ids = HashSet::with_capacity(delta.charges.len());
     for charge in &delta.charges {
         require_unique_positive(&mut charge_ids, charge.id, "charge.id")?;
         require_same_car(charge.car_id, selected_car_id, "charge.car_id")?;
-        require_positive(charge.start_date_ms, "charge.start_date_ms")?;
-        if charge
-            .end_date_ms
-            .is_some_and(|end| end < charge.start_date_ms)
-        {
-            return Err(invalid("charge.end_date_ms precedes start_date_ms"));
-        }
-        validate_optional_nonnegative(charge.charge_energy_added, "charge.charge_energy_added")?;
-        validate_optional_finite(charge.cost, "charge.cost")?;
+        validate_charge_row(charge)?;
+        // Stricter than the shared row rule: a base may hold a charge with an
+        // unusable start coordinate, and no delta may add one.
         validate_coordinate_pair(
             charge.start_latitude,
             charge.start_longitude,
             "charge.start",
         )?;
-        validate_optional_soc(charge.start_battery_level, "charge.start_battery_level")?;
-        validate_optional_soc(charge.end_battery_level, "charge.end_battery_level")?;
-        for (value, name) in [
-            (charge.address.as_deref(), "charge.address"),
-            (charge.location_name.as_deref(), "charge.location_name"),
-            (charge.geofence.as_deref(), "charge.geofence"),
-        ] {
-            validate_optional_text(value, name)?;
-        }
     }
 
     let mut position_ids = HashSet::with_capacity(delta.positions.len());
     for position in &delta.positions {
         require_unique_positive(&mut position_ids, position.id, "position.id")?;
         require_same_car(position.car_id, selected_car_id, "position.car_id")?;
-        require_positive(position.date_ms, "position.date_ms")?;
         if let Some(drive_id) = position.drive_id {
             require_positive(drive_id, "position.drive_id")?;
             // A missing parent is valid: it belongs to the declared external base.
             let _ = drive_ids.contains(&drive_id);
         }
-        validate_coordinate(position.latitude, position.longitude, "position")?;
-        validate_optional_soc(position.battery_level, "position.battery_level")?;
-        validate_optional_soc(
-            position.usable_battery_level,
-            "position.usable_battery_level",
-        )?;
-        validate_optional_finite(position.power, "position.power")?;
-        validate_optional_nonnegative(position.odometer, "position.odometer")?;
-        validate_optional_nonnegative(
-            position.ideal_battery_range_km,
-            "position.ideal_battery_range_km",
-        )?;
+        validate_position_row(position)?;
     }
 
     let mut sample_ids = HashSet::with_capacity(delta.charge_samples.len());
     for sample in &delta.charge_samples {
         require_unique_positive(&mut sample_ids, sample.id, "charge_sample.id")?;
-        require_positive(sample.timestamp_ms, "charge_sample.timestamp_ms")?;
         require_positive(sample.charge_process_id, "charge_sample.charge_process_id")?;
         let _ = charge_ids.contains(&sample.charge_process_id);
-        validate_optional_soc(sample.battery_level, "charge_sample.battery_level")?;
-        validate_optional_nonnegative(
-            sample.charge_energy_added_kwh,
-            "charge_sample.charge_energy_added_kwh",
-        )?;
+        validate_charge_sample_row(sample)?;
     }
     validate_states(&delta.states, selected_car_id)?;
     validate_updates(&delta.updates, selected_car_id)?;

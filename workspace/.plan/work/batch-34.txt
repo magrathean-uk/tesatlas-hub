@@ -1,2 +1,0 @@
-# Hub batch 34: second and last Codex review of M01-T09.
---task REV-M01-T09 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T09-r2.md --readonly --tags review --timeout 2400

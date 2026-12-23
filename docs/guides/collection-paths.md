@@ -9,7 +9,7 @@ login. For independent recording, choose a data source and a collection mode.
 | Source | What Hub reads | What you need |
 | --- | --- | --- |
 | Legacy (default) | Tesla Owner API and legacy stream | A Hub sign-in or a controlled handover from a stopped recorder |
-| Provider | An Owner-API-compatible service | Compatible endpoints and credentials for that service |
+| Provider | Nothing yet | Not usable in this version, which cannot store another service's credentials |
 | Direct Fleet polling | Snapshots from the Fleet API | Your own registered application and consent to polling costs |
 
 [Collector settings](configuration.md#collector-mode) select the source.
@@ -91,10 +91,15 @@ you control. It has its own sign-in path, the `setup-fleet` command.
 one registered redirect URI), a domain that serves the Hub-made public key file,
 and a payment method with a billing limit on the developer account.
 
-**Steps.** The Hub app does not offer a Fleet or Tesla sign-in on a new Mac. On
+**Steps.** The Mac app does not offer Fleet, on a new installation or later. On
 Linux, set Fleet up with the `setup-fleet` command: its steps save the public
 key, register your domain, sign you in with Tesla, find the vehicles and start
-polling. `setup-fleet --help` lists them. No token is ever pasted. A trip between polls may leave no sample.
+polling. `setup-fleet --help` lists them. No token is ever pasted. After you
+approve the sign-in, Tesla sends the browser to your redirect URI with a `code`
+and a `state`. Copy both from that one address: Hub sends the code to Tesla only
+when the state is the one this sign-in began with, so a code from someone else's
+sign-in is refused (`sign_in_state_mismatch`). A trip between polls may leave no
+sample.
 The Legacy migration procedure does not register a Fleet application.
 
 ## Path 4: Self-hosted Fleet Telemetry (not offered)

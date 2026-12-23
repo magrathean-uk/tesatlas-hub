@@ -1,7 +1,7 @@
 # Reviewed fixtures, hashes and test keys (M00-T05); fingerprints only.
 src/application/main/tests.rs:generic-api-key:1993
 src/application/main/tests.rs:generic-api-key:1999
-src/auth/credential_recovery/tests/g24_m2_recovery.rs:generic-api-key:222
+src/auth/credential_recovery/tests/recovery_report.rs:generic-api-key:222
 src/auth/credential_vault/tests.rs:generic-api-key:534
 tests/fixtures/credential-pre-upgrade-invalid-pair.json:generic-api-key:5
 tests/fixtures/credential-pre-upgrade-invalid-pair.json:generic-api-key:10
@@ -42,15 +42,6 @@ aff0e007e521b7e360d30d380dc731210fe60bb8:protocol/profiles/hub-sync-v1/1.3.0/exa
 aff0e007e521b7e360d30d380dc731210fe60bb8:protocol/tools/build_hub_sync_profile.py:generic-api-key:370
 c0302c1b830cd2fc62dbb032c3fcd391e3d62a73:docs/workspace-planning/2026-09-19-full-solution/docs/development/GOAL_PROMPT.md:generic-api-key:13
 d9b204721e06bf6367ad582f80e597bb4dc9c47d:sdk-typescript/tests/fixtures/tls/localhost-key.pem:private-key:1
-docs/development/archive/2026-09-25-pre-programme/edge-macos-one-event-certificate-profile-review-2026-09-12-r10.json:generic-api-key:1
-docs/development/archive/2026-09-25-pre-programme/edge-macos-one-event-certificate-profile-review-2026-09-12-r11.json:generic-api-key:1
-docs/development/archive/2026-09-25-pre-programme/edge-macos-one-event-certificate-profile-review-2026-09-12-r8.json:generic-api-key:1
-docs/development/archive/2026-09-25-pre-programme/edge-macos13-receiver-readiness-handoff-2026-09-12-r1.json:generic-api-key:37
-docs/development/archive/2026-09-25-pre-programme/workspace-planning/2026-09-19-full-solution/docs/development/GOAL_PROMPT.md:generic-api-key:13
-docs/development/archive/2026-09-25-pre-programme/workspace-planning/2026-09-19/docs/development/archive/2026-09-18-reset/teslatlas-edge/docs/development/PLAN.md:generic-api-key:139
-docs/development/archive/2026-09-25-pre-programme/workspace-planning/2026-09-19/docs/development/archive/2026-09-18-reset/teslatlas-sdk-typescript/docs/development/STATUS.json:generic-api-key:1218
-protocol/docs/development/d1-component-manifest-handoff-2026-09-09.json:generic-api-key:131
-protocol/docs/development/d1-component-manifest-handoff-2026-09-09.json:generic-api-key:55
 protocol/profiles/hub-sync-v1/1.3.0/examples/signing-keys-response-2097152-bytes.json:generic-api-key:5
 protocol/profiles/hub-sync-v1/1.3.0/examples/signing-keys-response-2097153-bytes.json:generic-api-key:5
 protocol/profiles/hub-sync-v1/1.3.0/examples/signing-keys-vehicle-bound.json:generic-api-key:5
@@ -62,7 +53,6 @@ protocol/profiles/hub-sync-v1/1.5.0/profile.json:generic-api-key:93
 protocol/tests/test_receiver_profile.py:generic-api-key:23
 protocol/tools/build_hub_sync_profile.py:generic-api-key:1049
 scripts/test_finalize_container_runtime_evidence.py:private-key:207
-sdk-typescript/docs/development/macos-browser-sequential-runtime-failure-2026-09-12-r7.json:generic-api-key:16
 sdk-typescript/tests/fixtures/tls/localhost-key.pem:private-key:1
 # Reviewed fixtures, hashes and test keys (M00-T05); fingerprints only.
 # SHA-256 digests in imported receipts (REPO-04); fingerprints only.
@@ -74,14 +64,6 @@ bcea54a7e4aea0a7efd786f35a2463c2ca6a3fd2:home-assistant/docs/hub-admission-hando
 bcea54a7e4aea0a7efd786f35a2463c2ca6a3fd2:home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:180
 bcea54a7e4aea0a7efd786f35a2463c2ca6a3fd2:home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:195
 fc8b1298a8d4a2b4efd087e010c11739f62866b9:home-assistant/docs/hub-admission-handoff-2026-10-07.json:generic-api-key:426
-edge/docs/development/edge-macos-forwarding-contract-proposal-2026-09-12-r2.json:generic-api-key:200
-edge/docs/development/edge-macos-r2-source-candidate-inventory-2026-09-12.json:generic-api-key:185
-home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:153
-home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:162
-home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:171
-home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:180
-home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:195
-home-assistant/docs/hub-admission-handoff-2026-10-07.json:generic-api-key:426
 tests/fixtures/source-token-envelope-vector.json:generic-api-key:6
 workspace/docs/development/archive/2026-09-18-reset/teslatlas-edge/docs/development/PLAN.md:generic-api-key:139
 workspace/docs/development/archive/2026-09-18-reset/teslatlas-sdk-typescript/docs/development/STATUS.json:generic-api-key:1218

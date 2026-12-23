@@ -221,6 +221,47 @@ final class HubLaunchAgentTests: XCTestCase {
         XCTAssertEqual(first.st_mtimespec.tv_nsec, second.st_mtimespec.tv_nsec)
     }
 
+    private final class SilentRunner: HubCommandRunning {
+        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) { completion(.success("{}")) }
+    }
+
+    func testARestartThatFailsAfterAnUpdateIsDoneAtTheNextLaunch() throws {
+        _ = try writer(configuration(version: "9.8+1")).ensureInstalled(requireConfig: true)
+        let current = configuration()
+        let owed = HubOwedRestart(config: config)
+        let agent = HubLaunchAgentWriter(configuration: { current }, environment: [:], realHome: neverTheRealHome,
+                                         owedRestart: owed)
+        let clock = ManualClock()
+        let launchctl = FakeLaunchctl(events: LifecycleEvents(), clock: clock, loaded: true)
+        func launch(preflight: Result<String, Error>) {
+            let service = LaunchctlServiceController(
+                agent: agent, launchctl: launchctl, preflight: { $0(preflight) }, uid: getuid(), plist: plist,
+                clock: { clock.now }, schedule: { _, action in action() }, executor: { $0() })
+            let controller = HubController(environment: [:], commandRunner: SilentRunner(), serviceRunner: service,
+                                           launchAgent: agent, dataRemover: nil, homeDirectory: home,
+                                           serviceInstalledOverride: true)
+            let done = expectation(description: "launch reconciliation finished")
+            controller.reconcileLaunchAgent { done.fulfill() }
+            wait(for: [done], timeout: 3)
+        }
+        func commands() -> [String] { launchctl.calls.compactMap { $0.arguments.first } }
+
+        launch(preflight: .failure(HubActionError.commandTimedOut))
+        XCTAssertFalse(commands().contains("bootout"), "the checks failed, so the old Hub still runs")
+        XCTAssertTrue(owed.definitionOwed)
+
+        // The file is current by now; only the record says that the job is not.
+        launch(preflight: .success(""))
+        XCTAssertTrue(commands().contains("bootout"))
+        XCTAssertTrue(commands().contains("bootstrap"))
+        XCTAssertFalse(owed.isRecorded)
+        XCTAssertEqual(try agent.ensureInstalled(requireConfig: true), .unchanged)
+
+        let settled = commands().count
+        launch(preflight: .success(""))
+        XCTAssertEqual(commands().count, settled, "one restart is enough")
+    }
+
     func testChangedIdentityOrBinaryPathReplacesPlist() throws {
         XCTAssertEqual(try writer().ensureInstalled(requireConfig: true), .created)
         // A changed size and mtime.

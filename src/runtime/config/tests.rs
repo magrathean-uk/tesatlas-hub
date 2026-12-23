@@ -2045,11 +2045,11 @@ fn cmp3_01_the_last_releases_guide_example_loads_logs_one_notice_and_collects() 
 }
 
 // Geocoder defaults (C7 part C).
-#[path = "b3_c7_c_tests.rs"]
-mod b3_c7_c;
+#[path = "geocoder_default_tests.rs"]
+mod geocoder_defaults;
 
-#[path = "tests/n1.rs"]
-mod n1;
+#[path = "tests/import_table_alias.rs"]
+mod import_table_alias;
 
 /// A fresh configuration (only the required keys) selects the Hub's own
 /// login on Tesla's Owner API, refreshed by the Hub itself, with no provider

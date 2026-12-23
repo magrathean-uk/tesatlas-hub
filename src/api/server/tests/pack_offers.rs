@@ -78,7 +78,7 @@ async fn design_later_98_offered_full_and_changed_set_packs_survive_two_rotation
     let preview =
         crate::db::physical_v3_admission_from_manifest(&second.manifest, binding.selected_car_id)
             .expect("B identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first,
         &preview,
         &binding,
@@ -454,8 +454,9 @@ async fn design_later_98_leased_download_stops_when_the_grant_or_generation_move
             "grant" => grant(false),
             _ => move_generation(store, fixture.binding.vehicle_id, 1),
         }
+        tokio::time::sleep(PACK_AUTHORIZATION_RECHECK).await;
         let next = body.frame().await.expect("refusal frame");
-        assert!(next.is_err(), "{case}: the next chunk is refused");
+        assert!(next.is_err(), "{case}: the next check refuses the rest");
         assert!(body.frame().await.is_none(), "{case}: the body ends");
         match case {
             "grant" => grant(true),
@@ -690,7 +691,7 @@ async fn design_later_98_changed_set_with_a_damaged_signature_is_not_leased() {
     let preview =
         crate::db::physical_v3_admission_from_manifest(&second.manifest, binding.selected_car_id)
             .expect("B identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first,
         &preview,
         &binding,

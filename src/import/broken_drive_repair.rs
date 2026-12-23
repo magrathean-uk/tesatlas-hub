@@ -175,6 +175,35 @@ struct CapturedDrive {
     last_sample: Option<RepairSample>,
 }
 
+/// One source state or charging process, as gap evidence reads it.
+#[derive(Debug, Clone, Copy)]
+struct CapturedSpan {
+    id: i64,
+    start_ms: i64,
+    end_ms: Option<i64>,
+}
+
+impl CapturedSpan {
+    fn overlaps(&self, from_ms: i64, to_ms: i64) -> bool {
+        self.start_ms < to_ms && self.end_ms.is_none_or(|end| end > from_ms)
+    }
+}
+
+/// Ends each open row where the next row of its kind begins, so that only the
+/// newest may still be running. A recorder can leave a row open for ever, and
+/// such a row would otherwise cover every later gap.
+fn end_superseded_spans<'a>(spans: impl Iterator<Item = &'a mut CapturedSpan>) {
+    let mut spans: Vec<_> = spans.collect();
+    spans.sort_unstable_by_key(|span| span.id);
+    let mut next_start = None;
+    for span in spans.into_iter().rev() {
+        if span.end_ms.is_none() {
+            span.end_ms = next_start.map(|next: i64| next.max(span.start_ms));
+        }
+        next_start = Some(span.start_ms);
+    }
+}
+
 /// Builds the candidate index while an import streams its source rows. Holds
 /// one entry per source drive of the car, never one per history sample.
 #[derive(Debug)]
@@ -182,8 +211,9 @@ pub struct BrokenDriveCandidateCapture {
     car_id: i64,
     drives: HashMap<i64, CapturedDrive>,
     order: Vec<i64>,
-    charges: Vec<(i64, Option<i64>)>,
-    states: Vec<(bool, i64, Option<i64>)>,
+    charges: Vec<CapturedSpan>,
+    /// Whether the state is online, and its span.
+    states: Vec<(bool, CapturedSpan)>,
 }
 
 impl BrokenDriveCandidateCapture {
@@ -250,30 +280,41 @@ impl BrokenDriveCandidateCapture {
 
     pub fn observe_charging_process(&mut self, process: &SourceDbChargingProcess) {
         if process.car_id == self.car_id {
-            self.charges.push((process.start_date_ms, process.end_date_ms));
+            self.charges.push(CapturedSpan {
+                id: process.id,
+                start_ms: process.start_date_ms,
+                end_ms: process.end_date_ms,
+            });
         }
     }
 
     pub fn observe_state(&mut self, state: &SourceDbState) {
         if state.car_id == self.car_id {
-            self.states
-                .push((state.state == "online", state.start_date_ms, state.end_date_ms));
+            self.states.push((
+                state.state == "online",
+                CapturedSpan {
+                    id: state.id,
+                    start_ms: state.start_date_ms,
+                    end_ms: state.end_date_ms,
+                },
+            ));
         }
     }
 
     fn gap_evidence(&self, from_ms: i64, to_ms: i64) -> GapEvidence {
-        let overlaps = |start: i64, end: Option<i64>| start < to_ms && end.is_none_or(|e| e > from_ms);
-        let charge_between = self.charges.iter().any(|&(s, e)| overlaps(s, e));
+        let charge_between = self.charges.iter().any(|charge| charge.overlaps(from_ms, to_ms));
         let state = if self
             .states
             .iter()
-            .any(|&(online, s, e)| !online && overlaps(s, e))
+            .any(|(online, state)| !online && state.overlaps(from_ms, to_ms))
         {
             StateCoverage::Interrupted
         } else if self
             .states
             .iter()
-            .any(|&(online, s, e)| online && s <= from_ms && e.is_none_or(|e| e >= to_ms))
+            .any(|(online, state)| {
+                *online && state.start_ms <= from_ms && state.end_ms.is_none_or(|end| end >= to_ms)
+            })
         {
             StateCoverage::Online
         } else {
@@ -285,7 +326,9 @@ impl BrokenDriveCandidateCapture {
         }
     }
 
-    pub fn finish(self) -> BrokenDriveCandidateIndex {
+    pub fn finish(mut self) -> BrokenDriveCandidateIndex {
+        end_superseded_spans(self.charges.iter_mut());
+        end_superseded_spans(self.states.iter_mut().map(|(_, state)| state));
         let rows = self
             .order
             .iter()

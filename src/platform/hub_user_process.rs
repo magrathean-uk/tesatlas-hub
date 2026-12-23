@@ -58,6 +58,14 @@ impl AdmittedUserHub {
         Ok(admitted)
     }
 
+    /// Whether this account can be admitted to the existing `data_dir` at all:
+    /// it must be this user's own private folder. Takes no lock and changes
+    /// nothing, so a command can ask before it stops a service.
+    #[doc(hidden)]
+    pub fn check_account(data_dir: &Path) -> Result<(), UserLifetimeLockError> {
+        UserLifetimeLock::check_data_dir(data_dir)
+    }
+
     /// Revalidate the retained directory and lock descriptors before network
     /// work.
     #[doc(hidden)]

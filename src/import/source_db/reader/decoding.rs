@@ -236,7 +236,6 @@ impl<'a> FromSql<'a> for PostgresTimestampUs {
     }
 }
 
-#[allow(dead_code)] // reached only from intentionally unlinked candidate readers.
 fn required_timestamp_pg_us(
     row: &Row,
     table: &'static str,
@@ -248,7 +247,6 @@ fn required_timestamp_pg_us(
     Ok(value.0)
 }
 
-#[allow(dead_code)] // reached only from intentionally unlinked candidate readers.
 fn required_timestamp_0_pg_us(
     row: &Row,
     table: &'static str,
@@ -275,7 +273,6 @@ fn validate_timestamp_0_pg_us(
     Ok(())
 }
 
-#[allow(dead_code)] // reached only from intentionally unlinked candidate readers.
 fn optional_timestamp_pg_us(
     row: &Row,
     table: &'static str,
@@ -391,6 +388,10 @@ pub enum SourceDbReaderError {
     SourceAddressesUnavailable,
     #[error("Source database PostgreSQL network operation failed: {0}")]
     SourceIo(#[from] std::io::Error),
+    #[error(
+        "Source database PostgreSQL server declined TLS, which this source must use: the Hub does not read it in clear. Check that the server still offers TLS; if you turned it off on purpose, import again with a source URL without sslmode"
+    )]
+    SourceTlsDeclined,
     #[error("could not load a usable native TLS trust store")]
     NativeTrustStoreUnavailable,
     #[error("Source database PostgreSQL connection timed out")]
@@ -572,7 +573,7 @@ impl std::fmt::Display for PostgresFailure<'_> {
 }
 
 #[cfg(test)]
-mod n1_src_import_source_db_reader_decoding_rs_display_tests {
+mod import_source_db_reader_decoding_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 
@@ -625,6 +626,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
                 SourceDbReaderError::InvalidParallelCopyLanes => (),
                 SourceDbReaderError::SourceAddressesUnavailable => (),
                 SourceDbReaderError::SourceIo(..) => (),
+                SourceDbReaderError::SourceTlsDeclined => (),
                 SourceDbReaderError::NativeTrustStoreUnavailable => (),
                 SourceDbReaderError::ConnectTimedOut => (),
                 SourceDbReaderError::SourceReplyTimedOut => (),
@@ -701,6 +703,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
         check_source_db_reader_error(SourceDbReaderError::SourceIo(std::io::Error::other(
             "network failure",
         )));
+        check_source_db_reader_error(SourceDbReaderError::SourceTlsDeclined);
         check_source_db_reader_error(SourceDbReaderError::NativeTrustStoreUnavailable);
         check_source_db_reader_error(SourceDbReaderError::ConnectTimedOut);
         check_source_db_reader_error(SourceDbReaderError::SourceReplyTimedOut);

@@ -316,6 +316,80 @@ impl ProjectionPackWriter {
         )
     }
 
+    /// The protocol limits every pack of this writer is verified against.
+    pub(crate) fn limits(&self) -> ProtocolLimits {
+        self.limits
+    }
+
+    /// A digest of everything that decides the bytes of the stable chunk
+    /// `request` describes: its rows in order, its identity and binding, the
+    /// reviewed source set, the compression settings and this program's
+    /// projection revision and version. Equal digests mean equal packs, so a
+    /// chunk built before can stand for the one that would be built now.
+    pub(crate) fn stable_chunk_input_digest(
+        &self,
+        request: &ProjectionPackRequestV2_2<'_>,
+    ) -> Result<Sha256Digest, ProjectionPackError> {
+        let mut output = io::BufWriter::new(HashingWriter::new(io::sink()));
+        serde_json::to_writer(
+            &mut output,
+            &(
+                "tesatlas-hub/stable-chunk-input/v1",
+                crate::source_db_reader::HISTORY_PROJECTION_REVISION,
+                env!("CARGO_PKG_VERSION"),
+                self.source_set.source_revision,
+                self.source_set.migration_set_sha256,
+                COMPRESSION_LEVEL,
+                COMPRESSION_WORKERS,
+                request.pack_id,
+                &request.binding,
+                request.snapshot,
+            ),
+        )
+        .map_err(|_| invalid("stable chunk input cannot be encoded"))?;
+        let output = output
+            .into_inner()
+            .map_err(|_| invalid("stable chunk input cannot be hashed"))?;
+        Ok(output.finish().1)
+    }
+
+    /// The stable chunk already stored at `path`, when that file still holds
+    /// the named object in full; `None` when it must be built. The caller
+    /// knows from [`Self::stable_chunk_input_digest`] that the object was
+    /// built from the rows of `request`.
+    pub(crate) fn existing_stable_physical_chunk_2_2(
+        &self,
+        request: &ProjectionPackRequestV2_2<'_>,
+        path: PathBuf,
+        sha256: Sha256Digest,
+        compressed_bytes: u64,
+        uncompressed_bytes: u64,
+    ) -> Option<BuiltProjectionPack> {
+        let metadata = TransportPack {
+            pack_id: request.pack_id,
+            snapshot_id: request.snapshot_id,
+            ordinal: request.ordinal,
+            schema: HUB_PROJECTION_SCHEMA_V3,
+            format: PackFormat::HubProjectionSqlite,
+            compression: PackCompression::Zstd,
+            relative_path: TransportPack::canonical_relative_path(sha256),
+            sha256,
+            compressed_bytes,
+            uncompressed_bytes,
+            row_count: request.snapshot.row_count().ok()?,
+            sequence: request.sequence,
+            tables: tables_for_snapshot_v2_2(request.snapshot),
+        };
+        let verified = verify_file(&metadata, &path, self.limits).ok()?;
+        Some(BuiltProjectionPack {
+            metadata,
+            path,
+            verified,
+            ownership: ProjectionPackOwnership::ReusedExisting,
+            cleanup_state: ProjectionPackCleanupState::Complete,
+        })
+    }
+
     fn write_full_snapshot_2_2_with_purpose(
         &self,
         request: &ProjectionPackRequestV2_2<'_>,

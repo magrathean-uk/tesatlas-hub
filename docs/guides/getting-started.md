@@ -84,10 +84,12 @@ for example `postgresql://tesatlas_reader@192.168.1.20:5432/teslamate`. The URL
 must not contain a password. Hub verifies TLS when the PostgreSQL server offers
 it. If the server declines TLS, Hub permits a clear connection only when every
 resolved destination is loopback or a private LAN address. Public addresses
-and hostnames with any public DNS result require verified TLS. To require
-verified TLS on a private endpoint, add `?sslmode=verify-full` to the URL.
-Hub never retries a failed certificate or TLS handshake without TLS. For
-PostgreSQL on the same Mac, use `127.0.0.1` as the host. If your home network
+and hostnames with any public DNS result require verified TLS. Someone on the
+home network could fake that refusal, obtain the reader password and read the
+history. If the server has a certificate this machine trusts, add
+`?sslmode=verify-full` to the URL, so that Hub requires verified TLS on a private
+address too. Hub never retries a failed certificate or TLS handshake without TLS.
+For PostgreSQL on the same Mac, use `127.0.0.1` as the host. If your home network
 already resolves the recorder's existing hostname to its private LAN address,
 you can use that hostname instead of the IP; no DNS or certificate changes
 are needed for a TLS-disabled database on that private network.
@@ -146,10 +148,12 @@ one stays readable. Stop Hub and run
 
 ## Pair your client
 
-The Mac app cannot yet pair a client with the history-only Hub that this guide
-sets up: **Pair a phone…** stops with an error
-([issue 358](https://github.com/magrathean-uk/tesatlas-hub/issues/358)). A Hub
-set up with the owner sign-in pairs as described in
+Start the Hub, choose **View > Service Details** and press **Pair a phone…** under
+**Paired devices**. The first time, the app gives the Hub a secure address on your
+home network and restarts it. A history-only Hub answers on one private IPv4
+address of this Mac, so give the Mac a fixed address in your router. If the address
+changes, press **Pair a phone…** again and pair every phone again. A Hub set up with
+the owner sign-in answers under the name of this Mac instead; see
 [Pair a phone](../operations/beta-side-by-side.md#6-pair-a-phone).
 
 ## Keep a recovery copy

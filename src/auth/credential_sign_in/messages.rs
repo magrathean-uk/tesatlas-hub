@@ -22,7 +22,7 @@ pub fn credential_owner_message(
         "secrets_dir_unsafe_mode" => "The Hub's secrets folder can be written by other users. Make it private to the Hub's user (chmod 700).",
         "data_dir_permission_denied" => "The Hub's user cannot open its data folder or a folder above it. Check who owns it and that the Hub's user can read, write and enter it.",
         "secrets_dir_permission_denied" => "The Hub's user cannot open or create its secrets folder (secrets, inside the data folder). Check who owns it and that the Hub's user can read, write and enter it.",
-        "keyring_invalid" => "The Hub's credential key file (credential-keys, in the secrets folder inside the data folder) is damaged. Stop the Hub, move that file to another folder without deleting it, start the Hub and sign in again.",
+        "keyring_invalid" => "The Hub's credential key file (credential-keys, in the secrets folder inside the data folder) is damaged. Sign in again: the Hub then keeps the damaged file in that folder under another name and makes a new key. If this message comes back, stop the Hub, move that file to another folder without deleting it, start the Hub and sign in again.",
         "keyring_newer" => "The credential key file was written by a newer Hub. Update the Hub.",
         "exposure_suspected" => "The credential key file was readable by others and has been made private. Rotate the credential key.",
         "unknown_key" => "The stored sign-in was saved under a different key (another Hub or an old backup). Sign in again.",

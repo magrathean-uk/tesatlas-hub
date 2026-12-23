@@ -167,7 +167,7 @@ fn decorate_allowed_response(response: &mut Response, origin: HeaderValue, prefl
 }
 
 /// This layer is applied only to matched public routes, before any pairing or
-/// bearer handler. Internal Fleet ingress is merged after it and has no CORS.
+/// bearer handler.
 pub(super) async fn apply(
     State(policy): State<CorsPolicy>,
     request: Request,
@@ -229,7 +229,7 @@ pub(super) async fn apply(
 
 /// Resource limits wrap the route-local CORS layer so their synthetic response
 /// needs a narrow outer decoration pass. Only exact public routes and admitted
-/// origins qualify; internal Fleet ingress is never exposed.
+/// origins qualify.
 pub(super) async fn decorate_resource_limit_response(
     State(policy): State<CorsPolicy>,
     request: Request,

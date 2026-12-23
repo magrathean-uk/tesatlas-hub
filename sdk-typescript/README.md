@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/magrathean-uk/magrathean-uk/main/assets/icons/tesatlas.png" width="96" height="96" alt="">
+  <img src="https://raw.githubusercontent.com/magrathean-uk/tesatlas-hub/main/docs/assets/tesatlas-hub-icon.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Tesatlas TypeScript SDK</h1>

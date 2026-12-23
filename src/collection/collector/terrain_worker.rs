@@ -406,7 +406,12 @@ pub(super) fn spawn_terrain_worker_with(
             };
             // C9 R21: scheduling reads must succeed before resetting worker backoff.
             backoff_ms = K_BREAKER_BASE;
-            let delay = Duration::from_millis(deadline_ms.saturating_sub(sleep_now).max(0) as u64);
+            // A clock set back during the pass must not stretch the idle wait.
+            let delay = Duration::from_millis(
+                deadline_ms
+                    .saturating_sub(sleep_now)
+                    .clamp(0, K_IDLE_BACKSTOP_MS) as u64,
+            );
             let scheduled = (Instant::now() + delay).max(deadline);
             tokio::select! {
                 biased;

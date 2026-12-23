@@ -12,7 +12,7 @@ use super::store::LiveStoreError;
 use crate::hub_pack::PHYSICAL_TABLES_2_2;
 
 /// The 1.4 changed-set pack schema; a live pack is a 1.4 pack.
-pub(crate) const DELTA_SQL: &str = include_str!("../../import/source_db/physical_delta_pack_v1.sql");
+pub(crate) const DELTA_SQL: &str = include_str!("../physical_delta_pack_v1.sql");
 
 /// One SQLite value of a physical row. REAL never occurs: the physical schema
 /// keeps floating point as eight big-endian bytes.

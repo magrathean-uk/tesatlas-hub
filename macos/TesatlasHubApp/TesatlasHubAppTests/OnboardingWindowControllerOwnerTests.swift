@@ -343,8 +343,8 @@ extension OnboardingWindowControllerTests {
         defer { harness.tearDown() }
         HubWindowRestoration.endSuppressing()
 
-        // Open: the appearance toggle writes (to the recording store, never to disk).
-        harness.send("appearancePressed")
+        // Open: the appearance choice writes (to the recording store, never to disk).
+        harness.chooseAppearance(.dark)
         XCTAssertEqual(harness.appearanceWrites.count, 1)
         let ordinary = HubUtilityWindowStyle.makeWindow(title: "ordinary", size: NSSize(width: 300, height: 200),
                                                         minimum: NSSize(width: 100, height: 100))
@@ -356,7 +356,7 @@ extension OnboardingWindowControllerTests {
         harness.controller.deleteHubAndData { _ in }
         spinUntil { harness.service.heldKeys.contains("delete") }
         XCTAssertTrue(HubWindowRestoration.isSuppressing, "the controller installed the barrier itself")
-        harness.send("appearancePressed")
+        harness.chooseAppearance(.dark)
         XCTAssertEqual(harness.appearanceWrites.count, 1, "no appearance write during Delete")
         let during = HubUtilityWindowStyle.makeWindow(title: "during", size: NSSize(width: 300, height: 200),
                                                       minimum: NSSize(width: 100, height: 100))
@@ -366,7 +366,7 @@ extension OnboardingWindowControllerTests {
         // After Delete.
         harness.service.release("delete")
         spinUntil { harness.controller.hubDeletionCompleted }
-        harness.send("appearancePressed")
+        harness.chooseAppearance(.dark)
         XCTAssertEqual(harness.appearanceWrites.count, 1, "nor after it")
         let after = HubUtilityWindowStyle.makeWindow(title: "after", size: NSSize(width: 300, height: 200),
                                                      minimum: NSSize(width: 100, height: 100))

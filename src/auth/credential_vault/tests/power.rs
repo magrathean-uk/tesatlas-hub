@@ -132,7 +132,7 @@ fn ct092_power_cuts_refresh_rotation_migration() {
                 fixtures::power_event("sent", None);
                 vault.persist_refreshed(OWNER, receipt, input, Uuid::new_v4(), "access-0002", "refresh-0002", 1_800_028_800, 1_800_027_000).expect("complete");
             }
-            "rotation" => vault.rotate().expect("rotation"),
+            "rotation" => { vault.rotate().expect("rotation"); }
             _ => unreachable!(),
         }
         fixtures::power_observer(None); fixtures::power_seal_observer(None); drop(vault);

@@ -91,7 +91,11 @@ impl TerrainWorkerState {
     /// C9 R19, C9 R24: an expired Open state is eligible for its next probe.
     pub(super) fn breaker_open_until(&self, now_ms: i64) -> Option<i64> {
         match self.breaker.lock().unwrap_or_else(|e| e.into_inner()).state {
-            BreakerState::Open { until_ms } if now_ms < until_ms => Some(until_ms),
+            BreakerState::Open { until_ms }
+                if pause_in_force(until_ms, now_ms, K_BREAKER_CAP) =>
+            {
+                Some(until_ms)
+            }
             _ => None,
         }
     }
@@ -401,6 +405,14 @@ async fn terrain_pass_body(
         }
     }
     let open_at_start = state.breaker_open_until(pass_start_ms).is_some();
+    if !open_at_start && store.terrain_retry_out_of_reach(pass_start_ms)? {
+        if access.check().is_err() {
+            report.access_denied = true;
+            return Ok(());
+        }
+        store.release_terrain_retries_out_of_reach(pass_start_ms)?;
+        report.wrote = true;
+    }
     let retries = if open_at_start {
         Vec::new()
     } else {
@@ -654,7 +666,7 @@ fn terrain_pass_log(report: &TerrainPassReport, started: Instant) {
 }
 
 #[cfg(test)]
-mod b3_c9_p {
+mod pass_tests {
     use super::*;
 
     #[test]

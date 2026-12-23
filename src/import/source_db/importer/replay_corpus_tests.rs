@@ -12,7 +12,8 @@
 // step changes the source and runs the history refresh the service runs. The
 // always_on scenario then takes the source over and collects as the Hub.
 //
-// One entry point, replay_corpus, needs a disposable PostgreSQL server:
+// One entry point, replay_corpus, needs a disposable PostgreSQL server, which
+// `scripts/test-history-postgres.sh replay_corpus` starts and removes:
 // TESATLAS_HUB_W07_TEST_SOURCE (the fixture_reader URL of database
 // source_fixture) and TESATLAS_HUB_W07_TEST_SOCKET (the socket directory where
 // fixture_owner connects without a password). It recreates source_fixture for

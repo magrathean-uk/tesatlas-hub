@@ -234,6 +234,7 @@ impl Issuer {
     pub fn init(&self, key_out: &Path) -> Result<TrustDocument, Refusal> {
         ledger::create_private_dir(&self.dir).map_err(|_| Refusal::Io)?;
         let _lock = FileLock::acquire(&self.lock_path(), LockMode::Exclusive, true)?;
+        ledger::remove_unfinished(&self.ledger_path()).map_err(|_| Refusal::Io)?;
         if self.ledger_path().exists() {
             return Err(Refusal::IssuerExists);
         }

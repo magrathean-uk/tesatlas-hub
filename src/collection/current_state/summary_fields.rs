@@ -144,7 +144,7 @@ pub(super) fn accepted_rows<'a>(
                 && root.get("provider_feed").and_then(Value::as_str) == Some("fleet_telemetry")
             {
                 let clocks = receiver_state.and_then(|bytes| {
-                    crate::fleet_telemetry::FleetTelemetryAccumulator::retained_clocks(
+                    crate::fleet_telemetry::retained_clocks(
                         bytes,
                         row.data_object()?,
                         record.observed_at_ms,

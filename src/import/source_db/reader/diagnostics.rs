@@ -253,12 +253,10 @@ pub struct SourceDbTotals {
 }
 
 impl SourceDbCheckSnapshot {
+    /// The database account, its server and the car's name stay out of the
+    /// log: a service log is kept and shared. The report itself holds them.
     pub fn log(&self) {
         tracing::info!(
-            user = %self.connection.current_user,
-            database = %self.connection.database,
-            server_address = %self.connection.server_address,
-            server_port = self.connection.server_port,
             transaction_read_only = self.connection.transaction_read_only,
             private_schema_usage = self.connection.private_schema_usage,
             "Source database PostgreSQL connection (read-only snapshot)"
@@ -271,8 +269,6 @@ impl SourceDbCheckSnapshot {
         );
         tracing::info!(
             car_id = self.selected_car.id,
-            name = self.selected_car.name.as_deref(),
-            model = self.selected_car.model.as_deref(),
             vin_present = self.selected_car.vin_present,
             open_drives = self.open_sessions.drives,
             open_charges = self.open_sessions.charging_processes,
@@ -315,10 +311,6 @@ pub async fn check_source_history_compatibility(
     limits: SourceDbReadLimits,
 ) -> Result<SourceDbCheckSnapshot, SourceDbReaderError> {
     tracing::info!(
-        host = source.host(),
-        port = source.port(),
-        database = source.database_name(),
-        user = source.user(),
         selected_car_id,
         "connecting to source database PostgreSQL for a read-only compatibility check"
     );

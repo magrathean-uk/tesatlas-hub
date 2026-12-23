@@ -1337,7 +1337,7 @@ fn ct66_owner_action_states_do_not_stall_the_loop() {
         assert_eq!(delay, CONTROL_SETTINGS_REFRESH, "{state:?}");
         for idle in [false, true] {
             assert!(
-                core.scheduler.next_wait(core.t0, false, idle)
+                core.scheduler.next_wait(core.t0, idle)
                     <= Duration::from_secs(5).max(K_LOOP_FLOOR),
                 "{state:?}"
             );

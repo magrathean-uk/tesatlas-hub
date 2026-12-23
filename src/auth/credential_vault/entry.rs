@@ -109,3 +109,35 @@ impl CredentialVaultEntryError {
 pub fn open_credential_vault_for_entry(store: HubStore, admission: Arc<AdmittedUserHub>, data_dir: &Path) -> Result<CredentialVaultEntry, CredentialVaultEntryError> {
     CredentialVault::open(store, admission, data_dir, VaultOptions::default()).map(|vault| CredentialVaultEntry { vault }).map_err(|error| CredentialVaultEntryError { error })
 }
+/// [`open_credential_vault_for_entry`] (or another `open`) for a sign-in the
+/// owner asked for. A damaged credential key file refuses every open, and only
+/// a new sign-in can replace the credentials it protected, so here the file is
+/// set aside and the vault opens as it does without a key file. Every other
+/// refusal stays as it is, one that may pass by itself included.
+pub fn open_credential_vault_for_sign_in(
+    store: HubStore, admission: Arc<AdmittedUserHub>, data_dir: &Path,
+    open: impl Fn(HubStore, Arc<AdmittedUserHub>, &Path) -> Result<CredentialVaultEntry, CredentialVaultEntryError>,
+) -> Result<CredentialVaultEntry, CredentialVaultEntryError> {
+    match open(store.clone(), Arc::clone(&admission), data_dir) {
+        Err(CredentialVaultEntryError { error: CredentialStoreError::Key(CredentialKeyError::KeyringInvalid) }) => {
+            set_aside_damaged_keyring(&admission, data_dir).map_err(|error| CredentialVaultEntryError { error })?;
+            open(store, admission, data_dir)
+        }
+        opened => opened,
+    }
+}
+/// Renames a damaged credential key file inside the secrets folder; nothing is
+/// deleted. The file is read once more first: only one that can be read and
+/// still does not decode is moved.
+fn set_aside_damaged_keyring(admission: &AdmittedUserHub, data_dir: &Path) -> Result<(), CredentialStoreError> {
+    admission.assert_sensitive_access().map_err(|_| CredentialStoreError::SensitiveAccessUnavailable)?;
+    admission.assert_store_path(data_dir).map_err(|_| CredentialStoreError::SensitiveAccessUnavailable)?;
+    let secrets = private_directory::open_validated(&data_dir.join("secrets"), false)
+        .map_err(|_| CredentialKeyError::Io { operation: "secrets_directory" })?;
+    if !matches!(credential_keys::check_keyring(&secrets), Err(CredentialKeyError::KeyringInvalid)) { return Ok(()); }
+    let aside = format!("{}-damaged-{}", credential_keys::KEYRING_NAME, Uuid::new_v4());
+    secrets.rename(credential_keys::KEYRING_NAME, &aside).map_err(|_| CredentialKeyError::Io { operation: "set_aside" })?;
+    secrets.durable_sync().map_err(|_| CredentialStoreError::DurabilityUnavailable)?;
+    tracing::warn!("the credential key file is damaged; it was renamed inside the secrets folder for a new sign-in");
+    Ok(())
+}

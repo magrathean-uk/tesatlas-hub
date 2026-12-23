@@ -1,7 +1,5 @@
 # Tesatlas Hub design system
 
-<!-- impeccable:design-schema 1 -->
-
 ## Direction
 
 Tesatlas Hub is a calm native Mac operations workspace. Four stable toolbar
@@ -9,11 +7,10 @@ destinations—Overview, Vehicles, Activity, and Settings—provide place withou
 the app into an administration sidebar. Health is legible first; technical depth is
 progressively disclosed inside the same window.
 
-The authoritative composition reference is
-`/Users/bolyki/dev/tesatlas-lab/build/hub/target/design-review-20260921/approved-direction.png`.
-Its companion `design-brief.md` governs behavior, state coverage, and motion. The
-reference is directional rather than a literal pixel contract; native control
-behavior, product truth, and the measured source tokens below take precedence.
+This page is the design reference. The composition was approved on 21 September
+2026 from a sketch that is not part of this repository. That sketch set a direction,
+not a pixel contract: native control behavior, product truth, and the measured source
+tokens below take precedence.
 
 ## Structure
 
@@ -62,7 +59,6 @@ behavior, product truth, and the measured source tokens below take precedence.
 
 ## Historical alternatives
 
-The earlier sidebar workspace and compact utility sketches are exploration only.
-Likewise, the older `hub/.impeccable/review/macos-*.png` sidebar captures do not define
-the current target. The four-destination composition and the current-source renders
-under `design-polish-20260921` supersede them.
+The earlier sidebar workspace and compact utility sketches were exploration only, and
+older sidebar captures do not define the current target. The four-destination
+composition supersedes them.

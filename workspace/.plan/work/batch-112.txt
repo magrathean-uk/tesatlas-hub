@@ -1,3 +1,0 @@
-# Hub batch 112: CLS-V2 round 3 (Opus on claude-1) and PROP-M01-T11-gaps (Opus on claude-1).
---task CLS-V2 --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V2.md --inplace --tags size:L,hard --max-turns 250 --timeout 14400
---task PROP-M01-T11-gaps --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PROP-M01-T11-gaps.md --inplace --tags size:M,hard --max-turns 150 --timeout 7200

@@ -341,6 +341,53 @@ fn broken_drive_repair_plan_capture_indexes_only_candidates_with_gap_evidence() 
     assert_eq!(counts.refused.get("terminal"), Some(&1));
 }
 
+/// A state or charge the recorder never closed ends where the next row of its
+/// kind begins: it neither interrupts nor vouches for a later gap.
+#[test]
+fn an_unclosed_state_or_charge_does_not_decide_later_gaps() {
+    let gap = |states: serde_json::Value, charges: serde_json::Value| {
+        let drives = vec![drive(11, T0, None, None), drive(13, T0 + 120_000, Some(DEST_END), Some(12.0))];
+        let mut capture = BrokenDriveCandidateCapture::new(&drives, 1);
+        for (id, state, start, end) in
+            serde_json::from_value::<Vec<(i64, String, i64, Option<i64>)>>(states).unwrap()
+        {
+            capture.observe_state(
+                &serde_json::from_value(json!({
+                    "id": id, "car_id": 1, "state": state, "start_date_ms": start, "end_date_ms": end,
+                }))
+                .unwrap(),
+            );
+        }
+        for (id, start, end) in serde_json::from_value::<Vec<(i64, i64, Option<i64>)>>(charges).unwrap() {
+            capture.observe_charging_process(
+                &serde_json::from_value(json!({
+                    "id": id, "car_id": 1, "start_date_ms": start, "end_date_ms": end,
+                }))
+                .unwrap(),
+            );
+        }
+        capture.observe_position(&position(1, Some(11), T0, 100.0));
+        capture.observe_position(&position(3, Some(13), T0 + 120_000, 101.0));
+        capture.finish().rows[0].gap_to_next.expect("gap evidence")
+    };
+    let (old, later) = (T0 - 9_000_000, T0 - 5_000_000);
+    let online = json!([[2, "online", later, null]]);
+    let after = |state: &str| json!([[1, state, old, null], [2, "online", later, null]]);
+
+    assert_eq!(gap(after("asleep"), json!([])), ONLINE);
+    // Rows arrive in any order; the source id decides which is newer.
+    assert_eq!(gap(json!([[2, "online", later, null], [1, "offline", old, null]]), json!([])), ONLINE);
+    let unknown = gap(
+        json!([[1, "online", old, null], [2, "asleep", later, T0 - 1_000]]),
+        json!([]),
+    );
+    assert_eq!(unknown.state, StateCoverage::Unknown);
+    assert_eq!(gap(online.clone(), json!([[1, old, null], [2, later, later + 60_000]])), ONLINE);
+    // The newest open row may still be running.
+    assert_eq!(gap(json!([[2, "asleep", later, null]]), json!([])).state, StateCoverage::Interrupted);
+    assert!(gap(online, json!([[1, old, null]])).charge_between);
+}
+
 /// REV-CX-T27 P2: a fragment sample whose battery level alone changes at
 /// the source changes its row's input digest, so the import commit and the
 /// next index recording supersede every component built on it.

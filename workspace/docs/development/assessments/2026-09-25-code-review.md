@@ -1,5 +1,7 @@
 # Code review — Hub, dependencies and App v7 bridge
 
+> **Historical review of 25 September 2026.** It is not a list of open defects. Some were repaired since. For example, `require_local_loopback_access` in `src/api/server.rs` now guards the local API. Its line numbers and older package names no longer match. See the [handover](../../../.plan/STATE.md) and the [plan](../../../.plan/master-plan.md) for the work today.
+
 Date 2026-09-25. Static, read-only review of clean `main` checkouts (Hub `492cff9`,
 Protocol `e33a296`, Edge `e08dffd`, Swift SDK `790ad4f`, TS SDK `beb79c9`, HA `170fab1`)
 and the uncommitted App v7 bridge diff on `app/` `main` (`a467ff23`). Six independent

@@ -653,7 +653,6 @@ fn t35_without_the_flag_no_past_charge_is_touched() {
     assert_eq!(row.cost_per_unit, None);
 }
 
-#[cfg(not(feature = "credential-relocation-fixture"))]
 #[tokio::test]
 async fn geofence_recalculation_keeps_stdout_json() {
     const CHILD_CONFIG: &str = "TESATLAS_TEST_GEOFENCE_CONFIG";

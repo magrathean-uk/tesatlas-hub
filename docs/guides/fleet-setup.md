@@ -45,12 +45,13 @@ secret for the registration and the sign-in exchange only, and never stores it.
 Tokens are never typed in or pasted: the Hub app and the service exchange the
 authorisation code themselves.
 
-## 1. Set up in the Hub app
+## 1. Enter the application details
 
-In the Hub app's onboarding, choose **New installation**, then **Fleet API
-(your own Tesla developer app, polling)**. The page lists these prerequisites
-as a checklist, then asks for the client ID, the client secret (a hidden
-field), the region, the redirect URI and your domain.
+The Mac app does not show its Fleet pages in this release, on a new installation
+either. On Linux, give the same details to the `setup-fleet` steps; their `--help`
+names each one. Where the pages are switched on, the first lists these
+prerequisites as a checklist, then asks for the client ID, the client secret (a
+hidden field), the region, the redirect URI and your domain.
 
 The redirect URI must be exactly the address registered on your application.
 The Hub app's sign-in window cancels that navigation before it loads, so no
@@ -60,9 +61,15 @@ web server.
 ## 2. Save and publish the public key
 
 Choose **Save public key** and pick a folder outside Hub's data folder and
-configuration folder. Hub creates its Fleet key pair on first use, keeps the
-private key in its own secrets folder (never in a backup) and writes only the
-public key to the file you chose.
+configuration folder. Hub creates its Fleet key on first use, keeps a copy of
+the public key in its own secrets folder (never in a backup) and writes the same
+public key to the file you chose. The private half would only sign vehicle
+commands, which Hub never sends, so Hub does not keep it.
+
+An earlier version kept the private half in `secrets/fleet-command-key.pem`.
+Hub removes it there when you next save the public key, register or sign out.
+The public key stays the same, so nothing has to be published or registered
+again.
 
 Publish that file on your domain at exactly:
 
@@ -97,7 +104,11 @@ With the window open, choose **Sign in with Tesla**. Hub starts one attempt,
 valid for 10 minutes, and the app opens Tesla's authorisation page in its own
 window. Approve both scopes: vehicle information and vehicle location. The app
 checks the returned `state`, then hands the code to the service, which exchanges
-it and stores the login. A grant that lacks either scope is refused and nothing
+it and stores the login. The service checks the `state` again before it sends the
+code. With the `setup-fleet` command, copy the `code` and the `state` from the
+address Tesla redirects your browser to, and pass both with the `binding` that
+`setup-fleet begin` printed. A code without this sign-in's `state` is refused
+and not sent. A grant that lacks either scope is refused and nothing
 is stored; sign in again and allow both.
 
 The sign-in lists your cars, and Tesla bills that request, which is why the
@@ -110,6 +121,12 @@ The last page shows your car and starts collection. If your account has several
 cars, choose one. Starting sets the polling interval (300 seconds if none was
 set) and Hub then polls inside an open window only. Nothing is polled before
 this step.
+
+On Linux, `setup-fleet activate` does this step. It refuses without a stored
+sign-in or a configured car. The Debian package and the container may not change
+their configuration file; there the command names the line to add
+(`interval_seconds = 300` in `[collector]`) and the restart that starts
+collection.
 
 If the Hub app or service stops part way, reopen the app: it reads the service
 state and continues from the step that is unfinished.
@@ -139,7 +156,12 @@ latest observation advances while a window is open and the car is awake.
 ## Revoke access
 
 Revoke the application from Tesla Account Security, then sign Hub out
-(`tesatlas-hub control sign-out`) to remove its stored credentials locally.
+(`tesatlas-hub control sign-out`) to remove its stored credentials locally. With
+the Debian package, stop the service first and run the command as the service
+account; see
+[Sign out, or rotate the credential key](install-debian.md#sign-out-or-rotate-the-credential-key).
+The public key stays in Hub's secrets folder, because your domain still names it;
+it gives no access to a car.
 
 Official references:
 

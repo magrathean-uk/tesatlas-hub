@@ -224,7 +224,24 @@ fn require_settled_direct_cutover(
 enum CaptureCutoverPolicy<'a> {
     RequireSettled,
     HistorySnapshot,
+    /// As `HistorySnapshot`, for the background rebuild: `stop` ends it.
+    HistoryRebuild { stop: &'a tokio_util::sync::CancellationToken },
     HistoryRefresh { vehicle_id: Uuid, budget: &'a HistoryRefreshBudget },
+}
+
+impl CaptureCutoverPolicy<'_> {
+    /// Ends a run that has to give way. After its last wait on the source an
+    /// import computes without a pause up to its commit, so it asks between
+    /// those steps. Until the commit nothing is published.
+    fn check(self) -> Result<(), SourceDbImportError> {
+        match self {
+            Self::HistoryRefresh { budget, .. } => budget.check(),
+            Self::HistoryRebuild { stop } if stop.is_cancelled() => {
+                Err(SourceDbImportError::HistoryRefreshInterrupted)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 struct HistoryRefreshBudget {
@@ -951,6 +968,7 @@ async fn import_pass(
     // Issue #60: an earlier import's interrupted publication is finished (or
     // dropped, or refused) before this one may record its own.
     resume_import_publications(store, cursor_key, &publication_gate)?;
+    sweep_abandoned_captures(store, &publication_gate);
     let car = read_selected_car(source, password, selected_car_id, limits).await?;
     let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
     let source_descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone());
@@ -974,8 +992,8 @@ async fn import_pass(
             source_vehicle_key: source_vehicle_key.clone(),
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
-            tesla_eid: (car.eid > 0).then_some(car.eid),
-            tesla_vid: car.vid.filter(|value| *value > 0),
+            tesla_eid: known_tesla_id(car.eid),
+            tesla_vid: car.vid.and_then(known_tesla_id),
         },
     )?;
     let deterministic_vehicle_id =
@@ -1085,6 +1103,7 @@ async fn import_pass(
         Some(vehicle.vehicle_id),
         "finalizing",
     );
+    cutover_policy.check()?;
     if let Err(error) = admit_session_source_ids(&first_capture.open_session) {
         store.abort_import_generation(run_id)?;
         return Err(error);
@@ -1100,8 +1119,8 @@ async fn import_pass(
         source_vehicle_key: source_vehicle_key.clone(),
         vin: nonblank(exported_car.vin.as_deref()).map(ToOwned::to_owned),
         display_name: nonblank(exported_car.name.as_deref()).map(ToOwned::to_owned),
-        tesla_eid: Some(exported_car.eid),
-        tesla_vid: Some(exported_car.vid),
+        tesla_eid: known_tesla_id(exported_car.eid),
+        tesla_vid: known_tesla_id(exported_car.vid),
     };
     let verified_vehicle = store.register_vehicle_with_id(
         &verified_descriptor,
@@ -1180,12 +1199,16 @@ async fn import_pass(
             direct.fingerprint,
         );
     }
+    cutover_policy.check()?;
     let unchanged_history = !legacy_bridge
         && !window_rebind
         && store.source_fingerprint_matches(vehicle.vehicle_id, direct.fingerprint)?;
     let reuse_physical_head = if unchanged_history
         && successor
         && source.verifies_history_role()
+        // A head with a missing or truncated pack is not reused: this import
+        // publishes it again.
+        && store.physical_v3_current_head_served(vehicle.vehicle_id)? == Some(true)
         && let Some(stage) = physical_stage.as_mut()
         && let Some(current) =
             store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id)?
@@ -1207,6 +1230,7 @@ async fn import_pass(
     // A repeat of the same served history needs no new revision or recovery
     // capture. Recording either would briefly withhold the existing head.
     let physical_source = physical_source.filter(|_| !reuse_physical_head);
+    cutover_policy.check()?;
     // Issue #60: the capture a restart finishes this import's publication
     // from is durable, and its intent recorded, before anything commits.
     let publication = match physical_stage.as_mut() {
@@ -1255,7 +1279,7 @@ async fn import_pass(
             drives: &materialised_drives,
             charges: &materialised_charges,
             stage: physical_stage.take(),
-            refresh_budget,
+            policy: cutover_policy,
         })
     } else {
         None
@@ -1347,9 +1371,7 @@ async fn import_pass(
                     .as_ref()
                     .map(|stage| stage.stage())
             });
-        if let Some(budget) = refresh_budget {
-            budget.check()?;
-        }
+        cutover_policy.check()?;
         promote_unchanged_direct_import(
             store,
             &publication_gate,
@@ -1431,6 +1453,7 @@ async fn import_pass(
         .take()
         .ok_or(SourceDbImportError::ProjectionStateCaptureMissing)?;
     capture.seal()?;
+    cutover_policy.check()?;
     let mut replacement = None;
     if let Some((base_snapshot_id, _, _)) = prior_v2_head.filter(|_| !window_rebind) {
         let selected_car = direct
@@ -1932,8 +1955,8 @@ fn publish_staged_history_with_limits(
             source_vehicle_key,
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
-            tesla_eid: Some(car.eid),
-            tesla_vid: car.vid,
+            tesla_eid: known_tesla_id(car.eid),
+            tesla_vid: car.vid.and_then(known_tesla_id),
         },
     )?;
     // Staged publication has no later lifecycle writer to materialise the
@@ -2424,8 +2447,8 @@ pub fn publish_history(
             source_vehicle_key,
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: Some(car.name.clone()),
-            tesla_eid: car.source_eid,
-            tesla_vid: car.source_vid,
+            tesla_eid: car.source_eid.and_then(known_tesla_id),
+            tesla_vid: car.source_vid.and_then(known_tesla_id),
         },
     )?;
     let inventory = SourceDbImportProjectionInventory {
@@ -2734,34 +2757,8 @@ fn publish_history_as_import_delta(
     })
 }
 
-fn stable_vehicle_key_for_car(car: &SourceDbCar) -> Result<String, SourceDbImportError> {
-    let eid = car.eid;
-    if eid > 0 {
-        return Ok(format!("eid:{eid}"));
-    }
-    if let Some(vin) = nonblank(car.vin.as_deref()) {
-        return Ok(format!("vin:{vin}"));
-    }
-    Err(SourceDbImportError::StableVehicleIdentityMissing)
-}
-
-fn validate_exported_vehicle_identity(
-    registered_car: &SourceDbCar,
-    exported: &DirectUpdatesSourceV2_2,
-) -> Result<(), SourceDbImportError> {
-    if i64::from(exported.car.id) != registered_car.id
-        || exported.car.eid != registered_car.eid
-        || Some(exported.car.vid) != registered_car.vid
-        || exported.car.vin != registered_car.vin
-    {
-        return Err(SourceDbImportError::SourceVehicleIdentityChangedDuringCapture);
-    }
-    Ok(())
-}
-
-fn nonblank(value: Option<&str>) -> Option<&str> {
-    value.filter(|value| !value.trim().is_empty())
-}
+// The selected car's identity: its key, ids and exported-snapshot check.
+include!("importer/vehicle_identity.rs");
 
 fn source_history_fingerprint(
     history: &SourceDbHistory,
@@ -2989,7 +2986,7 @@ mod import_summary_tests;
 
 #[cfg(test)]
 #[path = "importer/error_display_tests.rs"]
-mod n1_src_import_source_db_importer_rs_display_tests;
+mod import_source_db_importer_display_tests;
 
 #[cfg(test)]
 #[path = "importer/import_seam_pack_tests.rs"]

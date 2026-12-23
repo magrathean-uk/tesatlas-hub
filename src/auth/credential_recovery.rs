@@ -1008,7 +1008,7 @@ pub(crate) fn restore_credentials_with_connection(
 pub(in crate::auth) mod tests;
 
 #[cfg(test)]
-mod n1_src_auth_credential_recovery_rs_display_tests {
+mod auth_credential_recovery_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

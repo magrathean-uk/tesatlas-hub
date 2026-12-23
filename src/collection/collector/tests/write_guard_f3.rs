@@ -193,7 +193,6 @@ fn p3bf3_entry_seeded(
             Duration::from_secs(1),
         )
         .expect("auth api"),
-        command_proxy: None,
     });
     let mut config = supervised_restart_test_config(temporary.path());
     if kind == P3bf3Entry::Fleet {
@@ -640,7 +639,6 @@ fn p3bf3_the_fleet_supervisor_hands_its_own_guard_to_the_terrain_worker() {
                     supervised_restart_test_cadence(),
                     api,
                     auth_api,
-                    None,
                     manager,
                     cursor_key,
                     ready_tx,

@@ -162,6 +162,7 @@ fn apply(store: &Store, source: &SourceRows, plan: &SeamPlan) -> Store {
             charge_samples: hub_children(&store.hub.charge_samples, &plan.charge_samples),
             imported_drives,
             imported_charges,
+            recorder: store.hub.recorder,
         },
         links: SeamLinks {
             drives: drive_links,
@@ -176,8 +177,9 @@ fn plan(coverage: &HubCoverage, store: &Store, source: &SourceRows) -> SeamPlan 
 }
 
 /// Each session is kept once or stands behind a kept winner, kept sessions of
-/// the two sides never overlap beyond the slack, each child is decided by its
-/// instant and each kept child's final parent holds it.
+/// the two sides never overlap beyond the slack or by half of a short one, each
+/// child is decided by its instant (or waits with its unfinished session) and
+/// each kept child's final parent holds it.
 fn assert_whole(
     name: &str,
     coverage: &HubCoverage,
@@ -200,10 +202,11 @@ fn assert_whole(
         let losers: BTreeSet<i64> = plan
             .skipped
             .iter()
+            .chain(&plan.pending)
             .chain(&plan.superseded)
             .map(|link| link.loser_id)
             .collect();
-        for link in plan.skipped.iter().chain(&plan.superseded) {
+        for link in plan.skipped.iter().chain(&plan.pending).chain(&plan.superseded) {
             assert!(
                 kept.contains(&link.winner_id),
                 "{name}: winner of {link:?} is kept"
@@ -234,8 +237,11 @@ fn assert_whole(
             .collect();
         for theirs in source.iter().filter(|row| plan.imported.contains(&row.id)) {
             for ours in hub_kept.iter().filter(|row| row.id != theirs.id) {
+                let shared = overlap(theirs.extent(), ours.extent());
+                let length = |row: &SessionRow| row.extent().1 - row.extent().0;
+                let shorter = length(theirs).min(length(ours));
                 assert!(
-                    overlap(theirs.extent(), ours.extent()) <= SEAM_SLACK_MS,
+                    shared <= SEAM_SLACK_MS && (shorter > SEAM_SLACK_MS || shared <= 0 || shared * 2 < shorter),
                     "{name}: kept sessions {} and {} count an instant twice",
                     theirs.id,
                     ours.id
@@ -260,6 +266,7 @@ fn assert_whole(
         hub: &[ChildRow],
         source: &[ChildRow],
         plan: &ChildPlan,
+        pending: &[SeamLink],
         bounds: &BTreeMap<i64, (i64, Option<i64>)>,
     ) {
         let check_parent = |row: &ChildRow, moves: &[ChildMove]| {
@@ -278,14 +285,15 @@ fn assert_whole(
         };
         let mut imported = 0;
         for row in source {
-            let inside = coverage.contains(row.at_ms);
+            let left_out = coverage.contains(row.at_ms)
+                || pending.iter().any(|link| Some(link.loser_id) == row.parent);
             assert_eq!(
                 plan.skipped.contains(&row.id),
-                inside,
+                left_out,
                 "{name}: source child {}",
                 row.id
             );
-            if !inside {
+            if !left_out {
                 imported += 1;
                 check_parent(row, &plan.moved_source);
             }
@@ -315,6 +323,7 @@ fn assert_whole(
         &store.hub.positions,
         &source.positions,
         &plan.positions,
+        &plan.drives.pending,
         &drives,
     );
     children(
@@ -323,6 +332,7 @@ fn assert_whole(
         &store.hub.charge_samples,
         &source.charge_samples,
         &plan.charge_samples,
+        &plan.charges.pending,
         &charges,
     );
 }
@@ -357,6 +367,7 @@ fn assert_replays(name: &str, coverage: &HubCoverage, store: &Store, source: &So
         );
         assert_eq!(after.imported, before.imported, "{name}: {entity} imported");
         assert_eq!(after.skipped, before.skipped, "{name}: {entity} skipped");
+        assert_eq!(after.pending, before.pending, "{name}: {entity} pending");
     }
     for (entity, after) in [
         ("positions", &again.positions),
@@ -484,9 +495,210 @@ fn short_source_drive_does_not_split_overlapping_drives() {
 
     let planned = plan(&coverage, &hub, &source);
     assert_eq!(planned.drives.hub_kept, vec![hub_drive]);
-    assert_eq!(planned.drives.imported, vec![10]);
-    assert_eq!(planned.drives.skipped, vec![link(11, hub_drive)]);
+    assert!(planned.drives.imported.is_empty());
+    assert_eq!(planned.drives.skipped, vec![link(10, hub_drive), link(11, hub_drive)]);
     assert_replays("short drive between overlapping drives", &coverage, &hub, &source);
+}
+
+#[test]
+fn import_seam_plan_keeps_a_session_of_a_minute_or_less_once() {
+    let coverage = coverage(&[WINDOW]);
+    let decided = |ours: (i64, i64), theirs: (i64, i64)| {
+        let hub = store(HubRows {
+            drives: vec![session(hub_id(1), ours.0, ours.1)],
+            positions: vec![ChildRow {
+                id: hub_id(100),
+                at_ms: ms(ours.0.max(WINDOW.0)),
+                parent: Some(hub_id(1)),
+            }],
+            ..HubRows::default()
+        });
+        let source = SourceRows {
+            drives: vec![session(10, theirs.0, theirs.1)],
+            ..SourceRows::default()
+        };
+        assert_replays(&format!("{ours:?} and {theirs:?}"), &coverage, &hub, &source);
+        plan(&coverage, &hub, &source).drives
+    };
+    let hub_wins = |plan: SessionPlan| {
+        assert_eq!(plan.hub_kept, vec![hub_id(1)]);
+        assert_eq!(plan.skipped, vec![link(10, hub_id(1))]);
+        assert!(plan.imported.is_empty() && plan.superseded.is_empty());
+    };
+    let source_wins = |plan: SessionPlan| {
+        assert_eq!(plan.imported, vec![10]);
+        assert_eq!(plan.superseded, vec![link(hub_id(1), 10)]);
+        assert!(plan.hub_kept.is_empty() && plan.skipped.is_empty());
+    };
+    let both_stay = |plan: SessionPlan| {
+        assert_eq!((plan.imported, plan.hub_kept), (vec![10], vec![hub_id(1)]));
+        assert!(plan.skipped.is_empty() && plan.superseded.is_empty());
+    };
+    // The same 45 s drive on both sides, inside the window and across its edge.
+    hub_wins(decided((1_200, 1_245), (1_203, 1_246)));
+    source_wins(decided((1_000, 1_030), (990, 1_031)));
+    // A short drive inside a long one, on either side.
+    hub_wins(decided((1_210, 1_490), (1_220, 1_250)));
+    source_wins(decided((1_220, 1_250), (1_100, 1_490)));
+    // Two sessions that only abut at a handover.
+    both_stay(decided((1_000, 1_040), (950, 1_010)));
+    both_stay(decided((1_000, 1_400), (950, 1_010)));
+}
+
+#[test]
+fn import_seam_plan_an_unfinished_source_charge_waits_behind_the_hubs_copy() {
+    // The car charges on across the end of the window: the Hub's charge ends
+    // with its last sample, the source's is still open.
+    let coverage = coverage(&[WINDOW]);
+    let hub = store(HubRows {
+        charges: vec![session(hub_id(1), 1_505, 1_995)],
+        charge_samples: children(hub_id(100), 1_505, 1_995, 10, Some(hub_id(1))),
+        ..HubRows::default()
+    });
+    let open = |start: i64| SessionRow {
+        id: 80,
+        start_ms: ms(start),
+        end_ms: None,
+    };
+    let source = SourceRows {
+        charges: vec![open(1_500)],
+        charge_samples: children(1_000, 1_500, 2_100, 50, Some(80)),
+        ..SourceRows::default()
+    };
+    let waiting = plan(&coverage, &hub, &source);
+    assert_eq!(waiting.charges.hub_kept, vec![hub_id(1)]);
+    assert_eq!(waiting.charges.pending, vec![link(80, hub_id(1))]);
+    assert!(waiting.charges.imported.is_empty() && waiting.charges.skipped.is_empty());
+    assert!(waiting.charges.widened.is_empty());
+    assert_eq!(waiting.charge_samples.imported_count, 0, "its samples wait with it");
+    let applied = assert_replays("an unfinished source charge", &coverage, &hub, &source);
+    assert!(applied.links.charges.is_empty(), "nothing is recorded while it is open");
+
+    let packs = SeamPackPlan::for_plan(&coverage, &waiting);
+    assert_eq!(packs.charge(80), Some(PackedSession::Skip));
+    let outside = ChildRow {
+        id: 1_012,
+        at_ms: ms(2_100),
+        parent: Some(80),
+    };
+    assert_eq!(packs.charge_sample(outside), PackedChild::Skip);
+
+    // Closed, it reaches past the window and covers the Hub's part of it.
+    let closed = SourceRows {
+        charges: vec![session(80, 1_500, 4_000)],
+        ..source.clone()
+    };
+    let decided = plan(&coverage, &applied, &closed);
+    assert_eq!(decided.charges.imported, vec![80]);
+    assert_eq!(decided.charges.superseded, vec![link(hub_id(1), 80)]);
+    assert_replays("the source charge closed", &coverage, &applied, &closed);
+
+    // The window opened while the car charged, with nothing in between.
+    let running_at_open = store(HubRows {
+        charges: vec![session(hub_id(1), 1_002, 1_400)],
+        ..HubRows::default()
+    });
+    let before = SourceRows {
+        charges: vec![open(300)],
+        ..SourceRows::default()
+    };
+    let found = plan(&coverage, &running_at_open, &before);
+    assert_eq!(found.charges.pending, vec![link(80, hub_id(1))]);
+    // Its samples are kept at capture, so the plan can leave them out.
+    let mut lens = SeamCaptureLens::new(&coverage, &running_at_open.hub, &running_at_open.links);
+    lens.close_over_source(&[], &before.charges);
+    assert!(lens.charge_sample(ms(400), 80));
+
+    // A drive since then ended the charge: the open row is an old one.
+    let driven = SourceRows {
+        drives: vec![session(5, 500, 900)],
+        ..before
+    };
+    let old = plan(&coverage, &running_at_open, &driven);
+    assert_eq!(old.charges.imported, vec![80]);
+    assert_eq!(old.charges.hub_kept, vec![hub_id(1)]);
+    assert!(old.charges.pending.is_empty());
+}
+
+#[test]
+fn import_seam_plan_a_source_charge_never_closed_does_not_wait() {
+    // The recorder stopped while the car charged on past the window and never
+    // closed the row.
+    let hub = store(HubRows {
+        charges: vec![session(hub_id(1), 1_500, 1_995)],
+        charge_samples: children(hub_id(100), 1_500, 1_995, 10, Some(hub_id(1))),
+        ..HubRows::default()
+    });
+    let left_open = SessionRow {
+        id: 80,
+        start_ms: ms(1_500),
+        end_ms: None,
+    };
+    let source = SourceRows {
+        charges: vec![left_open],
+        charge_samples: children(1_000, 1_500, 2_500, 100, Some(80)),
+        ..SourceRows::default()
+    };
+    let settled = |name: &str, coverage: &HubCoverage, hub: &Store, source: &SourceRows| {
+        let planned = plan(coverage, hub, source);
+        assert!(planned.charges.pending.is_empty(), "{name}");
+        assert_eq!(planned.charges.skipped, vec![link(80, hub_id(1))], "{name}");
+        // What only the recorder saw stays, under the Hub's charge.
+        assert_eq!(planned.charge_samples.imported_count, 6, "{name}");
+        assert_eq!(planned.charge_samples.moved_source.len(), 6, "{name}");
+        let packs = SeamPackPlan::for_plan(coverage, &planned);
+        let after_the_window = ChildRow {
+            id: 1_010,
+            at_ms: ms(2_500),
+            parent: Some(80),
+        };
+        assert_eq!(
+            packs.charge_sample(after_the_window),
+            PackedChild::Keep { parent: Some(hub_id(1)) },
+            "{name}"
+        );
+        assert_replays(name, coverage, hub, source);
+    };
+    let window = coverage(&[WINDOW]);
+    assert_eq!(plan(&window, &hub, &source).charges.pending, vec![link(80, hub_id(1))]);
+
+    let mut charged_later = source.clone();
+    charged_later.charges.push(session(81, 9_000, 9_600));
+    settled("a later source charge", &window, &hub, &charged_later);
+    let mut driven_later = source.clone();
+    driven_later.drives.push(session(5, 9_000, 9_600));
+    settled("a later source drive", &window, &hub, &driven_later);
+    let eight_days = 8 * 24 * 3_600;
+    let much_later = coverage(&[WINDOW, (eight_days, eight_days + 600)]);
+    settled("a week without the recorder", &much_later, &hub, &source);
+    let mut recording = hub.clone();
+    recording.hub.recorder = true;
+    settled("a frozen source", &window, &recording, &source);
+}
+
+#[test]
+fn import_seam_plan_a_recording_store_keeps_its_own_short_sessions() {
+    let coverage = coverage(&[WINDOW]);
+    let planned = |ours: (i64, i64), theirs: (i64, i64)| {
+        let hub = HubRows {
+            drives: vec![session(hub_id(1), ours.0, ours.1)],
+            recorder: true,
+            ..HubRows::default()
+        };
+        let source = SourceRows {
+            drives: vec![session(10, theirs.0, theirs.1)],
+            ..SourceRows::default()
+        };
+        let drives = plan_seam(&coverage, &hub, &source, &SeamLinks::default()).drives;
+        assert!(drives.superseded.is_empty(), "{ours:?} and {theirs:?}");
+        assert_eq!(drives.hub_kept, vec![hub_id(1)], "{ours:?} and {theirs:?}");
+        drives
+    };
+    // Its short drive inside a longer source drive: both stay, as before.
+    assert_eq!(planned((1_002, 1_040), (760, 1_040)).imported, vec![10]);
+    // A short source drive can still lose to the Hub's.
+    assert_eq!(planned((1_000, 1_030), (990, 1_031)).skipped, vec![link(10, hub_id(1))]);
+    assert_eq!(planned((1_210, 1_490), (1_220, 1_250)).skipped, vec![link(10, hub_id(1))]);
 }
 
 #[test]
@@ -708,6 +920,7 @@ fn mixed() -> (HubCoverage, Store, SourceRows) {
         .concat(),
         imported_drives: vec![40, 41],
         imported_charges: vec![70],
+        ..HubRows::default()
     });
     hub.links.drives.insert(43, hub_id(1));
     let source = SourceRows {

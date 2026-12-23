@@ -1,6 +1,8 @@
 # Hub ideas from the source project's Rust roadmap (2026-10-18)
 
-Owner request (2026-10-18): "for the hub, read from these guys. 1: ensure they dont steal my code 2: if they implement anything useful what we coudl "steal" but idea wise, not code." Answers: docs-only harvest; copy check on Rust only; results here.
+> Research, not a work list. The [ideas index](README.md) gives the status of each part.
+
+Owner request (2026-10-18): check whether Hub code was copied, and collect useful ideas from public discussion, never code. Answers: docs-only harvest; copy check on Rust only; results here.
 
 **Provenance.** Ideas below come only from prose: discussion https://github.com/teslamate-org/teslamate/discussions/5558 (opened 2026-07-29, read with all comments to 2026-10-09), the conversation text of the PRs and issues it links (#5557, #5652, #5699, #5714, #5742, #5846), the source CHANGELOG, and the provider's public field catalogue https://api.teslemetry.com/fields.json (no licence stated). Nobody on the harvest side opened source code, diffs or branches. Every entry is rewritten in the Hub's own terms and carries no source thresholds or mechanisms. Hub implementers get this file only; the raw harvest stays out of git. Plan references are "date | topic" rows of `docs/development/MASTER_PLAN.md`.
 
@@ -8,13 +10,13 @@ Owner request (2026-10-18): "for the hub, read from these guys. 1: ensure they d
 
 No evidence that any source-side Rust copies Hub Rust (2026-10-18, separate team, read-only, nothing built or run).
 
-- **Scope:** all their Rust: the `rust/` skeleton on main (7 files, 477 lines), branch `rust_diesel` and PRs 5792, 5846 and 5854 (diesel trial, 12 files, 1,354 lines), and the maintainer's personal repos `brianmay/robotica-rust` (from 2022) and `brianmay/fake_luxary_api` (from 2023). All of the org's Rust dates from 2026-09-05 or later. The Hub's public history starts 2026-08-17.
+- **Scope:** all their Rust: the `rust/` skeleton on main (7 files, 477 lines), branch `rust_diesel` and PRs 5792, 5846 and 5854 (diesel trial, 12 files, 1,354 lines), and two public personal repositories of the maintainer, from 2022 and 2023. All of the org's Rust dates from 2026-09-05 or later. The Hub's public history starts 2026-08-17.
 - **Method:**
   - 57,427 distinctive Hub fingerprints (identifiers, strings, comments, constants) searched in their Rust;
   - MOSS-style token winnowing between the two code bases;
   - a GitHub-wide Rust code search for the 25 most distinctive Hub strings.
 - **Result:** 10 matches, every one schema-implied (source-database column and table names), build idiom or crate API. The GitHub-wide search found 0 hits outside magrathean-uk.
-- **The one residual match runs the other way.** Three generic handler names in `hub/src/collection/fake_tesla.rs` (`vehicle_data_handler`, `token_handler`, `validate_refresh_token`) already existed in the maintainer's 2023 `fake_luxary_api`. The verifier judged it coincidence, since the names are generic. Renaming them in the G2-10 independence work would remove even that.
+- **The one residual match runs the other way.** Three generic handler names in `hub/src/collection/fake_tesla.rs` (`vehicle_data_handler`, `token_handler`, `validate_refresh_token`) already existed in the maintainer's 2023 repository. The verifier judged it coincidence, since the names are generic. Renaming them in the G2-10 independence work would remove even that.
 - **Limits:** token-level detection misses reimplementation from reading. Their clones are shallow, so file dates show merge dates.
 - **Evidence:** in the lab, never in git: `$TESLATLAS_LAB/v7/independence/watch-rust-20261018/` (`evidence.md`). It is dirty material: not for clean-room spec writers or implementers.
 

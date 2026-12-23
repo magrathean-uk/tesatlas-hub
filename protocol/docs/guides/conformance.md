@@ -7,9 +7,10 @@ package keeps: the `hub-sync-v1@1.3.0` fixture corpus and the
 cases to the 50 native cases of `1.2.0`, for 59, and the descriptor inputs
 `full_page_vehicle_id`, `full_page_drive_id` and `full_page_charge_id`; the
 current-Hub section below describes the `1.3.0` run, and the retained `1.2.0`
-run is the same with its 50 native cases and without those three inputs). No
-Hub Rust or proprietary
-application source is required.
+run is the same with its 50 native cases and without those three inputs). The
+checks both minors share are in `conformance/hub_http_checks.py`; each runner
+file holds only its constants and the cases its minor added. No Hub Rust or
+proprietary application source is required.
 
 Conformance is black-box. Passing proves the documented public behaviour for
 the exercised cases; it does not prove code similarity, security, product

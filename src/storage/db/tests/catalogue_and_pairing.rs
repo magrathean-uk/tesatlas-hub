@@ -614,6 +614,37 @@ fn pairing_claims_fail_closed_when_expired_or_malformed() {
     );
 }
 
+/// A clock that is set back brings no expired invitation to life, and none can
+/// be claimed at a time before it was made.
+#[test]
+fn an_expired_pairing_invitation_is_gone_when_the_clock_moves_back() {
+    let temporary = crate::private_tempdir().expect("temporary database");
+    let store = HubStore::initialize(temporary.path()).expect("store initializes");
+    let claim = |invitation: &PairingInvitation, at_ms: i64| {
+        store.claim_pairing(invitation.pairing_id, invitation.secret(), "iPad", at_ms)
+    };
+    let invitations = || -> i64 {
+        store
+            .open()
+            .expect("catalogue")
+            .query_row("SELECT COUNT(*) FROM pairing_challenges", [], |row| row.get(0))
+            .expect("invitations")
+    };
+
+    let expired = store.create_pairing("claimed late", 1_000, 2_000).expect("pairing");
+    assert!(matches!(claim(&expired, 2_000), Err(StoreError::PairingRejected)));
+    assert_eq!(invitations(), 0, "the late claim removes the invitation");
+    assert!(matches!(claim(&expired, 1_500), Err(StoreError::PairingRejected)));
+
+    let unclaimed = store.create_pairing("never claimed", 1_000, 2_000).expect("pairing");
+    let next = store.create_pairing("next", 2_000, 9_000).expect("pairing");
+    assert_eq!(invitations(), 1, "a new invitation removes the expired one");
+    assert!(matches!(claim(&unclaimed, 1_500), Err(StoreError::PairingRejected)));
+
+    assert!(matches!(claim(&next, 1_999), Err(StoreError::PairingRejected)));
+    claim(&next, 2_000).expect("the refused claim consumed nothing");
+}
+
 #[test]
 fn bogus_pairing_proofs_never_wait_for_the_sqlite_writer() {
     let temporary = crate::private_tempdir().expect("temporary database");

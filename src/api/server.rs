@@ -5,8 +5,8 @@ use std::future::Future;
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    io::Read,
+    os::unix::fs::MetadataExt,
     path::Path as FsPath,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,7 +15,7 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Query, State, rejection::QueryRejection},
+    extract::{DefaultBodyLimit, FromRequest, Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, HeaderValue, Request, StatusCode, Uri, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -55,6 +55,20 @@ mod hub_sync_v1;
 #[path = "server/history_routes.rs"]
 mod history_routes;
 
+#[path = "server/local_access.rs"]
+mod local_access;
+use local_access::{LocalLoopbackAccess, require_local_loopback_access};
+
+#[path = "server/blocking_work.rs"]
+mod blocking_work;
+
+#[path = "server/readiness_check.rs"]
+mod readiness_check;
+use readiness_check::{CachedReadiness, ready};
+
+#[path = "server/control_head.rs"]
+mod control_head;
+
 #[path = "server/device_revoke.rs"]
 mod device_revoke;
 
@@ -86,7 +100,9 @@ mod pack_bundle;
 pub(crate) mod live_wait;
 #[cfg(test)]
 use pack_stream::{open_admitted_physical_pack, read_verified_physical_pack};
-use vehicle_access::{VehicleAccessDenied, json_sync_route_vehicle, require_vehicle_access};
+use vehicle_access::{
+    VehicleAccessDenied, authorized_device, json_sync_route_vehicle, require_vehicle_access,
+};
 
 #[cfg(unix)]
 use crate::config::HubConfig;
@@ -95,11 +111,10 @@ use crate::{
     config::TlsListenerConfig,
     db::{
         HubStore, PAIRED_DEVICE_MAX_LIFETIME_MS, PairedDeviceRecord, PublishedVehicle,
-        ReadinessContext, ReadinessReasonCode, StoredPack, VehicleScope, VehicleVisibility,
+        StoredPack, VehicleScope, VehicleVisibility,
         validate_paired_device_name,
     },
     discovery_source_url,
-    fleet_telemetry::MAX_FLEET_TELEMETRY_INPUT_BYTES,
     http_range::{parse_single_range, unsatisfied_content_range},
     manifest_signing::ManifestSigning,
     protocol::{
@@ -112,9 +127,27 @@ use crate::{
 pub const MAX_TLS_CERTIFICATE_CHAIN_BYTES: usize = 256 * 1024;
 pub const MAX_TLS_PRIVATE_KEY_BYTES: usize = 64 * 1024;
 const MAX_IN_FLIGHT_HTTP_REQUESTS: usize = 32;
+/// The routes that need no bearer have limits of their own, so a device that is
+/// not paired cannot take the slots of those that are.
+const MAX_IN_FLIGHT_PUBLIC_REQUESTS: usize = 8;
+const MAX_IN_FLIGHT_PAIRING_CLAIMS: usize = 4;
+/// How long a claim may take to send its few hundred bytes.
+const PAIRING_CLAIM_BODY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a claim may wait for its slot and its body together. With the 5
+/// seconds SQLite waits for another writer, it stays within the handler time of
+/// the other routes.
+const PAIRING_CLAIM_ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bearer checks and control responses at work on the blocking pool. The first
+/// can write a stamp and the second leases, so either can wait for SQLite's
+/// write lock; the bounds keep them from filling the pool meanwhile.
+const MAX_CONCURRENT_DEVICE_CHECKS: usize = 16;
+const MAX_CONCURRENT_STORE_WORK: usize = 8;
 const MAX_ACTIVE_PACK_STREAMS: usize = 8;
 const MAX_ACTIVE_PACK_STREAMS_PER_DEVICE: usize = 2;
 const PACK_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often the bearer and the grant or lease are checked while a pack or a
+/// bundle is delivered. The first part always waits for a check.
+const PACK_AUTHORIZATION_RECHECK: Duration = Duration::from_millis(250);
 const HTTP_HANDLER_TIMEOUT: Duration = Duration::from_secs(15);
 const READINESS_CACHE_TTL: Duration = Duration::from_secs(1);
 const MAX_SYNC_CONTROL_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -449,7 +482,19 @@ pub struct AppState {
     /// (C6 R28 (c)); zero means the system clock. Only [`paired_router_at`] and
     /// the Fixture-mode Serve path set it; production never does.
     summary_test_now_ms: Arc<std::sync::atomic::AtomicI64>,
+    /// How often `/readyz` read the credential store, for tests.
+    #[cfg(test)]
+    credential_reads: Arc<std::sync::atomic::AtomicUsize>,
     sync_control_slots: Arc<tokio::sync::Semaphore>,
+    device_check_slots: Arc<tokio::sync::Semaphore>,
+    store_slots: Arc<tokio::sync::Semaphore>,
+    pairing_claim_slots: Arc<tokio::sync::Semaphore>,
+    /// The served physical heads the `changes-since` route has loaded.
+    control_heads: Arc<control_head::ControlHeadCache>,
+    /// On a router without paired devices, the manifest layout last delivered
+    /// for a vehicle, which its pack bundle follows. A paired device's choice
+    /// is stored with its leases.
+    local_bundle_shapes: Arc<Mutex<HashMap<Uuid, crate::db::BundleShape>>>,
     pack_stream_slots: Arc<tokio::sync::Semaphore>,
     pack_streams_by_device: Arc<Mutex<HashMap<Uuid, usize>>>,
     /// The digest checks already made on pack files, shared by the per-pack
@@ -459,174 +504,6 @@ pub struct AppState {
     live_wait: Arc<live_wait::LiveWait>,
     /// The live overlay of this process (hub-sync-v1@1.5.0), when one is installed.
     live_overlay: Arc<crate::runtime::live_overlay::LiveOverlaySlot>,
-    fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
-}
-
-#[derive(Clone)]
-struct FleetTelemetryIngress {
-    token_digest: Sha256Digest,
-    /// The receiver's accumulators, identity cache, clock and test hooks (6A S5).
-    receiver: Arc<crate::collector::FleetReceiver>,
-}
-
-#[derive(Clone)]
-struct LocalLoopbackAccess {
-    expected_host: String,
-    token_digest: Sha256Digest,
-}
-
-impl LocalLoopbackAccess {
-    fn load_or_create(data_dir: &FsPath, bind: std::net::SocketAddr) -> std::io::Result<Self> {
-        let secrets = data_dir.join("secrets");
-        match fs::DirBuilder::new().mode(0o700).create(&secrets) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        let directory = fs::symlink_metadata(&secrets)?;
-        if !directory.file_type().is_dir()
-            || directory.uid() != getuid().as_raw()
-            || directory.mode() & 0o077 != 0
-        {
-            return Err(std::io::Error::other(
-                "local API secret directory is unsafe",
-            ));
-        }
-        let path = secrets.join("local-api-token");
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let mut random = [0_u8; 32];
-                getrandom::fill(&mut random)
-                    .map_err(|_| std::io::Error::other("local API entropy is unavailable"))?;
-                file.write_all(hex::encode(random).as_bytes())?;
-                file.write_all(b"\n")?;
-                file.sync_all()?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.nlink() != 1 || metadata.mode() & 0o777 != 0o600 {
-            return Err(std::io::Error::other("local API bearer file is unsafe"));
-        }
-        let token = read_tls_identity_file(&path, 65, true)?;
-        let token = token
-            .strip_suffix(b"\n")
-            .ok_or_else(|| std::io::Error::other("local API bearer file is invalid"))?;
-        if token.len() != 64 || !token.iter().all(u8::is_ascii_hexdigit) {
-            return Err(std::io::Error::other("local API bearer file is invalid"));
-        }
-        Ok(Self {
-            expected_host: bind.to_string(),
-            token_digest: Sha256Digest::of_bytes(token),
-        })
-    }
-}
-
-async fn require_local_loopback_access(
-    State(access): State<LocalLoopbackAccess>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    let mut hosts = request.headers().get_all(header::HOST).iter();
-    let host_is_expected = hosts
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| host == access.expected_host)
-        && hosts.next().is_none();
-    if !host_is_expected
-        || request
-            .uri()
-            .authority()
-            .is_some_and(|authority| authority.as_str() != access.expected_host)
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    if matches!(
-        request.uri().path(),
-        "/healthz" | "/readyz" | "/.well-known/teslatlas-hub" | "/v1/internal/fleet-telemetry"
-    ) || crate::platform::name_migration::wire::is_discovery_path(request.uri().path()) {
-        return next.run(request).await;
-    }
-    if request
-        .headers()
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .count()
-        != 1
-        || !bearer_from_headers(request.headers())
-            .is_some_and(|bearer| access.token_digest.matches(bearer.as_bytes()))
-    {
-        return unauthorized();
-    }
-    next.run(request).await
-}
-
-impl FleetTelemetryIngress {
-    fn from_token_file(path: &FsPath) -> std::io::Result<Self> {
-        const MAX_TOKEN_BYTES: usize = 256;
-        const MIN_TOKEN_BYTES: usize = 32;
-        let token = read_tls_identity_file(path, MAX_TOKEN_BYTES, true)
-            .map_err(|_| std::io::Error::other("Fleet Telemetry ingress token is unavailable"))?;
-        let token = token
-            .strip_suffix(b"\r\n")
-            .or_else(|| token.strip_suffix(b"\n"))
-            .unwrap_or(&token);
-        if token.len() < MIN_TOKEN_BYTES
-            || !token
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return Err(std::io::Error::other(
-                "Fleet Telemetry ingress token is invalid",
-            ));
-        }
-        Ok(Self {
-            token_digest: Sha256Digest::of_bytes(token),
-            receiver: Arc::new(crate::collector::FleetReceiver::new(
-                crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT,
-            )),
-        })
-    }
-
-    /// The configured `offline_drive_timeout_seconds` the receiver's lifecycle
-    /// intake uses, as the collector's own intake does (C-12). The lifecycle
-    /// refuses a zero gap, so a zero timeout would answer every vehicle and
-    /// connectivity POST with 503 for ever: startup refuses it instead (R4).
-    fn with_offline_drive_timeout(
-        mut self,
-        offline_drive_timeout: Duration,
-    ) -> std::io::Result<Self> {
-        if offline_drive_timeout.is_zero() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "collector.offline_drive_timeout_seconds must be greater than zero when \
-                 [collector.fleet_telemetry] is configured",
-            ));
-        }
-        self.receiver = Arc::new(crate::collector::FleetReceiver::new(offline_drive_timeout));
-        Ok(self)
-    }
-
-    fn authorizes(&self, headers: &HeaderMap) -> bool {
-        bearer_from_headers(headers)
-            .is_some_and(|bearer| self.token_digest.matches(bearer.as_bytes()))
-    }
-}
-
-#[derive(Clone, Copy)]
-struct CachedReadiness {
-    checked_at: Instant,
-    /// The epoch millisecond from which the answer must be read again although
-    /// the cache is still fresh: a usable `sign_in_required` becomes terminal
-    /// at its known usability bound with no row written.
-    valid_until_ms: Option<i64>,
-    result: Result<(), ReadinessReasonCode>,
 }
 
 impl AppState {
@@ -638,7 +515,6 @@ impl AppState {
         manifest_signing: Option<ManifestSigning>,
         cursor_key: Option<CursorKey>,
         native_config_digest: Option<Sha256Digest>,
-        fleet_telemetry: Option<FleetTelemetryIngress>,
     ) -> Self {
         Self {
             store: Arc::new(store),
@@ -660,13 +536,19 @@ impl AppState {
             #[cfg(test)]
             readiness_test_now_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             summary_test_now_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            #[cfg(test)]
+            credential_reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             sync_control_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+            device_check_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DEVICE_CHECKS)),
+            store_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_STORE_WORK)),
+            pairing_claim_slots: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_PAIRING_CLAIMS)),
+            control_heads: Arc::default(),
+            local_bundle_shapes: Arc::default(),
             pack_stream_slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_PACK_STREAMS)),
             pack_streams_by_device: Arc::new(Mutex::new(HashMap::new())),
             pack_cache: Arc::new(PackServeCache::default()),
             live_wait: live_wait::process(),
             live_overlay: crate::runtime::live_overlay::process_slot(),
-            fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
     }
 
@@ -680,20 +562,6 @@ impl AppState {
     fn with_history_only(mut self, history_only: bool) -> Self {
         self.history_only = history_only;
         self
-    }
-
-    /// The evaluation time of a readiness read, epoch milliseconds.
-    fn readiness_now_ms(&self) -> Result<i64, std::time::SystemTimeError> {
-        #[cfg(test)]
-        {
-            let forced = self
-                .readiness_test_now_ms
-                .load(std::sync::atomic::Ordering::SeqCst);
-            if forced != 0 {
-                return Ok(forced);
-            }
-        }
-        current_epoch_ms()
     }
 
     /// The lifetime cap claimed devices get, in milliseconds.
@@ -721,92 +589,6 @@ impl AppState {
             counts: Arc::clone(&self.pack_streams_by_device),
             authorization: None,
         })
-    }
-
-    fn cached_readiness(&self) -> Option<Result<(), ReadinessReasonCode>> {
-        let cache = match self.readiness_cache.lock() {
-            Ok(cache) => cache,
-            Err(_) => return Some(Err(ReadinessReasonCode::CatalogueUnavailable)),
-        };
-        let cached = cache.as_ref()?;
-        if cached.checked_at.elapsed() > READINESS_CACHE_TTL {
-            return None;
-        }
-        if let Some(until) = cached.valid_until_ms {
-            // Never serve an answer from the moment it can change by itself.
-            let now_ms = self.readiness_now_ms().ok()?;
-            if now_ms >= until {
-                return None;
-            }
-        }
-        Some(cached.result)
-    }
-
-    async fn service_readiness(&self) -> Result<(), ReadinessReasonCode> {
-        if let Some(result) = self.cached_readiness() {
-            return result;
-        }
-
-        let permit = self
-            .readiness_singleflight
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| ReadinessReasonCode::CatalogueUnavailable)?;
-        if let Some(result) = self.cached_readiness() {
-            return result;
-        }
-
-        let store = Arc::clone(&self.store);
-        let cache = Arc::clone(&self.readiness_cache);
-        let supervised_collector_required = self.supervised_collector_required;
-        let mode = self.readiness_mode;
-        let now_ms = self.readiness_now_ms();
-        tokio::task::spawn_blocking(move || {
-            let (result, valid_until_ms) = match now_ms {
-                Ok(now_ms) => {
-                    let view = store.collector_readiness_view(&ReadinessContext {
-                        collector_required: supervised_collector_required,
-                        now_ms,
-                        mode,
-                        cadence: None,
-                    });
-                    (
-                        view.service.map_err(|failure| failure.code),
-                        view.service_valid_until_ms,
-                    )
-                }
-                Err(_) => (Err(ReadinessReasonCode::CatalogueUnavailable), None),
-            };
-            if let Ok(mut slot) = cache.lock() {
-                *slot = Some(CachedReadiness {
-                    checked_at: Instant::now(),
-                    valid_until_ms,
-                    result,
-                });
-            }
-            drop(permit);
-            result
-        })
-        .await
-        .unwrap_or(Err(ReadinessReasonCode::CatalogueUnavailable))
-    }
-
-    async fn sync_control_response(
-        &self,
-        work: impl FnOnce(AppState) -> Response + Send + 'static,
-    ) -> Response {
-        let Ok(permit) = self.sync_control_slots.clone().acquire_owned().await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        };
-        let state = self.clone();
-        tokio::task::spawn_blocking(move || {
-            // The worker owns admission even if its HTTP caller times out.
-            let _permit = permit;
-            work(state)
-        })
-        .await
-        .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
     }
 }
 
@@ -850,7 +632,7 @@ fn router_with_access(
     cursor_key: Option<CursorKey>,
     native_config_digest: Option<Sha256Digest>,
 ) -> Router {
-    router_with_access_and_telemetry(
+    router_with_access_and_http(
         store,
         supervised_collector_required,
         require_device_auth,
@@ -858,35 +640,11 @@ fn router_with_access(
         manifest_signing,
         cursor_key,
         native_config_digest,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn router_with_access_and_telemetry(
-    store: HubStore,
-    supervised_collector_required: bool,
-    require_device_auth: bool,
-    pairing_claim_enabled: bool,
-    manifest_signing: Option<ManifestSigning>,
-    cursor_key: Option<CursorKey>,
-    native_config_digest: Option<Sha256Digest>,
-    fleet_telemetry: Option<FleetTelemetryIngress>,
-) -> Router {
-    router_with_access_telemetry_and_http(
-        store,
-        supervised_collector_required,
-        require_device_auth,
-        pairing_claim_enabled,
-        manifest_signing,
-        cursor_key,
-        native_config_digest,
-        fleet_telemetry,
         CorsPolicy::default(),
     )
 }
 
-fn router_with_access_telemetry_and_http(
+fn router_with_access_and_http(
     store: HubStore,
     supervised_collector_required: bool,
     require_device_auth: bool,
@@ -894,7 +652,6 @@ fn router_with_access_telemetry_and_http(
     manifest_signing: Option<ManifestSigning>,
     cursor_key: Option<CursorKey>,
     native_config_digest: Option<Sha256Digest>,
-    fleet_telemetry: Option<FleetTelemetryIngress>,
     cors: CorsPolicy,
 ) -> Router {
     router_for_state(
@@ -906,7 +663,6 @@ fn router_with_access_telemetry_and_http(
             manifest_signing,
             cursor_key,
             native_config_digest,
-            fleet_telemetry,
         ),
         cors,
     )
@@ -933,7 +689,6 @@ fn tls_router_for_config(
             Some(ManifestSigning::from_cursor_key(cursor_key)),
             Some(cursor_key.clone()),
             Some(native_config_digest),
-            None,
         )
         .with_device_max_lifetime_ms(config.pairing.device_max_lifetime_ms())
         .with_offline_drive_timeout_ms(crate::current_state::offline_drive_timeout_ms(
@@ -948,12 +703,29 @@ fn tls_router_for_config(
 }
 
 fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
-    let ordinary = Router::new()
+    let shared_layers = |router: Router<AppState>| {
+        router
+            .layer(DefaultBodyLimit::max(4 * 1024))
+            .layer(axum::middleware::from_fn(crate::platform::name_migration::wire::accept_both_header_spellings))
+            .layer(axum::middleware::from_fn_with_state(
+                cors.clone(),
+                browser_cors::apply,
+            ))
+    };
+    let finished = |router: Router<AppState>| -> Router {
+        trace_router(router)
+            .layer(PropagateRequestIdLayer::x_request_id())
+            .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+            .with_state(state.clone())
+    };
+    let public = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/.well-known/teslatlas-hub", get(capabilities))
-        .merge(crate::platform::name_migration::wire::discovery_alias("/.well-known/teslatlas-hub", get(capabilities)))
-        .route("/v1/pairings/{pairing_id}/claim", post(claim_pairing))
+        .merge(crate::platform::name_migration::wire::discovery_alias("/.well-known/teslatlas-hub", get(capabilities)));
+    let claims = Router::new()
+        .route("/v1/pairings/{pairing_id}/claim", post(claim_pairing));
+    let ordinary = Router::new()
         .route("/v1/device/rotate", post(rotate_device))
         .route("/v1/device/revoke", post(device_revoke::revoke_device))
         .route("/v1/vehicles", get(vehicles))
@@ -1000,73 +772,27 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
             "/v1/vehicles/{vehicle_id}/sync/bundle",
             get(pack_bundle::pack_bundle),
         )
-        .route("/v1/packs/sha256/{object_name}", get(pack))
-        .layer(DefaultBodyLimit::max(4 * 1024))
-        .layer(axum::middleware::from_fn(crate::platform::name_migration::wire::accept_both_header_spellings))
-        .layer(axum::middleware::from_fn_with_state(
-            cors.clone(),
-            browser_cors::apply,
-        ));
+        .route("/v1/packs/sha256/{object_name}", get(pack));
     // A wait lasts up to 25 s: outside the in-flight cap and the 15 s handler
     // timeout of the other routes; its own bounds are in live_wait.
     let live_wait_routes = Router::new()
         .route(
             "/v1/vehicles/{vehicle_id}/sync/wait",
             get(live_wait::wait),
-        )
-        .layer(DefaultBodyLimit::max(4 * 1024))
-        .layer(axum::middleware::from_fn(crate::platform::name_migration::wire::accept_both_header_spellings))
-        .layer(axum::middleware::from_fn_with_state(
-            cors.clone(),
-            browser_cors::apply,
-        ));
-    let live_wait_router = trace_router(live_wait_routes)
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-        .with_state(state.clone());
-    let telemetry = Router::new()
-        .route("/v1/internal/fleet-telemetry", post(ingest_fleet_telemetry))
-        .layer(DefaultBodyLimit::max(MAX_FLEET_TELEMETRY_INPUT_BYTES));
-    let router = trace_router(ordinary.merge(telemetry))
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-        .with_state(state);
-    apply_http_resource_limits_with_cors(
-        router,
+        );
+    let limited = |router: Router, maximum: usize| {
+        apply_http_resource_limits_with_cors(router, maximum, HTTP_HANDLER_TIMEOUT, cors.clone())
+    };
+    limited(
+        finished(shared_layers(ordinary)),
         MAX_IN_FLIGHT_HTTP_REQUESTS,
-        HTTP_HANDLER_TIMEOUT,
-        cors.clone(),
     )
-    .merge(live_wait::apply_limits(live_wait_router, cors))
-}
-
-/// Private loopback-only Fleet receiver router. It deliberately contains no
-/// public health, pairing, query, or sync routes; the public TLS listener gets
-/// a separate ordinary router when this ingress is enabled.
-fn fleet_telemetry_router(
-    store: HubStore,
-    cursor_key: CursorKey,
-    native_config_digest: Sha256Digest,
-    fleet_telemetry: FleetTelemetryIngress,
-) -> Router {
-    let router = trace_router(
-        Router::new()
-            .route("/v1/internal/fleet-telemetry", post(ingest_fleet_telemetry))
-            .layer(DefaultBodyLimit::max(MAX_FLEET_TELEMETRY_INPUT_BYTES)),
-    )
-    .layer(PropagateRequestIdLayer::x_request_id())
-    .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-    .with_state(AppState::new(
-        store,
-        false,
-        false,
-        false,
-        None,
-        Some(cursor_key),
-        Some(native_config_digest),
-        Some(fleet_telemetry),
-    ));
-    apply_http_resource_limits(router, MAX_IN_FLIGHT_HTTP_REQUESTS, HTTP_HANDLER_TIMEOUT)
+    .merge(limited(finished(shared_layers(public)), MAX_IN_FLIGHT_PUBLIC_REQUESTS))
+    // The claim handler has slots and time limits of its own. A timeout here could
+    // cut in after the commit: the invitation would be spent and the only copy of
+    // the bearer lost.
+    .merge(log_development_requests(finished(shared_layers(claims))))
+    .merge(live_wait::apply_limits(finished(shared_layers(live_wait_routes)), cors.clone()))
 }
 
 fn apply_http_resource_limits(router: Router, maximum: usize, timeout: Duration) -> Router {
@@ -1079,6 +805,10 @@ fn apply_http_resource_limits(router: Router, maximum: usize, timeout: Duration)
             StatusCode::SERVICE_UNAVAILABLE,
             timeout,
         ));
+    log_development_requests(router)
+}
+
+fn log_development_requests(router: Router) -> Router {
     if crate::runtime::development_event_log::enabled() {
         router.layer(axum::middleware::from_fn(development_http_event))
     } else {
@@ -1095,48 +825,6 @@ fn apply_http_resource_limits_with_cors(
     apply_http_resource_limits(router, maximum, timeout).layer(
         axum::middleware::from_fn_with_state(cors, browser_cors::decorate_resource_limit_response),
     )
-}
-
-fn unexpected_listener_result(name: &str, result: std::io::Result<()>) -> std::io::Result<()> {
-    match result {
-        Ok(()) => Err(std::io::Error::other(format!(
-            "{name} listener stopped unexpectedly"
-        ))),
-        Err(error) => Err(error),
-    }
-}
-
-async fn serve_two_owned_servers<F>(
-    mut public_server: OwnedServer,
-    mut private_server: OwnedServer,
-    shutdown: F,
-) -> std::io::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    tokio::select! {
-        result = public_server.wait() => {
-            let public_result = unexpected_listener_result("public TLS", result);
-            if let Err(error) = private_server.graceful_shutdown_and_wait().await {
-                tracing::error!(%error, "private Fleet listener failed while stopping after public listener failure");
-            }
-            public_result
-        }
-        result = private_server.wait() => {
-            let private_result = unexpected_listener_result("private Fleet", result);
-            if let Err(error) = public_server.graceful_shutdown_and_wait().await {
-                tracing::error!(%error, "public TLS listener failed while stopping after private listener failure");
-            }
-            private_result
-        }
-        () = shutdown => {
-            let (public_result, private_result) = tokio::join!(
-                public_server.graceful_shutdown_and_wait(),
-                private_server.graceful_shutdown_and_wait(),
-            );
-            public_result.and(private_result)
-        }
-    }
 }
 
 /// Serve from the one admitted Hub process. Its durable cursor key is kept
@@ -1274,20 +962,6 @@ where
 {
     crate::crypto::install_default_provider();
     let supervised_collector_required = config.collector.interval_seconds > 0;
-    let fleet_telemetry = config
-        .collector
-        .fleet_telemetry
-        .as_ref()
-        .map(|telemetry| {
-            FleetTelemetryIngress::from_token_file(&telemetry.ingest_token_path).and_then(
-                |ingress| {
-                    ingress.with_offline_drive_timeout(Duration::from_secs(
-                        config.collector.offline_drive_timeout_seconds,
-                    ))
-                },
-            )
-        })
-        .transpose()?;
     if let Some(tls) = &config.tls {
         let cursor_key = cursor_key.ok_or_else(|| {
             std::io::Error::new(
@@ -1297,96 +971,34 @@ where
         })?;
         let tls_config = rustls_config_from_identity(tls).await?;
         revalidate_server_admission(admission.as_ref())?;
-        if let Some(fleet_telemetry) = fleet_telemetry {
-            let public_listener = std::net::TcpListener::bind(config.bind).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "failed to bind public TLS listener at {}: {error}",
-                        config.bind
-                    ),
-                )
-            })?;
-            public_listener.set_nonblocking(true)?;
-            let private_bind = crate::config::fleet_telemetry_ingress_bind();
-            let private_listener = std::net::TcpListener::bind(private_bind).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "failed to bind private Fleet Telemetry ingress at {private_bind}: {error}"
-                    ),
-                )
-            })?;
-            private_listener.set_nonblocking(true)?;
-
-            let public_handle = axum_server::Handle::new();
-            let public_server = configure_http_server(axum_server::from_tcp_rustls(public_listener, tls_config)?)
-                .handle(public_handle.clone());
-            let private_handle = axum_server::Handle::new();
-            let private_server =
-                configure_http_server(axum_server::from_tcp(private_listener)?).handle(private_handle.clone());
-            let public_task = OwnedServer::new(
-                public_handle,
-                tokio::spawn(
-                    public_server.serve(
-                        tls_router_for_config(
-                            store.clone(),
-                            supervised_collector_required,
-                            &cursor_key,
-                            native_config_digest,
-                            config,
-                            summary_now_ms,
-                        )
-                        .into_make_service(),
-                    ),
+        let listener = std::net::TcpListener::bind(config.bind)?;
+        listener.set_nonblocking(true)?;
+        let handle = axum_server::Handle::new();
+        let server = configure_http_server(axum_server::from_tcp_rustls(listener, tls_config)?).handle(handle.clone());
+        let mut server_task = OwnedServer::new(
+            handle,
+            tokio::spawn(
+                server.serve(
+                    tls_router_for_config(
+                        store,
+                        supervised_collector_required,
+                        &cursor_key,
+                        native_config_digest,
+                        config,
+                        summary_now_ms,
+                    )
+                    .into_make_service(),
                 ),
-            );
-            let private_task = OwnedServer::new(
-                private_handle,
-                tokio::spawn(
-                    private_server.serve(
-                        fleet_telemetry_router(
-                            store,
-                            cursor_key,
-                            native_config_digest,
-                            fleet_telemetry,
-                        )
-                        .into_make_service(),
-                    ),
-                ),
-            );
-            run_listening_hook(on_listening);
-            serve_two_owned_servers(public_task, private_task, shutdown).await
-        } else {
-            let listener = std::net::TcpListener::bind(config.bind)?;
-            listener.set_nonblocking(true)?;
-            let handle = axum_server::Handle::new();
-            let server = configure_http_server(axum_server::from_tcp_rustls(listener, tls_config)?).handle(handle.clone());
-            let mut server_task = OwnedServer::new(
-                handle,
-                tokio::spawn(
-                    server.serve(
-                        tls_router_for_config(
-                            store,
-                            supervised_collector_required,
-                            &cursor_key,
-                            native_config_digest,
-                            config,
-                            summary_now_ms,
-                        )
-                        .into_make_service(),
-                    ),
-                ),
-            );
-            run_listening_hook(on_listening);
-            let result = tokio::select! {
-                result = server_task.wait() => result,
-                () = shutdown => {
-                    server_task.graceful_shutdown_and_wait().await
-                }
-            };
-            result
-        }
+            ),
+        );
+        run_listening_hook(on_listening);
+        let result = tokio::select! {
+            result = server_task.wait() => result,
+            () = shutdown => {
+                server_task.graceful_shutdown_and_wait().await
+            }
+        };
+        result
     } else {
         revalidate_server_admission(admission.as_ref())?;
         let local_access = LocalLoopbackAccess::load_or_create(&config.data_dir, config.bind)?;
@@ -1409,7 +1021,6 @@ where
                             cursor_key.as_ref().map(ManifestSigning::from_cursor_key),
                             cursor_key,
                             Some(native_config_digest),
-                            fleet_telemetry,
                         )
                         .with_offline_drive_timeout_ms(
                             crate::current_state::offline_drive_timeout_ms(
@@ -1486,99 +1097,6 @@ async fn health() -> impl IntoResponse {
     )
 }
 
-async fn ingest_fleet_telemetry(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(ingress) = state.fleet_telemetry.as_ref() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !ingress.authorizes(&headers) {
-        return unauthorized();
-    }
-    let Some(cursor_key) = state.cursor_key.as_deref() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match ingress
-        .receiver
-        .ingest(&state.store, cursor_key, &body)
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(crate::collector::ReceiverRejection::Invalid) => {
-            StatusCode::BAD_REQUEST.into_response()
-        }
-        Err(crate::collector::ReceiverRejection::UnknownVehicle) => {
-            StatusCode::UNPROCESSABLE_ENTITY.into_response()
-        }
-        Err(crate::collector::ReceiverRejection::Unavailable) => {
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
-}
-
-async fn ready(State(state): State<AppState>) -> impl IntoResponse {
-    // The credential store is read first: when it decides the answer, the service
-    // readiness, which reads the packs' metadata, is not read (M08-T32).
-    let credential_store_error = if state.history_only {
-        false
-    } else {
-        let store = Arc::clone(&state.store);
-        let mode = state.readiness_mode;
-        let required = state.supervised_collector_required;
-        let now = state.readiness_now_ms();
-        tokio::task::spawn_blocking(move || {
-            use crate::auth::credential_sign_in::{credential_status, credential_store_unhealthy};
-            let Some(data_dir) = store.database_path().parent() else { return true; };
-            let Ok(now) = now else { return true; };
-            match credential_status(&store, data_dir, now) {
-                Ok(status) => credential_store_unhealthy(&status,
-                    required && mode != Some(crate::config::CollectorMode::FleetPolling),
-                    required && mode == Some(crate::config::CollectorMode::FleetPolling)),
-                Err(_) => true,
-            }
-        }).await.unwrap_or(true)
-    };
-    let readiness = if credential_store_error { None } else { Some(state.service_readiness().await) };
-    let (code, status, reason) = match readiness {
-        None => (StatusCode::SERVICE_UNAVAILABLE, "not_ready", Some("credential_store_error")),
-        Some(Ok(())) => (StatusCode::OK, "ready", None),
-        Some(Err(reason)) => (StatusCode::SERVICE_UNAVAILABLE, "not_ready", Some(reason.code())),
-    };
-    let mut response = (
-        code,
-        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(Ready { status, reason }),
-    ).into_response();
-    if state.history_only {
-        // The readiness reason list is closed. Signal an empty history in the
-        // existing header.
-        let store = Arc::clone(&state.store);
-        let published = tokio::task::spawn_blocking(move || {
-            store.published_vehicles_in_scope(crate::db::VehicleScope::Unrestricted)
-        })
-        .await;
-        if let Ok(Ok(vehicles)) = published {
-            response.headers_mut().insert(
-                header::HeaderName::from_static(HISTORY_HEADER),
-                HeaderValue::from_static(if vehicles.is_empty() { "no_history" } else { "present" }),
-            );
-        }
-    }
-    response.headers_mut().insert(
-        header::HeaderName::from_static("x-teslatlas-native-process-id"),
-        HeaderValue::from_str(&std::process::id().to_string()).expect("process ID is decimal"),
-    );
-    if let Some(digest) = state.native_config_digest {
-        response.headers_mut().insert(
-            header::HeaderName::from_static(NATIVE_CONFIG_DIGEST_HEADER),
-            HeaderValue::from_str(&digest.to_string()).expect("SHA-256 digest is an HTTP header"),
-        );
-    }
-    response
-}
-
 async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let hub_id = match state.store.installation_id() {
         Ok(hub_id) => hub_id,
@@ -1631,7 +1149,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 async fn vehicles(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -1649,7 +1167,7 @@ async fn vehicles(State(state): State<AppState>, headers: HeaderMap) -> Response
 }
 
 async fn current_vehicle(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -1851,8 +1369,27 @@ fn public_api_error(status: StatusCode, code: &'static str, message: &'static st
 async fn claim_pairing(
     State(state): State<AppState>,
     Path(pairing_id): Path<String>,
-    Json(request): Json<PairingClaimRequest>,
+    request: Request<Body>,
 ) -> Response {
+    // Only the time before the store call is limited: once that call may commit,
+    // its answer must reach the caller.
+    let admission = async {
+        let slots = Arc::clone(&state.pairing_claim_slots);
+        let permit = slots.acquire_owned().await.ok()?;
+        // This route needs no bearer: a body that never ends must give its slot back.
+        let claim = Json::<PairingClaimRequest>::from_request(request, &state);
+        let claim = tokio::time::timeout(PAIRING_CLAIM_BODY_TIMEOUT, claim).await.ok()?;
+        Some((permit, claim))
+    };
+    let admitted = tokio::time::timeout(PAIRING_CLAIM_ADMISSION_TIMEOUT, admission).await;
+    let Ok(Some((permit, claim))) = admitted else {
+        // The empty 503 of a spent time budget, as the profile lists it.
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let request = match claim {
+        Ok(Json(request)) => request,
+        Err(rejection) => return rejection.into_response(),
+    };
     if !state.pairing_claim_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1868,13 +1405,21 @@ async fn claim_pairing(
     let Ok(claimed_at_ms) = current_epoch_ms() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match state.store.claim_pairing_with_max_lifetime(
-        pairing_id,
-        request.secret.as_str(),
-        &request.device_name,
-        claimed_at_ms,
-        state.device_max_lifetime_ms,
-    ) {
+    let claimed = state
+        .run_admitted(permit, move |state| {
+            state.store.claim_pairing_with_max_lifetime(
+                pairing_id,
+                request.secret.as_str(),
+                &request.device_name,
+                claimed_at_ms,
+                state.device_max_lifetime_ms,
+            )
+        })
+        .await;
+    let Some(claimed) = claimed else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match claimed {
         Ok(mut access) => {
             // Wake the overlay catch-up so a skipped history reaches this App at once.
             state.live_overlay.wake_catch_up();
@@ -1921,7 +1466,14 @@ async fn rotate_device(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Ok(now_ms) = current_epoch_ms() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match state.store.rotate_device(bearer, now_ms) {
+    let bearer = zeroize::Zeroizing::new(bearer.to_owned());
+    let rotated = state
+        .run_blocking(&state.store_slots, move |state| state.store.rotate_device(&bearer, now_ms))
+        .await;
+    let Some(rotated) = rotated else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match rotated {
         Ok(mut access) => Json(PairingClaimResponse {
             device_id: access.device_id,
             access_token: access.access_token.take_bearer().into(),
@@ -1945,7 +1497,7 @@ async fn manifest(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -1969,7 +1521,7 @@ async fn manifest(
         hub_sync_v1::BootstrapSelection::Selected14 => {
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
-        hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id),
+        hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id).await,
         hub_sync_v1::BootstrapSelection::Stable(layout) => return hub_sync_v1::bootstrap_manifest_stable(&state, scope, vehicle_id, layout).await,
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
@@ -2077,7 +1629,7 @@ struct SigningKeyRotation {
 }
 
 async fn signing_keys(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -2110,7 +1662,7 @@ async fn prepared_artefact(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -2127,6 +1679,18 @@ async fn prepared_artefact(
     let Some(artifact_id) = raw_path_segment(&uri, PREPARED_ARTEFACT_ID_SEGMENT) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let scope = hub_sync_v1::offer_scope(&state, &device, &method);
+    state
+        .store_response(move |state| prepared_receipt(&state, scope, vehicle_id, &artifact_id))
+        .await
+}
+
+fn prepared_receipt(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+    artifact_id: &str,
+) -> Response {
     let Some(cursor_key) = state.cursor_key.as_deref() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -2134,11 +1698,10 @@ async fn prepared_artefact(
         &state.store,
         cursor_key,
         vehicle_id,
-        &artifact_id,
+        artifact_id,
     ) {
         Ok(Some(bytes)) => {
-            let scope = hub_sync_v1::offer_scope(&state, &device, &method);
-            let leased = hub_sync_v1::lease_prepared_receipt(&state, scope, vehicle_id, &bytes);
+            let leased = hub_sync_v1::lease_prepared_receipt(state, scope, vehicle_id, &bytes);
             if let Err(response) = leased {
                 return response;
             }
@@ -2254,7 +1817,7 @@ fn parse_schema_version(value: &str) -> Result<SchemaVersion, SchemaNegotiationE
 }
 
 async fn schema_22_noop(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -2297,7 +1860,7 @@ fn unavailable_schema_22_noop() -> Response {
 }
 
 async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -2371,7 +1934,7 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                         }
                         // Issues #98/#109: a digest offered to this device
                         // stays fetchable for its lease after a rotation.
-                        match hub_sync_v1::offered_pack(&state, scope, digest, now_ms) {
+                        match hub_sync_v1::offered_pack(&state, scope, digest, now_ms).await {
                             Ok(Some((pack, delta))) => {
                                 delta_pack = delta;
                                 leased = true;
@@ -2404,7 +1967,7 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                 let Ok(now_ms) = current_epoch_ms() else {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 };
-                match hub_sync_v1::offered_pack(&state, scope, digest, now_ms) {
+                match hub_sync_v1::offered_pack(&state, scope, digest, now_ms).await {
                     Ok(Some((pack, delta))) => {
                         delta_pack = delta;
                         leased = true;
@@ -2660,8 +2223,8 @@ struct PackStreamAuthorization {
     store: Arc<HubStore>,
     bearer: zeroize::Zeroizing<String>,
     /// Issues #98/#109: the digest a rotated pack is served under the
-    /// device's offer lease. Each chunk then also rechecks that lease (grant,
-    /// generation, window), as it does the bearer.
+    /// device's offer lease. Each check of the bearer then also checks that
+    /// lease (grant, generation, window).
     lease: Option<Sha256Digest>,
 }
 
@@ -2755,13 +2318,16 @@ where
     });
     // Check at delivery, including queued chunks: a revocation, expiry or
     // superseded bearer must stop an existing response as well as new requests,
-    // and so must a lost grant or generation for a leased pack.
+    // and so must a lost grant or generation for a leased pack. Each check opens
+    // the catalogue, so it is made on an interval, not for every chunk.
     Body::from_stream(stream::unfold(
-        Some((receiver, authorization)),
+        Some((receiver, authorization, None::<Instant>)),
         |state| async move {
-            let (mut receiver, authorization) = state?;
+            let (mut receiver, authorization, mut checked) = state?;
             let item = receiver.recv().await?;
-            if let Some(access) = authorization.as_ref() {
+            if let Some(access) = authorization.as_ref()
+                && checked.is_none_or(|at| at.elapsed() >= PACK_AUTHORIZATION_RECHECK)
+            {
                 let access = Arc::clone(access);
                 let allowed = tokio::task::spawn_blocking(move || access.allows_delivery())
                 .await
@@ -2775,8 +2341,9 @@ where
                         None,
                     ));
                 }
+                checked = Some(Instant::now());
             }
-            Some((item, Some((receiver, authorization))))
+            Some((item, Some((receiver, authorization, checked))))
         },
     ))
 }

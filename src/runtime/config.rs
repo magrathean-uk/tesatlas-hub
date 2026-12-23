@@ -63,6 +63,7 @@ fn fleet_telemetry_listener_collides(bind: SocketAddr) -> bool {
     }
 }
 
+mod top_level_keys;
 mod history;
 pub use history::{
     HistoryConfig, MAX_HISTORY_INTEGRITY_SWEEP_MINUTES, MAX_HISTORY_PROBE_INTERVAL_SECONDS,
@@ -537,11 +538,11 @@ pub struct CollectorConfig {
     /// Region for provider tokens; absent means derive from the API host.
     #[serde(default)]
     pub stream_region: Option<crate::tesla_stream::StreamRegion>,
-    /// Optional loopback Tesla vehicle-command proxy used by Fleet commands.
-    /// Fleet wake remains a direct Fleet API call and does not use this proxy.
+    /// Address of the retired loopback command proxy. A Fleet configuration that
+    /// sets it is refused; a Legacy one still loads, and nothing uses the value.
     #[serde(default)]
     pub fleet_command_proxy_url: Option<String>,
-    /// Optional PEM trust root for the loopback Fleet command proxy.
+    /// PEM trust root of the retired command proxy; see `fleet_command_proxy_url`.
     #[serde(default)]
     pub fleet_command_proxy_root_certificate_path: Option<PathBuf>,
     /// Native Fleet Telemetry receiver configuration. When present, Fleet
@@ -2459,23 +2460,6 @@ impl HubConfig {
         // An earlier table name is read as `[import_source]` (M05-T05).
         let renamed = renamed_deprecated_tables(source, diagnostics)?;
         let source = renamed.as_deref().unwrap_or(source);
-        let unknown_top_level = source.parse::<toml::Table>().ok().is_some_and(|root| {
-            root.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "data_dir"
-                        | "bind"
-                        | "tls"
-                        | "collector"
-                        | "geocoder"
-                        | "import_source"
-                        | "terrain"
-                        | "http"
-                        | "pairing"
-                        | "backup"
-                )
-            })
-        });
         let mut config: Self = toml::from_str(source).map_err(|error| {
             // Rewriting a deprecated table can move fields, so its spans do
             // not identify positions in the user's file.
@@ -2483,7 +2467,7 @@ impl HubConfig {
                 source,
                 error.span().filter(|_| renamed.is_none()).map(|span| span.start),
             );
-            if unknown_top_level {
+            if top_level_keys::has_unknown_key(source) {
                 ConfigError::UnknownTopLevelField(location)
             } else {
                 ConfigError::Parse(location)
@@ -2834,7 +2818,7 @@ pub enum ConfigError {
 mod tests;
 
 #[cfg(test)]
-mod n1_src_runtime_config_rs_display_tests {
+mod runtime_config_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

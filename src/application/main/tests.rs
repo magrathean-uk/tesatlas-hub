@@ -26,7 +26,7 @@ use sha2::Sha256;
 
 use super::{
     Cli, Command, ControlCommand, CurrentVehicleStatusFields, MAX_TLS_CERTIFICATE_CHAIN_BYTES,
-    MAX_TLS_PRIVATE_KEY_BYTES, PairingCommandError, PairingCommandInput,
+    MAX_TLS_PRIVATE_KEY_BYTES, PairingCommandError, PairingCommandInput, StoreCommand,
     build_pairing_presentation, current_vehicle_status_fields, execute_pairing_at,
     leaf_certificate_sha256, leaf_certificate_sha256_after_open, pairing_uri,
     persist_and_present_pairing, read_tls_identity_file, run,
@@ -34,10 +34,10 @@ use super::{
 };
 #[cfg(target_os = "macos")]
 use super::{
-    DevelopmentServeModeArgument, HubConfig, MAC_COMMAND_PROXY_RETRY_DELAY,
+    DevelopmentServeModeArgument, HubConfig,
     MAX_MIGRATION_ENCRYPTION_KEY_BYTES, MAX_MIGRATION_POSTGRES_PASSWORD_BYTES,
     MAX_MIGRATION_POSTGRES_PASSWORD_FILE_BYTES, MAX_MIGRATION_TOKEN_BYTES,
-    MAX_MIGRATION_TOKEN_FILE_BYTES, MacCommandProxySpec, MacServeControl,
+    MAX_MIGRATION_TOKEN_FILE_BYTES, MacServeControl,
     MacServeWorkerStopTimeout, MigrationSecretReadError, clear_provider_credentials,
     migration_start_requested,
     migration_stop_confirmed,
@@ -60,10 +60,23 @@ use tesatlas_hub::{
 };
 use uuid::Uuid;
 
-#[path = "b3_c6_s2_tests.rs"]
-mod b3_c6_s2;
-#[path = "b3_c8_k_tests.rs"]
-mod b3_c8_k;
+/// A command that is answered without the store is refused before the store opens,
+/// should its answer ever be missed.
+#[test]
+fn only_store_commands_reach_the_writable_store() {
+    assert!(matches!(
+        StoreCommand::from_command(Command::Repair),
+        Ok(StoreCommand::Repair)
+    ));
+    for command in [Command::Status, Command::Doctor, Command::BackupStatus] {
+        assert!(StoreCommand::from_command(command).is_err());
+    }
+}
+
+#[path = "status_vehicle_tests.rs"]
+mod status_vehicle;
+#[path = "geofence_command_tests.rs"]
+mod geofence_commands;
 #[path = "charge_cost_cli_tests.rs"]
 mod charge_cost_cli_tests;
 #[path = "collector_cli_tests.rs"]
@@ -269,46 +282,6 @@ fn supervisor_cursor_proof(cursor_key: &CursorKey) -> String {
     .expect("test cursor")
     .as_str()
     .to_owned()
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_command_proxy_arguments_use_private_data_paths() {
-    let spec = MacCommandProxySpec {
-        executable: PathBuf::from(
-            "/Library/Application Support/Tesatlas Hub/bin/tesla-http-proxy",
-        ),
-        host: "127.0.0.1".to_owned(),
-        port: 4443,
-        command_key: PathBuf::from("/private/data/secrets/fleet-command-key.pem"),
-        certificate: PathBuf::from("/private/data/fleet-proxy-tls-cert.pem"),
-        tls_key: PathBuf::from("/private/data/secrets/fleet-proxy-tls-key.pem"),
-        session_cache: PathBuf::from("/private/data/fleet-command-session-cache.json"),
-    };
-    assert_eq!(
-        spec.arguments(),
-        vec![
-            "-host",
-            "127.0.0.1",
-            "-port",
-            "4443",
-            "-key-file",
-            "/private/data/secrets/fleet-command-key.pem",
-            "-cert",
-            "/private/data/fleet-proxy-tls-cert.pem",
-            "-tls-key",
-            "/private/data/secrets/fleet-proxy-tls-key.pem",
-            "-session-cache",
-            "/private/data/fleet-command-session-cache.json",
-        ]
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_command_proxy_readiness_retry_is_cpu_bounded() {
-    assert!(MAC_COMMAND_PROXY_RETRY_DELAY >= Duration::from_millis(10));
-    assert!(MAC_COMMAND_PROXY_RETRY_DELAY <= Duration::from_millis(250));
 }
 
 #[cfg(target_os = "macos")]
@@ -2609,8 +2582,8 @@ fn default_pairing_presentation_includes_a_plain_link() {
 #[path = "lan_tls_setup_tests.rs"]
 mod lan_tls_setup;
 
-#[path = "n1_cli_report_tests.rs"]
-mod n1_cli_report_tests;
+#[path = "source_check_report_tests.rs"]
+mod source_check_report_tests;
 
 #[cfg(target_os = "macos")]
 fn v2_credential_pair_fixture(owner: bool) -> (tempfile::TempDir, HubStore) {

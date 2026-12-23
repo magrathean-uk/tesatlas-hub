@@ -209,7 +209,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         XCTAssertNil(HubController.parseSourceCheckReport("not JSON"))
     }
 
-    func testFleetProviderTOMLUpdateReplacesOnlyCollectorProvider() {
+    func testFleetProviderTOMLUpdateReplacesOnlyCollectorProvider() throws {
         let original = """
         data_dir = "/tmp/hub"
 
@@ -221,7 +221,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         enabled = false
         """ + "\n"
 
-        XCTAssertEqual(HubController.settingCollectorProvider("fleet", in: original), """
+        XCTAssertEqual(try HubConfigEditor.settingCollectorProvider("fleet", in: original), """
         data_dir = "/tmp/hub"
 
         [collector]
@@ -293,7 +293,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         let folder = home.appendingPathComponent("Library/Application Support/Tesatlas Hub")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let config = folder.appendingPathComponent("config.toml")
-        try "data_dir = \"/Volumes/4TB/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
+        try "data_dir = \"/Volumes/External/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
             to: config, atomically: true, encoding: .utf8)
         let events = OnboardingEvents()
         let runner = OnboardingRunner(events: events, compatibilityResult: .success(
@@ -984,31 +984,31 @@ final class OnboardingHubControllerTests: XCTestCase {
 
     /// DEC-246: the answer the onboarding and Settings write. Turning lookup on names
     /// the provider's endpoint; turning it off keeps whatever endpoint is there.
-    func testAddressLookupAnswerEditsOnlyTheGeocoderTable() {
+    func testAddressLookupAnswerEditsOnlyTheGeocoderTable() throws {
         let appDefault = "data_dir = \"/d\"\nbind = \"127.0.0.1:8080\"\n\n[geocoder]\nenabled = false\n\n[terrain]\nenabled = false\n"
-        XCTAssertFalse(HubController.addressLookupEnabled(in: appDefault))
-        let on = HubController.settingAddressLookup(true, in: appDefault)
+        XCTAssertFalse(HubConfigEditor.addressLookupEnabled(in: appDefault))
+        let on = try HubConfigEditor.settingAddressLookup(true, in: appDefault)
         XCTAssertEqual(on, "data_dir = \"/d\"\nbind = \"127.0.0.1:8080\"\n\n[geocoder]\nenabled = true\nendpoint = \"https://nominatim.openstreetmap.org/\"\n\n[terrain]\nenabled = false\n")
-        XCTAssertTrue(HubController.addressLookupEnabled(in: on))
-        XCTAssertEqual(HubController.settingAddressLookup(true, in: on), on, "a repeated answer changes nothing")
-        let off = HubController.settingAddressLookup(false, in: on)
+        XCTAssertTrue(HubConfigEditor.addressLookupEnabled(in: on))
+        XCTAssertEqual(try HubConfigEditor.settingAddressLookup(true, in: on), on, "a repeated answer changes nothing")
+        let off = try HubConfigEditor.settingAddressLookup(false, in: on)
         XCTAssertEqual(off, on.replacingOccurrences(of: "enabled = true", with: "enabled = false"))
-        XCTAssertFalse(HubController.addressLookupEnabled(in: off))
+        XCTAssertFalse(HubConfigEditor.addressLookupEnabled(in: off))
 
         // An endpoint the owner set by hand is kept, and the terrain table is untouched.
         let own = "[geocoder] # mine\n  endpoint = \"https://geo.example.test/\"\n\n[terrain]\nenabled = true\n"
-        let ownOn = HubController.settingAddressLookup(true, in: own)
+        let ownOn = try HubConfigEditor.settingAddressLookup(true, in: own)
         XCTAssertEqual(ownOn, "[geocoder] # mine\nenabled = true\n  endpoint = \"https://geo.example.test/\"\n\n[terrain]\nenabled = true\n")
-        XCTAssertTrue(HubController.addressLookupEnabled(in: ownOn))
-        XCTAssertFalse(HubController.addressLookupEnabled(in: own), "a missing key reads as off, as the Hub reads it")
+        XCTAssertTrue(HubConfigEditor.addressLookupEnabled(in: ownOn))
+        XCTAssertFalse(HubConfigEditor.addressLookupEnabled(in: own), "a missing key reads as off, as the Hub reads it")
 
         // No table: one is added.
         let bare = "data_dir = \"/d\"\n"
-        XCTAssertEqual(HubController.settingAddressLookup(false, in: bare), "data_dir = \"/d\"\n\n[geocoder]\nenabled = false\n")
-        XCTAssertEqual(HubController.settingAddressLookup(true, in: bare),
+        XCTAssertEqual(try HubConfigEditor.settingAddressLookup(false, in: bare), "data_dir = \"/d\"\n\n[geocoder]\nenabled = false\n")
+        XCTAssertEqual(try HubConfigEditor.settingAddressLookup(true, in: bare),
                        "data_dir = \"/d\"\n\n[geocoder]\nenabled = true\nendpoint = \"https://nominatim.openstreetmap.org/\"\n")
         // Another table's `enabled` is not read as the answer.
-        XCTAssertFalse(HubController.addressLookupEnabled(in: "[terrain]\nenabled = true\n[geocoder]\n"))
+        XCTAssertFalse(HubConfigEditor.addressLookupEnabled(in: "[terrain]\nenabled = true\n[geocoder]\n"))
     }
 
     func testAddressLookupAnswerIsWrittenToTheOwnerOnlyConfiguration() throws {
@@ -1045,7 +1045,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         let folder = home.appendingPathComponent("Library/Application Support/Tesatlas Hub")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let config = folder.appendingPathComponent("config.toml")
-        try "data_dir = \"/Volumes/4TB/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
+        try "data_dir = \"/Volumes/External/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
             to: config, atomically: true, encoding: .utf8)
         try #"{"phase":"awaiting_verification","previousIntervalSeconds":0,"historyOnly":true}"#.write(
             to: folder.appendingPathComponent(".teslamate-handover-pending"),

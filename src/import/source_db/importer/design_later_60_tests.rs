@@ -154,11 +154,11 @@ fn shutdown_budget_cancels_import_finalising_delta_and_start_resumes_it() {
             CollectorSlot, EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater,
             WindowConfig, WindowController, WindowDeps,
         },
-        import::source_db::physical_delta_compare::before_compare,
         runtime::{
             operator::authority::{SupervisorThread, publish_window_after_handback},
             shutdown::{ShutdownBudget, SystemMonotonic},
         },
+        sync::physical_delta_compare::before_compare,
     };
     use std::{
         io::Write,
@@ -303,7 +303,7 @@ fn history_reimport_switches_both_routes_in_one_commit() {
             drives: &projected.snapshot.drives,
             charges: &projected.snapshot.charges,
             stage: None,
-            refresh_budget: None,
+            policy: CaptureCutoverPolicy::HistorySnapshot,
         };
         let fault = abort.then(|| inject(DurabilityFaultPoint::CatalogueBeforeCommit));
         let changed = publish_planned_direct_successor_to(
@@ -352,6 +352,68 @@ fn history_reimport_switches_both_routes_in_one_commit() {
             assert_routes_agree(&fixture, "after the successful commit");
         }
     }
+}
+
+/// A rebuild told to stop while it computes ends before its next step: the
+/// publication gate is free for the backup it gives way to, both heads stand
+/// as they were, and nothing is left for a restart to finish.
+#[test]
+fn a_stopped_rebuild_ends_between_its_steps_and_publishes_nothing() {
+    let stop = tokio_util::sync::CancellationToken::new();
+    let policy = CaptureCutoverPolicy::HistoryRebuild { stop: &stop };
+    policy.check().expect("a rebuild runs until it is told to stop");
+
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_physical(&fixture, history_stage(root.path(), "stopped-base", &base_history()), None)
+        .expect("base head");
+    let vehicle = fixture.binding.vehicle_id;
+    let previous = fixture.store.v2_head(vehicle).expect("head lookup").expect("base head");
+    let source = successor_history();
+    let projected = project_vehicle(&source, CAR).expect("selected projection");
+    let mut planned = plan(&fixture, &projected);
+    let run_id = begin_run(&fixture, T + 3 * HOUR);
+    let mut stage = history_stage(root.path(), "stopped", &source);
+    let updates = updates_source();
+    let intent = capture_import_publication(
+        &fixture.store, &fixture.gate, run_id, &fixture.binding, stage.stage_mut(),
+        &projected.snapshot.drives, &projected.snapshot.charges, &updates, None,
+    )
+    .expect("captured import");
+    let capture = capture_everything(&fixture, run_id, &projected);
+    let mut input = HistoryCatchupInput {
+        intent: &intent,
+        legacy_head: previous,
+        updates: &updates,
+        drives: &projected.snapshot.drives,
+        charges: &projected.snapshot.charges,
+        stage: None,
+        policy,
+    };
+    stop.cancel();
+    let stopped = publish_planned_direct_successor_to(
+        &fixture.store, &fixture.gate, &fixture.cursor_key,
+        PlannedSuccessorRun {
+            run_id,
+            source_id: fixture.binding.account_id,
+            imported_at_ms: T + 3 * HOUR,
+            base_snapshot_id: previous.0,
+            minimum_free_bytes: 0,
+            fingerprint: Sha256Digest::of_bytes(b"stopped-history-successor"),
+            geofences: &[],
+            materialised_car: &fixture.car,
+            materialised_drives: &projected.snapshot.drives,
+            materialised_charges: &projected.snapshot.charges,
+            standalone_history: None,
+            charge_sample_stage: None,
+        },
+        &fixture.binding, &fixture.car, capture, &mut planned, SuccessorTarget::Head(Some(&mut input)),
+    );
+    assert!(matches!(stopped, Err(SourceDbImportError::HistoryRefreshInterrupted)));
+    fixture.store.abort_import_generation(run_id).expect("the run's guard");
+    assert_eq!(fixture.store.v2_head(vehicle).expect("head lookup"), Some(previous));
+    assert!(resume(&fixture).is_empty(), "no publication is pending");
+    assert_routes_agree(&fixture, "after the stopped rebuild");
 }
 
 /// The issue's case without the seam and with unchanged coverage: a
@@ -1073,6 +1135,70 @@ fn design_later_60_interrupted_capture_candidate_is_swept() {
         .collect();
     left.sort();
     assert_eq!(left, vec!["notes.txt".to_owned()]);
+}
+
+/// A killed import leaves its source capture and its scratch folder behind.
+/// The next import removes both, and nothing that is not its own.
+#[test]
+fn an_import_removes_the_captures_a_killed_one_left() {
+    let fixture = fixture();
+    let staging = fixture.store.imports_dir().join(".staging");
+    sweep_abandoned_captures(&fixture.store, &fixture.gate);
+    assert!(!staging.exists(), "nothing to sweep creates nothing");
+    std::fs::create_dir_all(&staging).expect("imports staging");
+    let capture = format!("{}.sqlite", Uuid::new_v4());
+    for name in [capture.clone(), format!("{capture}-journal"), "notes.txt".to_owned()] {
+        std::fs::write(staging.join(name), b"synthetic").expect("file");
+    }
+    let scratch = staging.join(format!("{HISTORY_POSITION_REUSE_PREFIX}a1b2c3"));
+    std::fs::create_dir_all(scratch.join("nested")).expect("scratch folder");
+    std::fs::write(scratch.join("nested/copy.sqlite"), b"synthetic").expect("scratch copy");
+    std::fs::create_dir(staging.join("another-folder")).expect("other folder");
+
+    sweep_abandoned_captures(&fixture.store, &fixture.gate);
+    let mut left: Vec<String> = std::fs::read_dir(&staging)
+        .expect("staging")
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .collect();
+    left.sort();
+    assert_eq!(left, vec!["another-folder".to_owned(), "notes.txt".to_owned()]);
+}
+
+/// An import that fails after its capture moved to the kept directory leaves
+/// a pair of files no record names. The next capture removes them, so failed
+/// attempts do not add up.
+#[test]
+fn failed_attempts_leave_at_most_one_unnamed_kept_pair() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let history = base_history();
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    for (attempt, name) in ["first", "second", "third"].into_iter().enumerate() {
+        let run_id = begin_run(&fixture, T + attempt as i64);
+        let mut stage = history_stage(root.path(), name, &history);
+        let intent = capture_import_publication(
+            &fixture.store,
+            &fixture.gate,
+            run_id,
+            &fixture.binding,
+            stage.stage_mut(),
+            &projected.snapshot.drives,
+            &projected.snapshot.charges,
+            &updates_source(),
+            None,
+        )
+        .expect("capture");
+        install_import_publication_capture_files(&fixture.store, &fixture.gate, &intent)
+            .expect("move");
+        fixture.store.abort_import_generation(run_id).expect("the finalisation fails");
+        let kept = std::fs::read_dir(physical_kept_dir(&fixture.store))
+            .expect("kept directory")
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .count();
+        assert_eq!(kept, 2, "{name}: one archive and its source sessions");
+    }
 }
 
 /// Review finding 4: the restart's publication of a committed import is

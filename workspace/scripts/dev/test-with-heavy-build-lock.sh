@@ -1,17 +1,13 @@
 #!/bin/bash
-# Tests with-heavy-build-lock.sh against a temporary lock under $TESLATLAS_LAB/locks/.
+# Tests with-heavy-build-lock.sh against a temporary lock under $TMPDIR.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 W="$here/with-heavy-build-lock.sh"
-if [[ -z "${DEV_ENV_LOADED:-}" && -r "$HOME/dev/machine/env.zsh" ]]; then . "$HOME/dev/machine/env.zsh"; fi
-: "${TESLATLAS_LAB:?TESLATLAS_LAB not set}"
-dir="$TESLATLAS_LAB/locks/test-wrapper-$$"
-mkdir -p "$dir" || exit 2
-unset HEAVY_BUILD_SLOT TESLATLAS_HEAVY_BUILD_HELD
-export TESLATLAS_HEAVY_BUILD_LOCK="$dir/lock"
+dir="$(mktemp -d "${TMPDIR:-/tmp}/test-heavy-lock.XXXXXX")" || exit 2
+trap 'rm -rf "$dir"' EXIT
+unset HEAVY_BUILD_SLOT HEAVY_BUILD_HOLD_SECONDS TESLATLAS_HEAVY_BUILD_HELD
+export TESATLAS_HEAVY_BUILD_LOCK="$dir/lock"
 fail=0
-cleanup() { rm -f "$dir/lock" "$dir/lock.hub" "$dir/lock.app" "$dir/err" "$dir/out"; rmdir "$dir" 2>/dev/null; }
-trap cleanup EXIT
 check() { # name expected actual
     if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2 got $3"; fail=1; fi
 }
@@ -39,7 +35,7 @@ import os, subprocess, sys
 wrapper = sys.argv[1]
 def holder(slot):
     env = dict(os.environ, HEAVY_BUILD_SLOT=slot)
-    p = subprocess.Popen([wrapper, 'sh', '-c', 'echo ready; sleep 15'],
+    p = subprocess.Popen([wrapper, 'sh', '-c', 'echo ready; sleep 3'],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert p.stdout.readline().strip() == 'ready'
     return p
@@ -47,7 +43,7 @@ def attempt(slot):
     r = subprocess.run([wrapper, 'true'], env=dict(os.environ, HEAVY_BUILD_SLOT=slot),
                        capture_output=True, text=True, timeout=10)
     if r.returncode == 75:
-        assert '"pid"' in r.stderr and 'sleep 15' in r.stderr, r.stderr
+        assert '"pid"' in r.stderr and 'sleep 3' in r.stderr, r.stderr
     return r.returncode
 procs = []
 try:
@@ -70,4 +66,26 @@ finally:
         p.wait(timeout=20)
 PY
 check "slot contention, no hub-to-app borrowing and exclusive mode" 0 $?
+HEAVY_BUILD_HOLD_SECONDS=1 run sh -c 'kill -KILL $$'; check "killed command ends as 128 + signal" 137 $?
+check "hold names the process to end" 1 "$(grep -cE 'HOLD: .*kill [0-9]+$' "$dir/err")"
+run true; check "lock free after the hold" 0 $?
+python3 - "$W" <<'PY'
+import os, signal, subprocess, sys
+wrapper = sys.argv[1]
+holder = subprocess.Popen([wrapper, 'sh', '-c', 'echo ready; exec sleep 30'], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=dict(os.environ, HEAVY_BUILD_HOLD_SECONDS='300'))
+try:
+    assert holder.stdout.readline().strip() == 'ready'
+    holder.send_signal(signal.SIGTERM)
+    assert holder.stderr.readline().startswith('HOLD: ')
+    assert subprocess.run([wrapper, 'true'], capture_output=True, timeout=10).returncode == 75
+    holder.send_signal(signal.SIGTERM)
+    assert holder.wait(timeout=10) == 143
+    assert subprocess.run([wrapper, 'true'], capture_output=True, timeout=10).returncode == 0
+finally:
+    if holder.poll() is None:
+        holder.kill()
+        holder.wait()
+PY
+check "a stopped build holds the lock until a second signal" 0 $?
 exit $fail

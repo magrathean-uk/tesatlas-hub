@@ -8,6 +8,8 @@ The final build passed **203 XCTest cases with zero failures**. The retained res
 is `target/design-qa/native-fidelity-correction/verified.xcresult`; the full log is
 `target/design-qa/native-fidelity-correction/verified.log`. Twelve fixture captures
 and their export manifest are in the adjacent `verified-captures/` directory.
+Everything under `target/design-qa/`, the reference screenshots included, was kept
+outside this repository.
 
 Live native preview inspection covered Dashboard, Vehicles, Diagnostics, Logs,
 Service Details, the empty migration form, setup choices, and Cancel. The final
@@ -16,16 +18,16 @@ their controls, and native utility close controls return to the selected main pa
 
 This is not a claim of a measured 95/100 visual-fidelity score. The earlier blanket
 `passed` visual claim remains invalid; fixture captures alone do not prove every
-complete app/sheet composition matches the Figma screenshots.
+complete app/sheet composition matches the reference design's screenshots.
 
 ## Frozen visual inputs
 
 - The canonical R01–R12 sources are the byte-identical copies recorded in
   `target/design-qa/reference/manifest.tsv`. Each row names the original supplied
   screenshot, literal SHA-256, source dimensions, inspected app-surface crop, and
-  the uniform-only normalization rule. The blue Figma canvas and browser-only
+  the uniform-only normalization rule. The blue design canvas and browser-only
   surroundings are excluded by the recorded crop; no reference will be stretched.
-- R01–R11 are full Figma application surfaces. Their 1812×1254 pixel app-surface
+- R01–R11 are full application surfaces from the reference design. Their 1812×1254 pixel app-surface
   crops normalize at `900 / 1812` (0.496688742) to 900×622.5 points, centered in
   the 900×630 comparison canvas. This preserves the source aspect ratio; the
   remaining 3.75 points at top and bottom are not fabricated reference pixels.
@@ -33,7 +35,7 @@ complete app/sheet composition matches the Figma screenshots.
   not evidence of an app-window composition. Its comparison is limited to the
   native menu surface until a complete R12 window reference is supplied.
 - Diagnostics, Logs, and Service Details have narrowly documented native-only
-  comparison deltas in the manifest: the Figma dim overlay and right-side custom
+  comparison deltas in the manifest: the reference design's dim overlay and right-side custom
   close affordance are not acceptance targets. Their real native titlebar, standard
   left-side close control, and toolbar behavior must instead be verified in the
   final native-window capture and behavior gates.
@@ -67,7 +69,7 @@ substituted for it.
 - Diagnostics, Logs, and Service Details use titled, closable, movable, resizable
   native windows. Their custom right-side X was removed. Lifecycle tests cover
   close, replacement, mutation locks, and preserving the selected main page.
-- Logs defaults to 640 by 360 content points (intentionally larger than Figma),
+- Logs defaults to 640 by 360 content points (intentionally larger than the reference),
   wraps long lines, and resizes its document to its laid-out text. A 500-line test
   reaches the last line and checks reflow on resize. Copy/Save remain primary;
   Refresh/Run Diagnostics are in the secondary native menu.
@@ -111,10 +113,10 @@ The original strict 95/100 visual-acceptance rubric would still require:
   was initiated in the visual checks. The installed application was not replaced.
 - The R12 fixture capture represents its background page, not an open native menu;
   live menu entries were inspected separately. No numeric similarity score is
-  asserted, and the on-screen native titlebar is an intentional Figma deviation.
+  asserted, and the on-screen native titlebar is an intentional deviation from the reference.
 
 Final result: reported functional/layout corrections verified; strict quantified
-Figma fidelity acceptance is not claimed. Changes remain uncommitted and unpushed.
+fidelity acceptance is not claimed. Changes remain uncommitted and unpushed.
 
 ## Native keyboard follow-up — 2026-09-04
 

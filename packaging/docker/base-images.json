@@ -1,26 +1,34 @@
 {
   "schema_version": 1,
-  "resolved_at": "2026-09-19T14:31:32Z",
+  "resolved_at": "2026-12-23T09:20:51Z",
   "registry": "registry-1.docker.io",
   "claim_scope": "linux/arm64 only; index digests retain ordinary multi-platform source-build selection",
   "images": {
     "builder": {
       "official_repository": "library/rust",
       "tag": "1.98-bookworm",
-      "index_digest": "sha256:828077e0f5ed0401fbd9cb5b4d5dedca23bd13c7fe032f3e8b7313e7acd2a57f",
+      "index_digest": "sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e",
       "linux_arm64_manifest_digest": "sha256:5b993f23fb69746405496e76f91e511d96c82b5b23304fd5d20b4a80a8b223ea",
       "linux_arm64_config_digest": "sha256:c1999f81da8e1f787006d58cbaece8ac4837d7ae04ad16784d829470f4bebc8d",
       "linux_arm64_config_created": "2026-09-19T03:43:19.755652153Z"
     },
+    "roots": {
+      "official_repository": "library/buildpack-deps",
+      "tag": "trixie-curl",
+      "index_digest": "sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c",
+      "linux_arm64_manifest_digest": "sha256:1e377d357f5c0f72b368e89da02f8e4a2920bc2d8fc883ab70b5c234670230fe",
+      "linux_arm64_config_digest": "sha256:afc6d1c4eb8e333c212d088fdf8b1c564c16a5e66edc31dc48e4a77aa95e67f4",
+      "linux_arm64_config_created": "2026-12-19T02:45:02.450989372Z"
+    },
     "runtime": {
       "official_repository": "library/debian",
       "tag": "13-slim",
-      "index_digest": "sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a",
-      "linux_arm64_manifest_digest": "sha256:da496358bd6934d2bd6a563a33176a2e50eff5490c54b4ac6fb051b69fef4071",
-      "linux_arm64_config_digest": "sha256:3fde68c8327d49ce5f747c72d9742ec63d27dee28515807ef0ca5259c3e01120",
-      "linux_arm64_config_created": "2026-09-18T00:00:00Z",
+      "index_digest": "sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
+      "linux_arm64_manifest_digest": "sha256:ce37a7687975666b0c8a9df65d81d466f03c8bc7296f4e1d36ecc5e4a592e0e7",
+      "linux_arm64_config_digest": "sha256:dc8577bfc4d9bd40ddf6ed7069cc13e55d245238e91bbc99079ec443487ddad2",
+      "linux_arm64_config_created": "2026-12-18T00:00:00Z",
       "linux_arm64_rootfs_diff_ids": [
-        "sha256:8227a1264c7ff2f8bd125b585e62c1cec77dd2099c985c33e08d34292d06144f"
+        "sha256:5de7abcf0b931c66a9dd4d75fc69ae8b34866bcb2adf1e550e9a12a3bd156879"
       ]
     }
   }

@@ -13,13 +13,15 @@
 //! The work stages get the total less a teardown reserve; the reserve is kept
 //! for the final runtime teardown. A stage that runs out keeps ownership of
 //! what it waited for and reports a timeout; it never claims the work
-//! finished. A SQLite commit or a file sync cannot be interrupted from here:
+//! finished. One thing may outlast the budget: a token exchange with Tesla that
+//! was already sent ([`TokenExchanges`]), because its answer replaces the login's
+//! refresh token and comes only once. A SQLite commit or a file sync cannot be interrupted from here:
 //! what stays running when the process exits is left to SQLite's journal and
 //! to the recovery that every such writer already has on the next start.
 
 use std::{
     sync::{
-        Arc, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -32,6 +34,27 @@ pub const SHUTDOWN_TOTAL: Duration = Duration::from_secs(50);
 
 /// The part of [`SHUTDOWN_TOTAL`] kept for the final process teardown.
 pub const TEARDOWN_RESERVE: Duration = Duration::from_secs(10);
+
+/// How long after the stop was accepted the process may still wait for a token
+/// exchange ([`ShutdownBudget::wait_for_token_exchanges`]): the longest token
+/// request, which can have been sent just before the stop, and the write of its
+/// answer. Only a stop that meets a running exchange takes longer than
+/// [`SHUTDOWN_TOTAL`].
+pub const TOKEN_EXCHANGE_STOP_WAIT: Duration = Duration::from_secs(65);
+
+/// The least time a service manager must leave between its stop signal and its
+/// kill. `compose.yaml`, the systemd unit and the launchd job each set theirs to
+/// at least this.
+pub const SERVICE_STOP_ALLOWANCE: Duration = Duration::from_secs(90);
+
+const _: () = assert!(
+    crate::legacy_auth::AUTH_TOTAL_TIMEOUT.as_secs() < TOKEN_EXCHANGE_STOP_WAIT.as_secs()
+        && crate::fleet_api::FLEET_TOKEN_REQUEST_MAX_TIMEOUT.as_secs()
+            < TOKEN_EXCHANGE_STOP_WAIT.as_secs()
+        && SHUTDOWN_TOTAL.as_secs() + TEARDOWN_RESERVE.as_secs() < SERVICE_STOP_ALLOWANCE.as_secs()
+        && TOKEN_EXCHANGE_STOP_WAIT.as_secs() + TEARDOWN_RESERVE.as_secs()
+            < SERVICE_STOP_ALLOWANCE.as_secs()
+);
 
 /// How often a bounded thread join looks again.
 const JOIN_POLL: Duration = Duration::from_millis(10);
@@ -173,6 +196,15 @@ impl ShutdownBudget {
         self.total.saturating_sub(self.elapsed())
     }
 
+    /// Waits for the token exchanges still running, until
+    /// [`TOKEN_EXCHANGE_STOP_WAIT`] after the stop was accepted, and says whether
+    /// none is left. Blocks: the tasks that run them need the runtime, so the
+    /// process calls this before it tears the runtime down.
+    pub fn wait_for_token_exchanges(&self, exchanges: &TokenExchanges) -> bool {
+        self.begin();
+        exchanges.wait(TOKEN_EXCHANGE_STOP_WAIT.saturating_sub(self.elapsed()))
+    }
+
     /// True when the work stages have no time left.
     pub fn work_exhausted(&self) -> bool {
         self.is_stopping() && self.remaining_for_work().is_zero()
@@ -184,6 +216,58 @@ impl ShutdownBudget {
             stage,
             budget_ms: self.work_budget().as_millis(),
         }
+    }
+}
+
+/// The token exchanges with Tesla that are running, each from before its request
+/// is sent until its answer is stored. Ending the process earlier loses a rotated
+/// refresh token, and the owner has to sign in again.
+#[derive(Debug, Default)]
+pub struct TokenExchanges {
+    running: Mutex<usize>,
+    ended: Condvar,
+}
+
+impl TokenExchanges {
+    /// The exchanges of this process.
+    pub fn process() -> Arc<Self> {
+        static PROCESS: OnceLock<Arc<TokenExchanges>> = OnceLock::new();
+        Arc::clone(PROCESS.get_or_init(Arc::default))
+    }
+
+    /// Counts one exchange as running until the returned guard is dropped.
+    pub fn enter(self: &Arc<Self>) -> TokenExchangeGuard {
+        *self.lock() += 1;
+        TokenExchangeGuard(Arc::clone(self))
+    }
+
+    /// Waits until no exchange runs, at most `limit`; false when one still does.
+    fn wait(&self, limit: Duration) -> bool {
+        let (running, _) = self
+            .ended
+            .wait_timeout_while(self.lock(), limit, |running| *running > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *running == 0
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// One running token exchange; see [`TokenExchanges::enter`].
+#[derive(Debug)]
+#[must_use = "the exchange counts as running only while this is held"]
+pub struct TokenExchangeGuard(Arc<TokenExchanges>);
+
+impl Drop for TokenExchangeGuard {
+    fn drop(&mut self) {
+        let mut running = self.0.lock();
+        *running = running.saturating_sub(1);
+        drop(running);
+        self.0.ended.notify_all();
     }
 }
 
@@ -319,6 +403,19 @@ pub(crate) mod test_support {
             Duration::from_nanos(self.nanos.load(Ordering::SeqCst))
         }
     }
+
+    /// A stop that is past every wait: it sees what is still running at once.
+    pub fn stop_past_every_wait() -> super::ShutdownBudget {
+        let clock = std::sync::Arc::new(ManualClock::default());
+        let budget = super::ShutdownBudget::new(
+            std::sync::Arc::clone(&clock) as std::sync::Arc<dyn MonotonicClock>,
+            super::SHUTDOWN_TOTAL,
+            super::TEARDOWN_RESERVE,
+        );
+        budget.begin();
+        clock.advance(super::TOKEN_EXCHANGE_STOP_WAIT);
+        budget
+    }
 }
 
 #[cfg(test)]
@@ -380,6 +477,51 @@ mod tests {
             assert_eq!(other.join().unwrap(), first, "a later stop shares the deadline");
         }
         assert_eq!(budget.remaining_for_work(), Duration::from_secs(25));
+    }
+
+    #[test]
+    fn a_stop_waits_for_a_token_exchange_past_the_budget_but_not_for_ever() {
+        let clock = Arc::new(ManualClock::default());
+        let budget = budget(&clock);
+        let exchanges = Arc::new(TokenExchanges::default());
+        assert!(budget.wait_for_token_exchanges(&exchanges), "nothing runs");
+        // The whole budget is spent and the answer is still on its way.
+        clock.advance(SHUTDOWN_TOTAL + Duration::from_secs(5));
+        assert_eq!(budget.remaining_total(), Duration::ZERO);
+        let exchange = exchanges.enter();
+        let answered = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(exchange);
+        });
+        assert!(budget.wait_for_token_exchanges(&exchanges), "the answer was stored");
+        answered.join().unwrap();
+        // Past the last moment an exchange can take, the process stops waiting.
+        let _stuck = exchanges.enter();
+        clock.advance(TOKEN_EXCHANGE_STOP_WAIT);
+        assert!(!budget.wait_for_token_exchanges(&exchanges));
+    }
+
+    /// A service manager that kills the Hub sooner loses the refresh token the
+    /// wait above is for.
+    #[test]
+    fn every_service_definition_leaves_the_stop_its_allowance() {
+        let seconds = |text: &str| -> u64 { text.trim().trim_end_matches('s').parse().expect("seconds") };
+        let compose = include_str!("../../compose.yaml");
+        let periods: Vec<u64> = compose
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("stop_grace_period:"))
+            .map(seconds)
+            .collect();
+        assert_eq!(periods.len(), 2, "both Hub roles set one");
+        let unit = include_str!("../../packaging/linux/tesatlas-hub.service");
+        let unit = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("TimeoutStopSec="))
+            .map(seconds)
+            .expect("the unit sets its own limit");
+        for allowed in periods.into_iter().chain([unit]) {
+            assert!(allowed >= SERVICE_STOP_ALLOWANCE.as_secs(), "{allowed}");
+        }
     }
 
     #[test]

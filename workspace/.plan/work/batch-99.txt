@@ -1,2 +1,0 @@
-# Hub batch 99: CLS-PC round 3, M recursive-diff records (Sonnet on claude-1).
---task CLS-PC --role terra --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-PC.md --inplace --tags size:M --max-turns 150 --timeout 7200

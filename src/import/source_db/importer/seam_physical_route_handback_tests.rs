@@ -2466,7 +2466,7 @@ fn handback_refuses_a_prior_pack_whose_decoded_bytes_differ_from_its_digest() {
 #[path = "seam_physical_route_kept_archive_tests.rs"]
 mod kept_archive;
 
-mod m08_t19_lab {
+mod handback_measurements {
     use super::*;
     use crate::source_db_projection::SourceDbPositionPhysicalV2_2;
 
@@ -2673,12 +2673,12 @@ mod m08_t19_lab {
 }
 
 // PG-2: the handback's head and the seam it was planned with.
-#[path = "pg2_handback_tests.rs"]
-mod pg2;
+#[path = "handback_seam_rows_tests.rs"]
+mod handback_seam_rows;
 
 // PG-1: the handback's phase timing.
-#[path = "pg1_handback_timing_tests.rs"]
-mod pg1;
+#[path = "handback_timing_tests.rs"]
+mod handback_timing;
 
 fn split_handback(
     fixture: Fixture,
@@ -2806,7 +2806,7 @@ fn pg4_open_window_tick_reaches_only_the_next_head() {
     let (send, recv) = std::sync::mpsc::channel();
     let (fixture, outcome) = split_handback(fixture, move || {
         send.send(()).unwrap();
-        pg2::pg2_tick(&mut writer, &vehicle.to_string(), h4);
+        handback_seam_rows::pg2_tick(&mut writer, &vehicle.to_string(), h4);
     });
     assert_eq!(recv.try_iter().count(), 1);
     assert_eq!(outcome, published(PhysicalV3PublicationKind::Rotation));

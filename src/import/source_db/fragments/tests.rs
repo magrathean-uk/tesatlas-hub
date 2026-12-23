@@ -1492,6 +1492,8 @@ fn broken_drive_staged_handover_positions_are_held_by_the_open_session() {
         .unwrap()
         .unwrap();
     open.id = 11;
+    // After the stage's charge, so the recorder can still be writing it.
+    open.start_date_ms = 1_700_002_000_000;
     open.end_date_ms = None;
     open.start_position_id = None;
     open.end_position_id = None;
@@ -1506,6 +1508,19 @@ fn broken_drive_staged_handover_positions_are_held_by_the_open_session() {
     position.drive_id = Some(11);
     source
         .insert(SourceDbStageTable::Positions, 21, &position)
+        .unwrap();
+    // A position without a fix, and an impossible reading.
+    position.id = 22;
+    (position.latitude, position.longitude) = (0.0, 0.0);
+    source
+        .insert(SourceDbStageTable::Positions, 22, &position)
+        .unwrap();
+    position.id = 23;
+    position.drive_id = None;
+    position.latitude = 51.5;
+    position.odometer = Some(-1.0);
+    source
+        .insert(SourceDbStageTable::Positions, 23, &position)
         .unwrap();
     source.seal().unwrap();
     let packs = crate::private_tempdir().unwrap();
@@ -1523,7 +1538,9 @@ fn broken_drive_staged_handover_positions_are_held_by_the_open_session() {
     .unwrap();
     assert_eq!(result.report.held_open_session_positions, 1);
     assert_eq!(result.report.detached_positions, 0);
-    assert_eq!(result.report.projected_positions, 1);
+    assert_eq!(result.report.projected_positions, 2);
+    assert_eq!(result.report.skipped_unlocated_positions, 1);
+    assert_eq!(result.report.cleared_readings, 1);
 }
 
 #[test]

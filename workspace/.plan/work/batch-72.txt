@@ -1,2 +1,0 @@
-# Hub batch 72 (V1 round 10: completes approach 3, DEC-042; network on; nice 12; day rules until 23:00).
---task M01-T02 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T02.md --inplace --tags size:L,cross-cutting,hard --timeout 25200

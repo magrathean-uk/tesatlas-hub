@@ -25,6 +25,7 @@ use std::{
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use reqwest::{Client, redirect::Policy};
+use rustix::io::Errno;
 use thiserror::Error;
 use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex, time::timeout};
 use url::Url;
@@ -116,6 +117,8 @@ pub struct TerrainCacheOptions {
     pub min_free_bytes: u64,
     pub max_cache_bytes: u64,
     pub connect_timeout: Duration,
+    /// The longest wait for the next part of a download. The caller's budget
+    /// limits the whole download.
     pub read_timeout: Duration,
     #[cfg(test)]
     pub aws_base: String,
@@ -237,7 +240,7 @@ impl TerrainCache {
         crate::crypto::install_default_provider();
         let client = Client::builder()
             .connect_timeout(options.connect_timeout)
-            .timeout(options.read_timeout)
+            .read_timeout(options.read_timeout)
             .redirect(Policy::none())
             .https_only(!cfg!(test))
             .build()
@@ -411,7 +414,9 @@ impl TerrainCache {
     /// Admit the cached tile when it exists and its digest equals the one the
     /// Hub recorded at download. A file that is not a valid tile, has no
     /// record, or does not match its record is unproven: it is discarded and
-    /// `None` says the tile must be fetched.
+    /// `None` says the tile must be fetched. A failure to open the file that says
+    /// nothing about the file, such as a lack of descriptors, is an error and
+    /// leaves the tile where it is.
     fn admit<G: EgressGuard + ?Sized>(
         &self,
         tile: TileId,
@@ -419,10 +424,19 @@ impl TerrainCache {
     ) -> Result<Option<AdmittedTile>, TerrainCacheError> {
         let name = tile.name();
         let file_name = tile_file(tile);
-        let hgt = match HgtTile::open_in(&name, self.root.as_ref(), &file_name) {
+        let opened = HgtTile::open_in(&name, self.root.as_ref(), &file_name);
+        #[cfg(test)]
+        let opened = match OPEN_ERROR.with(std::cell::Cell::take) {
+            Some(errno) => Err(TerrainError::Io(io::Error::from_raw_os_error(errno))),
+            None => opened,
+        };
+        let hgt = match opened {
             Ok(hgt) => hgt,
             Err(TerrainError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(None);
+            }
+            Err(TerrainError::Io(error)) if !entry_is_unusable(&error) => {
+                return Err(TerrainCacheError::Io(error));
             }
             Err(_) => {
                 self.discard_tile(tile, guard)?;
@@ -697,7 +711,8 @@ impl TerrainCache {
         let relative = if aws {
             format!("skadi/{}/{name}.hgt.gz", &name[..3])
         } else {
-            format!("{name}.hgt.zip")
+            // Only the member inside the archive is called `{name}.hgt`.
+            format!("{name}.SRTMGL1.hgt.zip")
         };
         let url = base
             .join(&relative)
@@ -832,6 +847,21 @@ impl TerrainCache {
         let _ = self.root.remove(&tile_file(tile));
         Ok(())
     }
+}
+
+/// Whether a failed open is about the entry itself: a symlink, a socket or a file
+/// its owner may not read. Such an entry can never be admitted.
+fn entry_is_unusable(error: &io::Error) -> bool {
+    [Errno::LOOP, Errno::NXIO, Errno::ACCESS]
+        .iter()
+        .any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
+}
+
+// Test only: the error number the next open of a cached tile on this thread
+// reports.
+#[cfg(test)]
+thread_local! {
+    static OPEN_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 fn tile_file(tile: TileId) -> String {

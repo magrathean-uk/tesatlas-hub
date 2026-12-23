@@ -8,8 +8,8 @@
 //! One writer (the refresh turn, serialised) and one reader connection (the
 //! routes) share the store's SQLite file, so a request never waits for a head
 //! seed or a step build. The overlay's packs live in a directory of their own,
-//! outside the catalogue's reclaim: they are named by the journal and removed
-//! when a fold retires it.
+//! outside the catalogue's reclaim: they are named by the journal and stay
+//! readable for a while after a fold retires it.
 //!
 //! Nothing here reads the recorder except through [`RouteSource`], which reads
 //! the exact rows of the sessions being published (each drive with its
@@ -23,7 +23,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant},
 };
 
 use thiserror::Error;
@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::{
     db::{HubStore, PendingPhysicalV3Admission, StoreError, StoredPack, SyncMutation},
-    hub_pack::ProjectionBinding,
+    hub_pack::{ProjectionBinding, cleanup_stale_pack_staging},
     source_db_reader::LiveSessionRows,
     manifest_signing::ManifestSigning,
     protocol::{CursorKey, Sha256Digest},
@@ -42,8 +42,10 @@ use crate::{
     },
 };
 
-/// A pack file no journal names is kept this long, so a device that was
-/// handed its receipt just before a fold can still finish its download.
+/// How long the packs of a head's steps stay readable after a fold retired the
+/// head, so a device that was handed a receipt just before it can still finish
+/// its download. Kept in memory only: a restart ends every download anyway, and
+/// the device then asks for changes again.
 const PACK_GRACE: Duration = Duration::from_secs(3_600);
 
 #[derive(Debug, Error)]
@@ -261,8 +263,22 @@ struct Inner {
     /// The last JSON each session was sent with, so an unchanged session is
     /// not converted again on every turn. Lost at restart: one re-send.
     sent: Mutex<HashMap<(Uuid, &'static str, i64), u64>>,
+    /// The packs of folded heads, for [`PACK_GRACE`] after the fold.
+    retired: Mutex<HashMap<Sha256Digest, RetiredPack>>,
     /// One catch-up at a time.
     serial: tokio::sync::Mutex<()>,
+}
+
+struct RetiredPack {
+    vehicle_id: Uuid,
+    compressed_bytes: u64,
+    retired_at: Instant,
+}
+
+impl RetiredPack {
+    fn is_readable(&self) -> bool {
+        self.retired_at.elapsed() < PACK_GRACE
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -523,6 +539,11 @@ impl LiveOverlay {
         std::fs::create_dir_all(dir).map_err(LiveStoreError::from)?;
         let packs_dir = dir.join("packs");
         std::fs::create_dir_all(&packs_dir).map_err(LiveStoreError::from)?;
+        // A step that was cut short leaves its temporary files, and no other
+        // sweep looks in this folder. Nothing builds a step before this returns.
+        if cleanup_stale_pack_staging(&packs_dir).is_err() {
+            tracing::warn!("temporary files of an interrupted live step could not be removed");
+        }
         let path = dir.join("live.sqlite");
         let overlay = Self {
             inner: Arc::new(Inner {
@@ -533,6 +554,7 @@ impl LiveOverlay {
                 limits,
                 minimum_free_bytes,
                 sent: Mutex::new(HashMap::new()),
+                retired: Mutex::new(HashMap::new()),
                 serial: tokio::sync::Mutex::new(()),
             }),
         };
@@ -617,6 +639,8 @@ impl LiveOverlay {
             existing => {
                 let seed = HeadSeed::from_head_packs(&admission.manifest, &binding, hub.packs_dir())?;
                 if existing.is_some() {
+                    // First, so no request falls between the journal and the grace.
+                    self.retire_packs(vehicle_id, store.journal_packs(vehicle_id)?);
                     store.rotate_head(vehicle_id, &identity, &seed, 0, now_ms)?;
                     lock(&self.inner.sent).retain(|(vehicle, _, _), _| *vehicle != vehicle_id);
                     drop(store);
@@ -1054,15 +1078,34 @@ impl LiveOverlay {
         }
     }
 
-    /// Where a journal pack named by its digest lives, and the vehicle whose
-    /// grant decides who may read it.
+    /// Where the pack of a live step named by its digest lives, and the vehicle
+    /// whose grant decides who may read it: a pack of the journal, or one a fold
+    /// retired within the grace.
     pub(crate) fn pack(&self, digest: Sha256Digest) -> Result<Option<(Uuid, StoredPack)>, OverlayError> {
         let name = digest.to_string();
-        let Some((vehicle_id, compressed_bytes)) = lock(&self.inner.reader).journal_pack(&name)? else {
+        let journalled = lock(&self.inner.reader).journal_pack(&name)?;
+        let found = journalled.or_else(|| {
+            lock(&self.inner.retired)
+                .get(&digest)
+                .filter(|pack| pack.is_readable())
+                .map(|pack| (pack.vehicle_id, pack.compressed_bytes))
+        });
+        let Some((vehicle_id, compressed_bytes)) = found else {
             return Ok(None);
         };
         let path = self.inner.packs_dir.join("sha256").join(format!("{name}.sqlite.zst"));
         Ok(Some((vehicle_id, StoredPack { digest, compressed_bytes, path })))
+    }
+
+    /// Keeps the packs of a head about to be folded readable for the grace.
+    fn retire_packs(&self, vehicle_id: Uuid, packs: Vec<(String, u64)>) {
+        let retired_at = Instant::now();
+        let mut retired = lock(&self.inner.retired);
+        for (digest, compressed_bytes) in packs {
+            if let Ok(digest) = digest.parse::<Sha256Digest>() {
+                retired.insert(digest, RetiredPack { vehicle_id, compressed_bytes, retired_at });
+            }
+        }
     }
 
     /// The live rows the overlay holds for a vehicle (tests compare them with
@@ -1072,23 +1115,20 @@ impl LiveOverlay {
         lock(&self.inner.reader).rows(vehicle_id, true).expect("live rows")
     }
 
-    /// Removes pack files no journal names and that are older than the grace.
+    /// Removes the pack files that no journal names and no grace keeps. No step
+    /// is being built while this runs: the overlay is opening, or the turn that
+    /// calls it is the only writer.
     fn remove_stale_packs(&self) {
-        let Ok(named) = lock(&self.inner.writer).journal_pack_digests() else { return };
+        let Ok(mut kept) = lock(&self.inner.writer).journal_pack_digests() else { return };
+        {
+            let mut retired = lock(&self.inner.retired);
+            retired.retain(|_, pack| pack.is_readable());
+            kept.extend(retired.keys().map(Sha256Digest::to_string));
+        }
         let Ok(entries) = std::fs::read_dir(self.inner.packs_dir.join("sha256")) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(digest) = name.strip_suffix(".sqlite.zst") else { continue };
-            if named.contains(digest) {
-                continue;
-            }
-            let old = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-                .is_some_and(|age| age > PACK_GRACE);
-            if old {
+            if name.strip_suffix(".sqlite.zst").is_some_and(|digest| !kept.contains(digest)) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -1293,6 +1333,26 @@ mod table_change_tests {
         let caught_up = fixture.catch_up().await;
         assert_eq!(caught_up, CURRENT);
         assert_eq!(pack_catch_up(caught_up.overlay_state(), false), PackCatchUp::LiveOverlay);
+    }
+
+    /// A Hub that is stopped while it builds a step leaves temporary files in the
+    /// overlay's own staging folder. The next start removes them.
+    #[test]
+    fn opening_the_overlay_removes_the_files_of_an_interrupted_step() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = crate::private_tempdir().expect("private test root");
+        let dir = temp.path().join("overlay");
+        let staging = dir.join("packs/.staging");
+        std::fs::create_dir_all(&staging).expect("staging folder");
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).expect("private staging");
+        let leftovers = ["physical-delta-aB3dE9.sqlite", "physical-delta-Zz0Yy1.zst"].map(|name| staging.join(name));
+        for path in &leftovers {
+            std::fs::write(path, b"half a step").expect("leftover");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("private file");
+        }
+        LiveOverlay::open(&dir).expect("overlay");
+        assert!(leftovers.iter().all(|path| !path.exists()));
     }
 
     /// Steps published in the same turn still wake the waiting Apps.

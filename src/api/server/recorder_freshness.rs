@@ -21,6 +21,8 @@ impl AppState {
             now_ms,
         )
         .await
+        .inspect_err(|error| tracing::error!(%error, %vehicle_id, "cannot read recorder freshness"))
+        .ok()
     }
 }
 
@@ -29,11 +31,11 @@ async fn read_recorder_freshness(
     source: RecorderSource,
     vehicle_id: Option<Uuid>,
     now_ms: i64,
-) -> Option<RecorderFreshness> {
+) -> Result<RecorderFreshness, String> {
     tokio::task::spawn_blocking(move || RecorderFreshness::read(&store, source, vehicle_id, now_ms))
         .await
-        .ok()?
-        .ok()
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 pub(super) struct WatchConfig {
@@ -119,10 +121,19 @@ pub(super) async fn watch_recorder_freshness(store: Arc<HubStore>, config: Watch
             continue;
         };
         let Some(timing) = config.timing else {
-            if let Some(freshness) =
-                read_recorder_freshness(store.clone(), config.source, None, now).await
-            {
-                monitor.observe(freshness);
+            match read_recorder_freshness(store.clone(), config.source, None, now).await {
+                Ok(freshness) => {
+                    if std::mem::take(&mut unavailable) {
+                        tracing::info!(target: "recorder.freshness", "recorder freshness available again");
+                    }
+                    monitor.observe(freshness);
+                }
+                Err(error) => {
+                    if !unavailable {
+                        tracing::warn!(target: "recorder.freshness", %error, "cannot read recorder freshness");
+                        unavailable = true;
+                    }
+                }
             }
             continue;
         };
@@ -182,6 +193,43 @@ pub(super) struct CurrentResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read that keeps failing is said once, and so is its recovery.
+    #[tokio::test(start_paused = true)]
+    async fn the_watch_reports_a_freshness_read_that_fails_and_recovers() {
+        use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+        #[derive(Clone, Default)]
+        struct Levels(Arc<Mutex<Vec<tracing::Level>>>);
+
+        impl<S: tracing::Subscriber> Layer<S> for Levels {
+            fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+                if event.metadata().target() == "recorder.freshness" {
+                    self.0.lock().unwrap().push(*event.metadata().level());
+                }
+            }
+        }
+
+        let temporary = crate::private_tempdir().expect("temporary store");
+        let store = Arc::new(HubStore::initialize(temporary.path()).expect("store"));
+        let catalogue = store.database_path().to_path_buf();
+        let away = catalogue.with_extension("away");
+        fs::rename(&catalogue, &away).expect("take the catalogue away");
+        let levels = Levels::default();
+        let _logged = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(levels.clone()),
+        );
+        let watch = watch_recorder_freshness(
+            store,
+            WatchConfig { source: RecorderSource::Windows, timing: None },
+        );
+        tokio::pin!(watch);
+        assert!(tokio::time::timeout(Duration::from_secs(70), &mut watch).await.is_err());
+        assert_eq!(*levels.0.lock().unwrap(), [tracing::Level::WARN]);
+        fs::rename(&away, &catalogue).expect("put it back");
+        assert!(tokio::time::timeout(Duration::from_secs(70), &mut watch).await.is_err());
+        assert_eq!(*levels.0.lock().unwrap(), [tracing::Level::WARN, tracing::Level::INFO]);
+    }
 
     #[test]
     fn continuous_progress_watches_each_vehicle_and_stuck_publication_separately() {

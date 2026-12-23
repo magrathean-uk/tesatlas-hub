@@ -66,6 +66,14 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        // An expired invitation has no further use, and a clock that is set back
+        // could otherwise bring it to life again.
+        transaction
+            .execute(
+                "DELETE FROM pairing_challenges WHERE expires_at_ms <= ?1",
+                params![invitation.created_at_ms],
+            )
+            .map_err(StoreError::CreatePairing)?;
         transaction
             .execute(
                 "INSERT INTO pairing_challenges \
@@ -165,9 +173,10 @@ impl HubStore {
     /// Consume one valid pairing challenge and return the device bearer token.
     /// A failed or expired claim deliberately has one opaque outcome; callers
     /// cannot learn whether a challenge existed, expired, or had a bad secret.
-    /// The device may keep renewing its bearer for
-    /// [`PAIRED_DEVICE_MAX_LIFETIME_MS`] from the claim; the Hub serves claims
-    /// through [`Self::claim_pairing_with_max_lifetime`] with the owner's
+    /// A claim that finds its invitation expired deletes it, and one dated before
+    /// the invitation was made is refused. The device may keep renewing its
+    /// bearer for [`PAIRED_DEVICE_MAX_LIFETIME_MS`] from the claim; the Hub serves
+    /// claims through [`Self::claim_pairing_with_max_lifetime`] with the owner's
     /// configured span.
     pub fn claim_pairing(
         &self,
@@ -211,19 +220,19 @@ impl HubStore {
         let read_only = self.open_read_only_connection()?;
         let challenge: Option<(Vec<u8>, i64)> = read_only
             .query_row(
-                "SELECT secret_sha256, expires_at_ms FROM pairing_challenges WHERE pairing_id = ?1",
+                "SELECT secret_sha256, created_at_ms FROM pairing_challenges WHERE pairing_id = ?1",
                 params![pairing_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(StoreError::ClaimPairing)?;
-        let Some((stored_digest, expires_at_ms)) = challenge else {
+        let Some((stored_digest, created_at_ms)) = challenge else {
             return Err(StoreError::PairingRejected);
         };
         let valid_digest: [u8; PAIRING_SECRET_BYTES] = stored_digest
             .try_into()
             .map_err(|_| StoreError::PairingRejected)?;
-        if claimed_at_ms >= expires_at_ms || !constant_time_equal(&valid_digest, &secret_digest) {
+        if !constant_time_equal(&valid_digest, &secret_digest) || claimed_at_ms < created_at_ms {
             return Err(StoreError::PairingRejected);
         }
 
@@ -245,7 +254,18 @@ impl HubStore {
         let valid_digest: [u8; PAIRING_SECRET_BYTES] = stored_digest
             .try_into()
             .map_err(|_| StoreError::PairingRejected)?;
-        if claimed_at_ms >= expires_at_ms || !constant_time_equal(&valid_digest, &secret_digest) {
+        if !constant_time_equal(&valid_digest, &secret_digest) {
+            return Err(StoreError::PairingRejected);
+        }
+        if claimed_at_ms >= expires_at_ms {
+            // Only the holder of the secret reaches this write.
+            transaction
+                .execute(
+                    "DELETE FROM pairing_challenges WHERE pairing_id = ?1",
+                    params![pairing_id.to_string()],
+                )
+                .map_err(StoreError::ClaimPairing)?;
+            transaction.commit().map_err(StoreError::ClaimPairing)?;
             return Err(StoreError::PairingRejected);
         }
 
@@ -2250,50 +2270,6 @@ impl HubStore {
         transaction
             .commit()
             .map_err(StoreError::StreamSessionReceipt)
-    }
-
-    /// Return bounded, redacted receipt metadata for one correlation after a
-    /// captured watermark. This is intentionally the only public receipt read
-    /// API; it cannot return a request URL, headers, bodies, or error text
-    /// because none are persisted.
-    pub fn outbound_request_receipts_after(
-        &self,
-        after_receipt_id: i64,
-        correlation_id: Uuid,
-        limit: u32,
-    ) -> Result<Vec<OutboundRequestReceipt>, StoreError> {
-        if after_receipt_id < 0 {
-            return Err(StoreError::InvalidOutboundRequestWatermark);
-        }
-        if limit == 0 || limit > MAX_OUTBOUND_REQUEST_QUERY_LIMIT {
-            return Err(StoreError::InvalidOutboundRequestQueryLimit {
-                actual: limit,
-                maximum: MAX_OUTBOUND_REQUEST_QUERY_LIMIT,
-            });
-        }
-        let connection = self.open_read_only_connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT id, correlation_id, started_at_ms, completed_at_ms, duration_ms,
-                        vehicle_tesla_id, transport, operation, safety_class,
-                        precondition, outcome, http_status, retry_after_seconds
-                 FROM outbound_request_receipts
-                 WHERE id > ?1 AND correlation_id = ?2
-                 ORDER BY id ASC LIMIT ?3",
-            )
-            .map_err(StoreError::OutboundRequestReceipt)?;
-        let rows = statement
-            .query_map(
-                params![
-                    after_receipt_id,
-                    correlation_id.to_string(),
-                    i64::from(limit)
-                ],
-                receipt_from_row,
-            )
-            .map_err(StoreError::OutboundRequestReceipt)?;
-        rows.map(|row| row.map_err(StoreError::OutboundRequestReceipt))
-            .collect()
     }
 
     /// Verify a bounded, correlation-scoped no-wake audit window. Empty audit

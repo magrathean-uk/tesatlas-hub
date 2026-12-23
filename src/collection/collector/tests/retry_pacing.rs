@@ -155,3 +155,41 @@ async fn repeated_list_failures_mark_the_inventory_unavailable_until_a_list_is_a
         })
         .await;
 }
+
+#[tokio::test]
+async fn a_restart_during_a_rate_limit_wait_keeps_its_gap_open_until_the_wait_ends() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam, async {
+            let mut bed = TickBed::owner();
+            bed.list(vec![core_vehicle(1, "online")]).await;
+            let start = bed.now();
+            bed.scheduler.begin_tick();
+            bed.scheduler.rate_limited(1_800, start);
+            bed.commit(TickBatch::default()).await;
+            bed.advance(K_GAP_MIN);
+            bed.scheduler.begin_tick();
+            bed.commit(TickBatch::default()).await;
+            assert_eq!(
+                bed.query::<i64>(
+                    "SELECT COUNT(*) FROM collection_gaps
+                      WHERE kind = 'rate_limited' AND ended_at_ms IS NULL"
+                ),
+                1
+            );
+            let hub = retry_stored_hub_id(&bed);
+            let (mut scheduler, clock, t) =
+                restarted_scheduler(crate::config::CollectorMode::Legacy, bed.wall());
+            scheduler.load(&snapshot_of(&bed.store, hub, DS_FP_A), t);
+            assert!(!scheduler.requests_allowed(t));
+            let tick = scheduler.take_tick();
+            assert!(tick.gap_closes.is_empty(), "polling is still blocked: {tick:?}");
+            assert!(tick.gap_opens.is_empty(), "the stored gap goes on: {tick:?}");
+            scheduler.commit_succeeded(tick, t);
+            clock.advance(Duration::from_secs(1_800));
+            let tick = scheduler.take_tick();
+            assert_eq!(tick.gap_closes.len(), 1, "the wait is over");
+            assert_eq!(tick.gap_closes[0].key.kind, GapKind::RateLimited);
+        })
+        .await;
+}

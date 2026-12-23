@@ -5,16 +5,45 @@ import XCTest
 @testable import Tesatlas_Hub
 
 final class HubDesignSystemTests: XCTestCase {
-    func testAppearanceStartsAtSystemThenPersistsExplicitToggle() throws {
+    func testAppearanceStartsAtSystemThenPersistsEachChoiceAndReturnsToSystem() throws {
         let suiteName = "HubDesignSystemTests-\(UUID())"
         let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { suite.removePersistentDomain(forName: suiteName) }
         var preference = HubAppearancePreference(defaults: suite, key: "appearance")
 
         XCTAssertEqual(preference.mode, .system)
-        XCTAssertEqual(preference.toggle(currentIsDark: false), .dark)
-        XCTAssertEqual(HubAppearancePreference(defaults: suite, key: "appearance").mode, .dark)
-        XCTAssertEqual(preference.toggle(currentIsDark: true), .light)
+        for mode in [HubAppearanceMode.dark, .light, .system] {
+            preference.set(mode)
+            XCTAssertEqual(preference.mode, mode)
+            XCTAssertEqual(HubAppearancePreference(defaults: suite, key: "appearance").mode, mode)
+        }
+    }
+
+    func testSettingsOffersSystemLightAndDarkAndShowsTheChoiceInTheRow() throws {
+        var mode = HubAppearanceMode.dark
+        var admitsWrites = true
+        let settings = HubSettingsView(actions: HubNavigationActions(
+            select: { _ in }, diagnostics: {}, logs: {}, serviceDetails: {}, importSource: {},
+            connectTesla: {}, accountMenu: { NSMenu() },
+            appearanceMode: { mode }, setAppearance: { if admitsWrites { mode = $0 } }))
+        settings.apply(snapshot: .previewRunning)
+        func row(_ view: NSView) -> HubStatusRowView? {
+            if view.identifier?.rawValue == "hub.settings.appearance" { return view as? HubStatusRowView }
+            return view.subviews.lazy.compactMap { row($0) }.first
+        }
+        let appearance = try XCTUnwrap(row(settings))
+        XCTAssertEqual(appearance.value, "Dark")
+        let menu = settings.appearanceMenu()
+        XCTAssertEqual(menu.items.map(\.title), ["System", "Light", "Dark"])
+        XCTAssertEqual(menu.items.map(\.state), [.off, .off, .on])
+
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(menu.items[0].action), to: menu.items[0].target, from: menu.items[0]))
+        XCTAssertEqual(mode, .system)
+        XCTAssertEqual(appearance.value, "System")
+
+        admitsWrites = false
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(menu.items[1].action), to: menu.items[1].target, from: menu.items[1]))
+        XCTAssertEqual(appearance.value, "System", "a refused write is not shown as made")
     }
 
     func testSheetWindowUsesApprovedContentGeometry() {

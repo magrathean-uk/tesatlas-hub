@@ -665,16 +665,6 @@ fn fleet_telemetry_debug_redacts_ca() {
     assert!(!format!("{config:?}").contains("secret-ca"));
 }
 
-#[test]
-fn fleet_telemetry_typed_policy_matches_ingest_mapping_policy() {
-    let typed = serde_json::to_value(FleetTelemetryConfigBuilder::recommended_fields())
-        .expect("typed field policy JSON");
-    assert_eq!(
-        typed,
-        crate::fleet_telemetry::recommended_cheap_fields_config()["fields"]
-    );
-}
-
 #[tokio::test]
 async fn invalid_charge_limit_fails_before_transport() {
     let fake = FakeServer::spawn(FakeResponse::Normal).await;
@@ -1096,6 +1086,27 @@ async fn fleet_vehicle_data_scrubs_short_credentials_only_by_equality() {
     assert_eq!(log.matches("WARN").count(), 1, "{log}");
     assert!(log.contains("fields=3"), "{log}");
     assert_no_credential_bytes(&log, &[SHORT_ACCESS, SHORT_REFRESH]);
+}
+
+/// The name is only shown: one that cannot be used leaves the car without a name
+/// and in the list. What identifies the car, and its state, stay strict.
+#[test]
+fn an_unusable_vehicle_name_does_not_refuse_the_car() {
+    let vehicle = |state: &str, name: &str| {
+        serde_json::from_value::<FleetVehicleWire>(serde_json::json!({
+            "id": 70, "vehicle_id": 71, "vin": TEST_VIN, "state": state, "display_name": name
+        }))
+        .expect("record")
+        .into_vehicle()
+    };
+    for name in [String::new(), "x".repeat(257), "Test\nVehicle".to_owned()] {
+        assert_eq!(vehicle("online", &name).expect("admitted").display_name, None);
+    }
+    assert_eq!(
+        vehicle("online", "Test Vehicle").expect("admitted").display_name.as_deref(),
+        Some("Test Vehicle")
+    );
+    assert_eq!(vehicle("", "Test Vehicle"), Err(FleetApiError::InvalidResponse));
 }
 
 #[tokio::test]

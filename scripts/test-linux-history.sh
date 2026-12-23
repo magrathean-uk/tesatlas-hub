@@ -12,6 +12,7 @@
 # blocks marked "<!-- journey: NAME -->" in docs/guides/install-debian.md and docs/releases/upgrade.md
 # are extracted and executed as written, as root, after the guide's settings block. Only the
 # documented placeholders (addresses, ports, passwords) are set. It checks:
+#   sign-out and key rotation with the packaged configuration (root is refused, the service user is not),
 #   TLS-off import of car 101 only, verify-full import, service enable, /readyz, drives and charges
 #   through the paired API, a fixture advance appearing once after a refresh, stop and catch-up,
 #   kill -9 restart, a true reboot, encrypted backup, verify and restore to scratch (equal IDs,
@@ -180,8 +181,23 @@ want_snapshot() { # EXPECTED_JSON SECONDS NAME: poll the paired API until it equ
     done
     yes_no "$name" '[ "$got" = "$expected" ]' "got $got"
 }
-journal_has() { # PATTERN SINCE_BOOT_OR_ALL: pattern in the unit's journal
-    g "sudo journalctl -u tesatlas-hub --no-pager -o cat | grep -q -E '$1'"
+journal_cursor() { # print the position after the unit's newest journal line
+    g 'sudo journalctl -u tesatlas-hub --no-pager -o cat -n 0 --show-cursor' | sed -n 's/^-- cursor: //p' | tr -d '\r'
+}
+journal_has() { # PATTERN [CURSOR]: pattern in the unit's journal, only after CURSOR when one is given
+    local after=
+    if [ "$#" -gt 1 ]; then
+        [ -n "$2" ] || return 1
+        after="--after-cursor='$2'"
+    fi
+    g "sudo journalctl -u tesatlas-hub --no-pager -o cat $after | grep -q -E '$1'"
+}
+journal_gets() { # PATTERN CURSOR SECONDS: wait for a line newer than CURSOR
+    local waited=0
+    until journal_has "$1" "$2"; do
+        [ "$waited" -lt "$3" ] || return 1
+        sleep 5; waited=$((waited + 5))
+    done
 }
 
 # db_compare LIVE RESTORED [TABLE,TABLE...]: print how two journey-probe "db" summaries differ (the
@@ -224,7 +240,7 @@ EOF
 
 # ---------------------------------------------------------------------------------------------
 step "fresh guest and synthetic recorder"
-if [ "${REUSE_VM:-0}" = 1 ] && "$vm" status "$arch" | grep -q ': up'; then
+if [ "${REUSE_VM:-0}" = 1 ] && "$vm" status "$arch" | grep ': up' >/dev/null; then
     echo "reusing the running $arch guest"
 else
     "$vm" down "$arch" >/dev/null 2>&1 || true
@@ -278,6 +294,38 @@ yes_no "no python3 dependency" '! grep "^Depends:" "$OUT/install-facts.txt" | gr
 yes_no "the packaged binary is stripped" 'grep -q "^symbols: stripped" "$OUT/install-facts.txt"' "$(grep '^binary bytes' "$OUT/install-facts.txt")"
 yes_no "the unit is installed under /usr/lib/systemd/system" 'grep -q "^/usr/lib/systemd/system/tesatlas-hub.service" "$OUT/install-facts.txt"' "path"
 yes_no "the service is installed disabled and stopped" 'grep -q "^enabled=disabled active=inactive" "$OUT/install-facts.txt"' "as documented"
+
+# ---------------------------------------------------------------------------------------------
+step "sign-out and key rotation, which the history-only configuration refuses, with the packaged one"
+# Every line ends up in the log and the checks read them there. Whatever the answers are, the data
+# folder is put back as the package left it, and the service is stopped, for the steps that follow.
+gr <<'EOF' 2>&1 | tee "$OUT/credential-control.log"
+program=/usr/bin/tesatlas-hub
+config=/etc/tesatlas-hub/config.toml
+unit=tesatlas-hub.service
+hub() { runuser -u tesatlas -- "$program" --config "$config" "$@" </dev/null; }
+cp -a /var/lib/tesatlas-hub /root/data.installed
+hub bootstrap
+systemctl start "$unit"
+for _ in $(seq 60); do
+  curl -s -m 5 -o /dev/null http://127.0.0.1:8080/healthz && { echo "the service answers"; break; }
+  sleep 2
+done
+before=$(systemctl show -p MainPID --value "$unit")
+"$program" --config "$config" control sign-out </dev/null; echo "root sign-out rc=$?"
+echo "after root: $(systemctl is-active "$unit") pid=$([ "$(systemctl show -p MainPID --value "$unit")" = "$before" ] && echo same || echo changed)"
+systemctl stop "$unit"
+hub control sign-out; echo "sign-out rc=$?"
+hub control rotate-credential-key; echo "rotation rc=$?"
+echo "at the end: $(systemctl is-active "$unit")"
+systemctl reset-failed "$unit" 2>/dev/null
+find /var/lib/tesatlas-hub -mindepth 1 -delete
+cp -a /root/data.installed/. /var/lib/tesatlas-hub/
+rm -rf /root/data.installed
+EOF
+yes_no "root is refused and the running service goes on" 'grep -qx "the service answers" "$OUT/credential-control.log" && grep -qx "root sign-out rc=1" "$OUT/credential-control.log" && grep -qx "after root: active pid=same" "$OUT/credential-control.log"' "$(grep -E '^(root sign-out|after root)' "$OUT/credential-control.log" | tr '\n' ' ')"
+yes_no "the service user signs a stopped Hub out" 'grep -q "\"status\":\"signed_out\"" "$OUT/credential-control.log" && grep -qx "sign-out rc=0" "$OUT/credential-control.log"' "$(grep '^sign-out rc' "$OUT/credential-control.log")"
+yes_no "the service user's key rotation reaches the key store of a stopped Hub, which has no key without a login" 'grep -q "keyring_missing: " "$OUT/credential-control.log" && grep -qx "rotation rc=1" "$OUT/credential-control.log" && grep -qx "at the end: inactive" "$OUT/credential-control.log"' "$(grep -E '^(rotation rc|at the end)' "$OUT/credential-control.log" | tr '\n' ' ')"
 
 # ---------------------------------------------------------------------------------------------
 step "history-only configuration, reader password, TLS off: source-check and first import"
@@ -384,10 +432,11 @@ run_blocks check-verified "$install_guide" source-check; verified_rc=$?
 yes_no "source-check succeeds with sslmode=verify-full" '[ "$verified_rc" = 0 ]' "rc $verified_rc"
 run_blocks import-verified "$install_guide" import; import_verified_rc=$?
 yes_no "the verify-full import succeeds" '[ "$import_verified_rc" = 0 ] && grep -q "\"status\": *\"imported\"" "$OUT/import-verified.log"' "rc $import_verified_rc: $(tail -n 1 "$OUT/import-verified.log" | cut -c1-200)"
+before_tls_start=$(journal_cursor)   # the refreshes before the switch to TLS logged the same line
 g 'sudo systemctl start tesatlas-hub.service'
 yes_no "/readyz after the verified-TLS import" 'wait_ready "https://$guest_ip:8443/readyz" 300' "ready"
 want_snapshot "$expected_2" 120 "API after the verify-full import: the same IDs"
-yes_no "the saved source refreshes over verified TLS" 'journal_has "history refresh finished.*outcome=Current"' "journal"
+yes_no "the saved source refreshes over verified TLS" 'journal_gets "history refresh finished.*outcome=Current" "$before_tls_start" 180' "journal since the start with verify-full"
 
 # ---------------------------------------------------------------------------------------------
 step "encrypted backup, verify, restore to scratch"

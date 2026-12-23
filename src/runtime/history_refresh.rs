@@ -137,6 +137,8 @@ pub enum HistoryRefreshReason {
     RefreshTimedOut,
     /// The source answered with an SQL error (permissions, statement timeout).
     SourceRefused,
+    /// The source declined TLS although it must use it; it is not read in clear.
+    SourceTlsDeclined,
     /// The data volume lacks the room a background rebuild needs.
     InsufficientFreeSpace,
     /// The JSON read model is ahead of the App's sync packs (an incremental
@@ -170,6 +172,7 @@ impl HistoryRefreshReason {
             Self::BasisChanged => "basis_changed",
             Self::RefreshTimedOut => "refresh_timed_out",
             Self::SourceRefused => "source_refused",
+            Self::SourceTlsDeclined => "source_tls_declined",
             Self::InsufficientFreeSpace => "insufficient_free_space",
             Self::SyncPacksBehind => "sync_packs_behind",
             Self::RebuildCrashed => "rebuild_crashed",
@@ -231,6 +234,49 @@ pub struct HistoryFreshness {
     /// The background full rebuild: present while one runs or is scheduled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rebuild: Option<super::history_rebuild::HistoryRebuildStatus>,
+}
+
+/// Rows the last whole read of the source left out of the history because a
+/// figure it needs is missing. Counts only, for the log and `status`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRowsLeftOut {
+    /// Positions without a usable coordinate.
+    pub positions: u64,
+    /// Software updates without an end or a version.
+    pub updates: u64,
+    /// Charge samples the Hub collected without charger power, energy added
+    /// or ideal range. The Hub shows them, but the App's packs cannot hold them.
+    pub charge_samples: u64,
+}
+
+/// Says in the log how many rows a refresh or rebuild left out, and records
+/// the counts for `status`. An unchanged source and a refresh of a few changed
+/// sessions, which reports no positions, keep those of the last whole read.
+pub fn record_rows_left_out(store: &crate::db::HubStore, report: &crate::source_db_import::SourceDbImportReport) {
+    if report.skipped || report.projection.projected_positions == 0 {
+        return;
+    }
+    let recorded = store
+        .history_samples_without_figures(report.vehicle_id)
+        .and_then(|charge_samples| {
+            let left_out = HistoryRowsLeftOut {
+                positions: report.projection.skipped_unlocated_positions,
+                updates: report.projection.skipped_incomplete_updates,
+                charge_samples,
+            };
+            store.record_history_rows_left_out(report.vehicle_id, left_out).map(|()| left_out)
+        });
+    match recorded {
+        Ok(left_out) if left_out != HistoryRowsLeftOut::default() => tracing::info!(
+            positions = left_out.positions,
+            updates = left_out.updates,
+            charge_samples = left_out.charge_samples,
+            "history refresh left out rows that lack a required figure"
+        ),
+        Ok(_) => {}
+        Err(_) => tracing::warn!("could not record how many history rows were left out"),
+    }
 }
 
 /// What one attempt ended with, and when it wants its next try if that is
@@ -339,6 +385,41 @@ pub struct Probing<P> {
 /// most this often (the freshness window is 30 minutes).
 pub const VERIFIED_RECORD_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// A source that stays unreadable is named in the log again this often.
+const UNREADABLE_REPEAT: Duration = Duration::from_secs(60 * 60);
+
+/// When the log last said that the source cannot be read. A probe runs every
+/// few seconds, so one line for each would hide the events that explain the
+/// outage.
+#[derive(Default)]
+struct UnreadableLog {
+    said_at: Option<std::time::Instant>,
+}
+
+impl UnreadableLog {
+    /// Whether this failed probe is said: the first, then one an hour.
+    fn failed(&mut self, now: std::time::Instant) -> bool {
+        let due = self
+            .said_at
+            .is_none_or(|said| now.saturating_duration_since(said) >= UNREADABLE_REPEAT);
+        if due {
+            self.said_at = Some(now);
+        }
+        due
+    }
+
+    /// Whether this answered probe ends an outage.
+    fn answered(&mut self) -> bool {
+        self.said_at.take().is_some()
+    }
+}
+
+/// The Hub's wall clock in Unix milliseconds.
+fn wall_clock_ms() -> Option<i64> {
+    let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_millis()).ok()
+}
+
 /// Production probe: one long-lived reader session, reopened after a failure,
 /// and the snapshot of the previous step to compare against. The first step
 /// after a (re)connection reads a baseline.
@@ -351,6 +432,9 @@ pub struct TailWatcher {
     previous: Option<TailSnapshot>,
     recorder_status: Option<(crate::db::HubStore, Uuid, String)>,
     recorded_observation_ms: Option<i64>,
+    unreadable: UnreadableLog,
+    /// Judges whether an observation can be true; the wall clock.
+    pub(crate) clock: fn() -> Option<i64>,
 }
 
 impl TailWatcher {
@@ -364,6 +448,7 @@ impl TailWatcher {
         Self {
             source, password, car_id, limits, probe: None, previous: None,
             recorder_status: None, recorded_observation_ms: None,
+            unreadable: UnreadableLog::default(), clock: wall_clock_ms,
         }
     }
 
@@ -396,10 +481,13 @@ impl TailWatcher {
             && let Some(at) = self.probe.as_ref().expect("probe session opened")
                 .recorder_observation(&snapshot).await
             && Some(at) > self.recorded_observation_ms
+            && let Some(latest) = (self.clock)()
+                .map(|now| now.saturating_add(super::recorder_freshness::RECORDER_CLOCK_SKEW_MS))
+            && at <= latest
         {
             let (store, vehicle, source_key) = (store.clone(), *vehicle, source_key.clone());
             if let Ok(Ok(())) = tokio::task::spawn_blocking(move || {
-                store.record_source_recorder_observation(vehicle, &source_key, at)
+                store.record_source_recorder_observation_until(vehicle, &source_key, at, latest)
             }).await {
                 self.recorded_observation_ms = Some(at);
             }
@@ -412,9 +500,18 @@ impl TailWatcher {
 impl RecorderProbe for TailWatcher {
     async fn probe(&mut self) -> ProbeStep {
         match self.step().await {
-            Ok(verdict) => ProbeStep::Verdict(verdict),
+            Ok(verdict) => {
+                if self.unreadable.answered() {
+                    tracing::info!("history tail probe reads the source again");
+                }
+                ProbeStep::Verdict(verdict)
+            }
             Err(error) => {
-                tracing::info!(%error, "history tail probe could not read the source");
+                if self.unreadable.failed(std::time::Instant::now()) {
+                    tracing::info!(%error, "history tail probe could not read the source");
+                } else {
+                    tracing::debug!(%error, "history tail probe could not read the source");
+                }
                 // The next step starts from a fresh baseline: nothing can be
                 // said about the time in between.
                 self.previous = None;
@@ -815,6 +912,21 @@ fn sleep_sample() -> Option<SleepSample> {
 mod refusal_tests {
     use super::*;
 
+    #[test]
+    fn an_unreadable_source_is_said_at_the_change_and_then_hourly() {
+        let start = std::time::Instant::now();
+        let mut log = UnreadableLog::default();
+        assert!(!log.answered(), "nothing to end");
+        // Four hours of probes, one every 15 seconds.
+        let said = (0..960_u64)
+            .filter(|probe| log.failed(start + Duration::from_secs(probe * 15)))
+            .count();
+        assert_eq!(said, 4);
+        assert!(log.answered());
+        assert!(!log.answered(), "the recovery is said once");
+        assert!(log.failed(start + Duration::from_secs(5 * 3_600)), "a new outage is said at once");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn start_and_wakes_share_one_maintenance_turn_and_retry_once() {
         let lane = MaintenanceExclusion::default();
@@ -931,6 +1043,43 @@ mod refusal_tests {
             .expect("current refresh");
         let current = store.history_freshness(None, 4_000).unwrap();
         assert_eq!((current.outcome, current.reason), (Some(HistoryRefreshOutcome::Current), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rows_left_out_keep_the_counts_of_the_last_whole_read() {
+        use crate::{source_db_import::SourceDbImportReport, source_db_projection::ProjectionReport};
+        let data = crate::private_tempdir().expect("Hub data directory");
+        let store = crate::db::HubStore::initialize(data.path()).expect("Hub store");
+        let vehicle_id = Uuid::from_u128(1);
+        let report = |projection, skipped| SourceDbImportReport {
+            source_id: Uuid::from_u128(2),
+            vehicle_id,
+            snapshot_id: Uuid::from_u128(3),
+            sequence: 1,
+            projection,
+            projected_rows: 1,
+            skipped,
+            cutover_unsettled: false,
+            seam_skipped: Default::default(),
+        };
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), None);
+        let whole = ProjectionReport {
+            projected_positions: 10,
+            skipped_unlocated_positions: 3,
+            skipped_incomplete_updates: 1,
+            ..Default::default()
+        };
+        record_rows_left_out(&store, &report(whole, false));
+        let counted = Some(HistoryRowsLeftOut { positions: 3, updates: 1, charge_samples: 0 });
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), counted);
+        // Neither an unchanged source nor a few changed sessions say anything
+        // about the rest of the history.
+        record_rows_left_out(&store, &report(ProjectionReport::default(), true));
+        record_rows_left_out(&store, &report(ProjectionReport { projected_charges: 1, ..Default::default() }, false));
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), counted);
+        record_rows_left_out(&store, &report(ProjectionReport { projected_positions: 13, ..Default::default() }, false));
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), Some(HistoryRowsLeftOut::default()));
     }
 
     #[test]

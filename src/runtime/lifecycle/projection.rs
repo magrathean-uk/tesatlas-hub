@@ -1444,6 +1444,8 @@ fn parse_sample(sample: &LifecycleSample) -> Result<ParsedSample, LifecycleError
             round_to_precision(float_field(fields, "longitude")?, 6),
         ))
     }) && let Some((latitude, longitude)) = valid_coordinates(Some(latitude), Some(longitude))
+        // What a receiver without a fix reports; no pack may hold it.
+        && (latitude != 0.0 || longitude != 0.0)
     {
         parsed.latitude = Some(latitude);
         parsed.longitude = Some(longitude);

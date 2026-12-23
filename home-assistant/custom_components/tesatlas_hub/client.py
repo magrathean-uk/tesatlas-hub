@@ -66,6 +66,9 @@ class TesatlasHubClient(Protocol):
     async def async_rotate(self) -> PairingResult:
         """Rotate the current scoped device bearer."""
 
+    async def async_revoke(self) -> None:
+        """Revoke the current scoped device bearer."""
+
     def set_bearer(self, access_token: str, expires_at_ms: int) -> None:
         """Use a credential already durably stored by the integration."""
 

@@ -202,3 +202,159 @@ fn the_route_table_is_created_once_and_survives_a_reopen() {
     let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
     assert_eq!(table(&reopened), 2);
 }
+
+/// Reading one long drive page by page decodes its stored route once, and a
+/// route that is replaced during the walk is read afresh.
+#[test]
+fn a_walk_over_the_pages_of_a_drive_decodes_its_route_once() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[7]);
+    let route = |lat: f64| {
+        (0..5_000_i64)
+            .map(|n| { let mut p = route_position(100 + n, 7, 10_000 + n); p.latitude = lat; p })
+            .collect::<Vec<_>>()
+    };
+    route_put(&store, vehicle, &[(7, route(1.0))], true);
+    let page = |after| store.public_drive_positions_page(vehicle, 7, 0, i64::MAX, after, 500).unwrap();
+    DRIVE_ROUTE_DECODES.with(|decodes| decodes.set(0));
+    let (mut after, mut pages, mut seen) = (None, 0, 0);
+    loop {
+        let rows = page(after);
+        let Some(last) = rows.last() else { break };
+        after = Some((last.position.date_ms, last.position.id));
+        seen += rows.len();
+        pages += 1;
+    }
+    assert_eq!((pages, seen), (10, 5_000));
+    // One for the walk and one for the empty page after its end. Another
+    // test's walk in this process may push the entry out once or twice.
+    let decodes = DRIVE_ROUTE_DECODES.with(std::cell::Cell::get);
+    assert!(decodes <= 4, "{decodes} decodes for {pages} pages");
+
+    let first = page(None);
+    route_put(&store, vehicle, &[(7, route(2.0))], true);
+    let next = page(first.last().map(|row| (row.position.date_ms, row.position.id)));
+    assert_eq!(next[0].position.latitude, 2.0, "a changed row never answers from the earlier one");
+}
+
+#[test]
+fn decoded_routes_are_bounded_and_bound_to_their_row() {
+    let row = |drive_id: i64, blob: u8| StoredRoute {
+        vehicle_id: Uuid::from_u128(1), drive_id, count: 1, json_bytes: 1, blob: vec![blob],
+    };
+    let decoded = |drive_id: i64, blob: u8, positions: usize| DecodedRoute {
+        route: row(drive_id, blob),
+        positions: vec![route_position(1, drive_id, 1_000); positions],
+    };
+    let mut routes = DecodedRoutes::default();
+    routes.keep(decoded(1, 1, 1));
+    assert!(routes.take(&row(1, 2)).is_none(), "the stored row changed");
+    assert!(routes.take(&row(1, 1)).is_some());
+    assert!(routes.take(&row(1, 1)).is_none(), "an entry has one reader");
+    for drive in 1..=6 {
+        routes.keep(decoded(drive, 1, 1));
+    }
+    assert!(routes.take(&row(2, 1)).is_none() && routes.take(&row(3, 1)).is_some());
+    routes.keep(decoded(7, 1, DECODED_ROUTE_POSITIONS + 1));
+    assert!(routes.take(&row(7, 1)).is_none(), "a longer route is not kept");
+    routes.keep(decoded(8, 1, DECODED_ROUTE_POSITIONS));
+    assert!(routes.take(&row(6, 1)).is_none(), "the positions kept are bounded in all");
+    assert!(routes.take(&row(8, 1)).is_some());
+}
+
+/// Once the Hub has recorded in a window, the drives an import owns still get
+/// their routes: without the positions inside the window, as the packs hold
+/// them. A drive that stands for the Hub's own is one of them. A drive without
+/// a route never answers with an empty page: its positions exist.
+#[test]
+fn a_backfill_brings_routes_beside_the_seam() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    let (_root, store, vehicle, binding, car) = seam_store();
+    let vehicle_id = vehicle.vehicle_id;
+    let key = vehicle_id.to_string();
+    for (id, start, end) in [
+        (1000, 100_000, 300_000),
+        (1001, 1_900_000, 2_200_000),
+        (1002, 1_100_000, 1_300_000),
+        (1003, 400_000, 500_000),
+        (1004, 600_000, 700_000),
+        (1005, 800_000, 900_000),
+        (HUB_ID_BASE, 1_100_000, 1_300_000),
+    ] {
+        seam_hub_drive(&store, &vehicle, &seam_drive(id, car.id, start, end));
+    }
+    let connection = store.open().unwrap();
+    let view = serde_json::json!({
+        "binding": binding, "checkpoint": { "version": 1, "ranges": [] }, "superseded": true,
+        "drives": [1000, 1001, 1002, 1004, 1005], "charges": [],
+    });
+    put_metadata_in(&connection, &history_refresh_view_key(&key), &view.to_string()).unwrap();
+    put_metadata_in(&connection, &history_position_checkpoint_key(vehicle_id), "{}").unwrap();
+    seam_window(&store, 1, 1_000_000, Some(2_000_000));
+    // 1004 stands for a Hub drive; 1002 lost to one that then lost to 1005.
+    for (loser, winner) in [(HUB_ID_BASE + 1, 1004), (1002, HUB_ID_BASE), (HUB_ID_BASE, 1005)] {
+        connection
+            .execute(
+                "INSERT INTO import_seam_links(vehicle_id, entity, loser_id, winner_id, decided_seq)
+                 VALUES (?1, 'drive', ?2, ?3, 1)",
+                params![key, loser, winner],
+            )
+            .unwrap();
+    }
+    let page = |drive| {
+        store
+            .public_drive_positions_page(vehicle_id, drive, 0, i64::MAX, None, 10)
+            .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
+    };
+
+    assert!(store.can_backfill_drive_routes(vehicle_id).unwrap());
+    assert!(store.drive_route_backfill_pending(vehicle_id).unwrap());
+    assert_eq!(store.drive_ids_missing_route(vehicle_id, 10).unwrap(), [1004, 1001, 1000]);
+    assert_eq!(store.drive_ids_missing_route(vehicle_id, 1).unwrap(), [1004]);
+    for (drive, wait) in [
+        (1000, DriveRouteWait::Source),
+        (1002, DriveRouteWait::Merged),
+        (1003, DriveRouteWait::Source),
+        (1004, DriveRouteWait::Source),
+        (1005, DriveRouteWait::Merged),
+    ] {
+        assert!(matches!(page(drive), Err(StoreError::DriveRoutePending)), "drive {drive}");
+        assert_eq!(store.drive_route_wait(vehicle_id, drive).unwrap(), wait, "drive {drive}");
+    }
+
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let routes = [
+        (1000, vec![route_position(1, 1000, 100_000), route_position(2, 1000, 200_000)]),
+        (1001, vec![
+            route_position(3, 1001, 1_900_000),
+            route_position(4, 1001, 2_000_000),
+            route_position(5, 1001, 2_100_000),
+        ]),
+        (1002, vec![route_position(6, 1002, 1_200_000)]),
+        (1003, vec![route_position(7, 1003, 450_000)]),
+        (1004, vec![route_position(8, 1004, 650_000)]),
+        (1005, vec![route_position(9, 1005, 850_000)]),
+    ];
+    assert_eq!(store.commit_drive_routes(&gate, vehicle_id, &routes).unwrap(), 3);
+    assert_eq!(page(1000).unwrap(), [1, 2]);
+    assert_eq!(page(1001).unwrap(), [4, 5], "the Hub's rows stand inside its window");
+    assert_eq!(page(1004).unwrap(), [8]);
+    for drive in [1002, 1003, 1005] {
+        assert!(matches!(page(drive), Err(StoreError::DriveRoutePending)), "drive {drive}");
+    }
+    assert!(!store.drive_route_backfill_pending(vehicle_id).unwrap(), "nothing left to ask for");
+
+    // While a window is open the coverage is not settled: wait for it.
+    assert_eq!(store.discard_drive_routes(&gate, vehicle_id, &[1000]).unwrap(), 1);
+    seam_window(&store, 2, 3_000_000, None);
+    assert!(!store.can_backfill_drive_routes(vehicle_id).unwrap());
+    assert!(matches!(page(1000), Err(StoreError::DriveRoutePending)));
+    connection.execute("DELETE FROM collection_coverage WHERE seq = 2", []).unwrap();
+    assert_eq!(store.drive_ids_missing_route(vehicle_id, 10).unwrap(), [1000]);
+
+    // A Hub that records all the time reads no source until a hand-back,
+    // which brings the route: until then the drive is not an empty one.
+    put_metadata_in(&connection, ALWAYS_ON_RECORDER_KEY, "3000000").unwrap();
+    assert!(matches!(page(1000), Err(StoreError::DriveRoutePending)));
+    assert_eq!(store.drive_route_wait(vehicle_id, 1000).unwrap(), DriveRouteWait::Recording);
+}

@@ -1,35 +1,32 @@
-# Set up the Tesatlas workspace on a Mac
+# Set up the Tesatlas repositories
 
-The private parent contains the programme plan, guidance and shared scripts. The App and Hub have independent Git histories. The parent ignores both directories.
+There are two repositories. The Hub, `magrathean-uk/tesatlas-hub`, is public and contains this folder and the Compute, Protocol, TypeScript and Home Assistant packages. The App, `magrathean-uk/tesatlas`, is private. Do not clone the former package repositories or the former private workspace.
 
-## Existing workspace
+## Existing checkouts
 
-Check the [handover](../../.plan/STATE.md) and each Git root first. For the current recorder work, check the maintained repositories named `tesatlas-hub` and `tesatlas` alongside this parent. Nested `hub/` and `app/` can be older independent snapshots. Keep each checkout intact and use the matching product guide. A planning checkout alone cannot identify a build.
+Check the [handover](../../.plan/STATE.md) for the revisions, then the Git root, remote and pending edits of each checkout. A machine that held the former workspace can still have older `hub/` and `app/` clones inside it. Leave them as they are and work in the two repositories below.
 
 ## Fresh checkout
 
-Use a vacant directory. If a checkout already exists, check its status and origin before deciding whether it needs an update. Preserve local edits, branches and stashes.
+Use a vacant directory. Preserve local edits, branches and stashes of any checkout that already exists.
 
 ```bash
 mkdir -p ~/dev/source
 cd ~/dev/source
-git clone "${WORKSPACE_URL:?Set WORKSPACE_URL to the approved private parent clone URL}" teslatlas-service
-cd teslatlas-service
-scripts/clone-children.sh
+git clone https://github.com/magrathean-uk/tesatlas-hub.git
+git clone https://github.com/magrathean-uk/tesatlas.git   # needs access to the private App
 ```
 
-The local name `teslatlas-service` keeps the existing workspace scripts compatible. Use `--shallow` for a first look only. Check the parent URL against the current project record before cloning. A full clone is the default and is useful for history comparisons. The script skips existing Git checkouts and stops at other occupied destinations. It never updates an existing checkout.
+A full clone is useful for comparisons with older revisions.
 
 | Directory | Repository | First check |
 | --- | --- | --- |
-| `.` | Private programme workspace | [Workspace guide](../../AGENTS.md) |
-| `app/` | `magrathean-uk/tesatlas` | [App guide](../../app/AGENTS.md) |
-| `hub/` | `magrathean-uk/tesatlas-hub` | [Hub guide](../../hub/AGENTS.md) |
-
-Confirm that each path reports its own Git root. Check the remote owner and repository in each checkout. The Hub includes its compute, protocol and client packages. Do not clone the old package repositories into the parent.
+| `tesatlas-hub/` | Public Hub | [Hub guide](../../../AGENTS.md) |
+| `tesatlas-hub/workspace/` | This folder, part of the Hub repository | [Workspace guide](../../AGENTS.md) |
+| `tesatlas/` | Private App | `AGENTS.md` in that repository |
 
 ```bash
-for dir in . app hub
+for dir in tesatlas-hub tesatlas
 do
   git -C "$dir" rev-parse --show-toplevel
   git -C "$dir" status --short --branch

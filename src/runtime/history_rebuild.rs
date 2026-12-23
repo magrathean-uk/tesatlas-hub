@@ -712,6 +712,15 @@ impl HistoryRebuilder {
                 }
             }
         };
+        // A run that ends without a result after it was told to stop was
+        // stopped: the import names that as an error of its own.
+        let run = match run {
+            RebuildRun::Failed(failure) if stop.is_cancelled() => {
+                tracing::info!(error = %failure.error, "the stopped history rebuild ended");
+                RebuildRun::Interrupted
+            }
+            run => run,
+        };
         let finished_ms = (self.clock)();
         let failures = match &run {
             RebuildRun::Succeeded => 0,
@@ -1283,11 +1292,40 @@ pub enum LowPriorityRun<T> {
     Lost,
 }
 
+/// How long a stopping process waits for work that computes on, and for
+/// blocking work that is left when a run ends.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
 /// Run `work` on its own thread and small runtime, at low priority, and wait
 /// for it. The serving runtime keeps its threads; the work cannot take more
-/// than two workers. `stop` aborts the work; the result comes back once the
-/// runtime has shut down (at most the 5 s grace after a stop).
+/// than two workers. `stop` aborts the work at its next await, and the result
+/// comes back once the work has really ended: whoever asked it to give way
+/// needs what it holds, the publication gate above all. Only a stopping
+/// process waits no longer than the 5 s grace. Work that has its result when
+/// the stop reaches it is `Done`, stopped or not: work past its commit returns
+/// on the token it was given, and is asked before it is dropped.
 pub async fn run_at_low_priority<T, Work, Fut>(
+    stop: CancellationToken,
+    work: Work,
+) -> LowPriorityRun<T>
+where
+    T: Send + 'static,
+    Work: FnOnce(CancellationToken, PriorityReport) -> Fut + Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+{
+    run_at_low_priority_within(super::shutdown::ShutdownBudget::process(), stop, work).await
+}
+
+/// Ends [`STOP_GRACE`] after `process` has begun to stop.
+async fn process_stop_grace(process: Arc<super::shutdown::ShutdownBudget>) {
+    while !process.is_stopping() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(STOP_GRACE).await;
+}
+
+async fn run_at_low_priority_within<T, Work, Fut>(
+    process: Arc<super::shutdown::ShutdownBudget>,
     stop: CancellationToken,
     work: Work,
 ) -> LowPriorityRun<T>
@@ -1310,24 +1348,33 @@ where
         };
         // The work runs on a worker, not on this thread: it may compute for
         // a long time without an await, and this thread must still see the
-        // stop at once. A stopped task is aborted at its next await; one that
-        // is mid-computation is left to the runtime's short shutdown grace.
-        let mut task = runtime.spawn(work(stop.clone(), priority));
-        let run = runtime.block_on(async {
+        // stop at once. A stop drops the work at its next await, unless the
+        // work, polled first, ends with its result on the same stop.
+        let work = work(stop.clone(), priority);
+        let stopped = stop.clone();
+        let mut task = runtime.spawn(async move {
             tokio::select! {
                 biased;
-                () = stop.cancelled() => {
-                    task.abort();
-                    LowPriorityRun::Stopped
-                }
-                joined = &mut task => joined.map_or(LowPriorityRun::Lost, LowPriorityRun::Done),
+                value = work => LowPriorityRun::Done(value),
+                () = stopped.cancelled() => LowPriorityRun::Stopped,
+            }
+        });
+        let (run, left) = runtime.block_on(async {
+            let process_ends = async {
+                stop.cancelled().await;
+                process_stop_grace(process).await;
+            };
+            tokio::select! {
+                biased;
+                joined = &mut task => (joined.unwrap_or(LowPriorityRun::Lost), STOP_GRACE),
+                () = process_ends => (LowPriorityRun::Stopped, Duration::ZERO),
             }
         });
         // The result goes out only after the runtime has shut down: blocking
         // work (SQLite finalisation in `spawn_blocking`) may still complete
         // inside the grace, and a publication that finished must not be
         // recorded as interrupted while that work still writes.
-        runtime.shutdown_timeout(Duration::from_secs(5));
+        runtime.shutdown_timeout(left);
         let _ = done.send(run);
     });
     if spawned.is_err() {
@@ -2561,11 +2608,81 @@ mod tests {
         );
     }
 
+    /// A rebuild that gives way to a backup still holds the publication gate
+    /// while it computes: the turn is free only when it has ended.
     #[tokio::test]
-    async fn a_stop_returns_while_the_work_computes_without_awaiting() {
+    async fn a_yield_waits_for_work_that_computes_past_the_grace() {
         let stop = CancellationToken::new();
-        let started = std::time::Instant::now();
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ended);
+        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), move |_, _| async move {
+            std::thread::sleep(STOP_GRACE + Duration::from_secs(1));
+            flag.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
+        assert!(ended.load(Ordering::SeqCst), "the work was still running");
+    }
+
+    /// Work that reaches its result without another await has done it: a
+    /// publication that committed is not run again.
+    #[tokio::test]
+    async fn work_that_finishes_after_the_stop_is_done() {
+        let stop = CancellationToken::new();
         let waiting = tokio::spawn(run_at_low_priority(stop.clone(), |_, _| async {
+            std::thread::sleep(Duration::from_millis(600));
+            7
+        }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Done(7));
+    }
+
+    /// The route backfill waits on the source after the commit. A stop there
+    /// ends the backfill, not the result of the import it follows.
+    #[tokio::test]
+    async fn a_stop_after_the_commit_keeps_the_result() {
+        let stop = CancellationToken::new();
+        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), |stop, _| async move {
+            let committed = 7;
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {}
+                () = std::future::pending::<()>() => {}
+            }
+            committed
+        }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Done(7));
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_a_stop_is_an_interruption_without_back_off() {
+        let (rebuilder, _clock, store, _data) = rebuilder(true);
+        let stop = CancellationToken::new();
+        let outcome = rebuilder
+            .consider(HistoryRefreshReason::TooManyChanges, &stop, |_, token| {
+                stop.cancel();
+                assert!(token.is_cancelled());
+                std::future::ready(failed(HistoryRefreshReason::ImportFailed))
+            })
+            .await;
+        assert!(matches!(outcome, RebuildOutcome::Interrupted), "{outcome:?}");
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.last.map(|last| last.result), Some(RebuildResult::Interrupted));
+        assert_eq!((state.next_attempt_ms, state.consecutive_failures), (None, 0));
+    }
+
+    #[tokio::test]
+    async fn a_stopping_process_returns_while_the_work_computes_without_awaiting() {
+        let stop = CancellationToken::new();
+        let process = Arc::new(crate::runtime::shutdown::ShutdownBudget::system());
+        process.begin();
+        let started = std::time::Instant::now();
+        let waiting = tokio::spawn(run_at_low_priority_within(process, stop.clone(), |_, _| async {
             // A long synchronous stretch, as a page of projection is.
             std::thread::sleep(Duration::from_secs(20));
         }));

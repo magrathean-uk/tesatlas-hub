@@ -1779,3 +1779,53 @@ fn recorder_parked_transient_shares_state_cadence_and_respects_list_floor() {
         Some(core.at(120))
     );
 }
+
+#[test]
+fn a_store_failure_at_the_end_of_a_suspension_keeps_the_car_on_a_timer() {
+    let mut core = Core::owner();
+    let id = core_id(1);
+    suspended_with_stream(&mut core);
+    let ends = core.scheduler.vehicles[&id]
+        .suspended_until
+        .expect("the suspension's end");
+    clock_to(&core, ends);
+    core.scheduler.begin_tick();
+    assert_eq!(core.scheduler.due_vehicles(ends), vec![id]);
+    // A commit before the read's result (a reservation), then the result's own fails.
+    let tick = core.scheduler.take_tick();
+    core.scheduler.commit_succeeded(tick, ends);
+    core.scheduler
+        .vehicle_succeeded(id, PollPhase::Online, true, ends);
+    let tick = core.scheduler.take_tick();
+    core.scheduler.commit_failed(tick, ends);
+    let retry = core.scheduler.account.wait.expect("the store wait").0;
+    clock_to(&core, retry);
+    assert_eq!(core.scheduler.due_vehicles(retry), vec![id]);
+    assert!(
+        !core.scheduler.requires_live_stream_power_gate(id),
+        "still the read at the end of the suspension"
+    );
+    let error = CollectorError::OwnerApi(OwnerApiError::HttpStatus(503));
+    core.scheduler.vehicle_failed_for_error(id, &error, retry);
+    let record = &core.scheduler.vehicles[&id];
+    assert_eq!(record.phase, PollPhase::Suspended);
+    assert!(record.next_read_due.is_some_and(|due| due > retry));
+}
+
+#[test]
+fn a_suspended_car_left_without_a_timer_starts_a_new_suspension() {
+    let mut core = Core::owner();
+    let id = core_id(1);
+    suspended_with_stream(&mut core);
+    let now = minutes(&core, 20);
+    clock_to(&core, now);
+    {
+        let record = core.scheduler.vehicles.get_mut(&id).unwrap();
+        record.suspended_until = None;
+        record.next_read_due = None;
+    }
+    assert!(core.scheduler.due_vehicles(now).is_empty(), "nothing is read for it");
+    let record = &core.scheduler.vehicles[&id];
+    assert_eq!(record.phase, PollPhase::Suspended);
+    assert_eq!(record.suspended_until, Some(now + record.settings.suspend));
+}

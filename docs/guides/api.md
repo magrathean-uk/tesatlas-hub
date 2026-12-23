@@ -23,10 +23,16 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 - Health (`GET /healthz`), readiness (`GET /readyz`) and the registered discovery route are intentionally unauthenticated on TLS and loopback, including automatic HEAD. Their response fields remain public for the Mac app, serving check and phone. Browser access still follows CORS admission.
 - `POST /v1/pairings/{pairing_id}/claim` is the sole unauthenticated mutation
   and accepts only a live, single-use invitation.
-- Internal Fleet Telemetry ingestion uses a separate private bearer and must
-  remain on loopback behind the supervised receiver.
+- The Hub takes no Fleet Telemetry push and has no route for it.
 - Ordinary request bodies are capped at 4 KiB. Concurrency and handler time are
-  bounded. Pack response streams use separate bounded file slots.
+  bounded. The routes that need no bearer have request limits of their own, and
+  a pairing claim must send its body within 5 seconds, so a device that is not
+  paired cannot take the slots of those that are. A claim that gets no slot
+  within 10 seconds ends in an empty `503`. One remote address may hold 32
+  of the 128 connections; loopback counts towards the total only. Pack response
+  streams use separate bounded file slots.
+- On the plain loopback listener a browser's CORS preflight is answered without
+  the local bearer. The request that follows it needs the bearer.
 
 ## Routes
 
@@ -54,7 +60,6 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/bundle` | Stream every pack of a bootstrap manifest as one framed response (`sync.pack_bundle`, `hub-sync-v1@1.6.0`; see Pack bundle). |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/wait` | Long poll: answer when the vehicle has new data, or empty at the timeout (`sync.live_wait`, `hub-sync-v1@1.7.0`; see Live wait). |
 | `GET` | `/v1/packs/sha256/{object_name}` | Stream one manifest-authorized immutable pack. |
-| `POST` | `/v1/internal/fleet-telemetry` | Private supervised Fleet Telemetry ingestion. |
 
 `/readyz` answers 200 `{"status":"ready"}` or 503 `{"status":"not_ready","reason":R}`,
 where `R` is `catalogue_unavailable`, `lifecycle_quarantined`,
@@ -90,12 +95,15 @@ are rejected with the same empty 404.
 A paired device reads only the vehicles it is granted at pairing. Every
 vehicle-scoped route, the pack route included, answers an ungranted vehicle
 exactly as it answers an unknown one, and `GET /v1/vehicles` lists only the
-granted and published vehicles. Removing a grant applies to the next request on
-every route, packs included. Retiring a vehicle hides it from the
-vehicle-addressed routes and from `GET /v1/vehicles` at once, but a device that
-still holds the grant can fetch the vehicle's already catalogued packs by
-digest; removing the grant withdraws that access. The nil UUID is an unknown
-vehicle on every route; its value never causes a 503.
+granted and published vehicles. The grants of a paired device are fixed when the
+invitation is claimed, and no command changes them afterwards. To give a device
+fewer or other vehicles, revoke it and pair it again with `--vehicle` (see
+[CLI reference](cli.md#paired-devices-and-their-vehicles)). The revocation
+applies to the next request on every route, packs included. Retiring a vehicle
+hides it from the vehicle-addressed routes and from `GET /v1/vehicles` at once,
+but a device that holds its grant can still fetch the vehicle's already
+catalogued packs by digest until the device is revoked. The nil UUID is an
+unknown vehicle on every route; its value never causes a 503.
 
 ## Physical history and prepared maps
 
@@ -139,9 +147,10 @@ and charge samples are added in the same physical form. A fresh 1.4 client
 therefore bootstraps exactly the sessions and children the Hub holds, and an
 existing client receives the seam's changes as one signed changed set (or a
 full-head rebase); an unchanged import publishes nothing. Hub rows carry no
-address or geofence reference, a Hub charge stands at the Hub position nearest
-its start, and a Hub charge sample without charger power, energy added or ideal
-range has no physical form and is left out.
+address reference; a Hub drive or charge names the source geofence its label
+stands for, and a geofence made in the Hub has no reference there; a Hub charge
+stands at the Hub position nearest its start, and a Hub charge sample without
+charger power, energy added or ideal range has no physical form and is left out.
 
 Only a head planned this way is served for such a vehicle: a head published
 before the Hub collected it, its packs and its changed sets are no longer
@@ -189,6 +198,10 @@ Authorization: Bearer ...
   a 404 for a manifest it fetched earlier asks for the manifest again and starts
   over, or falls back to the per-pack route, which still honours the pack leases
   the manifest recorded.
+- The bundle follows the manifest layout the device was given last for that head.
+  On the loopback listener, which has no paired devices, it follows the last
+  manifest any client fetched since the Hub started; before the first one, a head
+  with stable chunks is the 404 above.
 - `401` is the usual empty bearer refusal. `503` with `Retry-After: 1` means the
   device or the Hub has no free pack-stream slot; an unreadable catalogue is a
   `503` without it.
@@ -225,10 +238,10 @@ client:
 The Hub checks every pack against its digest before it sends the frame, so a
 damaged file ends the response (the connection is aborted, not closed cleanly)
 after the frames before it, and the same refusal follows on a resume at that
-chunk. It rechecks the bearer and the device's grant of the vehicle on a short
-interval while the body is delivered, so a revocation or a removed grant ends
-the response too. A bundle also ends, as an aborted response, after 30 minutes;
-the client resumes with `from_chunk`.
+chunk. It rechecks the bearer and the device's grant of the vehicle every 250 ms
+while the body is delivered, so a revocation ends the response too. A bundle also
+ends, as an aborted response, after 30 minutes; the client resumes with
+`from_chunk`.
 
 A bundle takes one pack-stream slot for its whole life, counted in the same
 per-device limit (two) and global limit (eight) as single-pack streams. A
@@ -237,9 +250,11 @@ per-device limit (two) and global limit (eight) as single-pack streams. A
 ### Per-pack cost
 
 The per-pack route does its authentication, vehicle scope and catalogue lookup
-on every request. The Hub now remembers, per pack file, that the file has been
-checked against its digest, and streams it from the file on later requests
-instead of reading and hashing it again. A remembered check holds only for the
+on every request, and checks the bearer (and the lease of a pack that is no
+longer current) again every 250 ms while the body is delivered. The Hub now
+remembers, per pack file, that the file has been checked against its digest, and
+streams it from the file on later requests instead of reading and hashing it
+again. A remembered check holds only for the
 exact file it was made on (device, inode, size and both change times) and only
 once the file has been unchanged for three seconds; a pack rewritten in place is
 read and checked again. The answers and bytes of the route do not change.
@@ -274,10 +289,11 @@ Authorization: Bearer ...
   checked again every 5 seconds while a wait is open, so a revoked device or a
   removed grant ends its wait with the same answer, and once more before a held
   wait answers with anything published while it was held.
+- An empty `503` at any point means that the catalogue could not be read. It says
+  nothing about the bearer or the vehicle: back off and wait again.
 - `409`, empty: another wait of the same device replaced this one. `503` with
-  `Retry-After: 5`: the Hub already holds 64 waiters of other devices. An empty
-  `503` without it: the vehicle's head could not be read for a first answer.
-  The first wait of a vehicle reads its head before it answers, so even an
+  `Retry-After: 5`: the Hub already holds 64 waiters of other devices.
+- The first wait of a vehicle reads its head before it answers, so even an
   immediate answer names the head the Hub serves.
 - `HEAD` checks the route, bearer and grant and answers `204` at once.
 
@@ -364,7 +380,11 @@ Responses use `Cache-Control: no-store` and a strong `ETag`. Send that value in
 cursor rules and caching headers as the drive list. The positions of a drive and
 the samples of a charge page the same way, with `limit` from `1` through
 `2048`; an unknown or unfinished parent answers `drive_not_found` or
-`charge_not_found` whatever the query says. The single-drive and single-charge
+`charge_not_found` whatever the query says. The positions of an imported drive
+that the Hub does not hold answer `503 service_unavailable`, never an empty page.
+The message tells the cases apart: the Hub still has to read them from its source,
+it reads none while it records all the time, or an import merged the drive with
+another one, which no later read changes. The single-drive and single-charge
 routes ignore any query string. The table above and the routers in
 `src/api/server.rs` are kept equal by the test `route_docs` (run
 `cargo test --locked --lib route_docs`): adding a route without a table row, or a row
@@ -412,17 +432,12 @@ payloads, precise locations, or pack contents to a public issue.
 
 ## Accepted evidence boundary
 
-G3 r2 (`tesatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json`)
-admitted the exact product/profile records using accepted
-G4 TypeScript (`tesatlas-sdk-typescript/docs/development/macos-arm64-packed-node-browser-g4-2026-09-18-r1.json`),
-G5 Edge (`tesatlas-edge/docs/development/g5-debian-arm64-edge-hub-acceptance-2026-09-18-r5.json`),
-and G6 Swift (`tesatlas-sdk-swift/docs/development/g6-macos-arm64-external-consumer-acceptance-2026-09-19-r2.json`)
-receipts. The G3 receipt SHA-256 is
-`5df27073463ca985f409332a043b5f46aa753ba4b1b65fe214bc434521ef1865`.
-Those receipts cover source-built synthetic
-journeys on macOS 27 Apple silicon and Debian 13.6 ARM64, including pairing,
-rotation, current/history reads, bounded pagination, restart behavior, and the
-recorded Edge durable-delivery lane (Edge delivery was subsequently retired). They do not establish an installer,
-notarized or service-managed release, real Tesla data, deferred client
-integration, declared minimum OS floors, production, or a full platform matrix.
-No source publication or tag is implied.
+The accepted records for product `2026.36.2` cover synthetic journeys against a
+Hub built from source, on macOS 27 on Apple silicon and on Debian 13.6 on ARM64.
+A packed TypeScript client and two clients that have since been retired checked
+pairing, bearer rotation, current and history reads, bounded pagination and
+restart behaviour.
+
+They do not establish an installer, a notarised or service-managed release, real
+Tesla data, the oldest operating system versions the Hub declares, production use
+or every platform and client combination.

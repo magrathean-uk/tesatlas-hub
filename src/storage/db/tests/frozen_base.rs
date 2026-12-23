@@ -781,17 +781,12 @@ fn frozen_base_one_digit_change_after_preflight_refuses_the_encrypted_backup() {
         .count();
     assert_eq!(published, 0, "nothing was published");
     // Whole again, the same request succeeds and verifies. The fixture's
-    // planted orphan pack is junk bytes under a digest name, which an
-    // encrypted backup rightly refuses, so it goes first.
-    std::fs::remove_file(
-        store
-            .packs_dir()
-            .join("sha256")
-            .join(format!("{}.sqlite.zst", hex::encode([0x3a; 32]))),
-    )
-    .expect("orphan pack removed");
+    // planted orphan pack is junk bytes under a digest name. Nothing references
+    // it or the packs of the two expired heads, so the backup leaves them out.
     put_metadata(store, &key, &frozen_value_from(&fixture.base));
     let report = create_encrypted_backup(store, &request()).expect("whole backup");
+    let expired: usize = fixture.successors[..2].iter().map(|head| head.manifest.chunks.len()).sum();
+    assert_eq!(report.unreferenced_packs, 1 + expired as u64);
     verify_encrypted_backup(&report.path, PASSWORD).expect("verifies");
 }
 

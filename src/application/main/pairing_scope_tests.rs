@@ -123,13 +123,16 @@ impl Fixture {
     }
 
     fn granted(&self, pairing: &serde_json::Value) -> Vec<Uuid> {
+        // The command dates its invitations by the clock, and none can be
+        // claimed before it was made.
+        let claimed_at_ms = pairing["expiresAtMs"].as_i64().expect("expiry") - 1;
         let access = self
             .store
             .claim_pairing(
                 uuid(pairing["pairingId"].as_str().expect("pairing id")),
                 pairing["secret"].as_str().expect("secret"),
                 "scope device",
-                1_500,
+                claimed_at_ms,
             )
             .expect("claim the presented invitation");
         let mut granted: Vec<Uuid> = self

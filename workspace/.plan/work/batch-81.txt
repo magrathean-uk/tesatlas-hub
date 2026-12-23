@@ -1,2 +1,0 @@
-# Hub batch 81 (day, no builds): M05-T08 sheet addenda for the comparison findings (DEC-047).
---task M05-T08 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T08.md --inplace --tags size:S --max-turns 150 --timeout 7200

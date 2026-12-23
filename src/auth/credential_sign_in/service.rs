@@ -2,7 +2,7 @@
 
 use std::{cell::{Cell, RefCell}, panic::{AssertUnwindSafe, catch_unwind}, path::Path, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
 use crate::{CredentialVaultEntry, CredentialVaultEntryError, db::HubStore, hub_user_process::AdmittedUserHub,
-    platform::r78_lifecycle::{Completion, PrimaryFailure, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure, Stage, with_transient_pause}};
+    platform::service_coordination::{Completion, PrimaryFailure, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure, Stage, with_transient_pause}};
 use super::{CredentialCommandError, SignInScope};
 
 #[derive(Debug)]

@@ -23,7 +23,7 @@ The Mac app builder uses the maintained workspace.
 | Install the Debian package | [Install on Debian](guides/install-debian.md) |
 | Run a source-built Docker service | [Docker installation](guides/install-docker.md) |
 | Configure collection, TLS, geocoding, or terrain | [Configuration](guides/configuration.md) |
-| Configure Fleet API and Fleet Telemetry | [Fleet setup](guides/fleet-setup.md) |
+| Configure Fleet API polling | [Fleet setup](guides/fleet-setup.md) |
 | Learn the command-line interface | [CLI reference](guides/cli.md) |
 | Operate and diagnose Hub | [Operations](operations/runbook.md) |
 | Back up or recover a deployment | [Backup and recovery](operations/backup-and-recovery.md) |

@@ -37,6 +37,9 @@ use crate::{
 };
 
 mod stable;
+pub(crate) use stable::{
+    StableChunkReuse, write_staged_physical_stable_snapshot_v3_with_reuse,
+};
 pub use stable::{
     write_staged_physical_stable_snapshot_v3, write_staged_physical_stable_snapshot_v3_with_limits,
 };
@@ -97,9 +100,26 @@ pub struct StagedPhysicalProjectionV3 {
     pub logical_source_rows: u64,
     cleanup_on_drop: bool,
     handback_packs_verified: bool,
+    replaces_damaged_head: bool,
+    /// What each month chunk of a stable build was built from.
+    stable_inputs: Vec<crate::db::StableChunkInput>,
 }
 
 impl StagedPhysicalProjectionV3 {
+    /// Mark a successor whose prior head has a missing or damaged pack: that
+    /// head is replaced, not retained for a rebase.
+    pub(crate) fn mark_replaces_damaged_head(&mut self) {
+        self.replaces_damaged_head = true;
+    }
+
+    pub(crate) fn replaces_damaged_head(&self) -> bool {
+        self.replaces_damaged_head
+    }
+
+    pub(crate) fn stable_inputs(&self) -> &[crate::db::StableChunkInput] {
+        &self.stable_inputs
+    }
+
     /// Expensive purpose verification happens in the private BUILD
     /// directory. FINAL reopens the canonical names to check these bytes.
     pub(crate) fn verify_handback_packs(&mut self) -> Result<(), ProjectionPackError> {
@@ -388,6 +408,8 @@ fn finish_signed_candidate(
         logical_source_rows,
         cleanup_on_drop: true,
         handback_packs_verified: false,
+        replaces_damaged_head: false,
+        stable_inputs: Vec::new(),
     })
 }
 
@@ -842,7 +864,11 @@ fn flush_chunk(
         cleanup_chunks(&mut rejected);
         return Err(SourceDbPhysicalFragmentError::PackExceedsProfileLimit);
     }
-    if let Err(error) = built.verify_with_limits(profile_limits) {
+    // The writer has verified these bytes against its own limits; only
+    // another profile needs a second read.
+    if writer.limits() != profile_limits
+        && let Err(error) = built.verify_with_limits(profile_limits)
+    {
         let mut rejected = vec![built];
         cleanup_chunks(&mut rejected);
         return Err(error.into());
@@ -1539,7 +1565,7 @@ pub(crate) mod tests;
 mod open_session_tests;
 
 #[cfg(test)]
-mod n1_src_sync_physical_fragments_rs_display_tests {
+mod sync_physical_fragments_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

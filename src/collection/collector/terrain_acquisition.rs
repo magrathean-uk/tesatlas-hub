@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::db::K_RETRY_SHIFT_MAX;
 use crate::{
-    db::{RetrySchedule, TileProvenance},
+    db::{K_RETRY_CAP_MAX_MS, RetrySchedule, TileProvenance},
     geocoder::{EgressGuard, EgressGuardError},
     terrain_cache::TerrainLookupResult,
 };
@@ -282,8 +282,8 @@ fn failure_class(code: &str) -> FailureClass {
 fn schedule_for(class: FailureClass) -> Option<RetrySchedule> {
     let (base_ms, cap_ms) = match class {
         FailureClass::Provider => (900_000, 604_800_000),
-        FailureClass::Absent => (604_800_000, 2_592_000_000),
-        FailureClass::Integrity | FailureClass::Input => (21_600_000, 2_592_000_000),
+        FailureClass::Absent => (604_800_000, K_RETRY_CAP_MAX_MS),
+        FailureClass::Integrity | FailureClass::Input => (21_600_000, K_RETRY_CAP_MAX_MS),
         FailureClass::Local => (3_600_000, 86_400_000),
         FailureClass::Worker => return None,
     };
@@ -301,6 +301,12 @@ fn retry_delay_ms(class: FailureClass, attempts_after: i64) -> i64 {
     schedule_for(class).map_or(0, |schedule| schedule.delay_ms(attempts_after))
 }
 
+/// Whether a pause that ends at `until_ms` holds at `now_ms`. One that runs longer
+/// than its own `cap_ms` from now was set while the clock was ahead, and does not.
+fn pause_in_force(until_ms: i64, now_ms: i64, cap_ms: i64) -> bool {
+    now_ms < until_ms && until_ms <= now_ms.saturating_add(cap_ms)
+}
+
 #[derive(Default)]
 struct TileFailureMemo {
     entries: VecDeque<(TileId, i64, &'static str)>,
@@ -308,7 +314,8 @@ struct TileFailureMemo {
 
 impl TileFailureMemo {
     fn lookup(&mut self, tile: TileId, now_ms: i64) -> Option<&'static str> {
-        self.entries.retain(|(_, until, _)| now_ms < *until);
+        self.entries
+            .retain(|(_, until, _)| pause_in_force(*until, now_ms, K_TILE_FAIL_MEMO));
         self.entries
             .iter()
             .find(|(id, _, _)| *id == tile)
@@ -446,7 +453,7 @@ impl EgressGuard for BreakerGuard<'_> {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             if let BreakerState::Open { until_ms } = breaker.state {
-                if now_ms < until_ms {
+                if pause_in_force(until_ms, now_ms, K_BREAKER_CAP) {
                     self.denied_by_breaker.store(true, Ordering::SeqCst);
                     return Err(EgressGuardError);
                 }

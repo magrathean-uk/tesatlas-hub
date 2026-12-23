@@ -82,9 +82,12 @@ When a set is unavailable, fails verification or exceeds 1,771 chunks
 including the roots, the Hub answers the stable selector with an empty
 `406` and `Cache-Control: no-store`. Missing or duplicate companion headers
 and unsupported selectors get the same refusal. A refusal leaves the last
-successful bundle selection intact. A client falls back once to its
-previous head-bound selector for this bootstrap and skips 1.8.0 on a
-refused 1.9.0 request.
+successful bundle selection intact.
+
+For stable chunks a client selects 1.9.0. After a refusal it falls back once,
+for this bootstrap, to its head-bound selector, which is 1.5.0 for a current
+client. It does not probe 1.8.0 before or after that: a Hub refuses 1.8.0 for
+every history that holds more than the roots.
 
 [`hub-sync-v1@1.5.0`](../../profiles/hub-sync-v1/1.5.0/) is a candidate that
 adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay
@@ -432,6 +435,12 @@ selector on requests and apply each supplement to its named base.
   four integer fields as unpadded base-10 digits. The
   [worked example](../../profiles/hub-sync-v1/1.4.1/examples/delta-metadata.json)
   comes from the original 1.4.0 pack.
+- [1.4.2](../../profiles/hub-sync-v1/1.4.2/profile.json) replaces the case
+  list of 1.4.0. Each [case](../../profiles/hub-sync-v1/1.4.2/cases.json)
+  names its request, response, and pack or replacement manifest, with any
+  change to make before checking it. A request without
+  `accepted_changed_set_formats` fails the request schema. The original list
+  recorded an outcome that no validator can give for it.
 - [1.5.1](../../profiles/hub-sync-v1/1.5.1/profile.json) distinguishes
   two reasons for a fold. Split a large publication into consecutive steps
   with complete roots. If a single root exceeds the limits on its own, fold

@@ -1,8 +1,9 @@
 # Linux packaging
 
-`scripts/build-deb.sh` builds `tesatlas-hub_<version>_<arch>.deb` from a prebuilt
-binary. This folder holds what the package installs and runs: the systemd unit,
-the default configuration and the maintainer scripts.
+`scripts/build-deb.sh --output-dir DIRECTORY` builds
+`tesatlas-hub_<Debian version>_<arch>.deb` from a prebuilt binary. This folder
+holds what the package installs and runs: the systemd unit, the default
+configuration and the maintainer scripts.
 
 ## Version scheme
 
@@ -43,7 +44,9 @@ and apt can tell two builds apart and a rollback is a real downgrade:
   above it. The builder does not inspect the binary for the feature: name the
   flavour you built.
 - The same inputs give the same version, so a reproducible rebuild is still one
-  version. Package file names carry whatever `--output` says.
+  version. `--output-dir` names the package file after that version, so the
+  file of an earlier build that is kept for a rollback is not replaced;
+  `--output PATH` takes any name.
 - The `+` keeps every build above the plain `-1` revision of the same product
   version, so the first build with an identity upgrades an installed `-1`.
 
@@ -76,8 +79,9 @@ Consequences:
      the stored one is lower does the package run the migration
      (`tesatlas-hub init`), and from then on the old program is never put back.
   4. A service that ran before is started. The same process must answer for
-     several seconds. A closed collection window or a sign-in that needs
-     attention does not fail the upgrade.
+     several seconds. A closed collection window, a sign-in that needs attention
+     or a stored history pack that is missing or damaged does not fail the
+     upgrade; the last two print a warning.
 
   A failure before the migration, or in an upgrade that needs none, puts the
   old files back. Otherwise the new program stays, stopped, and
@@ -88,5 +92,7 @@ Consequences:
   the files an owner added to `/etc/tesatlas-hub`.
 
 `scripts/test-linux-packaging.sh` checks the scripts and the version scheme with
-stand-in binaries; `scripts/test-linux-history.sh` runs the install, upgrade and
-rollback journey on a Debian guest.
+stand-in binaries; `scripts/test-linux-imports-swap.sh` checks, in a disposable
+Debian 13 container (needs Docker), that the root-run `postinst` cannot be sent
+to another folder by a swapped `imports` link; `scripts/test-linux-history.sh`
+runs the install, upgrade and rollback journey on a Debian guest.

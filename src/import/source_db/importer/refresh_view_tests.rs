@@ -5,7 +5,7 @@
 // snapshot, and commits the view and its basis atomically. Production takes
 // this path only for a history above the full path's row cap; these tests
 // lower that threshold to 0 so the small fixture exercises it too. Each test needs a
-// fresh disposable PostgreSQL fixture (`pg.sh` of the H6 harness); the
+// fresh disposable PostgreSQL fixture (`scripts/test-history-postgres.sh`); the
 // O(change) test needs its scale history.
 
 struct ViewFixture {

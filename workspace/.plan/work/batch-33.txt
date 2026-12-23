@@ -1,2 +1,0 @@
-# Hub batch 33: M01-T09 round 2 (REV-M01-T09 r1: globs, rollout cwd, unparsed argument shapes). No builds.
---task M01-T09 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T09-r2.md --inplace --tags size:S,hard --max-turns 80 --budget 15 --timeout 3600

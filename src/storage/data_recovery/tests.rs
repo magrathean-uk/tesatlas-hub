@@ -128,6 +128,47 @@ fn create_fixture() -> (tempfile::TempDir, HubStore) {
     (temporary, store)
 }
 
+/// Write `packs` into the live store and reference each from the catalogue
+/// (`sync_packs`), as further packs of a published snapshot. A backup carries
+/// only packs the catalogue references. Returns their digests.
+fn reference_packs(store: &HubStore, packs: impl IntoIterator<Item = Vec<u8>>) -> Vec<String> {
+    let directory = store.packs_dir().join("sha256");
+    fs::create_dir_all(&directory).expect("pack directory");
+    let connection = Connection::open(store.database_path()).expect("live catalogue");
+    let transaction = connection.unchecked_transaction().expect("transaction");
+    let (snapshot_id, last): (String, i64) = transaction
+        .query_row(
+            "SELECT snapshot_id, MAX(ordinal) FROM sync_packs GROUP BY snapshot_id LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("a published snapshot");
+    let mut digests = Vec::new();
+    for (ordinal, bytes) in (last + 1..).zip(packs) {
+        let digest = sha256_bytes_hex(&bytes);
+        let path = directory.join(format!("{digest}.sqlite.zst"));
+        fs::write(&path, &bytes).expect("synthetic pack");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("pack mode");
+        transaction
+            .execute(
+                "INSERT INTO sync_packs(sha256, snapshot_id, ordinal, relative_path,
+                     compressed_bytes, uncompressed_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 100)",
+                rusqlite::params![
+                    digest,
+                    snapshot_id,
+                    ordinal,
+                    format!("/v1/packs/sha256/{digest}.sqlite.zst"),
+                    i64::try_from(bytes.len()).expect("pack size")
+                ],
+            )
+            .expect("pack reference");
+        digests.push(digest);
+    }
+    transaction.commit().expect("references");
+    digests
+}
+
 fn publish_lineage_fixture(store: &HubStore, cursor_key: &CursorKey) -> LineageManifestV2 {
     let source = store
         .register_source(
@@ -254,6 +295,67 @@ fn publish_lineage_fixture(store: &HubStore, cursor_key: &CursorKey) -> LineageM
         )
         .expect("immutable lineage binding");
     lineage
+}
+
+/// A replaced head of `current`'s vehicle, retained until `expires_at_ms`: it
+/// shares the base pack and has one pack of its own, whose digest is returned.
+fn retire_lineage_fixture(
+    store: &HubStore,
+    current: &LineageManifestV2,
+    expires_at_ms: i64,
+) -> Sha256Digest {
+    let mut retained = current.clone();
+    let retained_bytes = b"recovery-retained-only-pack";
+    let retained_digest = Sha256Digest::of_bytes(retained_bytes);
+    retained.deltas[0].pack.pack_id = Uuid::new_v4();
+    retained.deltas[0].pack.sha256 = retained_digest;
+    retained.deltas[0].pack.relative_path = TransportPack::canonical_relative_path(retained_digest);
+    retained.deltas[0].pack.compressed_bytes = retained_bytes.len() as u64;
+    retained.deltas[0].pack_digest = retained_digest;
+    retained.deltas[0].chain_digest =
+        canonical_delta_chain_digest(retained.base.digest, retained_digest);
+    retained.head_digest = retained.deltas[0].chain_digest;
+    retained.validate().expect("valid retained fixture lineage");
+    fs::write(
+        store
+            .packs_dir()
+            .join("sha256")
+            .join(format!("{retained_digest}.sqlite.zst")),
+        retained_bytes,
+    )
+    .expect("retained-only pack");
+    let connection = store.open().expect("retention catalogue");
+    connection
+        .execute(
+            "INSERT INTO sync_retired_lineages(
+                vehicle_id, head_digest, manifest_json, retired_at_ms, expires_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                retained.vehicle_id.to_string(),
+                retained.head_digest.to_string(),
+                serde_json::to_vec(&retained).expect("retained manifest"),
+                expires_at_ms - 24 * 60 * 60 * 1_000,
+                expires_at_ms,
+            ],
+        )
+        .expect("retain prior lineage");
+    for pack in [&retained.base.packs[0], &retained.deltas[0].pack] {
+        connection
+            .execute(
+                "INSERT INTO sync_retired_lineage_packs(
+                    vehicle_id, head_digest, pack_digest, relative_path, compressed_bytes
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    retained.vehicle_id.to_string(),
+                    retained.head_digest.to_string(),
+                    pack.sha256.to_string(),
+                    pack.relative_path,
+                    pack.compressed_bytes as i64,
+                ],
+            )
+            .expect("retained pack binding");
+    }
+    retained_digest
 }
 
 /// The restored tree's `secrets` holds only the cursor key restore generated
@@ -574,59 +676,8 @@ fn backup_member_admission_deduplicates_current_and_retained_packs_with_noop() {
     let (temporary, store) = create_fixture();
     let key = CursorKey::from_bytes([9; 32]);
     let current = publish_lineage_fixture(&store, &key);
-    let mut retained = current.clone();
-    let retained_bytes = b"recovery-retained-only-pack";
-    let retained_digest = Sha256Digest::of_bytes(retained_bytes);
-    retained.deltas[0].pack.pack_id = Uuid::new_v4();
-    retained.deltas[0].pack.sha256 = retained_digest;
-    retained.deltas[0].pack.relative_path = TransportPack::canonical_relative_path(retained_digest);
-    retained.deltas[0].pack.compressed_bytes = retained_bytes.len() as u64;
-    retained.deltas[0].pack_digest = retained_digest;
-    retained.deltas[0].chain_digest =
-        canonical_delta_chain_digest(retained.base.digest, retained_digest);
-    retained.head_digest = retained.deltas[0].chain_digest;
-    retained.validate().expect("valid retained fixture lineage");
-    fs::write(
-        store
-            .packs_dir()
-            .join("sha256")
-            .join(format!("{retained_digest}.sqlite.zst")),
-        retained_bytes,
-    )
-    .expect("retained-only pack");
     let now_ms = current_epoch_ms().expect("retention clock");
-    let connection = store.open().expect("retention catalogue");
-    connection
-        .execute(
-            "INSERT INTO sync_retired_lineages(
-                vehicle_id, head_digest, manifest_json, retired_at_ms, expires_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![
-                retained.vehicle_id.to_string(),
-                retained.head_digest.to_string(),
-                serde_json::to_vec(&retained).expect("retained manifest"),
-                now_ms,
-                now_ms + 24 * 60 * 60 * 1_000,
-            ],
-        )
-        .expect("retain prior lineage");
-    for pack in [&retained.base.packs[0], &retained.deltas[0].pack] {
-        connection
-            .execute(
-                "INSERT INTO sync_retired_lineage_packs(
-                    vehicle_id, head_digest, pack_digest, relative_path, compressed_bytes
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    retained.vehicle_id.to_string(),
-                    retained.head_digest.to_string(),
-                    pack.sha256.to_string(),
-                    pack.relative_path,
-                    pack.compressed_bytes as i64,
-                ],
-            )
-            .expect("retained pack binding");
-    }
-    drop(connection);
+    let retained_digest = retire_lineage_fixture(&store, &current, now_ms + 24 * 60 * 60 * 1_000);
     let (physical, noop) = publish_schema_22_fixture(&store);
     store.catalogue_check().expect("valid mixed backup source");
     let members = store
@@ -1436,8 +1487,8 @@ fn add_acl(path: &Path, entry: &str) {
     assert!(status.success(), "cannot set `{entry}` on {}", path.display());
 }
 
-#[path = "tests/b2.rs"]
-mod b2;
+#[path = "tests/sealed_collector_lease.rs"]
+mod sealed_collector_lease;
 
 #[path = "tests/encrypted.rs"]
 mod encrypted;
@@ -1445,51 +1496,60 @@ mod encrypted;
 #[path = "tests/plaintext_retry.rs"]
 mod plaintext_retry;
 
-#[path = "tests/m06_t02.rs"]
-mod m06_t02;
+#[path = "tests/generations_and_access.rs"]
+mod generations_and_access;
 
-#[path = "tests/m06_t07.rs"]
-mod m06_t07;
+#[path = "tests/large_catalogues.rs"]
+mod large_catalogues;
 
 #[cfg(target_os = "linux")]
-#[path = "tests/h8_linux_scratch.rs"]
-mod h8_linux_scratch;
+#[path = "tests/linux_scratch.rs"]
+mod linux_scratch;
 
-#[path = "tests/m06_t08.rs"]
-mod m06_t08;
+#[path = "tests/password_and_plaintext_admission.rs"]
+mod password_and_plaintext_admission;
 
-#[path = "tests/m06_t09.rs"]
-mod m06_t09;
+#[path = "tests/restored_hub_access.rs"]
+mod restored_hub_access;
 
-#[path = "tests/m06_t10.rs"]
-mod m06_t10;
+#[path = "tests/uncapped_members.rs"]
+mod uncapped_members;
 
-#[path = "tests/m06_t11.rs"]
-mod m06_t11;
+#[path = "tests/published_backup_checks.rs"]
+mod published_backup_checks;
 
-#[path = "tests/m06_t14.rs"]
-mod m06_t14;
+#[path = "tests/recovery_password_prompt.rs"]
+mod recovery_password_prompt;
 
-#[path = "tests/m06_t14_seams.rs"]
-mod m06_t14_seams;
+#[path = "tests/recovery_prompt_and_destination_faults.rs"]
+mod recovery_prompt_and_destination_faults;
 
-#[path = "tests/m06_t16.rs"]
-mod m06_t16;
+#[path = "tests/physical_state_reissue.rs"]
+mod physical_state_reissue;
 
-#[path = "tests/g2_4_m1.rs"]
-mod g2_4_m1;
+#[path = "tests/schema_floor.rs"]
+mod schema_floor;
 
-#[path = "tests/m06_t15.rs"]
-mod m06_t15;
+#[path = "tests/publication_and_restore_races.rs"]
+mod publication_and_restore_races;
 
-#[path = "tests/m06_t18.rs"]
-mod m06_t18;
+#[path = "tests/finder_metadata.rs"]
+mod finder_metadata;
 
-#[path = "tests/m06_t21.rs"]
-mod m06_t21;
+#[path = "tests/backup_space_needs.rs"]
+mod backup_space_needs;
 
 #[path = "tests/drive_repair.rs"]
 mod drive_repair;
+
+#[path = "tests/stopping_runs.rs"]
+mod stopping_runs;
+
+#[path = "tests/memory_peaks.rs"]
+mod memory_peaks;
+
+#[path = "tests/committed_archives.rs"]
+mod committed_archives;
 
 // DEC-250: every data backup carries the kept archives its catalogue names,
 // and every restore places and verifies them. Synthetic bytes only: a backup

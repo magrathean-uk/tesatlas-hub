@@ -206,10 +206,13 @@ pub enum ControlCommand {
     /// Resume Owner API and streaming collection for the selected car.
     Resume,
     /// Stop the service and remove the persisted Tesla account credentials. On macOS
-    /// the service stays stopped across logins until Start Hub in the app.
+    /// the service stays stopped across logins until Start Hub in the app. On Linux,
+    /// stop the service first and run this as the service's own account.
     #[command(name = "sign-out")]
     SignOut,
-    /// Rotate the credential key while the service is stopped.
+    /// Rotate the credential key. On macOS a running service is stopped for the
+    /// rotation and started again. On Linux, stop the service first, run this as the
+    /// service's own account, then start the service.
     #[command(name = "rotate-credential-key")]
     RotateCredentialKey,
     // Preserve these retired spellings for an explicit runtime refusal.
@@ -407,7 +410,9 @@ pub enum Command {
     /// (polling only). `setup-fleet begin` reads one bounded
     /// {"clientId","region","redirectUri"} JSON object from stdin and prints the
     /// regional authorise URL and its binding; `setup-fleet` then reads
-    /// {"code","redirectUri","clientId","clientSecret","region","binding"}. Both
+    /// {"code","redirectUri","clientId","clientSecret","region","binding","state"}.
+    /// Copy `code` and `state` from the one address Tesla redirected the browser to:
+    /// a code without the state of this sign-in is refused and not sent. Both
     /// are forwarded to the running service, which exchanges the code and
     /// discovers the vehicles inside an open collection window; collection
     /// stays off until `setup-fleet activate`. `setup-fleet discover` finds the
@@ -437,7 +442,7 @@ pub enum Command {
     ConfigureFleetTelemetry,
     /// Full read-only check of the Hub database, stored Tesla credentials, TLS, and collector readiness.
     Doctor,
-    /// Print the redacted local status consumed by the native control app.
+    /// Print the local status, which the native control app reads. It names the car and the database path.
     Status,
     /// Print the data directory selected by the service configuration.
     #[command(hide = true)]
@@ -757,6 +762,11 @@ pub enum Command {
     /// Check a proposed schedule edit without opening or changing the Hub's configuration.
     #[command(hide = true)]
     BackupConfigCheck,
+    /// Print one new random recovery password for encrypted backups (160 bits).
+    /// The Hub saves it nowhere: keep it in a password manager, outside this
+    /// computer. Needs no configuration.
+    #[command(name = "generate-backup-password")]
+    GenerateBackupPassword,
     /// Keep the unattended backup password in the Mac Keychain (the app runs
     /// this). `store` reads the password as one line of standard input, saves
     /// it in place under this binary's own access and reads it back; `create`
@@ -881,7 +891,7 @@ pub enum BackupPasswordAction {
 pub enum FleetSetupStep {
     /// Start a Fleet sign-in: print the regional authorise URL and its binding.
     Begin,
-    /// Save the Hub's Fleet public key as PEM, creating the key pair on first
+    /// Save the Hub's Fleet public key as PEM, creating the key on first
     /// use. Publish it at https://<domain>/.well-known/appspecific/com.tesla.3p.public-key.pem.
     #[command(name = "public-key")]
     PublicKey {
@@ -938,7 +948,7 @@ pub enum WindowCommand {
     /// Issuer: create the issuer key pair and ledger once.
     #[command(name = "issuer-init")]
     IssuerInit {
-        /// New private-key file (0600); store it in 1Password and discard the local copy.
+        /// New private-key file (0600); store it in a password manager and discard the local copy.
         #[arg(long)]
         key_out: PathBuf,
         /// New trust document for `window trust` on each Hub.

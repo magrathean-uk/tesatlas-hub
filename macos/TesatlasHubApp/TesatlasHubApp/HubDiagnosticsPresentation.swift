@@ -5,6 +5,8 @@ import Foundation
 enum HubDiagnosticOutcome: Equatable {
     case passed
     case failed
+    /// A section that reports something and checks nothing: neither passed nor failed.
+    case informational
 }
 
 struct HubDiagnosticRow: Equatable {
@@ -37,6 +39,12 @@ enum HubDiagnosticsPresentation {
         return parts.joined(separator: " ")
     }
 
+    /// The checks that passed, and how many checks there were. Informational rows are neither.
+    static func tally(_ rows: [HubDiagnosticRow]) -> (passed: Int, checks: Int) {
+        (rows.filter { $0.outcome == .passed }.count,
+         rows.filter { $0.outcome != .informational }.count)
+    }
+
     static func rows(from report: String, bundle: Bundle = .main) -> [HubDiagnosticRow] {
         report.components(separatedBy: "\n\n").compactMap { parseSection($0, bundle: bundle) }
     }
@@ -59,7 +67,17 @@ enum HubDiagnosticsPresentation {
         let detail = summarizedDetail(from: detailLines)
 
         return HubDiagnosticRow(title: displayTitle(for: title, bundle: bundle), detail: detail,
-                                outcome: isFailed ? .failed : .passed)
+                                outcome: isFailed ? .failed
+                                    : informationalSections.contains(sectionToken(title)) ? .informational : .passed)
+    }
+
+    /// The sections every report holds that test nothing, by their untranslated names.
+    private static let informationalSections: Set<String> = ["support metadata", "recent logs"]
+
+    /// A section's name as the report writes it, without what follows the dash.
+    private static func sectionToken(_ rawTitle: String) -> String {
+        let normalized = rawTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return (normalized.split(separator: " —", maxSplits: 1, omittingEmptySubsequences: true).first ?? "").lowercased()
     }
 
     private static func isDurationLine(_ line: String) -> Bool {
@@ -103,8 +121,7 @@ enum HubDiagnosticsPresentation {
 
     private static func displayTitle(for rawTitle: String, bundle: Bundle) -> String {
         let normalized = rawTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let prefix = normalized.split(separator: " —", maxSplits: 1, omittingEmptySubsequences: true).first ?? ""
-        switch prefix.lowercased() {
+        switch sectionToken(rawTitle) {
         case "doctor": return HubL10n.text("hub.DiagnosticsWindowController.371.242", fallback: "Environment doctor", bundle: bundle)
         case "preflight": return HubL10n.text("hub.HubDiagnosticsPresentation.preflight_label", fallback: "Preflight", bundle: bundle)
         case "status": return HubL10n.text("hub.HubDiagnosticsPresentation.status_label", fallback: "Status", bundle: bundle)

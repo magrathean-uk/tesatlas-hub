@@ -109,6 +109,10 @@ pub struct RetrySchedule {
     pub cap_ms: i64,
 }
 
+/// The longest delay of any retry schedule. A retry further ahead than this was
+/// stored while the clock was wrong.
+pub(crate) const K_RETRY_CAP_MAX_MS: i64 = 2_592_000_000;
+
 /// C9 R17, section 5: prevent shift overflow without changing delays below a cap.
 pub(crate) const K_RETRY_SHIFT_MAX: i64 = 32;
 

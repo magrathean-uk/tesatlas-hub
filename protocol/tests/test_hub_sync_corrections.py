@@ -17,6 +17,7 @@ from conformance import hub_sync, hub_sync_14
 ROOT = Path(__file__).resolve().parents[1] / "profiles/hub-sync-v1"
 CHECKPOINT = ROOT / "1.3.2"
 METADATA = ROOT / "1.4.1"
+CASES = ROOT / "1.4.2"
 FOLD = ROOT / "1.5.1"
 VEHICLE = "11111111-1111-4111-8111-111111111111"
 
@@ -31,7 +32,7 @@ def example(name):
 
 class CorrectionTests(unittest.TestCase):
     def test_corrections_pin_the_original_wire_versions(self):
-        for version, base in ((CHECKPOINT, "1.3.0"), (METADATA, "1.4.0"), (FOLD, "1.5.0")):
+        for version, base in ((CHECKPOINT, "1.3.0"), (METADATA, "1.4.0"), (CASES, "1.4.0"), (FOLD, "1.5.0")):
             with self.subTest(version=version.name):
                 profile = read(version / "profile.json")
                 self.assertEqual(profile["profile_id"], f"hub-sync-v1@{version.name}")
@@ -165,6 +166,21 @@ class CorrectionTests(unittest.TestCase):
                         compressed_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
                     with self.assertRaisesRegex(hub_sync_14.ContractError, "physical pack binding mismatch"):
                         hub_sync_14.verify_pack(test_receipt, data)
+
+    def test_each_physical_changed_set_case_gives_its_recorded_outcome(self):
+        results = list(hub_sync_14.run_fixture_cases())
+        self.assertEqual([item for item in results if not item["passed"]], [])
+        original = read(ROOT / "1.4.0/cases.json")["cases"]
+        corrected = read(CASES / "cases.json")["cases"]
+        self.assertEqual([item["case_id"] for item in results], [case["id"] for case in original])
+        self.assertEqual(read(CASES / "profile.json")["replaces_files"], ["cases.json"])
+        # The published list keeps its outcomes, but for the one no validator can give.
+        changed = {}
+        for before, after in zip(original, corrected, strict=True):
+            self.assertEqual(before["status"], after["status"])
+            if before["expected_errors"] != after["expected_errors"]:
+                changed[after["id"]] = after["expected_errors"]
+        self.assertEqual(changed, {"physical-changed-set-unsupported-client": ["request violates 1.4 schema"]})
 
     def test_publication_and_retention_have_separate_fold_conditions(self):
         supplement = read(FOLD / "profile.json")

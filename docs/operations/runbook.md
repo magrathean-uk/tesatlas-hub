@@ -12,7 +12,14 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
 ```
 
-`status` is a bounded redacted summary. `doctor` validates database integrity,
+`status` is a bounded summary for you, not for publication. It leaves out place
+labels, credentials and Tesla's ID of the car, but it shows the name you gave the
+car (`displayName`), its `vehicleId` and `sourceCarId`, and the path of the
+database, which on a Mac contains your account name. The `doctor` report shows
+these too, with Tesla's ID (`teslaEid`) and any configured host name. Before you
+share either output, remove those fields, every path and every host name.
+
+`doctor` validates database integrity,
 credentials, TLS, collector readiness, and configuration. Neither command sends
 a vehicle action.
 
@@ -84,8 +91,8 @@ and any provider restrictions before a restart. Keep one refresh owner.
 
 A `recorderProgressError` means the separate diagnostic read failed.
 The existing `recorderFreshness` field remains available. Windowed,
-disabled, history-only and Fleet Telemetry configurations keep their
-existing reporting. The watchdog never contacts the vehicle.
+disabled and history-only configurations keep their existing reporting. The
+watchdog never contacts the vehicle.
 
 For Linux `always_on` polling, check the service log for
 `prepared recorder reserve`, `released recorder reserve` and
@@ -161,8 +168,28 @@ use the app-embedded binary as the signed-in user; see
 
 An intentional stop is a stable stopped state. It stops new collection, closes
 Tesla streaming, stops the HTTP listener, and waits only for the bounded
-shutdown grace period.
+shutdown grace period. If a token exchange with Tesla is running, the stop waits
+until the answer is stored, at most 65 seconds, because Tesla sends it only once.
+The service definitions allow at least 90 seconds; do not end the process by hand
+before that.
 It does not delete history.
+
+`control sign-out` stops the service and leaves it stopped.
+`control rotate-credential-key` needs it stopped only for a moment: on macOS the
+command stops a running Hub, rotates the key and starts it again, also when the
+rotation fails. Its answer names the service `started`, or `stopped` when it was
+not running before. When the start fails, the error says that the Hub is not
+running: use **Start Hub**.
+
+On Debian, stop the service as an administrator, run either command as the service
+account and start the service again:
+
+```sh
+sudo systemctl stop tesatlas-hub.service
+sudo runuser -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control rotate-credential-key
+sudo systemctl start tesatlas-hub.service
+```
 
 On Debian, the package ships only the Hub unit, so the Hub service command is the
 whole lifecycle control.
@@ -215,6 +242,6 @@ If credentials or a paired bearer may be exposed:
 1. stop Hub;
 2. revoke the affected paired device or provider tokens;
 3. preserve redacted logs and exact version information;
-4. rotate credentials;
+4. rotate credentials (see [Start, stop, and restart](#start-stop-and-restart));
 5. run `doctor` before restart;
 6. report a product vulnerability privately under the [security policy](../../.github/SECURITY.md).

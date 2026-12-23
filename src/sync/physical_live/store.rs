@@ -154,6 +154,7 @@ pub(super) fn overlay_table_max(connection: &Connection, table: &'static str) ->
 }
 
 impl HeadSeed {
+    #[cfg(test)]
     pub(crate) fn from_rows(rows: Vec<LiveRow>, max_ids: BTreeMap<&'static str, i64>) -> Self {
         Self { rows, max_ids }
     }
@@ -594,6 +595,7 @@ impl LiveStore {
     /// transaction. Mutations at or below the cursor are skipped (a replay);
     /// a gap above it is an error. Nothing is stored when the answer is
     /// `NeedsRotation`.
+    #[cfg(test)]
     pub(crate) fn apply_mutations(
         &mut self,
         vehicle_id: Uuid,
@@ -648,21 +650,6 @@ impl LiveStore {
         }
     }
 
-    /// The highest id the overlay knows for a table: the head's own maximum
-    /// or a live row of the table, whichever is higher. A row above it is
-    /// new; a row at or below it is either a head row (an edit of history) or
-    /// one the overlay already holds.
-    pub(crate) fn known_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
-        let head_max: BTreeMap<String, i64> =
-            serde_json::from_str(&head_max_ids(&self.connection, vehicle_id)?).map_err(LiveStoreError::Json)?;
-        let live: Option<i64> = self.connection.query_row(
-            "SELECT MAX(row_id) FROM live_rows WHERE vehicle_id = ?1 AND table_name = ?2 AND origin = 1",
-            params![vehicle_id.to_string(), table],
-            |row| row.get(0),
-        )?;
-        Ok(head_max.get(table).copied().unwrap_or(0).max(live.unwrap_or(0)))
-    }
-
     /// The upper bound used by the active head for this table.
     #[cfg(test)]
     pub(crate) fn head_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
@@ -692,11 +679,6 @@ impl LiveStore {
             )?;
         }
         Ok((maxima.get("drives").copied().unwrap_or(0), maxima.get("charging_processes").copied().unwrap_or(0)))
-    }
-
-    /// Whether the overlay holds a live row.
-    pub(crate) fn has_live_row(&self, vehicle_id: Uuid, table: &'static str, id: i64) -> Result<bool, LiveStoreError> {
-        Ok(stored_row(&self.connection, vehicle_id, table, id)?.is_some_and(|stored| stored.origin == 1))
     }
 
     /// The ids of the live rows of a table (the roots and rows the overlay
@@ -743,6 +725,23 @@ impl LiveStore {
             }
         }
         Ok(None)
+    }
+
+    /// The digest and size of every pack the journal of the vehicle's active
+    /// head names.
+    pub(crate) fn journal_packs(&self, vehicle_id: Uuid) -> Result<Vec<(String, u64)>, LiveStoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT packs_json FROM live_journal WHERE vehicle_id = ?1
+              AND receipt_id = (SELECT receipt_id FROM live_heads WHERE live_heads.vehicle_id = live_journal.vehicle_id)",
+        )?;
+        let mut rows = statement.query(params![vehicle_id.to_string()])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let packs: Vec<(u32, String, u64, u64)> =
+                serde_json::from_str(&row.get::<_, String>(0)?).map_err(LiveStoreError::Json)?;
+            out.extend(packs.into_iter().map(|(_, digest, bytes, _)| (digest, bytes)));
+        }
+        Ok(out)
     }
 
     /// Every pack digest the journal of any vehicle's active head still names.
@@ -878,6 +877,7 @@ impl LiveStore {
 
     /// Every row the overlay holds (head context and live), for a fold or a
     /// comparison. Live rows only with `live_only`.
+    #[cfg(test)]
     pub(crate) fn rows(&self, vehicle_id: Uuid, live_only: bool) -> Result<Vec<LiveRow>, LiveStoreError> {
         let mut statement = self.connection.prepare(
             "SELECT table_name, row_id, row_blob FROM live_rows
@@ -938,24 +938,6 @@ impl LiveStore {
             |row| row.get(0),
         )?;
         Ok((live as u64 >= bound.max_live_rows).then_some(FoldReason::LiveRows))
-    }
-
-    pub(super) fn stored_row(
-        &self,
-        vehicle_id: Uuid,
-        table: &'static str,
-        id: i64,
-    ) -> Result<Option<StoredRow>, LiveStoreError> {
-        stored_row(&self.connection, vehicle_id, table, id)
-    }
-
-    pub(super) fn children(
-        &self,
-        vehicle_id: Uuid,
-        table: &'static str,
-        parent_id: i64,
-    ) -> Result<Vec<StoredRow>, LiveStoreError> {
-        children_of(&self.connection, vehicle_id, table, parent_id)
     }
 }
 

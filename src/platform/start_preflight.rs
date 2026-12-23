@@ -46,6 +46,22 @@ pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<u
     }
 }
 
+/// What a history-only `serve` checks before it opens its store: the preflight,
+/// then the general catalogue check, which records the set-up marker of an
+/// intact catalogue that publishes a vehicle. `restore-data` brings no marker,
+/// and without one a later loss of the catalogue would start a new, empty Hub.
+pub fn admit_history_only_serve(
+    config: &crate::config::HubConfig,
+    admission: &crate::hub_user_process::AdmittedUserHub,
+) -> io::Result<usize> {
+    let published = preflight_history_only(config)?;
+    if published > 0 {
+        crate::storage::setup_marker::check_catalogue_holding_lifetime_lock(&config.data_dir, admission)
+            .map_err(io::Error::other)?;
+    }
+    Ok(published)
+}
+
 /// The stored and the supported schema version as the Debian package's
 /// `postinst` reads them, to tell an upgrade that changes the data from one
 /// that does not. `stored` is `0` while there is no catalogue and `unknown`
@@ -135,8 +151,10 @@ fn history_only_checks(config: &crate::config::HubConfig) -> io::Result<usize> {
     // store carries the always-on era mark, which the service writes only once
     // the store holds a login. Every other store keeps the refusals below.
     let database = fs::symlink_metadata(config.database_path());
+    // The start this check admits runs the migrations, so a store that an
+    // interrupted upgrade left between two schemas passes and is finished.
     let store = if database.is_ok() {
-        Some(HubStore::open_read_only(&config.data_dir).map_err(io::Error::other)?)
+        Some(HubStore::open_migration_candidate_read_only(&config.data_dir).map_err(io::Error::other)?)
     } else {
         None
     };
@@ -166,6 +184,9 @@ fn history_only_checks(config: &crate::config::HubConfig) -> io::Result<usize> {
     let store = match (database, store) {
         (_, Some(store)) => store,
         (Err(error), None) if error.kind() == io::ErrorKind::NotFound && installation.is_none() => return Ok(0),
+        (Err(error), None) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(error.kind(), setup_marker::SetupMarkerError::CatalogueMissing));
+        }
         (Err(error), None) => return Err(error),
         (Ok(_), None) => unreachable!("a present catalogue is opened above"),
     };
@@ -683,10 +704,17 @@ mod tests {
             let ending = format!(" (schema stored={stored} supported={supported})");
             let refusal = start_preflight(&collecting).expect_err("no configured car").to_string();
             assert!(refusal.ends_with(&ending), "{refusal}");
-            // History-only admits v84, and its read-only open refuses the others.
+            // History-only admits every schema its start migrates, a
+            // half-migrated one included, and refuses only the newer one.
             match preflight_history_only(&history) {
-                Ok(published) => assert_eq!((stored, published), (84, 0)),
-                Err(refusal) => assert!(refusal.to_string().ends_with(&ending), "{refusal}"),
+                Ok(published) => {
+                    assert_eq!(published, 0);
+                    assert!(stored < supported, "{stored}");
+                }
+                Err(refusal) => {
+                    assert!(refusal.to_string().ends_with(&ending), "{refusal}");
+                    assert_eq!(stored, supported + 1, "{refusal}");
+                }
             }
         }
         let printed = answer_with_schema(serde_json::json!({ "status": "ready", "version": "1" }), Some(84)).to_string();

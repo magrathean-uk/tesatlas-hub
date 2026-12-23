@@ -1775,6 +1775,9 @@ impl LegacyAuthManager {
     /// stop from the receipt that stays unresolved.
     pub(crate) async fn shutdown(&mut self) -> Result<(), LegacyAuthManagerError> {
         self.shutdown.store(true, Ordering::Release);
+        // The process stop waits for all of this, so for the last try at a pair
+        // that the exchange received and could not write.
+        let _running = crate::runtime::shutdown::TokenExchanges::process().enter();
         if self.flight.is_running() {
             self.flight.wait().await;
         }
@@ -2176,7 +2179,7 @@ pub(crate) async fn assert_external_refresh_owner_contract() {
 }
 
 #[cfg(test)]
-mod n1_src_auth_credentials_rs_display_tests {
+mod auth_credentials_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

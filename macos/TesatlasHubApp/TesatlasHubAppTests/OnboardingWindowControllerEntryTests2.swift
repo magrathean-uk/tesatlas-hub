@@ -153,7 +153,7 @@ extension OnboardingWindowControllerTests {
     func testEntryAppearanceUsesLifecycleOwner() throws {
         try barrierRoute("Appearance") { harness in
             let before = harness.appearanceWrites.count
-            harness.send("appearancePressed")
+            harness.chooseAppearance(.dark)
             return harness.appearanceWrites.count == before + 1
         }
     }

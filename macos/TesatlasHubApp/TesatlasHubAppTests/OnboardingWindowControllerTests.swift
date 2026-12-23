@@ -550,7 +550,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
             XCTAssertEqual(completions, [.configured])
             let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
             let written = try String(contentsOf: config, encoding: .utf8)
-            XCTAssertEqual(HubController.addressLookupEnabled(in: written), ticked, written)
+            XCTAssertEqual(HubConfigEditor.addressLookupEnabled(in: written), ticked, written)
             XCTAssertEqual(written.contains("endpoint = \"https://nominatim.openstreetmap.org/\""), ticked, written)
             XCTAssertEqual(controller.addressLookupEnabled, ticked)
             let mode = try FileManager.default.attributesOfItem(atPath: config.path)[.posixPermissions] as? NSNumber
@@ -587,7 +587,9 @@ final class OnboardingWindowControllerTests: XCTestCase {
         let service = DeleteScriptedService()
         service.loaded = .loaded
         service.holdStart = true
-        let controller = HubController(commandRunner: DeleteHarnessRunner(), serviceRunner: service,
+        let runner = DeleteHarnessRunner()
+        runner.passesPreflight = true
+        let controller = HubController(commandRunner: runner, serviceRunner: service,
                                        homeDirectory: home, serviceInstalledOverride: true)
         XCTAssertTrue(try controller.setAddressLookup(true))
         var completions: [HubOnboardingCompletion] = []
@@ -597,7 +599,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(onboarding.addressLookupChoiceForTests.state, .on)
         onboarding.addressLookupChoiceForTests.performClick(nil)
         onboarding.continueForTests()
-        XCTAssertEqual(service.runArguments, [["service", "stop"]])
+        XCTAssertEqual(service.runArguments, [["service", "pause"]])
         XCTAssertTrue(controller.addressLookupEnabled)
         service.loaded = .unloaded
         wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -612,7 +614,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(onboarding.addressLookupChoiceForTests.state, .off)
 
         onboarding.continueForTests()
-        XCTAssertEqual(service.runArguments, [["service", "stop"], ["service", "start"], ["service", "start"]])
+        XCTAssertEqual(service.runArguments, [["service", "pause"], ["service", "start"], ["service", "start"]])
         XCTAssertTrue(completions.isEmpty)
         service.loaded = .loaded
         service.releaseStart()
@@ -767,6 +769,10 @@ final class OnboardingWindowControllerTests: XCTestCase {
         let selectAll = try XCTUnwrap(edit.item(withTitle: "Select All"))
         XCTAssertEqual(selectAll.keyEquivalent, "a")
         XCTAssertEqual(selectAll.keyEquivalentModifierMask, .command)
+        let find = try XCTUnwrap(edit.item(withTitle: "Find…"))
+        XCTAssertEqual(find.keyEquivalent, "f")
+        XCTAssertNil(find.target, "the focused text view answers")
+        XCTAssertEqual(find.tag, NSTextFinder.Action.showFindInterface.rawValue)
         let view = try XCTUnwrap(menu.items.compactMap(\.submenu).first { $0.title == "View" })
         let logs = try XCTUnwrap(view.item(withTitle: "Activity & Logs"))
         XCTAssertEqual(logs.keyEquivalent, "l")
@@ -1327,7 +1333,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(view.bounds.size, HubMetrics.windowSize)
         XCTAssertTrue(text.contains("Welcome to Tesatlas Hub"))
         XCTAssertTrue(text.contains(
-            "Your own Tesla telemetry collector, running privately on this Mac."
+            "Your own vehicle telemetry collector, running privately on this Mac."
         ))
         XCTAssertTrue(text.contains("Connect your Tesla"))
         XCTAssertTrue(text.contains("Collect vehicle data in the background."))
@@ -1338,7 +1344,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
         let title = try XCTUnwrap(labels(in: view).first { $0.stringValue == "Welcome to Tesatlas Hub" })
         let subtitle = try XCTUnwrap(labels(in: view).first {
-            $0.stringValue == "Your own Tesla telemetry collector, running privately on this Mac."
+            $0.stringValue == "Your own vehicle telemetry collector, running privately on this Mac."
         })
         XCTAssertEqual(title.alignment, .center)
         XCTAssertEqual(title.font?.pointSize, HubTypography.heading.pointSize)
@@ -2865,7 +2871,11 @@ final class DeleteHarness {
 }
 
 final class DeleteHarnessRunner: HubCommandRunning {
+    /// The checks made before the service is paused pass; every other command still fails.
+    var passesPreflight = false
+
     func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        if passesPreflight, arguments.last == "preflight" { completion(.success("")); return }
         completion(.failure(HubActionError.commandFailed("no status in this harness")))
     }
 }

@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Runs the Hub's import and refresh tests that need a recorder database: every test under
+# src/import/source_db marked #[ignore = "needs the disposable ... PostgreSQL fixture ..."],
+# the golden replay corpus included.
+#
+#   scripts/test-history-postgres.sh [PART_OF_A_TEST_NAME]
+#   scripts/test-history-postgres.sh --find-postgres    # print the server tools it would use, and stop
+#
+# Starts a throwaway PostgreSQL server in a private temporary folder, loads the synthetic fixture of
+# fixtures/history-recorder, gives every test a fresh copy of the database it expects, and removes
+# everything at the end. Fails unless each marked test ran once and passed. Needs cargo and the
+# PostgreSQL server tools (initdb, pg_ctl, psql); it does not run as root, because initdb refuses to.
+#
+# Env: PG_BIN   folder of the PostgreSQL server tools (default: pg_config, then the usual places)
+#      TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS   statement limit of the one test that needs a statement
+#               to be cut off (default 150); lower it on a machine that finishes within the limit
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fixture=$root/fixtures/history-recorder
+die() { echo "test-history-postgres: $*" >&2; exit 1; }
+
+find_postgres() {
+    local folder
+    [ "$(id -u)" != 0 ] || return 1
+    for folder in "${PG_BIN:-}" "$(pg_config --bindir 2>/dev/null || true)" \
+        /usr/lib/postgresql/*/bin /opt/homebrew/opt/postgresql@*/bin /usr/local/opt/postgresql@*/bin; do
+        if [ -n "$folder" ] && [ -x "$folder/initdb" ] && [ -x "$folder/pg_ctl" ] && [ -x "$folder/psql" ]; then
+            printf '%s\n' "$folder"
+            return 0
+        fi
+    done
+    return 1
+}
+pg_bin=$(find_postgres) \
+    || { echo "test-history-postgres: needs the PostgreSQL server tools (set PG_BIN) and an account other than root" >&2; exit 69; }
+if [ "${1:-}" = --find-postgres ]; then printf '%s\n' "$pg_bin"; exit 0; fi
+[ "$#" -le 1 ] || die "usage: scripts/test-history-postgres.sh [PART_OF_A_TEST_NAME]"
+only=${1:-}
+
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/tesatlas-history-pg.XXXXXX")
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+cleanup() {
+    if [ -s "$work/data/postmaster.pid" ]; then
+        "$pg_bin/pg_ctl" -D "$work/data" -m immediate -w stop >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The marked tests: "two-car", "scale" or "replay", then the function name. The marker says which
+# database the test expects, so a new test joins this run by its marker alone.
+marker='#\[ignore = "needs the disposable .*PostgreSQL fixture'
+source_files=$(grep -rlE "$marker" "$root/src/import/source_db") || die "no test is marked for this fixture"
+printf '%s\n' "$source_files" | while IFS= read -r file; do
+    awk '
+        /#\[ignore = "needs the disposable .*PostgreSQL fixture/ {
+            kind = "two-car"
+            if (/with the scale history/) kind = "scale"
+            if (/fixture server/) kind = "replay"
+            next
+        }
+        kind != "" && /^[[:space:]]*(pub(\([a-z]+\))? )?(async )?fn / {
+            sub(/^.*fn /, ""); sub(/[(<].*$/, "")
+            print kind, $0
+            kind = ""
+        }
+    ' "$file"
+done > "$work/marked"
+marked=$(grep -c . "$work/marked" || true)
+[ "$marked" = "$(grep -rhE "$marker" "$root/src/import/source_db" | grep -c .)" ] \
+    || die "a marked test has no function this script can read"
+
+cd "$root"
+cargo test --locked --lib -- --ignored --list > "$work/listed"
+while read -r kind name; do
+    case $name in *"$only"*) ;; *) continue ;; esac
+    path=$(sed -n "s/^\(.*::$name\): test\$/\1/p" "$work/listed")
+    [ "$(printf '%s\n' "$path" | grep -c .)" = 1 ] || die "the build does not list $name exactly once"
+    printf '%s %s\n' "$kind" "$path"
+done < "$work/marked" > "$work/tests"
+expected=$(grep -c . "$work/tests" || true)
+[ "$expected" -gt 0 ] || die "no marked test name holds: $only"
+
+# The owner is reachable through the socket in this private folder only; the reader, which the
+# Hub's code under test uses, comes over loopback TCP with a password.
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+socket=$work/s
+[ "${#socket}" -le 85 ] || die "TMPDIR is too long for a PostgreSQL socket path"
+mkdir "$socket"
+"$pg_bin/initdb" -D "$work/data" --username=fixture_owner --auth-local=trust --auth-host=reject \
+    --encoding=UTF8 --locale=C > "$work/initdb.log" 2>&1 || { cat "$work/initdb.log" >&2; die "initdb failed"; }
+cat > "$work/data/pg_hba.conf" <<'HBA'
+local all fixture_owner trust
+host source_fixture fixture_reader 127.0.0.1/32 scram-sha-256
+HBA
+"$pg_bin/pg_ctl" -D "$work/data" -l "$work/postgres.log" -w start > /dev/null \
+    -o "-h 127.0.0.1 -p $port -k $socket -c unix_socket_permissions=0700 -c timezone=UTC -c fsync=off -c autovacuum=off" \
+    || { cat "$work/postgres.log" >&2; die "PostgreSQL did not start"; }
+owner() { # DATABASE [psql argument...]
+    local database=$1; shift
+    PGOPTIONS='-c client_min_messages=warning' "$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -U fixture_owner -d "$database" "$@"
+}
+# The seeds insist on a database called "recorder". It is copied once without the scale data and
+# then becomes the scale database itself. The tests know the reader as fixture_reader.
+owner postgres -c 'CREATE DATABASE recorder'
+owner recorder -f "$fixture/schema.sql" -f "$fixture/two-car.sql"
+sed 's/tesatlas_reader/fixture_reader/g' "$fixture/reader-role.sql" | owner recorder
+owner recorder -c "ALTER ROLE fixture_reader PASSWORD 'fixture-password'" -c 'VACUUM ANALYZE'
+owner postgres -c 'CREATE DATABASE two_car TEMPLATE recorder'
+owner recorder -f "$fixture/scale.sql" -c 'VACUUM ANALYZE'
+
+export TESATLAS_HUB_W07_TEST_SOURCE="postgresql://fixture_reader@127.0.0.1:$port/source_fixture"
+export TESATLAS_HUB_W07_TEST_SOCKET="$socket"
+echo "test-history-postgres: $expected of $marked marked tests"
+passed=0
+failed=
+while read -r kind path <&3; do
+    case $kind in scale) template=recorder ;; *) template=two_car ;; esac
+    owner postgres -c 'DROP DATABASE IF EXISTS source_fixture WITH (FORCE)' \
+        -c "CREATE DATABASE source_fixture TEMPLATE $template"
+    status=0
+    cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
+    # A filter that matches nothing also exits 0, so the counts decide.
+    if [ "$status" = 0 ] && grep -qx 'running 1 test' "$work/test.log" \
+        && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$work/test.log"; then
+        passed=$((passed + 1))
+        echo "PASS $path"
+    else
+        failed="$failed $path"
+        cat "$work/test.log"
+        echo "FAIL $path"
+    fi
+done 3< "$work/tests"
+echo "test-history-postgres: $passed of $expected passed"
+if [ -n "$failed" ] || [ "$passed" != "$expected" ]; then
+    printf 'failed: %s\n' $failed
+    exit 1
+fi

@@ -118,7 +118,7 @@ pub const KNOWN_CODES: &[&str] = &[
     "access_refused", "saved_source_invalid", "password_unreadable", "cursor_key_unavailable",
     "clock_unavailable", "different_history", "no_stored_checkpoint", "checkpoint_unavailable",
     "history_too_large", "too_many_changes", "basis_changed", "refresh_timed_out", "source_refused",
-    "insufficient_free_space", "sync_packs_behind", "rebuild_crashed", "import_failed",
+    "source_tls_declined", "insufficient_free_space", "sync_packs_behind", "rebuild_crashed", "import_failed",
     // Collector classes, operations and providers.
     "store", "post_clear_scrub", "Legacy", "Fleet", "legacy", "fleet",
     // SQLite journal modes.
@@ -548,6 +548,15 @@ mod client {
         Some(guard)
     }
 
+    /// Whether reporting is asked for but its address cannot be used, so
+    /// nothing would ever be sent. An absent or empty address asks for nothing.
+    pub(super) fn address_is_unusable(dsn: Option<&std::ffi::OsStr>) -> bool {
+        dsn.is_some_and(|dsn| match dsn.to_str() {
+            Some(dsn) => !dsn.trim().is_empty() && options(dsn, String::new()).is_none(),
+            None => true,
+        })
+    }
+
     /// The client options of an opted-in Hub: no tracing, no default
     /// integrations (contexts, panic payloads, debug images), and every
     /// outbound path (events, breadcrumbs and the transport itself) rebuilt
@@ -709,11 +718,18 @@ fn send_checkin(
 /// Starts the heartbeat monitor of a serving Hub: one check-in every
 /// [`HEARTBEAT_INTERVAL`] while the process runs, so a missed check-in tells
 /// an uptime monitor the Hub stopped. Does nothing unless reporting is enabled.
-/// Must be called inside a Tokio runtime.
+/// It also says once in the service log whether reporting works, never the
+/// address: a monitor that never heard from this Hub cannot report it missing.
+/// Must be called inside a Tokio runtime, once logging is installed.
 pub fn spawn_heartbeat() {
+    #[cfg(feature = "sentry")]
+    if client::address_is_unusable(std::env::var_os(DSN_ENV).as_deref()) {
+        tracing::warn!("error reporting is off: the address in TESATLAS_HUB_SENTRY_DSN is not valid");
+    }
     if !enabled() {
         return;
     }
+    tracing::info!("error reporting is active");
     tokio::spawn(async {
         loop {
             Job::start("hub-heartbeat", HEARTBEAT_INTERVAL.as_secs() / 60).finish(true);
@@ -755,6 +771,19 @@ mod tests {
     fn only_known_codes_pass() {
         assert!(is_known_code("too_many_changes") && is_known_code("NotFound"));
         assert!(!is_known_code("too many changes") && !is_known_code("/home/alice") && !is_known_code(""));
+    }
+
+    #[cfg(feature = "sentry")]
+    #[test]
+    fn a_mistyped_reporting_address_is_told_apart_from_none() {
+        let unusable = |dsn: &str| client::address_is_unusable(Some(std::ffi::OsStr::new(dsn)));
+        assert!(!client::address_is_unusable(None));
+        for asks_for_nothing_or_works in ["", "  ", "http://synthetic@127.0.0.1/1"] {
+            assert!(!unusable(asks_for_nothing_or_works), "{asks_for_nothing_or_works:?}");
+        }
+        for mistyped in ["127.0.0.1/1", "http://127.0.0.1/1", "http//synthetic@127.0.0.1/1"] {
+            assert!(unusable(mistyped), "{mistyped:?}");
+        }
     }
 
     #[cfg(feature = "sentry")]

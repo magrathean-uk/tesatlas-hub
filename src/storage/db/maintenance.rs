@@ -1028,6 +1028,11 @@ impl HubStore {
     /// a different holder of exactly that lock can prove the predecessor
     /// has exited, without waiting a full lease after a service restart.
     /// Neither a second run within one lifetime nor a copied catalogue can.
+    ///
+    /// On every platform that holder also replaces a lease whose heartbeat is
+    /// more than one lease length ahead of the clock. It was written before the
+    /// clock was set back, and waiting for its expiry could stop collection for
+    /// days.
     pub(crate) fn acquire_admitted_collector_lease(
         &self,
         now_ms: i64,
@@ -1087,6 +1092,24 @@ impl HubStore {
                 restarted = prior != lifetime && saved == marker(scope, prior, &instance);
             }
         }
+        // A running collector renews at the current time, so a heartbeat this far
+        // ahead is no sign of life. The directory lock excludes another process; a
+        // lease this process still holds is left alone. No downtime is recorded: a
+        // time ahead of the clock does not say when the predecessor fell silent.
+        let mut written_ahead = false;
+        if admission.is_some() {
+            let ahead: Option<String> = transaction
+                .query_row(
+                    "SELECT instance_id FROM supervised_collector_lease
+                      WHERE singleton_id = 1 AND heartbeat_at_ms > ?1",
+                    [lease_until_ms],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(StoreError::Query)?;
+            let own = self.refresh_fence.slot().map(|held| held.to_string());
+            written_ahead = ahead.is_some() && ahead != own;
+        }
         // The predecessor's heartbeat is the only record of when it fell silent and
         // the replacement overwrites it, so the downtime it starts is made durable in
         // this same transaction (C3 R8, B2 round 3, MIG-R3-1).
@@ -1108,7 +1131,7 @@ impl HubStore {
                     lease.instance_id.to_string(),
                     now_ms,
                     lease_until_ms,
-                    restarted
+                    restarted || written_ahead
                 ],
             )
             .map_err(StoreError::SupervisedCollectorLeaseWrite)?;

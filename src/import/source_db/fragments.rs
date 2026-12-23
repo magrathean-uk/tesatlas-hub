@@ -30,10 +30,11 @@ use crate::{
     source_db_parity::{SourceDbEvidenceError, SourceDbEvidenceFingerprint},
     source_db_projection::{
         BrokenDriveTracker, ChargeProjectionFacts, DriveRelations, ProjectionReport, PositionDetachmentPolicy,
-        SourceDbAddress, SourceDbCar, SourceDbCharge, SourceDbChargingProcess, SourceDbDrive,
-        SourceDbGeofence, SourceDbPosition, SourceDbProjectionError, SourceDbState, SourceDbUpdate,
-        handed_over_drive_id, project_car, project_charge, project_charge_sample, project_drive,
-        project_position, project_state, project_update, retain_current_open_state,
+        SourceClock, SourceDbAddress, SourceDbCar, SourceDbCharge, SourceDbChargingProcess,
+        SourceDbDrive, SourceDbGeofence, SourceDbPosition, SourceDbProjectionError, SourceDbState,
+        SourceDbUpdate, cleared_charge_readings, cleared_drive_readings, cleared_position_readings,
+        cleared_sample_readings, live_drive_id, project_car, project_charge, project_charge_sample,
+        project_drive, project_position, project_state, project_update, retain_current_open_state,
     },
     source_db_stage::{SourceDbStage, SourceDbStageError, SourceDbStageFormat, SourceDbStageTable},
 };
@@ -561,6 +562,7 @@ fn write_drive_fragments(
                 .ok_or(SourceDbFragmentError::ReportOverflow)?;
             return Ok(());
         };
+        report.cleared_readings += cleared_drive_readings(&drive, &projected);
         accumulator.prepare(sink, |_| Ok((1, serialized_bytes(&projected)?)))?;
         accumulator.drives.push(projected);
         report.completed_drives = report
@@ -581,23 +583,31 @@ fn write_position_fragments(
 ) -> Result<crate::import::broken_drive_repair::BrokenDriveCandidateIndex, SourceDbFragmentError> {
     let mut projected_drives = HashMap::new();
     let mut source_drives = Vec::new();
+    let mut clock = SourceClock::default();
     for_each_page::<SourceDbDrive, _>(stage, SourceDbStageTable::Drives, |drive| {
         if let Some(projected) = project_drive_from_stage(stage, &drive, car.id)? {
             projected_drives.insert(drive.id, Arc::new(projected));
         }
+        clock.observe_session(drive.start_date_ms, drive.end_date_ms);
         source_drives.push(drive);
         Ok(())
     })?;
     let mut broken_drives = BrokenDriveTracker::new(&source_drives, car.id);
     for_each_page::<SourceDbState, _>(stage, SourceDbStageTable::States, |state| {
         broken_drives.observe_state(&state);
+        clock.observe_span(state.start_date_ms, state.end_date_ms);
         Ok(())
     })?;
     for_each_page::<SourceDbChargingProcess, _>(stage, SourceDbStageTable::ChargingProcesses, |process| {
         broken_drives.observe_charging_process(&process);
+        clock.observe_session(process.start_date_ms, process.end_date_ms);
         Ok(())
     })?;
-    let held_drive_id = handed_over_drive_id(&source_drives, car.id);
+    for_each_page::<SourceDbUpdate, _>(stage, SourceDbStageTable::Updates, |update| {
+        clock.observe_span(update.start_date_ms, update.end_date_ms);
+        Ok(())
+    })?;
+    let held_drive_id = live_drive_id(&source_drives, car.id, &clock);
     let detachment = Arc::new(PositionDetachmentPolicy::new(&source_drives, car.id, held_drive_id));
     let mut expected_detached = 0_u64;
     drop(source_drives);
@@ -615,9 +625,13 @@ fn write_position_fragments(
         let next_after_id = page.next_after_id;
         for row in &page.rows {
             broken_drives.observe(&row.value);
-            expected_detached += u64::from(detachment.expects_detachment(&row.value));
         }
         page.rows.retain(|row| {
+            if !row.value.has_usable_coordinate() {
+                report.skipped_unlocated_positions += 1;
+                return false;
+            }
+            expected_detached += u64::from(detachment.expects_detachment(&row.value));
             let held = row.value.drive_id.is_some() && row.value.drive_id == held_drive_id;
             if held {
                 report.held_open_session_positions += 1;
@@ -661,6 +675,7 @@ fn append_projected_positions(
         .detached_positions
         .checked_add(page.detached)
         .ok_or(SourceDbFragmentError::ReportOverflow)?;
+    report.cleared_readings += page.cleared;
     for projected in page.rows? {
         let position = projected.position;
         let Some(drive) = projected.drive else {
@@ -706,6 +721,7 @@ fn write_charge_fragments(
         |process| {
             let (projected_charge, sample_facts) =
                 project_charge_from_stage(stage, &process, car.id)?;
+            report.cleared_readings += cleared_charge_readings(&process, &projected_charge);
             report.projected_charges = report
                 .projected_charges
                 .checked_add(1)
@@ -750,6 +766,7 @@ fn append_charge_samples(
                 });
             }
             let projected = project_charge_sample(&row.value);
+            report.cleared_readings += cleared_sample_readings(&row.value, &projected);
             let charge_is_present = accumulator.charge_ids.contains(&charge.id);
             accumulator.prepare_with_parent(
                 sink,
@@ -979,6 +996,8 @@ struct PositionProjectionResult {
     ordinal: u64,
     rows: Result<Vec<ProjectedPosition>, SourceDbFragmentError>,
     detached: u64,
+    /// Readings outside their range, cleared in this page's rows.
+    cleared: u64,
 }
 
 /// Project position pages on two bounded workers. Stage reads and fragment
@@ -1022,6 +1041,7 @@ impl PositionProjectionPool {
                     };
                     debug_assert_eq!(job.car_id, car_id);
                     let mut detached = 0_u64;
+                    let mut cleared = 0_u64;
                     let rows = job
                         .rows
                         .into_iter()
@@ -1036,21 +1056,11 @@ impl PositionProjectionPool {
                                     }
                                 },
                             };
-                            let position = match &drive {
-                                Some(_) => match project_position(&row.value, car_id, true) {
-                                    Ok(Some(projected)) => Ok(projected),
-                                    Ok(None) => {
-                                        Err(SourceDbFragmentError::PositionProjectionMissing)
-                                    }
-                                    Err(error) => Err(error.into()),
-                                },
-                                None => project_position(&row.value, car_id, false)
-                                    .map(|value| {
-                                        value.expect("unattached history position projects")
-                                    })
-                                    .map_err(SourceDbFragmentError::from),
-                            };
-                            let position = position?;
+                            // Positions without a usable coordinate were left
+                            // out before the page was submitted.
+                            let position = project_position(&row.value, car_id, drive.is_some())?
+                                .ok_or(SourceDbFragmentError::PositionProjectionMissing)?;
+                            cleared += cleared_position_readings(&row.value);
                             detachment.validate(&row.value, &position)?;
                             Ok(ProjectedPosition { position, drive })
                         })
@@ -1059,6 +1069,7 @@ impl PositionProjectionPool {
                         ordinal: job.ordinal,
                         rows,
                         detached,
+                        cleared,
                     };
                     if result_sender.send(result).is_err() {
                         return;
@@ -2068,7 +2079,7 @@ pub enum SourceDbFragmentError {
 mod tests;
 
 #[cfg(test)]
-mod n1_src_import_source_db_fragments_rs_display_tests {
+mod import_source_db_fragments_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

@@ -14,22 +14,25 @@ Local agent guidance is separate from tracked public documentation.
 
 A suitable About description is:
 
-> Self-hosted Tesla telemetry collector and local Tesatlas sync hub, written in Rust.
+> Self-hosted vehicle telemetry collector and local Tesatlas sync hub, written in Rust.
 
-Website: [teslatlas.eu](https://teslatlas.eu).
-Suggested topics: `tesla`, `telemetry`, `self-hosted`, `rust`, `sqlite`, `data-import`,
+Website: [magrathean.uk/solutions/tesatlas](https://magrathean.uk/solutions/tesatlas/).
+Suggested topics: `vehicle-telemetry`, `self-hosted`, `rust`, `sqlite`, `data-import`,
 `macos`, `debian`.
 
 ## Review remote settings separately
 
 Check the live repository before stating which controls are enabled. Source files
-do not establish private advisory availability, branch protection, required reviews,
+do not establish private vulnerability reporting, branch protection, required reviews,
 secret scanning, dependency alerts or merge settings. Do not advertise automated
 checks when validation was performed locally.
 
 `CODEOWNERS` identifies review ownership. The contribution and security policies
 supply the rights process and private reporting route. Keep executed agreements,
 signatures and identity records outside the public repository.
+
+Keep private vulnerability reporting switched on. The security policy sends
+reporters to its **Report a vulnerability** button.
 
 Changes to remote settings, tags or publication require a separate authorised
 operation. Documentation changes do not apply them.

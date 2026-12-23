@@ -2,7 +2,11 @@
 
 ARG SOURCE_DATE_EPOCH
 
-FROM rust:1.98-bookworm@sha256:828077e0f5ed0401fbd9cb5b4d5dedca23bd13c7fe032f3e8b7313e7acd2a57f AS builder
+# The builder image follows the pinned Rust release and gets no updates once a
+# newer Rust is out, so the public CA roots come from their own, newer image.
+FROM buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c AS roots
+
+FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
 ARG TESATLAS_HUB_SOURCE_COMMIT
 ARG SOURCE_DATE_EPOCH
 WORKDIR /build
@@ -24,6 +28,7 @@ COPY examples ./examples
 COPY tests ./tests
 COPY fixtures/source-corpus/v1/updates-lossless-selected-car.sql ./fixtures/source-corpus/v1/updates-lossless-selected-car.sql
 COPY packaging/docker/initialize-volume.sh ./packaging/docker/initialize-volume.sh
+COPY --from=roots /etc/ssl/certs/ca-certificates.crt ./ca-certificates.crt
 RUN TESATLAS_HUB_SOURCE_COMMIT="${TESATLAS_HUB_SOURCE_COMMIT}" \
     SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
     cargo build --locked --release --bin tesatlas-hub \
@@ -33,7 +38,7 @@ RUN TESATLAS_HUB_SOURCE_COMMIT="${TESATLAS_HUB_SOURCE_COMMIT}" \
         /image-root/usr/local/libexec \
         /image-root/usr/share/doc/tesatlas-hub \
     && install -d -o 10001 -g 10001 -m 0755 /image-root/var/lib/tesatlas-hub \
-    && install -m 0644 /etc/ssl/certs/ca-certificates.crt \
+    && install -m 0644 ca-certificates.crt \
         /image-root/etc/ssl/certs/ca-certificates.crt \
     && install -m 0755 /build/target/release/tesatlas-hub \
         /image-root/usr/local/bin/tesatlas-hub \
@@ -42,7 +47,7 @@ RUN TESATLAS_HUB_SOURCE_COMMIT="${TESATLAS_HUB_SOURCE_COMMIT}" \
     && install -m 0644 LICENSE NOTICE /image-root/usr/share/doc/tesatlas-hub/ \
     && find /image-root -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
-FROM debian:13-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS runtime
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG TESATLAS_HUB_SOURCE_COMMIT
 ARG SOURCE_DATE_EPOCH
 ARG HUB_UID=10001
@@ -50,7 +55,7 @@ ARG HUB_GID=10001
 
 # Keep the runtime independent of mutable package repositories. One staged
 # rootfs copy carries exact ownership, modes, file contents and commit-epoch
-# mtimes. The pinned builder supplies the public root bundle needed by Hub's
+# mtimes. The pinned roots image supplies the public root bundle needed by Hub's
 # outbound TLS clients; the private Compose health probe trusts only its
 # explicitly mounted CA.
 COPY --from=builder /image-root/ /

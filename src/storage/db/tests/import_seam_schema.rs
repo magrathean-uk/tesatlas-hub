@@ -228,10 +228,10 @@ fn import_seam_schema_v80_creates_both_tables() {
     // the range, and gains both empty tables.
     let (_directory, connection) = seam_v79_catalogue();
     seam_seed_imported_rows(&connection);
-    let (_, _, before) = super::g2_4_m1::schema_snapshot(&connection);
+    let (_, _, before) = super::schema_floor::schema_snapshot(&connection);
     migrate(&connection).labelled_ok(test, "a v79 store with imported rows migrates");
     check(&connection, "an upgraded v79 store");
-    let (_, _, after) = super::g2_4_m1::schema_snapshot(&connection);
+    let (_, _, after) = super::schema_floor::schema_snapshot(&connection);
     assert!(
         before.iter().all(|(table, rows)| after.get(table) == Some(rows)),
         "{test}: every v79 row is unchanged"
@@ -277,12 +277,12 @@ fn import_seam_schema_v80_refuses_translated_rows() {
         seam_materialise(&connection, table, id);
         seam_catalogue_legacy(&connection, entity, id);
         seam_catalogue_current(&connection, entity, ordinal, id);
-        let before = super::g2_4_m1::schema_snapshot(&connection);
+        let before = super::schema_floor::schema_snapshot(&connection);
         for attempt in 0..2 {
             let error = migrate(&connection).labelled_err(test, "a translated row is refused");
             assert_eq!(seam_refusal(error), (table, 1), "{test}: {table} attempt {attempt}");
             assert_eq!(
-                super::g2_4_m1::schema_snapshot(&connection),
+                super::schema_floor::schema_snapshot(&connection),
                 before,
                 "{test}: {table}: the refused store keeps its version, schema and rows"
             );
@@ -314,7 +314,7 @@ fn import_seam_schema_v80_refuses_pre_seam_hub_rows_unchanged() {
             )
             .unwrap();
     });
-    let before = super::g2_4_m1::schema_snapshot(&seam_raw(temporary.path()));
+    let before = super::schema_floor::schema_snapshot(&seam_raw(temporary.path()));
     assert_eq!(before.0, V79);
     for attempt in 0..2 {
         let error = HubStore::initialize(temporary.path())
@@ -323,7 +323,7 @@ fn import_seam_schema_v80_refuses_pre_seam_hub_rows_unchanged() {
         assert!(error.to_string().contains("materialised_charges"), "{test}: the message names the table");
         assert_eq!(seam_refusal(error), ("materialised_charges", 2), "{test}: attempt {attempt}");
         assert_eq!(
-            super::g2_4_m1::schema_snapshot(&seam_raw(temporary.path())),
+            super::schema_floor::schema_snapshot(&seam_raw(temporary.path())),
             before,
             "{test}: the refused store is unchanged"
         );
@@ -340,17 +340,17 @@ fn import_seam_schema_v80_refuses_pre_seam_hub_rows_unchanged() {
 
     // A floor (v78) store holding Hub rows is refused before the credential
     // rung, so not even that rung's change is made.
-    let floor = super::g2_4_m1::copied_store(include_bytes!(
+    let floor = super::schema_floor::copied_store(include_bytes!(
         "../../../../fixtures/g2-4/m1/store-f.sqlite.zst"
     ));
-    let floor_before = super::g2_4_m1::schema_snapshot(&seam_raw(floor.path()));
+    let floor_before = super::schema_floor::schema_snapshot(&seam_raw(floor.path()));
     assert_eq!(floor_before.0, MIN_STORE_VERSION);
     let error = HubStore::initialize(floor.path())
         .map(|_| ())
         .labelled_err(test, "a floor store with Hub rows is refused");
     assert_eq!(seam_refusal(error), ("materialised_charges", 1));
     assert_eq!(
-        super::g2_4_m1::schema_snapshot(&seam_raw(floor.path())),
+        super::schema_floor::schema_snapshot(&seam_raw(floor.path())),
         floor_before,
         "{test}: the refused floor store keeps version 78 and every row"
     );
@@ -563,22 +563,22 @@ fn import_seam_schema_v80_reopen_is_idempotent() {
     assert_eq!(schema_version(&connection).unwrap(), V79);
     assert!(SEAM_TABLES.iter().all(|seam| !seam_table_present(&connection, seam)));
     migrate(&connection).labelled_ok(test, "the interrupted rung runs again");
-    let first = super::g2_4_m1::schema_snapshot(&connection);
+    let first = super::schema_floor::schema_snapshot(&connection);
     assert_eq!(first.0, SCHEMA_VERSION);
     for attempt in 0..2 {
         migrate(&connection).labelled_ok(test, "a v80 store migrates as a no-op");
-        assert_eq!(super::g2_4_m1::schema_snapshot(&connection), first, "{test}: attempt {attempt}");
+        assert_eq!(super::schema_floor::schema_snapshot(&connection), first, "{test}: attempt {attempt}");
     }
 
     // The ordinary store open is a no-op on a v80 store, too.
     let temporary = seam_v79_store(|_, _| {});
     let opened = HubStore::initialize(temporary.path()).labelled_ok(test, "first open migrates");
     drop(opened);
-    let snapshot = super::g2_4_m1::schema_snapshot(&seam_raw(temporary.path()));
+    let snapshot = super::schema_floor::schema_snapshot(&seam_raw(temporary.path()));
     assert_eq!(snapshot.0, SCHEMA_VERSION);
     for _ in 0..2 {
         drop(HubStore::initialize(temporary.path()).labelled_ok(test, "reopen"));
-        assert_eq!(super::g2_4_m1::schema_snapshot(&seam_raw(temporary.path())), snapshot);
+        assert_eq!(super::schema_floor::schema_snapshot(&seam_raw(temporary.path())), snapshot);
     }
 }
 

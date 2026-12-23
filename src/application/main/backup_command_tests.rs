@@ -313,6 +313,47 @@ async fn backup_plaintext_directory_needs_the_explicit_flag() {
     assert!(error.to_string().contains("not a directory"), "{error}");
 }
 
+/// A failed offline backup names the unfinished files that stay in the
+/// destination, and adds nothing when there are none.
+#[test]
+fn backup_offline_failure_names_the_unfinished_files() {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    use tesatlas_hub::data_recovery::DataRecoveryError;
+
+    let hub = fixture();
+    let store = HubStore::initialize(&hub.data).expect("store");
+    let request = EncryptedBackupRequest::new(&hub.destination, PASSWORD);
+    let refusal = |error| crate::offline_backup_refusal(&store, &request, error).to_string();
+    assert_eq!(
+        refusal(DataRecoveryError::Cancelled),
+        DataRecoveryError::Cancelled.to_string()
+    );
+
+    let generation = uuid::Uuid::new_v4();
+    let name = format!(".teslatlas-hub-backup-{generation}.partial");
+    let partial = hub.destination.join(&name);
+    fs::write(&partial, b"cut short").expect("partial");
+    let metadata = fs::metadata(&partial).expect("partial");
+    rusqlite::Connection::open(hub.data.join(&hub.database_file))
+        .expect("catalogue")
+        .execute(
+            "INSERT INTO backup_runs(generation, destination, file_device, file_inode, started_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![
+                generation.to_string(),
+                hub.destination.as_os_str().as_bytes(),
+                metadata.dev().to_string(),
+                metadata.ino().to_string(),
+            ],
+        )
+        .expect("recorded run");
+    let message = refusal(DataRecoveryError::Cancelled);
+    assert!(
+        message.starts_with(&DataRecoveryError::Cancelled.to_string()) && message.contains(&name),
+        "{message}"
+    );
+}
+
 /// The password is never an argument: no command accepts one.
 #[test]
 fn backup_commands_take_no_password_argument() {

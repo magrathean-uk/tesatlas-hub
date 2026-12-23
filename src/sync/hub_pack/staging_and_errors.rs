@@ -190,7 +190,7 @@ impl ProjectionPackError {
 }
 
 #[cfg(test)]
-mod n1_src_sync_hub_pack_staging_and_errors_rs_display_tests {
+mod sync_hub_pack_staging_and_errors_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

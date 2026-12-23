@@ -546,13 +546,13 @@ fn always_on_seals_each_vehicle_at_clean_instants() {
     rig.clock.advance(120);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(hub.take_coverage_sealed());
-    assert_eq!(seals(&db()), vec![(b.clone(), start_ms, start_ms + 120_000)]);
+    assert_eq!(seals(&db()), vec![(b.clone(), start_ms, start_ms + 100_001)]);
     // B's next drive is sealed too while A still charges.
     hub_drive(&db(), &b, 2, start_ms + 150_000, start_ms + 200_000);
     rig.clock.advance(120);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(hub.take_coverage_sealed(), "A's open charge held back B's drive");
-    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms + 120_000, start_ms + 240_000)));
+    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms + 100_001, start_ms + 200_001)));
     rig.clock.advance(60);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(!hub.take_coverage_sealed(), "nothing new, nothing sealed");
@@ -566,7 +566,7 @@ fn always_on_seals_each_vehicle_at_clean_instants() {
     hub_position(&db(), &b, 31, Some(3), now_ms + 500);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(hub.take_coverage_sealed());
-    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms + 240_000, now_ms + 501)));
+    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms + 200_001, now_ms + 501)));
     let coverage = crate::import::source_db::seam::HubCoverage::for_store(&db(), &b).unwrap();
     assert!(coverage.contains(now_ms + 500), "the drive's last position is sealed");
 
@@ -582,7 +582,7 @@ fn always_on_seals_each_vehicle_at_clean_instants() {
     rig.clock.advance(60);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(hub.take_coverage_sealed());
-    assert_eq!(seals(&db()).last(), Some(&(a.clone(), start_ms, now_ms + 60_000)));
+    assert_eq!(seals(&db()).last(), Some(&(a.clone(), start_ms, now_ms + 30_001)));
 
     // A restart keeps the era start and seals nothing again.
     let count = seals(&db()).len();
@@ -672,7 +672,7 @@ fn always_on_seals_sessions_inherited_at_the_take_over() {
     rig.clock.advance(120);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(hub.take_coverage_sealed(), "the inherited drive's close is sealed");
-    assert_eq!(seals(&db()), vec![(a.clone(), start_ms, start_ms + 120_000)]);
+    assert_eq!(seals(&db()), vec![(a.clone(), start_ms, drive_to + 1)]);
     let coverage = crate::import::source_db::seam::HubCoverage::for_store(&db(), &a).unwrap();
     assert!(coverage.contains(start_ms + 50_000) && coverage.contains(drive_to));
     assert!(!coverage.contains(start_ms - 300_000), "the source's part stays the source's");
@@ -694,7 +694,7 @@ fn always_on_seals_sessions_inherited_at_the_take_over() {
     rig.clock.advance(120);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(hub.take_coverage_sealed(), "the inherited charge's close is sealed");
-    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms, start_ms + 240_000)));
+    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms, charge_to + 1)));
     let coverage = crate::import::source_db::seam::HubCoverage::for_store(&db(), &b).unwrap();
     assert!(coverage.contains(charge_to), "the Hub's last sample is sealed");
 

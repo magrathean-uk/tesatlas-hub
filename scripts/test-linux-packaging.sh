@@ -1118,6 +1118,20 @@ for reason in collector_absent collector_auth_terminal; do
         || fail "the upgrade does not say what needs attention: $reason"
 done
 
+# A history pack is missing: the migrated Hub runs and serves the rest, so it is
+# not stopped, and the upgrade says what to do.
+begin_upgrade
+configure_upgrade HUB_STORED_SCHEMA=84 HUB_READY=0 HUB_MODE=always_on HUB_REASON=published_content_unservable \
+    || fail 'a missing history pack failed the upgrade'
+assert_file_is "$installed_binary" new-binary 'a missing history pack'
+grep -Fq ' init' "$hub_status_log" || fail 'an upgrade with a missing history pack did not migrate'
+if tail -n 1 "$systemctl_log" | grep -Fq 'stop tesatlas-hub.service'; then
+    fail 'a missing history pack left the Hub stopped'
+fi
+[ ! -e "$maintainer_state" ] || fail 'a missing history pack left the upgrade unfinished'
+grep -Fq 'a stored history pack is missing or damaged' "$test_root/upgrade-output" \
+    || fail 'the upgrade does not name the missing history pack'
+
 # The configuration is refused before the data is looked at: the old Hub comes
 # back, and the owner reads why.
 begin_upgrade
@@ -1633,7 +1647,7 @@ grep -Fqx "Version: 1.0.0-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh" "
     || fail 'stable semver was not mapped to a Debian revision with the build identity'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
-grep -Fqx 'Description: Self-hosted multi-car Tesla telemetry hub' "$captured_control" \
+grep -Fqx 'Description: Self-hosted multi-car vehicle telemetry hub' "$captured_control" \
     || fail 'package description does not describe multi-car support'
 : > "$strip_log"
 run_package good_arm64 arm64 || fail 'valid dynamic arm64 ELF rejected'
@@ -1662,7 +1676,7 @@ build_version() {
         SOURCE_DATE_EPOCH=$build_epoch
         export SOURCE_DATE_EPOCH
         set -- --binary fake-binary --version 1.0.0 --source-commit "$build_commit" \
-            --architecture amd64 --output "$test_root/build-version.deb" \
+            --architecture amd64 --output-dir "$test_root/build-version" \
             --legal-bundle "$legal_bundle_base"
         [ -z "$build_count" ] || set -- "$@" --commit-count "$build_count"
         [ -z "$build_flavour" ] || set -- "$@" --flavour "$build_flavour"
@@ -1695,6 +1709,11 @@ version_a_sentry=$(build_version 700 "$commit_a" sentry) || fail 'sentry build w
     || fail "sentry build version is $version_a_sentry"
 [ "$version_a" = "$version_a_again" ] || fail 'one build identity gave two Debian versions'
 [ "$version_a" != "$version_b" ] || fail 'two builds share one Debian version'
+# A rollback needs the earlier package file, so the later build has its own name.
+for kept_version in "$version_a" "$version_b"; do
+    [ -f "$test_root/build-version/tesatlas-hub_${kept_version}_amd64.deb" ] \
+        || fail "no package file is named after build $kept_version"
+done
 [ "$version_a" != "$version_a_sentry" ] || fail 'a flavour build shares the stock version'
 # The version does not depend on the caller's clock.
 version_a_other_clock=$(build_version 700 "$commit_a" '' 1000) || fail 'build A at another epoch was refused'

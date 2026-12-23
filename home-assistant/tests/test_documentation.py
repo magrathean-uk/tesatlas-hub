@@ -1,4 +1,4 @@
-"""Regression checks for current and historical Home Assistant documentation."""
+"""Regression checks for the Home Assistant documentation."""
 
 from __future__ import annotations
 
@@ -33,16 +33,6 @@ def test_current_docs_bind_the_checked_profile_and_pending_boundary() -> None:
     assert "uses only the released public current-Hub HTTP API" not in corpus
 
 
-def test_historical_designs_are_marked_and_point_to_current_guidance() -> None:
-    for path in (
-        "docs/development/archive/2026-08-30-foundation.md",
-        "docs/development/archive/2026-08-30-hacs-local-push-foundation-design.md",
-    ):
-        document = _read(path)
-        assert "Status: Superseded" in document
-        assert "2026-08-31-concurrent-foundation-merge-design.md" in document
-
-
 def test_container_candidate_and_manual_install_boundaries_stay_explicit() -> None:
     compose = _read("compose.yaml")
     docker = _read("docs/guides/docker.md")
@@ -60,26 +50,3 @@ def test_container_candidate_and_manual_install_boundaries_stay_explicit() -> No
     assert "REQUESTS_CA_BUNDLE" in docker
     assert "copy only" in readme
     assert "not a Supervisor add-on or a HACS" in readme
-
-
-def test_mac4_handoff_pins_private_route_tls_and_headed_lifecycle() -> None:
-    """Keep the prepared Mac-hosted ordinary-user journey concrete and scoped."""
-    handoff = _read("docs/development/archive/MAC4_RUNTIME_HANDOFF.md")
-    normalized = " ".join(handoff.split())
-
-    assert "https://127.0.0.1:18443" in handoff
-    assert "subjectAltName = IP:127.0.0.1" in handoff
-    assert "tools/mac-hub-forward" in handoff
-    assert "SSL_CERT_FILE" in handoff
-    assert "REQUESTS_CA_BUNDLE" in handoff
-    assert "Devices & services -> Add integration" in normalized
-    for behavior in (
-        "scheduled 30-second refreshes",
-        "numeric zero",
-        "same config entry and registry IDs",
-        "Reload, Disable, Enable",
-        "Download diagnostics",
-        "remove it through the UI",
-    ):
-        assert behavior in handoff
-    assert "No wildcard listener, LAN bind, public ingress" in handoff

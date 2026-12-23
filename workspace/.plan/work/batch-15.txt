@@ -1,4 +1,0 @@
-# Hub batch 15: round 2 of M02-T01 (REV-M02-T01 plus manager rulings), M01-T01 (REV-M01-T01 plus rulings) and M05-T01 (CHK-M05-T01 corrections). No builds.
---task M02-T01 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M02-T01-r2.md --readonly --tags size:M,cross-cutting --timeout 3600
---task M01-T01 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T01-r2.md --inplace --tags size:S --timeout 3600
---task M05-T01 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T01-r2.md --readonly --effort medium --max-turns 40 --timeout 1200

@@ -1,2 +1,0 @@
-# Hub batch 43: hash-only Codex review of the M01-T05 closure (DEC-024 item 5).
---task REV-M01-T05c --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T05c.md --readonly --repo /Users/owner/dev/source/teslatlas-service/hub --sha task/M01-T05-admit-ekms --tags review --timeout 2400

@@ -219,14 +219,6 @@ pub struct VehicleDiagnostics {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct SafetyDiagnostics {
-    pub import_source_never_mutated: bool,
-    pub import_does_not_delete_fleet_tokens: bool,
-    pub doctor_is_read_only: bool,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct HubDoctorReport {
     pub status: String,
     pub version: String,
@@ -242,14 +234,13 @@ pub struct HubDoctorReport {
     pub stream_audit: StreamAuditSummary,
     pub tls: TlsDiagnostics,
     pub vehicles: Vec<VehicleDiagnostics>,
-    pub safety: SafetyDiagnostics,
 }
 
 const STREAM_AUDIT_DIAGNOSTIC_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 
 #[cfg(test)]
-#[path = "diagnostics/g24_m2_diagnostics.rs"]
-mod g24_m2_diagnostics;
+#[path = "diagnostics/durability_readiness_tests.rs"]
+mod durability_readiness_tests;
 
 impl HubDoctorReport {
     pub fn is_ok(&self) -> bool {
@@ -261,7 +252,6 @@ impl HubDoctorReport {
             status = %self.status,
             version = %self.version,
             sqlite = %self.sqlite,
-            database = %self.database.display(),
             database_bytes = self.database_bytes,
             schema_version = self.schema_version,
             journal_mode = %self.catalogue.journal_mode,
@@ -301,9 +291,7 @@ impl HubDoctorReport {
             private_key_present = self.tls.private_key_present,
             identity_valid = self.tls.identity_valid,
             ca_style_certificate = self.tls.ca_style_certificate,
-            import_source_never_mutated = self.safety.import_source_never_mutated,
-            import_does_not_delete_fleet_tokens = self.safety.import_does_not_delete_fleet_tokens,
-            "Hub doctor connection and safety"
+            "Hub doctor connection"
         );
         tracing::info!(
             since_ms = self.stream_audit.since_ms,
@@ -326,15 +314,6 @@ impl HubDoctorReport {
             } else {
                 tracing::warn!(check = %check.name, detail = %check.detail, "doctor check failed");
             }
-        }
-        for vehicle in &self.vehicles {
-            tracing::info!(
-                vehicle_id = %vehicle.vehicle_id,
-                display_name = vehicle.display_name.as_deref(),
-                source_car_id = vehicle.source_car_id,
-                latest_observation_id = vehicle.latest_observation_id,
-                "Hub doctor vehicle"
-            );
         }
     }
 }
@@ -478,9 +457,12 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
         CollectorProvider::Legacy => legacy.present,
         CollectorProvider::Fleet => fleet.present,
     };
-    let stream_audit = store
-        .stream_audit_summary_since(now_ms.saturating_sub(STREAM_AUDIT_DIAGNOSTIC_WINDOW_MS))?;
-    let stream_recovered = stream_audit_recovered(&stream_audit);
+    let stream_since_ms = now_ms.saturating_sub(STREAM_AUDIT_DIAGNOSTIC_WINDOW_MS);
+    let stream_audit = store.stream_audit_summary_since(stream_since_ms)?;
+    let stream_recovered = stream_audit_recovered(
+        &stream_audit,
+        store.last_unresolved_stream_start_since(stream_since_ms)?,
+    );
     let cadence_violation = collector_required
         .then(|| config.collector.cadence_violation())
         .flatten();
@@ -614,13 +596,11 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
             ),
         },
     };
+    // The counts are evidence, not the verdict: a crash or a refusal that a
+    // later subscription cured stays counted for the whole window.
     let stream_check = DoctorCheck {
         name: "streamRecovery".to_owned(),
-        passed: stream_audit.authentication_rejections == 0
-            && stream_audit.protocol_errors == 0
-            && stream_audit.unresolved_attempts == 0
-            && stream_audit.unresolved_sessions == 0
-            && stream_recovered,
+        passed: stream_recovered,
         detail: format!(
             "windowHours=24 connects={}/{} subscribes={}/{} transportErrors={} authRejected={} protocolErrors={} unresolvedAttempts={} unresolvedSessions={} recovered={}",
             stream_audit.successful_connects,
@@ -635,14 +615,6 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
             stream_recovered,
         ),
     };
-    let token_preservation = DoctorCheck {
-        name: "tokenPreservation".to_owned(),
-        passed: true,
-        detail: format!(
-            "doctor did not delete Owner ({}) or Fleet ({}) token rows",
-            catalogue.owner_api_credential_rows, catalogue.fleet_api_credential_rows
-        ),
-    };
     let source_db_safety = import_source_doctor_check(store, config);
 
     let mut checks = vec![
@@ -653,7 +625,6 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
         collector_check,
         cadence_check,
         stream_check,
-        token_preservation,
         source_db_safety,
     ];
     if config.collector.provider == CollectorProvider::Fleet {
@@ -716,11 +687,6 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
         stream_audit,
         tls,
         vehicles,
-        safety: SafetyDiagnostics {
-            import_source_never_mutated: true,
-            import_does_not_delete_fleet_tokens: true,
-            doctor_is_read_only: true,
-        },
     })
 }
 
@@ -752,10 +718,13 @@ fn collector_readiness_passes(required: bool, can_start: bool, readiness: &str) 
     !required || (can_start && matches!(readiness, "ready" | "collector_absent"))
 }
 
-fn stream_audit_recovered(audit: &StreamAuditSummary) -> bool {
+/// Whether the last successful subscription is at least as new as every fault
+/// of the window: a transport error, a rejection, a protocol error, or a
+/// request or session that a stopped process left unfinished.
+fn stream_audit_recovered(audit: &StreamAuditSummary, last_unresolved_start_ms: Option<i64>) -> bool {
     match (
         audit.last_subscription_success_at_ms,
-        audit.last_failure_at_ms,
+        audit.last_failure_at_ms.max(last_unresolved_start_ms),
     ) {
         (_, None) => true,
         (Some(success), Some(failure)) => success >= failure,
@@ -935,8 +904,8 @@ mod tests {
     include!("diagnostics/readiness_tests.rs");
 
     // The geocoder status member (C7 part C).
-    mod b3_c7_c {
-        include!("diagnostics/b3_c7_c_tests.rs");
+    mod geocoder_doctor {
+        include!("diagnostics/geocoder_doctor_tests.rs");
     }
 
     // A damaged frozen physical base record (STORAGE-T3a).
@@ -945,8 +914,8 @@ mod tests {
     }
 
     // The terrain status member (C9 R63).
-    mod b3_c9_w {
-        include!("diagnostics/b3_c9_w_tests.rs");
+    mod terrain_doctor {
+        include!("diagnostics/terrain_doctor_tests.rs");
     }
 
     #[test]
@@ -984,15 +953,6 @@ mod tests {
                 .iter()
                 .any(|check| check.name == "catalogueIntegrity" && check.passed)
         );
-        assert!(
-            report
-                .checks
-                .iter()
-                .any(|check| check.name == "tokenPreservation" && check.passed)
-        );
-        assert!(report.safety.import_source_never_mutated);
-        assert!(report.safety.import_does_not_delete_fleet_tokens);
-        assert!(report.safety.doctor_is_read_only);
         assert!(!report.credentials.legacy.present);
         assert!(!report.credentials.fleet.present);
         assert!(report.collector.init_only);
@@ -1072,6 +1032,90 @@ mod tests {
                 .iter()
                 .any(|check| check.name == "streamRecovery" && check.passed)
         );
+    }
+
+    /// A refusal, or a process killed in the middle of a session, stays in the
+    /// audit for a day; the check fails only until the stream works again.
+    #[test]
+    fn doctor_judges_a_refusal_and_an_abandoned_session_by_what_came_after() {
+        use crate::db::{OutboundRequestOperation, OutboundRequestOutcome};
+
+        let temporary = crate::private_tempdir().expect("temporary Hub");
+        let store = HubStore::initialize(temporary.path()).expect("store");
+        let config = doctor_config(temporary.path(), "interval_seconds = 0", "");
+        let request = |operation, outcome| {
+            // Receipts keep whole milliseconds; the order must show in them.
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let receipt = store
+                .begin_outbound_request(&crate::db::OutboundRequestStart {
+                    correlation_id: Uuid::new_v4(),
+                    vehicle_tesla_id: Some(9),
+                    transport: crate::db::OutboundRequestTransport::Stream,
+                    operation,
+                    safety_class: crate::db::OutboundRequestSafetyClass::NonWakeEndpoint,
+                    precondition: crate::db::OutboundRequestPrecondition::NotRequired,
+                })
+                .expect("stream receipt");
+            let Some(outcome) = outcome else { return };
+            store
+                .complete_outbound_request(
+                    receipt,
+                    &crate::db::OutboundRequestCompletion {
+                        outcome,
+                        http_status: None,
+                        retry_after_seconds: None,
+                    },
+                )
+                .expect("stream completion");
+        };
+        let connect = OutboundRequestOperation::StreamConnect;
+        let subscribe = OutboundRequestOperation::StreamSubscribe;
+        let recovery = || {
+            let report = inspect_hub(&store, &config).expect("report");
+            doctor_check(&report, "streamRecovery").clone()
+        };
+
+        request(connect, Some(OutboundRequestOutcome::AuthenticationRejected));
+        assert!(!recovery().passed, "a refusal with nothing after it");
+        request(subscribe, Some(OutboundRequestOutcome::Success));
+        let cured = recovery();
+        assert!(cured.passed, "{}", cured.detail);
+        assert!(cured.detail.contains("authRejected=1"), "still counted: {}", cured.detail);
+
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store.begin_stream_session(Uuid::new_v4(), 9).expect("abandoned session");
+        request(subscribe, None);
+        assert!(!recovery().passed, "a stopped process with nothing after it");
+        request(subscribe, Some(OutboundRequestOutcome::Success));
+        let cured = recovery();
+        assert!(cured.passed, "{}", cured.detail);
+        assert!(
+            cured.detail.contains("unresolvedAttempts=1 unresolvedSessions=1"),
+            "still counted: {}",
+            cured.detail
+        );
+    }
+
+    /// The doctor reads the stored login and leaves every byte of it.
+    #[test]
+    fn doctor_leaves_the_stored_credentials_as_they_are() {
+        let (_root, store, config) = legacy_doctor_fixture();
+        let stored = || -> Option<String> {
+            store
+                .open()
+                .expect("store")
+                .query_row(
+                    "SELECT group_concat(quote(slot) || quote(generation) || quote(access_envelope) ||
+                         quote(refresh_envelope) || quote(written_at_ms), ';') FROM credential_pairs",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("credential pairs")
+        };
+        let before = stored();
+        assert!(before.is_some(), "a login is stored");
+        inspect_hub(&store, &config).expect("report");
+        assert_eq!(stored(), before);
     }
 
     #[test]

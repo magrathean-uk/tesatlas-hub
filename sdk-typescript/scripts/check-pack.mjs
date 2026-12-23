@@ -36,14 +36,7 @@ const required = [
   "dist/hub/node-claim-transport.js",
   "package.json",
 ];
-const forbiddenPrefixes = [
-  ".github/",
-  "docs/superpowers/",
-  "protocol/",
-  "scripts/",
-  "src/",
-  "tests/",
-];
+const forbiddenPrefixes = [".github/", "protocol/", "scripts/", "src/", "tests/"];
 const missing = required.filter((path) => !files.has(path));
 const forbidden = [...files].filter(
   (path) => path.endsWith(".map") || forbiddenPrefixes.some((prefix) => path.startsWith(prefix)),

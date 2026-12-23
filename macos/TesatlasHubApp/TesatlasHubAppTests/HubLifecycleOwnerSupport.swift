@@ -531,6 +531,14 @@ final class WindowOwnerRig {
         _ = window.perform(NSSelectorFromString(selector))
     }
 
+    /// Chooses an appearance through the Settings menu's own item.
+    func chooseAppearance(_ mode: HubAppearanceMode) {
+        let menu = window.settingsPage.appearanceMenu()
+        guard let item = menu.items.first(where: { $0.representedObject as? String == mode.rawValue }),
+              let action = item.action else { return }
+        _ = NSApp.sendAction(action, to: item.target, from: item)
+    }
+
     /// The lifecycle commands the window has issued to the service double.
     var lifecycleCalls: [String] { service.calls.filter { $0.hasPrefix("run:") || $0 == "delete" || $0 == "reconcile" } }
 }

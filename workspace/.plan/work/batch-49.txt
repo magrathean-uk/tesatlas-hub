@@ -1,2 +1,0 @@
-# Hub batch 49 (day-safe, no builds): M05-T02 round 2, sheet fixes on Codex (other family from writer and checker), DEC-032.
---task M05-T02 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T02.md --inplace --tags size:M --timeout 10800

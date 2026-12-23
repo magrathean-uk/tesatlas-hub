@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Included into `g24_m2_m` (src/auth/credential_migration/tests.rs): the second
+// Included into `migration_tests` (src/auth/credential_migration/tests.rs): the second
 // half of the component tests, kept apart so no file passes 3,000 lines.
 
 // ---------------------------------------------------------------- CT56

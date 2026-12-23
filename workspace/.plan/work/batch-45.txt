@@ -1,2 +1,0 @@
-# Hub batch 45 (day-safe, no builds): M05-T02 dirty-side interface sheets for areas b, d, e, 11 and 13, beside the V1 writer.
---task M05-T02 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T02.md --inplace --tags size:M --timeout 10800

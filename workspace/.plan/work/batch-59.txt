@@ -1,2 +1,0 @@
-# Hub batch 59 (day, light): M07-T03 round 2 (HA inventory repair, approved scope).
---task M07-T03 --role codex --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --branch --slug served-profile --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T03.md --tags size:M,cross-cutting --timeout 5400

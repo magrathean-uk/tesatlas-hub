@@ -85,4 +85,5 @@ Network and provider failures use bounded retries. The Debian service also
 restarts after an unexpected clean exit, subject to a five-starts-per-five-
 minutes limit. Shutdown cancels collection, streaming and HTTP
 serving, then allows a short grace period for active requests
-before exit.
+before exit. A token exchange that was already sent is waited for, at most
+65 seconds, because its answer replaces the login.

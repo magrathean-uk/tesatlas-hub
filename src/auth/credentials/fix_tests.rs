@@ -684,6 +684,11 @@ async fn c5t05_a_caller_that_arrives_while_a_dropped_callers_exchange_runs_waits
     seen_posts(&rig, 1).await;
     caller.abort();
     let _ = caller.await;
+    // The process stop counts it as running, although nobody waits for it now.
+    assert!(
+        !crate::runtime::shutdown::test_support::stop_past_every_wait()
+            .wait_for_token_exchanges(&crate::runtime::shutdown::TokenExchanges::process())
+    );
     // The exchange is still running (its answer is 400 ms away). The next caller
     // joins it: it waits for the answer and then carries the new token. It is not
     // refused, and it does not start a second exchange.

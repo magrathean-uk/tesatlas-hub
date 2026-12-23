@@ -5,12 +5,14 @@ use std::{
     io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{ExitCode, Stdio},
+    process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(unix)]
 use std::future::Future;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 
 use rustix::fs::{FileType, Mode, OFlags, fcntl_getfl, fcntl_setfl, fstat, open};
 use rustix::process::getuid;
@@ -59,9 +61,7 @@ use tesatlas_hub::{
         SchemaCompatibilityError,
     },
 };
-#[cfg(not(feature = "credential-relocation-fixture"))]
 use std::io::IsTerminal;
-#[cfg(not(feature = "credential-relocation-fixture"))]
 use tracing_subscriber::EnvFilter;
 
 #[cfg(unix)]
@@ -82,6 +82,8 @@ include!("main/history_refresh.rs");
 include!("main/control.rs");
 include!("main/source_check.rs");
 include!("main/dispatch.rs");
+include!("main/serve.rs");
+include!("main/collection_interval.rs");
 include!("main/pack_maintenance.rs");
 include!("main/migration.rs");
 include!("main/pairing.rs");
@@ -93,11 +95,4 @@ mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "main/credential_sign_in_tests.rs"]
-mod g24_m2_cli;
-
-#[cfg(all(feature = "credential-relocation-fixture", debug_assertions))]
-#[path = "main/credential_relocation_fixture.rs"]
-mod credential_relocation_fixture;
-#[cfg(test)]
-#[path = "main/credential_relocation_fixture_tests.rs"]
-mod g24_m2_fixture;
+mod credential_sign_in_tests;

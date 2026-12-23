@@ -434,3 +434,5 @@ The development executable and the extracted 2475 executable each started on syn
 That saves 3,104,768 bytes (2.96 MiB) on a fresh catalogue for this fixture. The count matches the earlier position study, but the test used different synthetic rows. It measures stopped database files. It gives no credit for pack savings, service installation, live WAL, vehicle traffic or an in-place reduction on a populated journal. The macOS-only fresh install test ran zero cases on Linux and is excluded.
 
 Seven Linux suites on the storage revision passed a further 259 tests. These included 185 binary tests, 30 CLI cases, 10 interoperability cases, eight restart and recovery cases, 18 lifecycle checks, five private network history cases and three encrypted import checks. The full-disk case kept every acknowledged commit and recovered. Encrypted backup, verification and restore passed with the development tools.
+
+The private evaluation record `runs/linux-20261220-1856` named in the [handover](STATE.md#which-checkout-to-use) belongs to this page. It is not in this repository.

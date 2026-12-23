@@ -353,7 +353,6 @@ const REASON_CODES: &[&str] = &[
     "session_return",
     "use_evidence_snapshot",
     "use_evidence_stream",
-    "use_evidence_telemetry",
     "idle_window_started",
     "suspended_idle",
     "suspension_ended_still_online",
@@ -505,6 +504,12 @@ struct VehicleBaseline {
     missing_last: Option<Instant>,
     not_found_check: bool,
     placeholder: bool,
+    /// What the due read is for (C3 R34, R36). It returns with `next_read_due`: a
+    /// read at the end of a suspension that lost its mark would leave the car with no
+    /// timer when it failed, and a gated read would be sent without its gate.
+    gated_read: Option<GatedEvidence>,
+    wake_read_pending: bool,
+    suspension_read: bool,
 }
 
 /// What the account record held before a tick began (C3 R6). The waits Tesla's
@@ -830,6 +835,9 @@ impl VehicleScheduler {
                             missing_last: vehicle.missing_last,
                             not_found_check: vehicle.not_found_check,
                             placeholder: vehicle.placeholder,
+                            gated_read: vehicle.gated_read,
+                            wake_read_pending: vehicle.wake_read_pending,
+                            suspension_read: vehicle.suspension_read,
                         },
                     )
                 })
@@ -877,11 +885,9 @@ impl VehicleScheduler {
             vehicle.missing_last = base.missing_last;
             vehicle.not_found_check = base.not_found_check;
             vehicle.placeholder = base.placeholder;
-            // The decisions that qualify a due read (C3 R34, R36) return with the
-            // due times they belong to (part K4).
-            vehicle.gated_read = None;
-            vehicle.wake_read_pending = false;
-            vehicle.suspension_read = false;
+            vehicle.gated_read = base.gated_read;
+            vehicle.wake_read_pending = base.wake_read_pending;
+            vehicle.suspension_read = base.suspension_read;
         }
         let account = baseline.account;
         self.account.state = account.state;
@@ -1021,7 +1027,9 @@ impl VehicleScheduler {
     /// ends. The conditions are the account state (its own kind; `auth_terminal`
     /// for a credential stop), a car's Paused hold, and an account wait episode
     /// (429 or unreachable) that has lasted `K_GAP_MIN`, counted from its first
-    /// failure.
+    /// failure. The count of 429s does not survive a restart but Tesla's deadline
+    /// does, so a deadline still to come is an episode too. A gap the store already
+    /// holds open has proved its length and stays open while the condition lasts.
     fn derive_gaps(&mut self, tick: &mut PendingTick, now: Instant, wall: i64) {
         let mut wanted: BTreeMap<GapKey, i64> = BTreeMap::new();
         if let Some(kind) = GapKind::of_account_state(self.account.state) {
@@ -1067,8 +1075,10 @@ impl VehicleScheduler {
                 );
             }
         }
+        let rate_limited = self.account.consecutive_429 > 0
+            || self.provider_deadline().is_some_and(|until| until > now);
         for (kind, active) in [
-            (GapKind::RateLimited, self.account.consecutive_429 > 0),
+            (GapKind::RateLimited, rate_limited),
             (
                 GapKind::TeslaUnreachable,
                 self.account.consecutive_unreachable > 0,
@@ -1079,14 +1089,14 @@ impl VehicleScheduler {
                 continue;
             }
             let (began, began_ms) = *self.gap_episodes.entry(kind).or_insert((now, wall));
-            if now.saturating_duration_since(began) >= K_GAP_MIN {
-                wanted.insert(
-                    GapKey {
-                        kind,
-                        vehicle: None,
-                    },
-                    began_ms,
-                );
+            let key = GapKey {
+                kind,
+                vehicle: None,
+            };
+            if self.open_gaps.contains_key(&key)
+                || now.saturating_duration_since(began) >= K_GAP_MIN
+            {
+                wanted.insert(key, began_ms);
             }
         }
         for (key, started_ms) in &wanted {
@@ -1302,7 +1312,14 @@ impl VehicleScheduler {
             vehicle.last_stored_obs_ms = Some(
                 vehicle
                     .last_stored_obs_ms
-                    .map_or(received_at_ms, |stored| stored.max(received_at_ms)),
+                    // A stored time ahead of this receipt is from before the clock was set back.
+                    .map_or(received_at_ms, |stored| {
+                        if stored > received_at_ms.saturating_add(K_SKEW_MS) {
+                            received_at_ms
+                        } else {
+                            stored.max(received_at_ms)
+                        }
+                    }),
             );
             vehicle.force_closed_at_gap = false;
             vehicle.lifecycle_stale = true;

@@ -30,7 +30,10 @@
 //! step is refused with the note and the earlier LaunchAgent file left as they
 //! are. The limit bounds the wait, not what a helper already started may
 //! still do: nothing is killed or signalled, so a launchd request or check
-//! already under way may still complete after it.
+//! already under way may still complete after it. One case waits longer, up to
+//! [`RELOAD_LIMIT`]: a fresh load that has begun. A Hub that ends slowly is
+//! unloaded only when it has ended, and if this process ended first nothing
+//! would load it again.
 
 use std::{ffi::OsString, process::ExitCode};
 #[cfg(any(test, target_os = "macos"))]
@@ -164,6 +167,23 @@ pub const SERVING_PROBE_SECONDS: u64 = 2;
 pub const CONFIRM_LIMIT: Duration = Duration::from_secs(60);
 
 #[cfg(target_os = "macos")]
+/// How much longer a fresh load already begun may take: the whole unload budget,
+/// then the load and its confirmation.
+const RELOAD_LIMIT: Duration = Duration::from_secs(
+    crate::platform::service_coordination::ServiceBudgets::PRODUCTION.unload.as_secs() + CONFIRM_LIMIT.as_secs(),
+);
+
+#[cfg(target_os = "macos")]
+/// What the waiting side and the confirmation tell each other.
+#[derive(Default)]
+pub(super) struct Attempt {
+    /// The limit has passed: no load or reload is begun after it.
+    given_up: AtomicBool,
+    /// A fresh load has begun, so the job may be unloaded until it ends.
+    reloading: AtomicBool,
+}
+
+#[cfg(target_os = "macos")]
 /// The refusal when [`CONFIRM_LIMIT`] passes.
 pub const NOT_CONFIRMED_IN_TIME: &str = "the Hub service did not confirm in time that it is serving its configuration";
 
@@ -190,10 +210,10 @@ pub(super) fn confirm_installed(
     limit: Duration,
     service: impl CurrentService + Send + 'static,
 ) -> io::Result<()> {
-    within(limit, move |given_up| {
+    within(limit, move |attempt| {
         let mut service = service;
         let (program, config) = service.identity()?;
-        confirm_start(&mut service, &program, &config, given_up)
+        confirm_start(&mut service, &program, &config, attempt)
     })
 }
 
@@ -201,16 +221,16 @@ pub(super) fn confirm_installed(
 /// Confirms the current service, loading it afresh only when it is loaded and
 /// not serving. A job that is not loaded is loaded and not restarted after; a
 /// stale loaded definition is replaced first, so the confirmed service runs the
-/// installed binary. Once `given_up` is set no load or reload is
+/// installed binary. Once the attempt is given up no load or reload is
 /// begun; one already begun, with its own launchd requests, may still finish.
 pub(super) fn confirm_start(
     service: &mut dyn CurrentService,
     program: &Path,
     config: &Path,
-    given_up: &AtomicBool,
+    attempt: &Attempt,
 ) -> io::Result<()> {
     let still_wanted = || {
-        if given_up.load(Ordering::SeqCst) {
+        if attempt.given_up.load(Ordering::SeqCst) {
             Err(io::Error::new(io::ErrorKind::TimedOut, NOT_CONFIRMED_IN_TIME))
         } else {
             Ok(())
@@ -221,6 +241,9 @@ pub(super) fn confirm_start(
             return Ok(());
         }
         LoadedJob::Stale | LoadedJob::Installed => {
+            // Said before the check, so that at the limit either this side sees
+            // that it was given up or the waiting side sees the reload.
+            attempt.reloading.store(true, Ordering::SeqCst);
             still_wanted()?;
             service.reload()?;
         }
@@ -234,27 +257,35 @@ pub(super) fn confirm_start(
 
 #[cfg(target_os = "macos")]
 /// Runs `work` on its own thread and waits for it at most `limit`. Past the
-/// limit `given_up` is set and the wait ends with [`NOT_CONFIRMED_IN_TIME`].
+/// limit the attempt is given up and the wait ends with [`NOT_CONFIRMED_IN_TIME`],
+/// unless a fresh load has begun: that one is waited for up to [`RELOAD_LIMIT`]
+/// more and gives its own result, because ending here would leave the Hub off.
 /// It bounds the wait only: the thread and any child it waits for are neither
 /// killed nor signalled, and what they already started may still take effect.
 /// The thread keeps reaping its child while this process lives; a child still
 /// running when this process ends runs on to its own end.
 pub(super) fn within(
     limit: Duration,
-    work: impl FnOnce(&AtomicBool) -> io::Result<()> + Send + 'static,
+    work: impl FnOnce(&Attempt) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
-    let given_up = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&given_up);
+    let attempt = Arc::new(Attempt::default());
+    let shared = Arc::clone(&attempt);
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("rename-confirmation".to_owned())
         .spawn(move || {
-            let _ = sender.send(work(&flag));
+            let _ = sender.send(work(&shared));
         })?;
-    match receiver.recv_timeout(limit) {
+    let mut answer = receiver.recv_timeout(limit);
+    if matches!(answer, Err(mpsc::RecvTimeoutError::Timeout)) {
+        attempt.given_up.store(true, Ordering::SeqCst);
+        if attempt.reloading.load(Ordering::SeqCst) {
+            answer = receiver.recv_timeout(RELOAD_LIMIT);
+        }
+    }
+    match answer {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            given_up.store(true, Ordering::SeqCst);
             Err(io::Error::new(io::ErrorKind::TimedOut, NOT_CONFIRMED_IN_TIME))
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {

@@ -26,7 +26,7 @@
       "access_state": "locked",
       "software_version": "2026.20.6",
       "software_update_state": "current",
-      "telemetry_age_seconds": 42,
+      "observed_at": "2026-08-30T11:59:18Z",
       "data_quality": "complete"
     },
     {
@@ -44,7 +44,7 @@
       "access_state": "locked",
       "software_version": "2026.20.6",
       "software_update_state": "available",
-      "telemetry_age_seconds": 3,
+      "observed_at": "2026-08-30T11:59:57Z",
       "data_quality": "partial"
     }
   ],

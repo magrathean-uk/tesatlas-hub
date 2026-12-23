@@ -1443,7 +1443,7 @@ fn import_state_compaction_refuses_without_room_and_changes_nothing() {
     let test = "import_state_compaction_refuses_without_room_and_changes_nothing";
     let (temporary, vehicle, binding, answers, raw) = import_state_v80_fixture();
     let catalogue = import_state_catalogue_bytes(temporary.path());
-    let before = g2_4_m1::schema_snapshot(&import_state_raw_catalogue(temporary.path()));
+    let before = schema_floor::schema_snapshot(&import_state_raw_catalogue(temporary.path()));
     // One catalogue beside the old one is not enough: the replacement and
     // the journal need two.
     set_import_state_compaction_available_bytes(Some(catalogue + 64 * 1024 * 1024));
@@ -1457,7 +1457,7 @@ fn import_state_compaction_refuses_without_room_and_changes_nothing() {
         other => panic!("{test}: expected a budget refusal, got {other:?}"),
     }
     assert_eq!(
-        g2_4_m1::schema_snapshot(&import_state_raw_catalogue(temporary.path())),
+        schema_floor::schema_snapshot(&import_state_raw_catalogue(temporary.path())),
         before,
         "{test}: the refused store is unchanged"
     );
@@ -1470,20 +1470,18 @@ fn import_state_compaction_refuses_without_room_and_changes_nothing() {
     interrupt_import_state_compaction_at(ImportStateCompactionStep::Committed);
     assert!(HubStore::initialize(temporary.path()).is_err());
     set_import_state_compaction_available_bytes(Some(0));
-    let refused = HubStore::initialize(temporary.path());
+    let started = HubStore::initialize(temporary.path());
     set_import_state_compaction_available_bytes(None);
-    match refused {
-        Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(_, Some(message)))) => {
-            assert!(message.contains("the cut-over is kept"), "{test}: {message}");
-            assert!(!message.contains("nothing was changed"), "{test}: {message}");
-        }
-        other => panic!("{test}: expected a compaction budget refusal, got {other:?}"),
-    }
+    drop(started.expect("a step that only reclaims space never blocks the start"));
+    let waiting = import_state_raw_catalogue(temporary.path());
+    assert_eq!(schema_version(&waiting).expect("version"), SCHEMA_VERSION, "{test}");
+    assert!(import_state_owed(&waiting), "{test}: the compaction waits for room");
     assert_eq!(
-        import_state_raw_rows(&import_state_raw_catalogue(temporary.path())),
+        import_state_raw_rows(&waiting),
         raw,
         "{test}: rows kept while the compaction waits"
     );
+    drop(waiting);
     drop(HubStore::initialize(temporary.path()).expect("compact with room"));
     assert_import_state_v81(temporary.path(), &raw, test);
 }
@@ -1851,6 +1849,56 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
     }
 }
 
+/// A crash left a lease that was written while the clock was ahead. It shows no
+/// running collector, and the Hub that holds the data folder replaces it at once.
+#[test]
+fn a_lease_dated_ahead_of_the_clock_is_stale_and_replaced_by_the_admitted_hub() {
+    use crate::hub_user_process::AdmittedUserHub;
+
+    const HOUR: i64 = 3_600_000;
+    let temporary = crate::private_tempdir().unwrap();
+    let dir = temporary.path();
+    let crashed = HubStore::initialize(dir).unwrap();
+    crashed.acquire_supervised_collector_lease(5 * HOUR).unwrap();
+    let store = HubStore::initialize(dir).unwrap();
+
+    let view = store.collector_readiness_view(&ReadinessContext::context_free(true, HOUR));
+    assert!(!view.running);
+    assert_eq!(
+        view.service.unwrap_err().code,
+        ReadinessReasonCode::CollectorStale
+    );
+    assert!(matches!(
+        store.acquire_supervised_collector_lease(HOUR),
+        Err(StoreError::SupervisedCollectorLeaseHeld)
+    ));
+
+    let owner = AdmittedUserHub::admit(dir).unwrap();
+    // One lease length ahead is an ordinary small correction: still held.
+    assert!(matches!(
+        store.acquire_admitted_collector_lease(
+            5 * HOUR - SUPERVISED_COLLECTOR_LEASE_MS,
+            Some(&owner)
+        ),
+        Err(StoreError::SupervisedCollectorLeaseHeld)
+    ));
+    store
+        .acquire_admitted_collector_lease(HOUR, Some(&owner))
+        .expect("the abandoned lease is replaced");
+    let status = store.supervised_collector_lease_status().unwrap().unwrap();
+    assert_eq!(status.heartbeat_at_ms, HOUR);
+    assert!(
+        store
+            .collector_readiness_view(&ReadinessContext::context_free(true, HOUR + 1))
+            .running
+    );
+    // A lease this process holds is not abandoned, whatever the clock does.
+    assert!(matches!(
+        store.acquire_admitted_collector_lease(1_000, Some(&owner)),
+        Err(StoreError::SupervisedCollectorLeaseHeld)
+    ));
+}
+
 #[test]
 fn import_state_compaction_reserves_both_files_on_one_volume() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1886,12 +1934,14 @@ fn import_state_compaction_reserves_both_files_on_one_volume() {
     };
     let before = version();
     set_import_state_compaction_available_bytes(Some(bytes));
-    let result = import_state_compaction_rung(&connection);
+    let result = compact_catalogue_after_import_state_rebuild(&connection);
+    let rung = import_state_compaction_rung(&connection);
     set_import_state_compaction_available_bytes(None);
     assert!(
-        matches!(result,Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(e,_))) if e.code==rusqlite::ErrorCode::DiskFull),
+        matches!(&result,Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(e,_))) if e.code==rusqlite::ErrorCode::DiskFull),
         "{result:?}"
     );
+    rung.expect("the shortfall is logged and the compaction stays owed");
     assert_eq!(version(), before);
     assert!(import_state_compaction_owed(&connection).unwrap());
 }

@@ -80,7 +80,7 @@ async fn hub_sync_14_serves_immediate_physical_delta_and_keeps_13_rebase() {
         binding.selected_car_id,
     )
     .expect("second identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first,
         &second_preview,
         &binding,
@@ -2482,7 +2482,7 @@ async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
             &temp.path().join("second"), &store, &key, 2, "profile14", 2);
     let second_preview = crate::db::physical_v3_admission_from_manifest(&second_candidate.manifest, binding.selected_car_id)
         .expect("second identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first, &second_preview, &binding, &key,
         Sha256Digest::of_bytes(b"synthetic target raw"), store.packs_dir(), 0,
     )
@@ -2591,7 +2591,7 @@ async fn head_published_by_a_14_changed_set() -> HeadPublished14 {
     );
     let second_preview = crate::db::physical_v3_admission_from_manifest(&second_candidate.manifest, binding.selected_car_id)
         .expect("second identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first, &second_preview, &binding, &key, stage_commitment, store.packs_dir(), 0,
     )
     .expect("bounded changed set");

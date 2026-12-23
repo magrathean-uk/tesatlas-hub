@@ -1555,8 +1555,8 @@ async fn sc89_ten_sequential_runs_hold_one_socket_at_a_time_with_their_own_corre
 #[tokio::test(start_paused = true)]
 async fn r37_a_session_ending_at_exactly_60_seconds_keeps_the_outage_back_off() {
     // B2 / R37: silence ending the session wins a tie with the stable timer.
-    // Ruling 4's quiet end also requires strictly more than 60 s, so the
-    // unhealthy event remains and the outage advances to its second wait.
+    // Ruling 4's quiet end needs that timer to have fired, so the unhealthy
+    // event remains and the outage advances to its second wait.
     let peer = plan_peer(vec![
         Plan::ends(End::Close(1000)),
         Plan::data(vec![(0, u(T0, V1))], 0, End::Hold),
@@ -1576,6 +1576,32 @@ async fn r37_a_session_ending_at_exactly_60_seconds_keeps_the_outage_back_off() 
     let ended = Instant::now();
     let frame_at = peer.log.times("accept")[1];
     assert_eq!(ended - frame_at, secs(60));
+    peer.log.wait_for("accept", 3).await;
+    assert_eq!(peer.log.times("accept")[2] - ended, secs(2));
+    run.shut_down().await.expect("shutdown");
+}
+
+/// A real timer wakes after its deadline. A silence that is noticed a little
+/// late is still silence: it is reported and keeps the back-off.
+#[tokio::test(start_paused = true)]
+async fn r37_a_late_wake_does_not_make_a_silent_session_stable() {
+    let peer = plan_peer(vec![
+        Plan::ends(End::Close(1000)),
+        Plan::data(vec![(0, u(T0, V1))], 0, End::Hold),
+        Plan::hold(),
+    ])
+    .await;
+    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
+    assert_eq!(
+        kinds(&mut run, 3).await,
+        ["TransportUnavailable", "Healthy", "Telemetry"]
+    );
+    let frame_at = peer.log.times("accept")[1];
+    sleep(secs(59)).await;
+    tokio::time::advance(Duration::from_millis(1_001)).await;
+    assert_eq!(kinds(&mut run, 1).await, ["TransportUnavailable"]);
+    let ended = Instant::now();
+    assert_eq!(ended - frame_at, Duration::from_millis(60_001));
     peer.log.wait_for("accept", 3).await;
     assert_eq!(peer.log.times("accept")[2] - ended, secs(2));
     run.shut_down().await.expect("shutdown");

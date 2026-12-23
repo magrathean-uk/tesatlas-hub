@@ -10,7 +10,7 @@ TESATLAS_HUB_DEVELOPMENT_BINARY=/absolute/path/to/tesatlas-hub
 TESATLAS_HUB_DEVELOPMENT_CONFIG=/absolute/path/to/config.toml
 TESATLAS_HUB_DEVELOPMENT_STATE_DIRECTORY=/absolute/path/to/private-state
 TESATLAS_HUB_DEVELOPMENT_LOG_DIRECTORY=/absolute/path/to/private-logs
-TESATLAS_HUB_DEVELOPMENT_CONTROL_DIRECTORY=/Users/owner/dev/machine/runtime
+TESATLAS_HUB_DEVELOPMENT_CONTROL_DIRECTORY=/absolute/path/to/private-control
 TESATLAS_HUB_DEVELOPMENT_MODE=standalone
 ```
 
@@ -37,10 +37,11 @@ owned by the current user and must not be writable by group or others. None of t
 paths or their existing components may be symbolic links or world-writable.
 Private leaves remain owner-only. Executable and configuration paths require every
 ancestor to disallow group and world writes, because launchd later resolves these
-absolute paths. On this Mac use private runtime executable/configuration copies
-under the existing `~/dev/machine/runtime`, following the accepted source-run runtime pattern;
-the original build artifacts and data remain external. State and journal ancestors
-may be group-writable only when their UID and primary GID are the current owner's.
+absolute paths. If your build folder has a group-writable ancestor, as an external
+volume often does, use private copies of the executable and the configuration in a
+folder that meets the rule; the original build artifacts and data can stay where they
+are. State and journal ancestors may be group-writable only when their UID and primary
+GID are the current owner's.
 The readiness certificate read uses that same descriptor-checked ancestor policy:
 group-writable ancestors must belong to the current user and current primary group.
 Its private parent remains mode `0700`, and the certificate remains a regular,
@@ -52,13 +53,14 @@ Set these variables in the Xcode scheme, or run the built app executable directl
 from the configured shell. Do not rely on Finder to inherit shell variables.
 
 On **Start Hub**, the app writes a mode-0600 LaunchAgent property list inside the
-existing mode-0700 control directory (`~/dev/machine/runtime` by default). That directory
-and all ancestors must have no group or world write permission; it is opened through
-descriptor-anchored `openat` calls without following symlinks. The directory is not
-created automatically. This keeps launchd control files away from the external
-volume's group-writable ancestors. The runtime executable/configuration copies are
-private internal files; state and journals remain at their selected external locations.
-Its label is distinct from `com.tesatlas.hub`, and it runs exactly:
+existing mode-0700 control directory that `TESATLAS_HUB_DEVELOPMENT_CONTROL_DIRECTORY`
+names. Without that variable it uses a fixed folder below your home folder, which
+`DevelopmentHubRuntime.swift` defines. The directory and all ancestors must have no
+group or world write permission; it is opened through descriptor-anchored `openat`
+calls without following symlinks. The directory is not created automatically. This
+keeps launchd control files away from the group-writable ancestors that an external
+volume can have. State and journals remain at their selected locations.
+The service label is distinct from `com.tesatlas.hub`, and it runs exactly:
 
 ```text
 <development binary> --config <development config> serve
@@ -164,7 +166,7 @@ source_url = "postgresql://reader@127.0.0.1:PORT/DATABASE"
 source_key = "EXISTING_IMPORT_SOURCE_KEY"
 vehicle_id = "EXISTING_HUB_VEHICLE_UUID"
 car_id = 1
-password_file = "/Users/owner/dev/creds/tesatlas/current-postgres-password"
+password_file = "/absolute/path/to/private/current-postgres-password"
 ```
 
 The endpoint cannot contain a password. The password-only file must be a current-user
@@ -213,7 +215,7 @@ control app before running this command against the same configuration and data:
   --source postgresql://reader@127.0.0.1:PORT/DATABASE \
   --source-key EXISTING_IMPORT_SOURCE_KEY \
   --car-id 1 \
-  --postgres-password-file /Users/owner/dev/creds/tesatlas/postgres-password \
+  --postgres-password-file /absolute/path/to/private/postgres-password \
   --history-only --online-snapshot --accept-schema-evidence
 ```
 
@@ -252,3 +254,12 @@ history publishes a successor; when a changed-set cannot fit, delivery uses the
 explicit full-snapshot replacement path. Clients refresh from the signed history
 head after the Hub restarts. The schema acknowledgement confirms operator knowledge
 of the source application release; the database alone cannot prove that version.
+
+## Design preview
+
+A debug build can show fixed, made-up states of the interface for design review. Set
+`TESATLAS_HUB_PREVIEW_SCENE` to a scene of `HubPreviewCatalog.swift`, such as
+`dashboard` or `r07`, or set `TESATLAS_HUB_UI_PREVIEW=1`, with
+`TESATLAS_HUB_ONBOARDING_PREVIEW` naming a set-up page. The preview runs no Hub
+command and changes no file. Release builds do not contain it and ignore these
+variables.

@@ -683,16 +683,16 @@ mod tests {
     }
 
     // Reverse-geocoder request, admission and pacing tests (C7 part A).
-    #[path = "b3_c7_a_tests.rs"]
-    mod b3_c7_a;
+    #[path = "reverse_request_tests.rs"]
+    mod reverse_requests;
 
     // Reverse-geocoder response mapping tests (C7 part B).
-    #[path = "b3_c7_b_tests.rs"]
-    mod b3_c7_b;
+    #[path = "address_mapping_tests.rs"]
+    mod address_mapping;
 
     // Reverse-geocoder defaults, durable refusal and pre-claim gate tests (C7 part C).
-    #[path = "b3_c7_c_tests.rs"]
-    mod b3_c7_c;
+    #[path = "provider_backoff_tests.rs"]
+    mod provider_backoff;
 
     #[derive(Clone)]
     struct RevocableEgressGuard(Arc<AtomicBool>);

@@ -534,6 +534,8 @@ fn broken_drive_count_gate_accounts_for_subsets_without_double_counting() {
         detached_positions: 2,
         held_open_session_positions: 2,
         skipped_unattached_positions: 3,
+        skipped_unlocated_positions: 1,
+        cleared_readings: 2,
         projected_positions: 4,
         projected_charges: 5,
         projected_charge_samples: 6,
@@ -547,7 +549,7 @@ fn broken_drive_count_gate_accounts_for_subsets_without_double_counting() {
             SourceDbCounts {
                 cars: 1,
                 drives: 3,
-                positions: 9,
+                positions: 10,
                 charging_processes: 5,
                 charges: 6,
                 states: 7,
@@ -992,6 +994,50 @@ fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
         direct_projected_output_estimate(counts).expect("selected-car output estimate");
     assert!(projected_output > 1024 * 1024 * 1024);
     assert!(projected_output < 2 * 1024 * 1024 * 1024);
+}
+
+/// The first import onto a Hub that already collected in windows retains the
+/// source rows inside them as whole payloads, beside one digest a row.
+#[test]
+fn a_rebind_has_room_for_the_rows_inside_the_hubs_windows() {
+    const ROWS: i64 = 20_000;
+    let counts = SourceDbCounts {
+        cars: 0,
+        drives: 0,
+        positions: ROWS as u64,
+        charging_processes: 0,
+        charges: 0,
+        states: 0,
+        addresses: 0,
+        geofences: 0,
+        updates: 0,
+    };
+    let read_limits = SourceDbReadLimits { minimum_free_bytes: 0, ..SourceDbReadLimits::default() };
+    let entity = SourceDbProjectionStateEntity::Position;
+    let payload = serde_json::json!({ "note": "x".repeat(660) }).to_string();
+    let capture = |mode| -> Result<(), SourceDbProjectionStateError> {
+        let temporary = crate::private_tempdir().expect("state directory");
+        let limits = direct_projection_state_limits(counts, read_limits, mode).expect("limits");
+        let mut state = SourceDbProjectionState::create(temporary.path(), limits)?;
+        for id in 1..=ROWS {
+            // One row in ten lies inside the Hub's own coverage.
+            if id % 10 == 0 {
+                state.retain_seam_candidate(id == 10, entity, id, 1, payload.as_bytes())?;
+            }
+            state.record(entity, id, 1, &serde_json::json!({ "id": id }))?;
+        }
+        state.seal().map(|_| ())
+    };
+    assert!(capture(DirectCaptureMode::PublishPacks).is_err(), "digests alone fill that spool");
+    capture(DirectCaptureMode::WindowRebind).expect("a rebind retains the covered rows");
+
+    let limits = direct_projection_state_limits(counts, read_limits, DirectCaptureMode::WindowRebind)
+        .expect("limits");
+    assert_eq!(
+        direct_state_reserve_bytes(limits, DirectCaptureMode::WindowRebind).expect("reserve"),
+        limits.max_state_bytes + ROWS as u64 * FROZEN_PRIOR_BYTES_PER_ROW,
+        "the frozen copy of the digests is admitted too"
+    );
 }
 
 #[test]

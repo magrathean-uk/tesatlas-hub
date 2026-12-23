@@ -1445,3 +1445,41 @@ fn rebind_restores_retained_rows_in_one_spool_commit() {
     assert_eq!(commits.load(Ordering::Relaxed), 1);
     assert_eq!(state.take_seam_retained().unwrap().0, rows);
 }
+
+#[test]
+fn a_frozen_prior_stays_on_the_volume_of_its_state_and_leaves_no_name() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut state = SourceDbProjectionState::create(
+        scratch.path(),
+        SourceDbProjectionStateLimits {
+            max_rows: 32,
+            max_state_bytes: 128 * 1024,
+            max_changed_payload_bytes: 64 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .unwrap();
+    let digest = state.record_drive(&drive(7, Some(1.0))).unwrap();
+    state.seal().unwrap();
+
+    // The copy's room is checked where the state lies, not where the process
+    // keeps its temporary files.
+    state.limits.minimum_free_bytes = i64::MAX as u64;
+    assert!(matches!(
+        state.frozen_prior(),
+        Err(SourceDbProjectionStateError::InsufficientFreeSpace { .. })
+    ));
+    state.limits.minimum_free_bytes = 0;
+
+    let mut prior = state.frozen_prior().unwrap();
+    let names: Vec<_> = fs::read_dir(state.path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(names, vec![state.path.clone()], "only the state has a name");
+    drop(state);
+    let entity = SourceDbProjectionStateEntity::Drive;
+    assert_eq!(prior.digest(entity, 7).unwrap(), Some(digest));
+    assert_eq!(prior.digest(entity, 8).unwrap(), None);
+    assert_eq!(prior.page_after(None, 10).unwrap().rows.len(), 1);
+}

@@ -12,10 +12,13 @@
 //! browsing (no Finder, no Spotlight) and owned by the Hub's user with its
 //! root at mode 0700. SQLite reads and writes plain pages through the
 //! attached volume; the disk only ever holds the image's encrypted blocks. The
-//! volume is detached and the image removed when the run ends, whichever way
-//! it ends. A killed run leaves its image behind (still encrypted, and its key
-//! died with the process); the next run detaches and removes it, guided by a
-//! lock that a live run holds for as long as its scratch exists.
+//! volume is detached and the image removed when the run ends, also when a
+//! stopping signal ends it: the signal cancels the run and the run unwinds
+//! ([`super::stopped_run`]). A run killed outright cannot detach. Its key died
+//! with it, but a volume stays attached without the process that attached it,
+//! so its content stays readable to this user under `/Volumes` until the next
+//! run or service start detaches and removes it, guided by a lock that a live
+//! run holds for as long as its scratch exists, or until the Mac restarts.
 //!
 //! The folder that holds the scratch is the one admitted for the run, held
 //! open from its admission (M06-T21): the sweep, the private folder, its lock
@@ -214,8 +217,8 @@ impl EncryptedScratch {
 
 impl Drop for EncryptedScratch {
     fn drop(&mut self) {
-        // A volume that cannot be detached now (still busy) is left to the
-        // next run's sweep; its image stays encrypted. One whose attachment
+        // A volume that cannot be detached now (still busy) stays readable to
+        // this user until the next run's sweep. One whose attachment
         // failed part-way is found through its mount record.
         let known = (!self.mount.as_os_str().is_empty()).then(|| self.mount.clone());
         if release(&self.folder, &self.name, known, &SystemAttacher) {

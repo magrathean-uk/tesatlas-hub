@@ -416,13 +416,14 @@ async fn aws_failure_falls_back_to_esa_and_concurrent_requests_share_lock() {
     let count_for_server = Arc::clone(&count);
     let (endpoint, task) = server(move |uri| {
         count_for_server.fetch_add(1, Ordering::SeqCst);
-        if uri.path().ends_with(".gz") {
+        // The archive's published name; the member inside is `N51W001.hgt`.
+        if uri.path() == "/N51W001.SRTMGL1.hgt.zip" {
+            Response::new(Body::from(zip_bytes()))
+        } else {
             Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .body(Body::empty())
                 .unwrap()
-        } else {
-            Response::new(Body::from(zip_bytes()))
         }
     })
     .await;
@@ -434,6 +435,44 @@ async fn aws_failure_falls_back_to_esa_and_concurrent_requests_share_lock() {
     assert_eq!(left.unwrap().side(), SRTM3_SIDE);
     assert_eq!(right.unwrap().side(), SRTM3_SIDE);
     assert_eq!(count.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_steady_download_may_take_longer_than_the_read_timeout() {
+    let dir = tempdir().unwrap();
+    let (_data, store) = test_store();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&hgt_bytes()).unwrap();
+    let archive = Bytes::from(encoder.finish().unwrap());
+    let (endpoint, task) = server(move |_| {
+        let archive = archive.clone();
+        let part = archive.len().div_ceil(6);
+        Response::new(Body::from_stream(futures_util::stream::unfold(
+            0_usize,
+            move |start| {
+                let archive = archive.clone();
+                async move {
+                    if start >= archive.len() {
+                        return None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let end = (start + part).min(archive.len());
+                    Some((Ok::<_, io::Error>(archive.slice(start..end)), end))
+                }
+            },
+        )))
+    })
+    .await;
+    let mut opts = options(dir.path(), &endpoint, &store);
+    opts.read_timeout = Duration::from_secs(1);
+    let cache = TerrainCache::new(opts).unwrap();
+    let tile = TileId::from_coordinates(51.5, -0.1).unwrap();
+
+    let started = std::time::Instant::now();
+    assert_eq!(cache.get(tile).await.unwrap().side(), SRTM3_SIDE);
+    assert!(started.elapsed() > Duration::from_secs(1));
+    assert_eq!(cache.read_source(tile), "aws");
     task.abort();
 }
 

@@ -90,6 +90,74 @@ fn real_discovery_event_replaces_current_only_success_at_same_millisecond() {
     assert_eq!(current[0].payload["source_vehicle_state"], "online");
 }
 
+/// A discovery stored while the clock was ahead gives way to the first one
+/// received after the correction. An ordinary late one is still refused.
+#[test]
+fn a_discovery_dated_ahead_of_the_clock_does_not_hide_the_next_state() {
+    const HOUR: i64 = 3_600_000;
+    let temp = crate::private_tempdir().expect("temp directory");
+    let store = HubStore::initialize(temp.path()).expect("store initializes");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let deliver = |state: &str, observed_at_ms: i64, received_at_ms: i64| {
+        store
+            .append_observation(
+                &ObservationInput {
+                    source_id: source.source_id,
+                    vehicle_id: vehicle.vehicle_id,
+                    observed_at_ms,
+                    payload: serde_json::json!({
+                        "record_type": "owner_api_discovery_v1",
+                        "source_vehicle_state": state
+                    }),
+                },
+                received_at_ms,
+            )
+            .expect("discovery")
+            .inserted
+    };
+    let current = || {
+        let rows = store
+            .current_observations_for_vehicle(vehicle.vehicle_id)
+            .expect("current discovery");
+        assert_eq!(rows.len(), 1);
+        (rows[0].observed_at_ms, rows[0].payload["source_vehicle_state"].clone())
+    };
+
+    assert!(deliver("online", 9 * HOUR, 9 * HOUR));
+    assert!(deliver("asleep", 4 * HOUR, 4 * HOUR));
+    assert_eq!(current(), (4 * HOUR, serde_json::json!("asleep")));
+
+    assert!(!deliver("online", 4 * HOUR - 1_000, 4 * HOUR + 1_000));
+    assert_eq!(current(), (4 * HOUR, serde_json::json!("asleep")));
+}
+
+#[test]
+fn a_car_falls_asleep_after_the_clock_is_set_back() {
+    const HOUR: i64 = 3_600_000;
+    let temp = crate::private_tempdir().expect("temp directory");
+    let store = HubStore::initialize(temp.path()).expect("store initializes");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    for (state, at_ms) in [("online", 9 * HOUR), ("asleep", 4 * HOUR)] {
+        store
+            .accept_owner_observation_and_lifecycle(
+                &ObservationInput {
+                    source_id: source.source_id,
+                    vehicle_id: vehicle.vehicle_id,
+                    observed_at_ms: at_ms,
+                    payload: serde_json::json!({
+                        "record_type": "owner_api_discovery_v1",
+                        "source_vehicle_state": state
+                    }),
+                },
+                at_ms,
+                1,
+            )
+            .expect("discovery");
+        let view = store.collector_lifecycle_snapshot(vehicle.vehicle_id).expect("view");
+        assert_eq!(view.last_reach.as_deref(), Some(state));
+    }
+}
+
 #[test]
 fn observations_are_time_ordered_and_query_is_bounded() {
     let temp = crate::private_tempdir().expect("temp directory");

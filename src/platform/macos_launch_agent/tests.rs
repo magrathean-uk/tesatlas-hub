@@ -166,9 +166,8 @@ fn source_run_preflight_admits_matching_ipv6_loopback_https() {
     fs::write(&config.tls.as_ref().unwrap().private_key_path, signing_key.serialize_pem()).unwrap();
     config.bind = "[::1]:21444".parse().expect("IPv6 loopback bind");
     config.tls.as_mut().unwrap().public_url = "https://[::1]:21444/".to_owned();
-    for mode in [DevelopmentServeMode::Standalone] {
-        preflight_hub_for_serve(&config, Some(mode)).expect("IPv6 loopback matches");
-    }
+    preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Standalone))
+        .expect("IPv6 loopback matches");
     config.tls.as_mut().unwrap().public_url = "https://[::1]:21445/".to_owned();
     assert!(preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Standalone)).is_err());
     config.tls.as_mut().unwrap().public_url = "https://[2001:db8::1]:21444/".to_owned();
@@ -450,83 +449,6 @@ fn fleet_unresolved_preflight_rejects_independent_credential_failures() {
 }
 
 #[test]
-fn installed_service_start_uses_bounded_launchctl_sequence() {
-    fn runner(
-        responses: Vec<bool>,
-    ) -> (
-        impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
-        std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
-    ) {
-        let responses = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::VecDeque::from(responses),
-        ));
-        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls_for_runner = std::sync::Arc::clone(&calls);
-        let responses_for_runner = std::sync::Arc::clone(&responses);
-        let run = move |arguments: &[&std::ffi::OsStr]| {
-            calls_for_runner.lock().expect("calls").push(
-                arguments
-                    .iter()
-                    .map(|argument| argument.to_string_lossy().into_owned())
-                    .collect(),
-            );
-            responses_for_runner
-                .lock()
-                .expect("responses")
-                .pop_front()
-                .ok_or_else(|| io::Error::other("unexpected launchctl call"))
-        };
-        (run, calls)
-    }
-
-    let plist = Path::new("/private/tmp/com.tesatlas.hub.plist");
-    let domain = "gui/501";
-    let service = "gui/501/com.tesatlas.hub";
-
-    let (mut start_runner, start_calls) = runner(vec![false, true, true, true]);
-    start_installed_with_runner(plist, domain, service, &mut start_runner).expect("start service");
-    assert_eq!(
-        start_calls
-            .lock()
-            .expect("start calls")
-            .iter()
-            .map(|call| call[0].as_str())
-            .collect::<Vec<_>>(),
-        ["print", "bootstrap", "kickstart", "print"]
-    );
-}
-
-#[test]
-fn admission_waits_for_lifetime_lock_release_after_service_unload() {
-    let mut attempts = 0;
-    let admission = wait_for_admission_with_probe(|| {
-        attempts += 1;
-        if attempts < 3 {
-            Err(crate::hub_user_process::UserLifetimeLockError::AlreadyRunning)
-        } else {
-            Ok("admitted")
-        }
-    })
-    .expect("lock should become available");
-
-    assert_eq!(admission, "admitted");
-    assert_eq!(attempts, 3);
-}
-
-#[test]
-fn admission_lock_wait_is_bounded() {
-    let mut attempts = 0;
-    let error = wait_for_admission_with_probe::<()>(|| {
-        attempts += 1;
-        Err(crate::hub_user_process::UserLifetimeLockError::AlreadyRunning)
-    })
-    .expect_err("persistently held lock must time out");
-
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    assert_eq!(attempts, LOCK_RELEASE_ATTEMPTS);
-}
-
-#[test]
 fn launchctl_running_state_requires_a_live_pid() {
     assert_eq!(
         launchctl_print_running_pid(
@@ -770,6 +692,11 @@ fn only_known_launchctl_absence_is_nonfatal() {
         Some(1),
         "permission denied"
     ));
+    // A job that is still ending is neither absent nor a failure.
+    let ending = "Boot-out failed: 36: Operation now in progress";
+    assert!(launchctl_still_unloading("bootout", Some(36), ending));
+    assert!(!launchctl_still_unloading("bootstrap", Some(36), ending));
+    assert!(!launchctl_still_unloading("bootout", Some(1), "permission denied"));
 }
 
 #[test]
@@ -1135,6 +1062,37 @@ fn a_stale_loaded_definition_is_replaced_without_disabling_the_service() {
 }
 
 #[test]
+fn a_reload_waits_for_a_hub_that_ends_slowly_and_then_loads_it() {
+    let plist = Path::new("/private/tmp/com.tesatlas.hub.plist");
+    // The Hub may take 50 s to end: 500 observations at the 100 ms poll.
+    let mut answers = std::iter::repeat_n(true, 1 + 500).chain([false, true, true]);
+    let mut last = Vec::new();
+    let mut runner = |arguments: &[&OsStr]| {
+        last.push(arguments[0].to_string_lossy().into_owned());
+        answers.next().ok_or_else(|| io::Error::other("unexpected launchctl call"))
+    };
+    reload_installed_with_runner(plist, "gui/501", "gui/501/com.tesatlas.hub", &mut runner).expect("reload");
+    assert_eq!(last[last.len() - 2..], ["bootstrap", "print"]);
+
+    // A job that never unloads: the owner is told that nothing runs the Hub.
+    let mut never = |_: &[&OsStr]| Ok(true);
+    let refused = reload_installed_with_runner(plist, "gui/501", "gui/501/com.tesatlas.hub", &mut never).unwrap_err();
+    assert!(refused.to_string().starts_with(RELOAD_LEFT_UNLOADED), "{refused}");
+}
+
+#[test]
+fn a_pause_boots_out_and_waits_without_disabling_the_service() {
+    let mut answers = std::collections::VecDeque::from([true, true, false]);
+    let mut calls = Vec::new();
+    pause_installed_with_runner("gui/501/com.tesatlas.hub", &mut |arguments| {
+        calls.push(arguments[0].to_string_lossy().into_owned());
+        answers.pop_front().ok_or_else(|| io::Error::other("unexpected launchctl call"))
+    })
+    .expect("pause");
+    assert_eq!(calls, ["bootout", "print", "print"]);
+}
+
+#[test]
 fn a_job_that_is_not_loaded_is_loaded_without_a_restart() {
     let plist = Path::new("/private/tmp/com.tesatlas.hub.plist");
     let mut calls: Vec<String> = Vec::new();
@@ -1375,7 +1333,8 @@ async fn m09_t19_fleet_sign_in(store: &HubStore, data: &Path) {
     let begin = serde_json::json!({"clientId": "m09-t19-client", "region": "eu", "redirectUri": "https://owner.example/fleet/callback"}).to_string();
     let binding = crate::auth::credential_sign_in::begin_fleet_sign_in_with_stub_for_test(&entry, begin.as_bytes(), &token).expect("begin");
     let redeem = serde_json::json!({"code": format!("m09-t19-{}", uuid::Uuid::new_v4()), "redirectUri": "https://owner.example/fleet/callback",
-        "clientId": "m09-t19-client", "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string()}).to_string();
+        "clientId": "m09-t19-client", "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string(),
+        "state": binding.returned_state_for_test()}).to_string();
     let mut held = Some(binding);
     crate::auth::credential_sign_in::exchange_fleet_code_with_stub_for_test(&entry, &mut held, redeem.as_bytes(), &token)
         .await

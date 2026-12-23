@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -50,13 +51,17 @@ async def _setup_http(hass: HomeAssistant, aiohttp_server):
     """Exercise normal setup, real client decoding and actual HA publication."""
     example = (
         Path(__file__).parents[1]
-        / "custom_components/tesatlas_hub/profile/hub-http-v1/1.0.0/examples"
+        / "custom_components/tesatlas_hub/profile/hub-http-v1/1.3.0/examples"
         / "current.json"
     )
     template = json.loads(example.read_text())
     current = {
         HTTP_ALPHA_ID: template
-        | {"vehicle_id": HTTP_ALPHA_ID, "display_name": "HTTP Alpha", "odometer": 42},
+        | {
+            "vehicle_id": HTTP_ALPHA_ID,
+            "display_name": "HTTP Alpha",
+            "odometer_km": 42,
+        },
         HTTP_BETA_ID: template
         | {
             "vehicle_id": HTTP_BETA_ID,
@@ -203,7 +208,7 @@ async def test_repeated_numeric_polls_publish_controlled_state_and_recover(
     }
 
     for sibling_value in (41, 42):
-        current[HTTP_ALPHA_ID]["odometer"] = extreme
+        current[HTTP_ALPHA_ID]["odometer_km"] = extreme
         current[HTTP_BETA_ID]["battery_level"] = sibling_value
         await entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
@@ -212,7 +217,7 @@ async def test_repeated_numeric_polls_publish_controlled_state_and_recover(
         assert hass.states.get(sibling_id).state == str(sibling_value)
 
     for value, expected_native in ((control, control), (43, 43), (0, 0), (None, None)):
-        current[HTTP_ALPHA_ID]["odometer"] = value
+        current[HTTP_ALPHA_ID]["odometer_km"] = value
         await entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
         assert entry.runtime_data.last_update_success
@@ -227,7 +232,7 @@ async def test_repeated_numeric_polls_publish_controlled_state_and_recover(
             assert math.isfinite(published)
             assert published == pytest.approx(value * factor)
 
-    current[HTTP_ALPHA_ID]["odometer"] = 44
+    current[HTTP_ALPHA_ID]["odometer_km"] = 44
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert float(hass.states.get(odometer_id).state) == 44 * factor
@@ -331,6 +336,60 @@ async def test_setup_creates_hub_and_vehicle_devices_with_stable_entities(
     assert hass.services.async_services().get(DOMAIN) is None
     assert "impossible considering device class" not in caplog.text
 
+    assert await hass.config_entries.async_unload(entry.entry_id) is True
+
+
+async def test_last_telemetry_state_changes_only_with_new_telemetry(
+    hass: HomeAssistant, aiohttp_server, socket_enabled
+) -> None:
+    """A parked car must not write a new recorder state at every poll."""
+    entry, current = await _setup_http(hass, aiohttp_server)
+    observed_at = datetime(2026, 8, 30, 12, tzinfo=UTC)
+    entity_id = _entity_id(hass, f"{HTTP_HUB_ID}_{HTTP_ALPHA_ID}_last_telemetry")
+    assert hass.states.get(entity_id).state == STATE_UNKNOWN
+
+    current[HTTP_ALPHA_ID]["observed_at_ms"] = int(observed_at.timestamp() * 1000)
+    written = set()
+    for minutes in (1, 2, 3):
+        now = observed_at + timedelta(minutes=minutes)
+        entry.runtime_data.client._now = lambda now=now: now
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        state = hass.states.get(entity_id)
+        assert state.state == "2026-08-30T12:00:00+00:00"
+        assert state.attributes[ATTR_DEVICE_CLASS] == "timestamp"
+        written.add(state.last_updated)
+    assert len(written) == 1
+
+    current[HTTP_ALPHA_ID]["observed_at_ms"] += 60_000
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "2026-08-30T12:01:00+00:00"
+    assert await hass.config_entries.async_unload(entry.entry_id) is True
+
+
+async def test_telemetry_age_stays_where_it_was_and_is_off_when_new(
+    hass: HomeAssistant, aiohttp_server, socket_enabled
+) -> None:
+    """Keep the entity that a dashboard may use, and start no new noisy one."""
+    registry = er.async_get(hass)
+    existing = registry.async_get_or_create(
+        "sensor", DOMAIN, f"{HTTP_HUB_ID}_{HTTP_ALPHA_ID}_telemetry_age"
+    )
+    entry, current = await _setup_http(hass, aiohttp_server)
+    current[HTTP_ALPHA_ID]["observed_at_ms"] = int(
+        (datetime.now(UTC) - timedelta(minutes=2)).timestamp() * 1000
+    )
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    kept = registry.async_get(existing.entity_id)
+    assert kept is not None and kept.id == existing.id and kept.disabled_by is None
+    assert 120 <= float(hass.states.get(existing.entity_id).state) < 180
+
+    new = _entity_id(hass, f"{HTTP_HUB_ID}_{HTTP_BETA_ID}_telemetry_age")
+    assert registry.async_get(new).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(new) is None
     assert await hass.config_entries.async_unload(entry.entry_id) is True
 
 
@@ -538,6 +597,7 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     assert all(
         hass.states.get(item[1]).state == STATE_UNAVAILABLE
         for item in original_entities.values()
+        if entity_registry.async_get(item[1]).disabled_by is None
     )
 
     assert await hass.config_entries.async_unload(entry.entry_id) is True
@@ -562,6 +622,7 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     assert all(
         hass.states.get(item[1]).state == STATE_UNAVAILABLE
         for item in restarted_entities.values()
+        if entity_registry.async_get(item[1]).disabled_by is None
     )
 
     entry.runtime_data.async_set_updated_data(with_dynamic)
@@ -578,6 +639,7 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     assert all(
         hass.states.get(item[1]).state != STATE_UNAVAILABLE
         for item in returned_entities.values()
+        if entity_registry.async_get(item[1]).disabled_by is None
     )
 
     assert await hass.config_entries.async_unload(entry.entry_id) is True

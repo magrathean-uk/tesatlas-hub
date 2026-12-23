@@ -197,7 +197,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod n1_src_import_source_db_performance_profile_rs_display_tests {
+mod import_source_db_performance_profile_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

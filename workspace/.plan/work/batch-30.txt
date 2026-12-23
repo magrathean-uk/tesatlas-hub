@@ -1,2 +1,0 @@
-# Hub batch 30 (round 5 of approach 1, DEC-027; network on; nice 12): M01-T02 V1 writer, approach 1, fresh Codex session through the shim in mirror m2v1g (PREP-M01-T02; DEC-013 fallback sol).
---task M01-T02 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T02.md --inplace --tags size:L,cross-cutting,hard --timeout 25200

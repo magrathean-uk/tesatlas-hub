@@ -1,6 +1,0 @@
-{
-  "checked_at": "2026-09-10T05:23:23.622757+00:00",
-  "finding": "Hub interrupted with completed fresh r2 setup but no final readiness.",
-  "action": "Resumed existing task at exact partial state with Sol/high; no new goal or root.",
-  "notification": "Meaningful interrupted-task recovery."
-}

@@ -321,7 +321,10 @@ fn direct_successor_reconciles_imported_drives_and_preserves_live_only_rows() {
     let removed = import_materialised_test_drive(8, 10, 5.0);
     let (vehicle, binding, mut car, base) =
         direct_materialised_base(&store, &[first.clone(), removed.clone()]);
-    let live_only = import_materialised_test_drive(99, binding.selected_car_id, 9.0);
+    let mut live_only = import_materialised_test_drive(99, binding.selected_car_id, 9.0);
+    // An hour later: at the time of an imported drive it would be the same session.
+    live_only.start_date_ms += 60 * 60 * 1_000;
+    live_only.end_date_ms += 60 * 60 * 1_000;
     let live_json = serde_json::to_string(&live_only).expect("serialize live-only drive");
     store
         .open()
@@ -2741,7 +2744,9 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     let seal = end_always_on_recording(&connection, 1_300_001).unwrap().unwrap();
     assert_eq!(seal.sealed.len(), 1);
     assert!(store.import_seam_present(vehicle_id).unwrap());
-    assert!(!store.can_backfill_drive_routes(vehicle_id).unwrap());
+    // The backfill runs beside a closed seam, but never for the Hub's drive.
+    assert!(store.can_backfill_drive_routes(vehicle_id).unwrap());
+    assert!(!store.drive_route_backfill_pending(vehicle_id).unwrap());
     assert_eq!(store.history_view_refresh_refusal(vehicle_id).unwrap(), None);
     let before = seam_stored_positions(&store, &vehicle);
 
@@ -2799,7 +2804,7 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     };
     assert_eq!(crate::source_db_import::commit_history_view_change(&store, &gate, &[1001], edit).unwrap(), refused);
     assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (2, 2));
-    // The invalidated route is pending full import. A successful empty
+    // The invalidated route is pending the backfill. A successful empty
     // page would tell a reader to retain the absence permanently.
     let page = |drive| store.public_drive_positions_page(vehicle_id, drive, 0, i64::MAX, None, 10);
     assert!(matches!(page(1001), Err(StoreError::DriveRoutePending)));

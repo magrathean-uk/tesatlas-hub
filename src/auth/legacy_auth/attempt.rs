@@ -688,7 +688,11 @@ impl Flight {
             env: Arc::clone(&input.env),
             finished: false,
         };
+        // The process stop waits for this task (R33a), even after it has given up
+        // on the collector that started it.
+        let running = crate::runtime::shutdown::TokenExchanges::process().enter();
         tokio::spawn(async move {
+            let _running = running;
             let mut guard = guard;
             let result = run_exchange(input).await;
             guard.finish(result);

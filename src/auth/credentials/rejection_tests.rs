@@ -2459,8 +2459,8 @@ async fn cs_p3_external_write_with_a_configuration_error_lifts_the_unknown_outco
 #[path = "fix_tests.rs"]
 mod fix_tests;
 
-#[path = "r3_fix_tests.rs"]
-mod r3_fix_tests;
+#[path = "rejection_restart_tests.rs"]
+mod rejection_restart_tests;
 
 #[tokio::test]
 async fn rejected_access_followed_by_invalid_grant_stops_before_another_read_or_restart() {

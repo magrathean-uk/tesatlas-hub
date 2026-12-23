@@ -85,7 +85,7 @@ The current reproducibility tuple is Node 26.10.0 and npm 12.1.0. The accepted
 runtime evidence recorded in `package.json` remains Node 26.7.0 on macOS 27; no
 broader Node or operating-system floor is claimed by that evidence. The declared
 Node and npm floors are null, which means unaccepted, not unlimited support. The
-historical 2026-09-20 Docker receipt records a bounded package-only pass; the
+historical 2026-09-20 Docker run was a bounded package-only pass; the
 Docker lane itself was retired on 2026-10-08. Neither
 record establishes current final-Hub acceptance. New runtime claims need
 exact-source receipts.

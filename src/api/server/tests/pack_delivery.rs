@@ -466,7 +466,6 @@ fn paired_app_state(head: &BulkHead) -> AppState {
         Some(ManifestSigning::from_cursor_key(&head.key)),
         Some(head.key.clone()),
         None,
-        None,
     )
 }
 

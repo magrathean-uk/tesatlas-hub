@@ -23,7 +23,7 @@ fn unchanged(vault: &CredentialVault, generation: Uuid) {
     assert!(row.generation == generation && row.access.as_str() == "access-0001" && row.refresh.as_str() == "refresh-0001", "pair retained");
 }
 fn admitted_migration_fixture(fleet: bool, outcome: Option<&str>, fenced: bool, candidate: usize) -> tempfile::TempDir {
-    credential_migration::g24_m2_m::seed_admitted_open_fixture(fleet, outcome, fenced, candidate)
+    credential_migration::migration_tests::seed_admitted_open_fixture(fleet, outcome, fenced, candidate)
 }
 fn open_fake_migration(data: &Path) -> Arc<CredentialVault> {
     credential_migration::seam::reset();
@@ -55,7 +55,7 @@ fn ct045_admitted_open() {
 
 #[test]
 fn ct053_blocked_slot_vault() {
-    let root = credential_migration::g24_m2_m::seed_admitted_blocked_owner(); let vault = open_fake_migration(root.path());
+    let root = credential_migration::migration_tests::seed_admitted_blocked_owner(); let vault = open_fake_migration(root.path());
     assert!(matches!(vault.load(OWNER), Err(CredentialStoreError::SourceCredentialDisabled(CredentialSlot::OwnerApi))), "blocked Owner read");
     assert!(matches!(vault.load(CredentialSlot::FleetApi), Err(CredentialStoreError::SourceCredentialDisabled(CredentialSlot::FleetApi))), "pre-upgrade Fleet refused unread");
     let state = HubStore::initialize(root.path()).expect("status").credential_format_state().expect("format").expect("state");
@@ -1172,7 +1172,7 @@ const FLEET_KEY_FILE: &str = "fleet-credentials.key";
 /// key file and the old tables still on disk. Returns the own-login generation.
 fn refused_purge_blocked_fixture() -> (tempfile::TempDir, Uuid) {
     credential_migration::seam::reset();
-    let root = credential_migration::g24_m2_m::seed_admitted_blocked_owner();
+    let root = credential_migration::migration_tests::seed_admitted_blocked_owner();
     let vault = open(root.path());
     let session = vault.begin_sign_in(OWNER).expect("own sign-in session");
     let grant = RedeemedGrant::from_validated_redemption(session, Zeroizing::new("access-0003".into()),

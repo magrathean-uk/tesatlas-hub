@@ -8,12 +8,12 @@ fn import_guard_refusal_preserves_every_catalogue_row() {
     store
         .register_import_source("home-source", 1000, false)
         .unwrap();
-    let before = g2_4_m1::schema_snapshot(&store.open().unwrap());
+    let before = schema_floor::schema_snapshot(&store.open().unwrap());
     assert!(matches!(
         store.register_import_source("unmatched-private-key", 2000, false),
         Err(StoreError::UnmatchedImportSource { .. })
     ));
-    assert_eq!(g2_4_m1::schema_snapshot(&store.open().unwrap()), before);
+    assert_eq!(schema_floor::schema_snapshot(&store.open().unwrap()), before);
 }
 
 #[test]

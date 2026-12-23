@@ -19,6 +19,12 @@ __pycache__/
 *.pem
 *.p12
 *.pfx
+*.p8
+*.cer
+*.mobileprovision
+*.db
+*.dump
+/.claude/worktrees/
 /credentials/
 /secrets/
 /linux-history-out/
@@ -26,6 +32,7 @@ __pycache__/
 # Track committed golden pack fixtures used by M06/lineage tests.
 !fixtures/delta-v2/**/*.zst
 !fixtures/g2-4/m1/*.sqlite.zst
+!tests/fixtures/**/*.sqlite
 
 # Imported packages keep their fixtures.
 !protocol/**/*.zst

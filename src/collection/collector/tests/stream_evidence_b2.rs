@@ -1821,3 +1821,69 @@ fn busy_stream_write_does_not_hold_the_worker_from_other_tasks() {
     assert!(seen, "another task must run while the write blocks");
     assert!(ran.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn a_busy_writer_loses_no_frame_of_a_stream_that_is_being_stopped() {
+    // The frames of a stopping run are taken from its queue while it winds down and
+    // once it has ended. Both keep a frame whose write could not begin.
+    for ended in [false, true] {
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        SUPERVISED_COLLECTOR_TEST_SEAM
+            .scope(seam.clone(), async {
+                let mut bed = StreamBed::new();
+                bed.core.scheduler.continuous_recording = true;
+                let start = StreamBed::now_ms();
+                let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
+                bed.dispatch(bed.telemetry(moving(start)));
+                let other = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                let blocker = std::sync::Mutex::new(Some(other));
+                seam.set_stream_commit_hook(Arc::new(move || {
+                    if let Some(db) = blocker.lock().unwrap().take() {
+                        db.execute_batch("ROLLBACK").unwrap();
+                    }
+                }));
+                for stamp in [start + 250, start + 500] {
+                    bed._events.try_send(bed.telemetry(moving(stamp))).unwrap();
+                }
+                if ended {
+                    store_queued_stream_frames(
+                        &bed.store,
+                        &mut bed.core.scheduler,
+                        &mut bed.runtime,
+                        &mut bed.cache,
+                        None,
+                        None,
+                        &mut UnwrittenFrames::default(),
+                    )
+                    .await
+                    .expect("the stop survives the busy writer");
+                } else {
+                    drain_stream_events_while_stopping(
+                        &bed.store,
+                        &mut bed.core.scheduler,
+                        std::slice::from_mut(&mut bed.runtime),
+                        &mut bed.cache,
+                        &[core_id(1)],
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect("the drain survives the busy writer");
+                }
+                assert!(bed.runtime.held_frame.is_none(), "ended {ended}");
+                let positions: i64 = bed
+                    .store
+                    .open()
+                    .unwrap()
+                    .query_row(
+                        "SELECT count(*) FROM lifecycle_open_rows WHERE source_table = 'positions'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(positions, 3, "ended {ended}: every frame is stored");
+            })
+            .await;
+    }
+}

@@ -10,6 +10,8 @@
 /// publication invalidated. A quiet recorder may give the probe no reason
 /// to schedule another comparison until the next integrity sweep. The
 /// standalone snapshot import still uses just its original source snapshot.
+/// `stop` ends the import at its next step before the commit. After it, it
+/// ends only the backfill: the history is published, and the report says so.
 #[allow(clippy::too_many_arguments)]
 pub async fn rebuild_selected_history_with_routes(
     store: &HubStore,
@@ -27,21 +29,26 @@ pub async fn rebuild_selected_history_with_routes(
         )
         .into());
     }
-    let selected = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
-        store, source, password, cursor_key, request, limits, progress,
+    let captured = import_from_postgres_with_updates_capture_policy(
+        store, source, password, cursor_key, request, limits, true, progress,
+        CaptureCutoverPolicy::HistoryRebuild { stop },
     )
     .await?;
-    if !stop.is_cancelled() {
-        backfill_drive_routes(
-            store,
-            source,
-            password,
-            request,
-            selected.import.vehicle_id,
-            limits,
-            stop,
-        )
-        .await;
+    let selected = finish_selected_schema_22_publication(store, cursor_key, captured)?;
+    let backfill = backfill_drive_routes(
+        store,
+        source,
+        password,
+        request,
+        selected.import.vehicle_id,
+        limits,
+        stop,
+    );
+    // Asked for the stop first, so a stopped run returns at its next poll.
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => {}
+        _ = backfill => {}
     }
     Ok(selected)
 }

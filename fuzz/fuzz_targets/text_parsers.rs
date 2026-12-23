@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Text-shaped wire parsers of the Hub, one selector byte each (byte 0 modulo 6):
 //! 0 `parse_updates_copy_sql` on the raw payload, 1 the same inside a valid COPY envelope (so the
 //! row grammar is reached), 2 `copy_fields`, 3 `parse_pg_timestamp_us`, 4 Tesla stream

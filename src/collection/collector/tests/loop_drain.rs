@@ -1012,7 +1012,7 @@ async fn r56g_the_owner_loop_sleep_honours_the_previous_drain_deadline() {
     // changes. The uncapped sleep (160 ms from a drain: the tail and then the whole
     // nominal sleep) fails the first of the checks. The exact +99/+100 ms boundary of
     // the production sleep and of the drain after it is proved on paused time in
-    // `fix_round_c3.rs` (r11_the_iteration_sleep_ends_at_the_drain_deadline_...), since
+    // `stream_drain_and_leases.rs` (r11_the_iteration_sleep_ends_at_the_drain_deadline_...), since
     // a loop that does real loopback I/O cannot run on a paused clock.
     //
     // The sleeps judged are those after the stream's admission: the factory, which runs

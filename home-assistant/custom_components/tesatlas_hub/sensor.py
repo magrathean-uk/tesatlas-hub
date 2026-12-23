@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from math import isfinite
 from typing import Final, override
 
@@ -27,6 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
+from homeassistant.util import dt as dt_util
 
 from . import TesatlasConfigEntry
 from .const import DOMAIN
@@ -45,7 +47,14 @@ class HubSensorDescription(SensorEntityDescription):
 class VehicleSensorDescription(SensorEntityDescription):
     """Describe one vehicle-level sensor value."""
 
-    value_fn: Callable[[VehicleState], StateType]
+    value_fn: Callable[[VehicleState], StateType | datetime]
+
+
+def _telemetry_age_seconds(vehicle: VehicleState) -> int | None:
+    """Return the whole seconds since the vehicle's last telemetry."""
+    if vehicle.observed_at is None:
+        return None
+    return max(0, int((dt_util.utcnow() - vehicle.observed_at).total_seconds()))
 
 
 HUB_SENSOR_DESCRIPTIONS: Final = ()
@@ -141,13 +150,23 @@ VEHICLE_SENSOR_DESCRIPTIONS: Final = (
         value_fn=lambda vehicle: vehicle.software_update_state,
     ),
     VehicleSensorDescription(
+        # The time itself and not an age, which would be a new state at every poll.
+        key="last_telemetry",
+        translation_key="last_telemetry",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda vehicle: vehicle.observed_at,
+    ),
+    VehicleSensorDescription(
+        # A new state at every poll, so it is off unless someone uses it already.
         key="telemetry_age",
         translation_key="telemetry_age",
         device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda vehicle: vehicle.telemetry_age_seconds,
+        entity_registry_enabled_default=False,
+        value_fn=_telemetry_age_seconds,
     ),
 )
 
@@ -217,7 +236,7 @@ class TesatlasVehicleSensor(TesatlasCoordinatorEntity, SensorEntity):
 
     @property
     @override
-    def native_value(self) -> StateType:
+    def native_value(self) -> StateType | datetime:
         """Return the latest immutable vehicle value."""
         vehicle = self.coordinator.data.vehicles.get(self._vehicle_id)
         if vehicle is None:

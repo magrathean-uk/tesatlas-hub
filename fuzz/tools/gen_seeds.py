@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regenerate fuzz/seeds/<target>/ for the Hub fuzz harnesses.
 
 Seeds are synthesised from the repository's own fixtures (fixtures/delta-v2, fixtures/lineage_manifest_v2.json,
 fixtures/source-corpus) and the wire layout documented in src/api/protocol.rs. No real household or vehicle data.
 Deterministic: running it twice gives identical files. The seeds are not tracked (several are binary and the
-repository name-policy gate wants a digest pin for every tracked binary), hostman-build.sh regenerates them.
+repository name-policy gate wants a digest pin for every tracked binary), fuzz/build.sh regenerates them.
     python3 -I fuzz/tools/gen_seeds.py [OUTPUT_DIR]      # default: fuzz/seeds, run from anywhere
 """
 import hashlib

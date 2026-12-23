@@ -1,2 +1,0 @@
-# Hub batch 55 (G dump gate, DEC-036 item 3): M03-T01 round 2, fresh read-only TeslaMate dump over SSH, token data excluded, restored to a private internal loopback copy.
---task M03-T01 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M03-T01.md --inplace --tags size:S,gate --timeout 7200

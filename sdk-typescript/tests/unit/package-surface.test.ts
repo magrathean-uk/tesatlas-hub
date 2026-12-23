@@ -95,8 +95,8 @@ describe("package surface", () => {
     expect([...files].filter((path) => path.endsWith(".map"))).toEqual([]);
     expect(
       [...files].filter((path) =>
-        [".github/", "docs/superpowers/", "protocol/", "scripts/", "src/", "tests/"].some(
-          (prefix) => path.startsWith(prefix),
+        [".github/", "protocol/", "scripts/", "src/", "tests/"].some((prefix) =>
+          path.startsWith(prefix),
         ),
       ),
     ).toEqual([]);

@@ -75,10 +75,10 @@ fn fresh_install_journey_marker_check_admits_every_older_rung_and_the_start_migr
 
 #[test]
 fn fresh_install_journey_marker_check_admits_the_floor_store_and_the_start_migrates() {
-    let directory = g2_4_m1::copied_store(include_bytes!("../../../../fixtures/g2-4/m1/store-f.sqlite.zst"));
+    let directory = schema_floor::copied_store(include_bytes!("../../../../fixtures/g2-4/m1/store-f.sqlite.zst"));
     let connection = catalogue_connection(&directory);
     assert_eq!(schema_version(&connection).unwrap(), MIN_STORE_VERSION);
-    assert!(g2_4_m1::catalogue_floor_witnesses(&connection) > 0);
+    assert!(schema_floor::catalogue_floor_witnesses(&connection) > 0);
     let id = HubStore::open_migration_candidate_read_only(directory.path())
         .and_then(|store| store.installation_id())
         .expect("the floor store's installation id");
@@ -142,6 +142,13 @@ fn store_opening_migration_candidate_open_admits_the_supported_range_and_keeps_t
     assert!(matches!(HubStore::open_read_only(directory.path()), Err(StoreError::UnsupportedSchema(82))));
     assert!(matches!(HubStore::open_existing(directory.path()), Err(StoreError::UnsupportedSchema(82))));
     assert_eq!(stored_version(&directory), 82, "nothing was changed");
+    // Neither newer than this build nor a reason to restore a backup.
+    for version in [81, 82] {
+        let message = StoreError::UnsupportedSchema(version).to_string();
+        assert!(message.contains("unfinished upgrade"), "{message}");
+        assert!(message.contains("start this build again"), "{message}");
+        assert!(!message.contains("newer") && !message.contains("backup"), "{message}");
+    }
 
     let connection = catalogue_connection(&directory);
     connection.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
@@ -256,4 +263,65 @@ fn migration_a_v83_store_with_charge_rows_reaches_the_flag_rung_with_its_rows_in
         )
         .unwrap();
     assert_eq!(owner_prices, 0, "legacy prices have no owner marker");
+}
+
+/// One missing history pack must not keep the Hub from starting after an
+/// upgrade: the charge backfill of its vehicle stays owed, the start goes on,
+/// and a later start with the pack back in place finishes it, but not while a
+/// history refresh leads the packs, which can hold rows deleted since.
+#[test]
+fn a_missing_pack_leaves_the_charge_backfill_owed_and_the_start_goes_on() {
+    let (directory, store) = try_test_store().unwrap();
+    let (vehicle, binding, lineage) = imported_v2_base(&store);
+    let pack = ProjectionPackWriter::new(store.packs_dir()).content_path(lineage.base.packs[0].sha256);
+    drop(store);
+    let connection = catalogue_connection(&directory);
+    connection
+        .execute("UPDATE sources SET source_kind = ?1", [IMPORT_SOURCE_KIND])
+        .unwrap();
+    assert_eq!(published_import_vehicles(&connection).unwrap(), [vehicle.vehicle_id.to_string()]);
+    connection
+        .execute("DELETE FROM hub_metadata WHERE key = ?1", [IMPORT_CHARGE_BACKFILL_KEY])
+        .unwrap();
+    drop(connection);
+    let done = || -> bool {
+        catalogue_connection(&directory)
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)",
+                [IMPORT_CHARGE_BACKFILL_KEY],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    let aside = directory.path().join("pack-aside");
+    fs::rename(&pack, &aside).unwrap();
+    let store = HubStore::initialize(directory.path()).expect("start without the pack");
+    assert_eq!(store.published_vehicles().unwrap().len(), 1, "the vehicle is still served");
+    assert!(!done(), "the backfill is still owed");
+    drop(store);
+
+    fs::rename(&aside, &pack).unwrap();
+    let vehicle_id = vehicle.vehicle_id;
+    let run_id = Uuid::from_u128(10);
+    let view = serde_json::json!({
+        "binding": binding,
+        "checkpoint": { "version": 1, "ranges": [] },
+        "drives": [],
+        "charges": [],
+        "revision": run_id,
+    });
+    let connection = catalogue_connection(&directory);
+    let revision = PhysicalV3ImportRevision { run_id, kept: None, head: None, completed_dates: None };
+    put_physical_v3_import_revision_in(&connection, vehicle_id, &revision).unwrap();
+    put_metadata_in(&connection, &history_refresh_view_key(&vehicle_id.to_string()), &view.to_string()).unwrap();
+    drop(connection);
+    drop(HubStore::initialize(directory.path()).expect("start while the view leads"));
+    assert!(!done(), "the packs are older than the read model");
+
+    let connection = catalogue_connection(&directory);
+    supersede_history_refresh_view_in(&connection, &vehicle_id.to_string()).unwrap();
+    drop(connection);
+    drop(HubStore::initialize(directory.path()).expect("start with the pack"));
+    assert!(done(), "the next start finishes it");
 }

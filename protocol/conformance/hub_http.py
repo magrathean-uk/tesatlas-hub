@@ -1,7 +1,7 @@
 """Strict JSON, private-file and deadline-bounded HTTPS helpers.
 
-Shared by `conformance.hub_http_12` and `tools/check-current-hub`. The checks of
-the current Hub profile itself live in `hub_http_12`.
+Shared by `conformance.hub_http_checks` and `tools/check-current-hub`. The checks of a
+profile itself live in `hub_http_checks`, `hub_http_12` and `hub_http_13`.
 """
 from decimal import Decimal, DecimalException
 import http.client
@@ -170,7 +170,12 @@ class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
     def _connect_tcp(self):
         last_error = None
         for family, address in self._addresses():
-            connection = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                connection = socket.socket(family, socket.SOCK_STREAM)
+            except OSError as error:
+                # A host without IPv6 has no such socket; the next address may work.
+                last_error = error
+                continue
             try:
                 if self.source_address:
                     connection.bind(self.source_address)

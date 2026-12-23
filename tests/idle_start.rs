@@ -52,8 +52,10 @@ fn short_tempdir() -> TempDir {
     }
 }
 
-/// Every proxy variable points here, so any connection the binary tries is
-/// counted on loopback instead of leaving the Mac. It never answers.
+/// Every proxy variable and the vehicle stream's endpoint point here, so an
+/// HTTP request or a stream the binary tries is counted on loopback instead of
+/// leaving the Mac. The stream needs its own endpoint: it follows no proxy.
+/// It never answers.
 struct CountingEndpoint {
     address: String,
     accepted: Arc<AtomicUsize>,
@@ -73,6 +75,10 @@ impl CountingEndpoint {
             }
         });
         Self { address, accepted }
+    }
+
+    fn stream_endpoint(&self) -> String {
+        format!("{}/streaming/", self.address.replacen("http://", "wss://", 1))
     }
 
     fn connections(&self) -> usize {
@@ -103,8 +109,12 @@ impl Hub {
             endpoint: CountingEndpoint::spawn(),
             port,
         };
-        // The window anchor in the test's folder, never the login Keychain.
-        let doubles = serde_json::json!({ "anchorDir": hub.path("anchor") });
+        // The window anchor in the test's folder, never the login Keychain,
+        // and the counting endpoint in place of Tesla's stream.
+        let doubles = serde_json::json!({
+            "anchorDir": hub.path("anchor"),
+            "streamEndpoint": hub.endpoint.stream_endpoint(),
+        });
         fs::write(hub.path("doubles.json"), doubles.to_string()).expect("doubles");
         hub.write_config("");
         hub
@@ -248,7 +258,6 @@ fn expect_serve_refused(hub: &Hub, label: &str) {
             break status;
         }
         if started.elapsed() > SERVE_START_LIMIT {
-            serve.stop(SERVE_START_LIMIT);
             panic!("{label}: a Hub that must be refused kept serving");
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -298,7 +307,7 @@ fn sign_in_and_configure(hub: &Hub) {
             efficiency_wh_per_km: None,
             settings: ProjectionCarSettings {
                 enabled: true,
-                use_streaming_api: false,
+                use_streaming_api: true,
                 ..Default::default()
             },
         }],

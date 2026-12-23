@@ -5,6 +5,165 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ## Unreleased
 
+### Data, sign-in and service
+
+- A stop no longer cuts off a token exchange with Tesla, which could cost the
+  sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
+  that was cut off on one sign-in no longer blocks the other one after a restart.
+- A full disk or a damaged history pack no longer stops the Hub from starting after
+  an upgrade. The Debian package keeps such a Hub running with a warning, and
+  `status` says when an upgrade is unfinished.
+- A missing or damaged pack of a car's current history no longer stops later imports
+  and hand-backs. The next one restores the file or publishes the history again, and
+  the log names the file.
+- Encrypted backups carry only the packs that the catalogue references. A leftover
+  file in the pack folder no longer enters a backup or stops one: the report counts
+  it in `unreferencedPacks`, and `repair` removes it.
+- A fault in the address lookup, a taken command-socket path or another job that holds
+  the publication gate no longer stops or delays recording. A frame met by a busy
+  database while its stream stops is kept in always-on recording.
+- On macOS, `control rotate-credential-key` no longer leaves the Hub switched off: it
+  starts the Hub again, also when the rotation fails. On Linux, it and
+  `control sign-out` refuse a wrong account before anything is stopped. The answer has
+  `scrubPending` when data sealed under the old key is still in the write-ahead log.
+- Setting the clock back no longer blocks collection, hides later drives or revives an
+  expired pairing invitation.
+- A collection-window or issuer ledger whose last line a full disk or a power loss cut
+  short still works. The next entry replaces the line.
+- An interrupted first start no longer leaves an empty local API token that blocks
+  every later start. A signing key that is missing beside an unreadable catalogue
+  waits for recovery instead of being replaced by a new one.
+- On a Mac, a Hub that an update, full diagnostics or a change of address lookup
+  stopped is started again after a crash of the app or a failed restart.
+- A Hub that starts right after another one stopped is no longer refused as already
+  running while a helper process of the first one is just starting.
+- Signing in again works when the credential key file is damaged: the Hub keeps the
+  file under another name and makes a new key.
+- A car that was never imported no longer has its whole history loaded into memory for
+  each new head.
+
+### Check these after the upgrade
+
+- `setup-fleet` now needs `state` as well as `code`, both copied from the address that
+  Tesla redirects your browser to. A code without this sign-in's `state` is refused
+  and not sent.
+- `setup-fleet activate` on Linux checks the sign-in and the car. When the service may
+  not change its configuration file, it names the line to add.
+- A history-only Hub on a Mac can pair a phone. **Pair a phone…** picks a private IPv4
+  address of the Mac and runs `lan-tls --listen-ip`, so give the Mac a fixed address.
+  `lan-tls --host` stays for a Hub set up with the owner sign-in.
+- The first history refresh after the upgrade rebuilds the whole imported history
+  once, because the import rules changed. Allow space for it; the earlier history
+  stays readable meanwhile.
+- Home Assistant: there is a **Last telemetry** time now. The **Telemetry age** sensor
+  stays where you had it and is off in a new installation, because it writes a new
+  state at every poll. Disable it once no automation or dashboard uses it.
+- Home Assistant: removing the integration or pairing it again now revokes the device
+  that is no longer used. If the Hub cannot confirm it, the log says so; use
+  `control revoke-device` on the Hub.
+- The Hub no longer keeps the private half of its Fleet key. It removes one that an
+  earlier version kept when you next save the public key, register or sign out; an
+  earlier Hub then reports `fleet_partner_key_invalid`.
+- `status` no longer prints `teslaEid`. `doctor` no longer lists `tokenPreservation`
+  and `safety`, which could not fail, and passes again as soon as the stream has
+  recovered from a crash or a refusal.
+- `take-over-source-token` can refuse with `source_sessions_hidden`, when its database
+  role may not see who else is connected. Use the source application's own role, or
+  one with `pg_read_all_stats`.
+- Once verified TLS was used with a history source, the Hub refuses to read it without
+  TLS (`source_tls_declined`). If you turn TLS off on that server on purpose, import
+  again.
+- `scripts/build-deb.sh --output-dir` names a Debian package after its full version, so
+  a new build no longer replaces the package kept for a rollback.
+- Docker: the image takes its public CA roots from a current, separately pinned Debian
+  image. Rebuild it to get them; they no longer include emSign ECC Root CA - G3.
+
+### Collection
+
+- The collector rests while a parked car's stream is silent, instead of running a full
+  pass ten times a second. A stream that sends one frame and then goes silent no
+  longer counts as stable.
+- A reply older than the stored read is asked again after a normal interval, not at
+  once. A rate-limit gap stays open across a restart until the wait ends.
+- One car with an unusable name no longer makes the Fleet sign-in reject the whole
+  vehicle list, and a car that waits for compaction no longer holds back the others.
+- On a Hub set up with the Fleet sign-in, a terrain worker that stops during the
+  start is reported as such, and no longer as a stopped lease renewal.
+- Terrain: the second elevation source is asked for the file name that it publishes, a
+  slow but steady download may finish, and a passing read error no longer deletes a
+  cached tile.
+
+### Imports and history
+
+- An impossible reading of the recorder no longer stops an import. The reading is left
+  empty, a position without a usable coordinate is left out, and the report counts
+  both.
+- A drive or charge of a minute or less that both the recorder and the Hub saw no
+  longer appears twice. An old drive or charge that the recorder never closed no longer
+  shows the car as driving or charging.
+- Drives imported beside collection windows get their positions again, and when the Hub
+  does not hold them the API says why. Drives and charges that the Hub recorded keep
+  the geofence of their label in the App.
+- An import removes what a killed one left, and keeps its working copy on the data
+  volume with its space checked. A car without a positive EID or VID is imported.
+- A rebuild that gives way to a backup really stops first, and one that has committed
+  is not repeated. A new head builds only the months whose rows changed.
+- For a car that was never imported, a change between online, asleep and offline is
+  published within six hours, not at once, because each publication rebuilds the whole
+  history. A finished drive or charge is still published straight away.
+- The log says when a history source goes away and comes back, then once an hour, and
+  no longer names its account, server, database or car.
+- The catalogue no longer keeps a second copy of every recorded row: a storage reclaim
+  removes the published journal rows that nothing reads again.
+- A check for broken drives that finds gaps but may not repair them says so, instead of
+  reporting that nothing needed repair. Drives in the imported base history cannot be
+  repaired yet.
+- `status` counts the rows that a history refresh left out because a figure is missing,
+  in `historyFreshness.rowsLeftOut`.
+
+### Backups
+
+- Ctrl-C or SIGTERM during an offline backup or an encrypted restore cancels it and
+  removes its working files first. Stopping the service ends a running backup
+  promptly.
+- `generate-backup-password` prints a strong recovery password. `backup-status` says in
+  `retentionCode` when the backup folder holds more than `keep` allows, for example on a
+  network share, where nothing is removed.
+- An encrypted restore reads the packs back once instead of three times, uses no more
+  memory for a long history, and names the staging that a killed one left behind.
+- A failed or cancelled `backup` names the unfinished files that stay. Removing an old
+  backup no longer reads every kept one again.
+
+### Mac app
+
+- Appearance offers System, Light and Dark. Logs open at the newest service entries and
+  can be searched, the Activity and Settings pages scroll, and diagnostics counts only
+  real checks.
+- The version warning asks the running service, and the Hub checks a changed
+  configuration before the app saves it. The app and its service are signed with the
+  hardened runtime, which keeps other programs' code out of the service that reads the
+  backup password.
+- The app no longer contains the Fleet command proxy and the telemetry receiver, which
+  the Hub could not start. Building it no longer needs a Go toolchain.
+
+### API, clients and Docker
+
+- `POST /v1/internal/fleet-telemetry` is gone. The Hub refuses a telemetry receiver in
+  its configuration, so the route only ever answered `404`.
+- A long database write no longer holds up other requests, and a device that is not
+  paired can no longer use up the request slots and connections of paired ones.
+- On the loopback listener, browsers can use the allowed origins, and pack bundles work
+  for heads with stable chunks. A live wait answers `503` when the catalogue cannot be
+  read, and live-step packs stay fetchable for an hour after a fold.
+- The receiver sender check refuses numbers written as `1.0`. The hub-sync-v1
+  correction supplement 1.4.2 completes the case list of 1.4.0; the wire format is
+  unchanged.
+- The [Docker guide](../guides/install-docker.md#back-up-upgrade-and-go-back) has a
+  backup, upgrade, rollback and restore procedure. `TESATLAS_HUB_DATA_VOLUME` and
+  `TESATLAS_HUB_HISTORY_DATA_VOLUME` select the data volume.
+
+### Earlier in this version
+
 - Migration takes over the source application's Tesla login after importing
   history, which sets up the selected car. With no car, `take-over-source-token`
   refuses with `history_import_required` and asks for the import first.
@@ -47,21 +206,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   existing key or explicitly allow a distinct second source.
 
 - Retired Edge delivery. A `[collector.edge]` table now fails with a clear error; remove
-  it and use the receiver in `[collector.fleet_telemetry]`. `status` no longer reports
-  `edgeDelivery` and `doctor` no longer reports an `edge` collector block. The source-run
-  `edge` development mode and the `edge-test-faults` feature are gone.
-- The receiver route is stricter and keeps more: uppercase-only VINs, exact envelope keys,
-  alert and error events kept (and kept through later pruning) without touching current
-  state, accumulator state kept across restarts, connection boundaries enforced, and the energy counter filled only by
-  `DCChargingEnergyIn`. Unchanged vehicle identities cause no registration writes.
-- The receiver orders and de-duplicates the observations it stores by the newest
-  event time its accumulator has seen, not by the drive timestamp or the Hub's receipt
-  time (a coordinator decision, G2-6 6A fix round 1; it keeps a delayed drive record
-  that arrives after a newer charge record). Records stored before this change used the
-  older key, so on an upgraded Hub the first records after the upgrade may be skipped
-  until vehicle time passes the last receipt-time key already stored.
-- A Hub that serves the receiver route refuses `offline_drive_timeout_seconds = 0` with
-  a startup error instead of answering every vehicle and connectivity POST with 503.
+  it. `[collector.fleet_telemetry]` is refused as well, because the Hub uses the Fleet
+  API for polling only. `status` no longer reports `edgeDelivery` and `doctor` no longer
+  reports an `edge` collector block. The source-run `edge` development mode and the
+  `edge-test-faults` feature are gone.
+- Unchanged vehicle identities cause no registration writes.
 - The collector-less publication task counts and logs one vehicle's failed store read
   once (with the Hub vehicle identifier) and goes on to the next vehicle; an error of the
   whole pass is logged once per back-off step. A v74 migration step that fails for any
@@ -112,10 +261,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   collector until the credentials are reconnected.
 - Removed the `write-back charge-cost` command. Hub never writes to the source
   database; migration stays read-only.
-- Address lookup defaults: in the TOML file `[geocoder]` is on and, with no
-  `endpoint`, uses the public OpenStreetMap Nominatim service; the Mac app, the Debian
-  package and the Docker guide's example configuration still write `enabled = false`.
-  Requests start at most once every 15 seconds to the public host and at most once a
+- Address lookup is off in every build until you turn it on, and there is no default
+  provider: `enabled = true` in `[geocoder]` without an `endpoint` is refused. The Mac
+  app offers the public OpenStreetMap Nominatim service. Requests start at most once every 15 seconds to the public host and at most once a
   second to any other endpoint, also across restarts. After a 403 or 429 the Hub
   pauses lookups to that endpoint for 1 minute, doubling per refusal up to 24 hours
   (longer when `Retry-After` asks, at most 24 hours), keeps the pause across restarts,

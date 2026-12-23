@@ -2340,3 +2340,26 @@ fn recorder_charge_duration_rounds_like_the_source_without_changing_boundaries()
         assert_eq!(charge.charge_energy_added, Some(0.18));
     }
 }
+
+/// No stored row holds a reading a pack may not carry: a charger reading below
+/// zero is left empty, and 0, 0 is no position.
+#[test]
+fn a_negative_charger_reading_and_a_missing_fix_reach_no_row() {
+    let mut first = at(cv(1, T0, "Charging", Some(0.0), Some(40), None), 0.0, 0.0);
+    let charge = &mut first.payload["provider_raw_json"]["response"]["charge_state"];
+    charge["charger_power"] = json!(11);
+    charge["charger_voltage"] = json!(-1);
+    charge["charger_actual_current"] = json!(-3);
+    charge["charger_pilot_current"] = json!(-16);
+    let result = run(&[first]);
+    let [sample] = result.delta.open_charge_samples.as_slice() else {
+        panic!("one sample: {:?}", result.delta.open_charge_samples);
+    };
+    assert_eq!(sample.charger_power_kw, Some(11.0));
+    assert_eq!(sample.charger_voltage, None);
+    assert_eq!(sample.charger_actual_current, None);
+    assert_eq!(sample.charger_pilot_current, None);
+    assert!(result.delta.positions.is_empty());
+    let open = result.state.open_charge.expect("open charge");
+    assert_eq!((open.start_latitude, open.start_longitude), (None, None));
+}

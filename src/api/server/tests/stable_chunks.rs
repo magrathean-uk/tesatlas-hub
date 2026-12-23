@@ -898,6 +898,38 @@ async fn a_rebase_replaces_an_earlier_stable_choice_with_the_head_bound_one() {
     assert_eq!(bundle_digests(&bundle_body(response).await), expected);
 }
 
+/// The loopback router has no paired device to store a choice for. Its bundle
+/// still follows the manifest it delivered last, and asks for one before that.
+#[tokio::test]
+async fn the_loopback_bundle_follows_the_manifest_it_delivered() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("head", SMALL).await;
+    let local = trusted_local_router(hub.store.clone(), false, Some(hub.key.clone()), None);
+    let get = |uri: String, profile: Option<&str>| {
+        let mut request = Request::builder().uri(uri);
+        if let Some(profile) = profile {
+            request = request
+                .header(SYNC_PROFILE_HEADER, profile)
+                .header(SUPPORTED_SCHEMAS_HEADER, "2.1,2.2");
+        }
+        let (local, request) = (local.clone(), request.body(Body::empty()).unwrap());
+        async move { local.oneshot(request).await.unwrap() }
+    };
+    let vehicle = format!("/v1/vehicles/{}/sync", hub.vehicle_id);
+    let bundle_uri = format!("{vehicle}/bundle?manifest_id={}", head.snapshot_id);
+    assert_eq!(get(bundle_uri.clone(), None).await.status(), StatusCode::NOT_FOUND);
+    for profile in [hub_sync_v1::HUB_SYNC_PROFILE_14, STABLE, hub_sync_v1::HUB_SYNC_PROFILE_14] {
+        let manifest = get(format!("{vehicle}/manifest"), Some(profile)).await;
+        assert_eq!(manifest.status(), StatusCode::OK, "{profile}");
+        let named = chunk_list(&serde_json::from_slice(&bytes_of(manifest).await).unwrap());
+        let bundle = get(bundle_uri.clone(), None).await;
+        assert_eq!(bundle.status(), StatusCode::OK, "{profile}");
+        let expected: Vec<_> = named.iter().enumerate().map(|(i, (digest, _))| (i as u32, *digest)).collect();
+        assert_eq!(bundle_digests(&bundle_body(bundle).await), expected, "{profile}");
+    }
+}
+
 #[tokio::test]
 async fn a_refused_1_8_request_hashes_no_stable_chunk() {
     let _stable = StableChunksOn::new();

@@ -29,10 +29,13 @@ enum HubBackupScheduleState: Equatable {
 final class BackupSettingsView: NSView {
     typealias FolderChooser = (NSOpenPanel, NSWindow?, @escaping (URL?) -> Void) -> Void
     typealias Scheduler = (TimeInterval, @escaping () -> Void) -> Void
+    typealias PasswordPresenter = (NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void
 
     private let backend: HubMaintenanceBackend
     private let mutationAllowed: () -> Bool
     private let chooseFolder: FolderChooser
+    private let presentPassword: PasswordPresenter
+    private let pasteboard: NSPasteboard
     private let schedule: Scheduler
     private let pollInterval: TimeInterval
     private let date: (Date) -> String
@@ -49,12 +52,15 @@ final class BackupSettingsView: NSView {
     let destinationLabel = NSTextField(labelWithString: "")
     let chooseFolderButton = HubActionButton(title: HubL10n.text("hub.ImportSheetController.110.1702", fallback: "Choose…"), target: nil, action: nil)
     let passwordField = NSSecureTextField(string: "")
+    let generatePasswordButton = HubActionButton(title: HubL10n.text("hub.backup.generatePassword", fallback: "Generate…"), target: nil, action: nil)
     let saveButton = HubActionButton(title: HubL10n.text("hub.backup.saveSchedule", fallback: "Save schedule"), target: nil, action: nil)
     let noteLabel = NSTextField(wrappingLabelWithString: "")
     /// Saved versus effective schedule; unlike `noteLabel` it survives edits and refreshes.
     let scheduleStateLabel = NSTextField(wrappingLabelWithString: "")
     /// The three space needs of a backup and the scratch budget (M06-T21).
     let spaceLabel = NSTextField(wrappingLabelWithString: "")
+    /// Where Keep has no effect.
+    let keepNoteLabel = NSTextField(wrappingLabelWithString: "")
 
     private(set) var runState: HubBackupRunState = .idle
     private(set) var status: HubBackupStatus?
@@ -65,6 +71,8 @@ final class BackupSettingsView: NSView {
     private var settingsWorkPending = false
     private var savePending = false
     private var hasUnsavedEdits = false
+    /// A generated password while its sheet is open, and never longer.
+    private var generatedPassword: String?
     private(set) var scheduleState: HubBackupScheduleState = .savedEffectUnknown {
         didSet { scheduleStateLabel.stringValue = scheduleState.text }
     }
@@ -81,6 +89,11 @@ final class BackupSettingsView: NSView {
                  completion(response == .OK ? panel.url : nil)
              }
          },
+         presentPassword: @escaping PasswordPresenter = { alert, window, completion in
+             guard let window else { completion(.cancel); return }
+             alert.beginSheetModal(for: window, completionHandler: completion)
+         },
+         pasteboard: NSPasteboard = .general,
          schedule: @escaping Scheduler = { delay, work in
              DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
          },
@@ -89,6 +102,8 @@ final class BackupSettingsView: NSView {
         self.mutationAllowed = mutationAllowed
         self.pollInterval = pollInterval
         self.chooseFolder = chooseFolder
+        self.presentPassword = presentPassword
+        self.pasteboard = pasteboard
         self.schedule = schedule
         self.date = date
         super.init(frame: .zero)
@@ -301,6 +316,67 @@ final class BackupSettingsView: NSView {
         }
     }
 
+    // MARK: Recovery password
+
+    /// Asks the Hub program for a new password and shows it once. It goes into the password
+    /// field only when the owner takes it, and is saved only with the schedule.
+    @objc func generatePasswordPressed() {
+        guard mutationsEnabled, !settingsWorkPending, mutationAllowed() else { HubUIPresentation.playRefusalSound(); return }
+        let request = beginSettingsWork()
+        backend.generateBackupPassword { [weak self] result in
+            guard let self, self.finishSettingsWork(request) else { return }
+            switch result {
+            case let .success(password):
+                self.offer(password)
+            case let .failure(error):
+                self.noteLabel.stringValue = error.localizedDescription
+                self.noteLabel.textColor = HubPalette.danger
+            }
+        }
+    }
+
+    private func offer(_ password: String) {
+        generatedPassword = password
+        presentPassword(passwordSheet(password), window) { [weak self] response in
+            guard let self else { return }
+            self.generatedPassword = nil
+            guard response == .alertFirstButtonReturn else { return }
+            self.passwordField.stringValue = password
+            self.noteLabel.stringValue = ""
+        }
+    }
+
+    private func passwordSheet(_ password: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = HubL10n.text("hub.backup.passwordLabel", fallback: "Recovery password")
+        alert.informativeText = HubL10n.text("hub.backup.generatedPassword", fallback: "Keep this password outside this Mac. Without it no backup opens.")
+        alert.addButton(withTitle: HubL10n.text("hub.backup.usePassword", fallback: "Use Password"))
+        alert.addButton(withTitle: HubL10n.text("hub.ImportSheetController.112.1706", fallback: "Cancel"))
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        let field = NSTextField(labelWithString: password)
+        field.identifier = NSUserInterfaceItemIdentifier("hub.backup.generated-password")
+        field.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        field.isSelectable = true
+        let copyButton = HubActionButton(title: HubL10n.text("hub.AppDelegate.87.24", fallback: "Copy"), target: nil, action: nil)
+        configure(copyButton, id: "hub.backup.copy-password", symbol: "doc.on.doc",
+                  style: .neutral, action: #selector(copyGeneratedPasswordPressed))
+        let contents = NSStackView(views: [field, copyButton])
+        contents.orientation = .vertical
+        contents.alignment = .leading
+        contents.spacing = 8
+        // An alert places its accessory view by the frame.
+        contents.frame = NSRect(origin: .zero, size: contents.fittingSize)
+        contents.translatesAutoresizingMaskIntoConstraints = true
+        alert.accessoryView = contents
+        return alert
+    }
+
+    @objc private func copyGeneratedPasswordPressed() {
+        guard let generatedPassword else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(generatedPassword, forType: .string)
+    }
+
     private func beginSettingsWork() -> Int {
         settingsRequest += 1
         settingsWorkPending = true
@@ -330,6 +406,7 @@ final class BackupSettingsView: NSView {
         keepField.isEnabled = canEditSchedule
         keepStepper.isEnabled = canEditSchedule
         passwordField.isEnabled = canEditSchedule
+        generatePasswordButton.isEnabled = canEditSchedule
     }
 
     // MARK: Showing
@@ -469,6 +546,15 @@ final class BackupSettingsView: NSView {
         let cadenceRow = NSStackView(views: [intervalPopup, keepLabel, keepField, keepStepper, keepSuffix])
         cadenceRow.alignment = .centerY
         cadenceRow.spacing = 6
+        keepNoteLabel.stringValue = HubL10n.text("hub.backup.keepNote", fallback: "On a network share or a disk that ignores ownership, the Hub removes no old backups, whatever Keep says.")
+        keepNoteLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.keep-note")
+        keepNoteLabel.font = HubTypography.caption
+        keepNoteLabel.textColor = HubPalette.mutedForeground
+        let keepRoomLabel = NSTextField(wrappingLabelWithString:
+            HubL10n.text("hub.backup.keepRoom", fallback: "The folder needs room for one backup more than it keeps."))
+        keepRoomLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.keep-room")
+        keepRoomLabel.font = HubTypography.caption
+        keepRoomLabel.textColor = HubPalette.mutedForeground
 
         destinationLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.destination")
         destinationLabel.font = HubTypography.caption
@@ -486,9 +572,15 @@ final class BackupSettingsView: NSView {
         passwordField.identifier = NSUserInterfaceItemIdentifier("hub.backup.password")
         passwordField.placeholderString = Self.passwordPlaceholder
         passwordField.setAccessibilityLabel(HubL10n.text("hub.backup.passwordLabel", fallback: "Recovery password"))
-        passwordField.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        // The field gives way where a narrow window has no room for the row's two buttons.
+        let passwordWidth = passwordField.widthAnchor.constraint(equalToConstant: 280)
+        passwordWidth.priority = .defaultHigh
+        passwordWidth.isActive = true
+        passwordField.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+        configure(generatePasswordButton, id: "hub.backup.generate-password", symbol: nil,
+                  style: .neutral, action: #selector(generatePasswordPressed))
         configure(saveButton, id: "hub.backup.save", symbol: nil, style: .neutral, action: #selector(savePressed))
-        let passwordRow = NSStackView(views: [passwordField, saveButton])
+        let passwordRow = NSStackView(views: [passwordField, generatePasswordButton, saveButton])
         passwordRow.alignment = .centerY
         passwordRow.spacing = 8
 
@@ -502,7 +594,8 @@ final class BackupSettingsView: NSView {
 
         let divider = HubModalChrome.divider()
         let contents = NSStackView(views: [title, detail, spaceLabel, rowsStack, blockedLabel, runRow, divider,
-                                           scheduleTitle, enabledCheckbox, cadenceRow, folderRow, passwordRow, scheduleStateLabel, noteLabel])
+                                           scheduleTitle, enabledCheckbox, cadenceRow, keepNoteLabel, keepRoomLabel,
+                                           folderRow, passwordRow, scheduleStateLabel, noteLabel])
         contents.orientation = .vertical
         contents.alignment = .leading
         contents.spacing = 8
@@ -524,7 +617,7 @@ final class BackupSettingsView: NSView {
             contents.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
             divider.widthAnchor.constraint(equalTo: contents.widthAnchor)
         ])
-        for view in [detail, spaceLabel, blockedLabel, scheduleStateLabel, noteLabel, folderRow, rowsStack] {
+        for view in [detail, spaceLabel, blockedLabel, keepNoteLabel, keepRoomLabel, scheduleStateLabel, noteLabel, folderRow, passwordRow, rowsStack] {
             view.widthAnchor.constraint(lessThanOrEqualTo: contents.widthAnchor).isActive = true
         }
         show(settings: settings)

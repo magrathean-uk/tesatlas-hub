@@ -21,6 +21,12 @@ impl ServiceStatus {
             "stopped"
         }
     }
+
+    /// Whether the unit has a process now or is about to get one (starting,
+    /// stopping, or waiting for its automatic restart).
+    pub fn needs_stop(&self) -> bool {
+        !matches!(self.active_state.as_str(), "inactive" | "failed")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +158,27 @@ mod tests {
         assert_eq!(status.active_state, "active");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0][0], "show");
+    }
+
+    #[test]
+    fn only_a_unit_at_rest_needs_no_stop() {
+        for (active, needed) in [
+            ("inactive", false),
+            ("failed", false),
+            ("active", true),
+            ("activating", true),
+            ("deactivating", true),
+        ] {
+            let status = status_with_runner(&mut |_| {
+                Ok(SystemctlOutput {
+                    success: true,
+                    stdout: format!("LoadState=loaded\nActiveState={active}\nSubState=x\n"),
+                    stderr: String::new(),
+                })
+            })
+            .expect("status");
+            assert_eq!(status.needs_stop(), needed, "{active}");
+        }
     }
 
     #[test]

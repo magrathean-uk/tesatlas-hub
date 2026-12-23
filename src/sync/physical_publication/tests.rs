@@ -11,6 +11,9 @@ use crate::{
     source_db_stage::{SourceDbStageLimits, SourceDbStageTable},
 };
 
+#[path = "damaged_head_tests.rs"]
+mod damaged_head;
+
 fn physical_stage(root: &std::path::Path, name: &str, updates: &[i32]) -> SourceDbStage {
     let mut stage =
         SourceDbStage::create_physical_v3(root.join(name), stage_limits()).expect("physical stage");
@@ -254,7 +257,7 @@ async fn production_rotation_commits_public_head_and_retained_prior_atomically()
             binding.selected_car_id,
         )
         .unwrap();
-        let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+        let delta = crate::sync::physical_delta_pack::prepare_changed_set(
             &first.admission,
             &target,
             &binding,
@@ -414,25 +417,6 @@ async fn unchanged_publication_reuses_exact_reconstruction_without_fragment_capa
     assert_eq!(result.admission, first.admission);
     stage.discard().unwrap();
     drop(gate);
-
-    let path = store.packs_dir().join("sha256").join(format!(
-        "{}.sqlite.zst",
-        first.admission.manifest.chunks[0].sha256
-    ));
-    let mut bytes = std::fs::read(&path).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
-    std::fs::write(path, bytes).unwrap();
-    assert!(
-        publish_sealed_physical_v3_stage_at(
-            &store,
-            &key,
-            binding,
-            physical_stage(temp.path(), "corrupt-retry", &[10]),
-            1_002
-        )
-        .await
-        .is_err()
-    );
 }
 
 #[tokio::test]
@@ -535,7 +519,7 @@ async fn production_caller_publishes_noops_and_rotates_under_one_gate() {
     let expected_schema = rusqlite::Connection::open_in_memory().expect("Protocol schema memory");
     expected_schema
         .execute_batch(include_str!(
-            "../../import/source_db/physical_delta_pack_v1.sql"
+            "../physical_delta_pack_v1.sql"
         ))
         .expect("frozen Protocol SQL");
     let tables = |db: &rusqlite::Connection| -> Vec<(String, String)> {
@@ -969,7 +953,7 @@ fn physical_delta_multiple_packs_are_all_referenced_and_backed_up() {
     )
     .expect("target preview");
     let delta =
-        crate::import::source_db::physical_delta_pack::prepare_changed_set_with_chunk_target(
+        crate::sync::physical_delta_pack::prepare_changed_set_with_chunk_target(
             &first,
             &preview,
             &binding,
@@ -1311,50 +1295,35 @@ fn month_stage(root: &std::path::Path, name: &str, months: u32) -> SourceDbStage
 }
 
 #[tokio::test]
-async fn stable_layout_rotation_reuses_the_packs_of_unchanged_months() {
-    let shared_after_rotation = |layout: PhysicalPackLayout| async move {
-        let temporary = crate::private_tempdir().expect("private store root");
-        let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
-        let binding = registered_admission_binding(&store);
-        let key = CursorKey::from_bytes([0x41; 32]);
-        TEST_PACK_LAYOUT.with(|cell| cell.set(Some(layout)));
-        let first = publish_sealed_physical_v3_stage_at(
+async fn a_rotation_reuses_the_stable_chunks_of_unchanged_months() {
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    let temporary = crate::private_tempdir().expect("private store root");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let binding = registered_admission_binding(&store);
+    let key = CursorKey::from_bytes([0x41; 32]);
+    let mut heads = Vec::new();
+    for (name, months, at_ms) in [("first", 6, 1_000), ("second", 7, 2_000)] {
+        let head = publish_sealed_physical_v3_stage_at(
             &store,
             &key,
             binding.clone(),
-            month_stage(temporary.path(), "first", 6),
-            1_000,
+            month_stage(temporary.path(), name, months),
+            at_ms,
         )
         .await
-        .expect("first head");
-        assert_eq!(first.kind, PhysicalV3PublicationKind::FirstHead);
-        let second = publish_sealed_physical_v3_stage_at(
-            &store,
-            &key,
-            binding.clone(),
-            month_stage(temporary.path(), "second", 7),
-            2_000,
-        )
-        .await
-        .expect("second head");
-        TEST_PACK_LAYOUT.with(|cell| cell.set(None));
-        assert_eq!(second.kind, PhysicalV3PublicationKind::Rotation);
-        assert_eq!(second.admission.head_sequence, 2);
-        let old: std::collections::HashSet<_> =
-            first.admission.manifest.chunks.iter().map(|c| c.sha256).collect();
-        let shared = second
-            .admission
-            .manifest
-            .chunks
-            .iter()
-            .filter(|chunk| old.contains(&chunk.sha256))
-            .count();
-        (shared, second.admission.manifest.chunks.len())
-    };
-    assert_eq!(shared_after_rotation(PhysicalPackLayout::HeadBound).await.0, 0);
+        .expect("head")
+        .admission;
+        let chunks = store
+            .physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id)
+            .expect("stable chunks")
+            .expect("a stable representation");
+        heads.push(chunks.iter().map(|chunk| chunk.sha256).collect::<Vec<_>>());
+    }
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
     // The roots chunk and six unchanged months keep their pack; only the new
     // month adds one.
-    assert_eq!(shared_after_rotation(PhysicalPackLayout::Stable).await, (7, 8));
+    let shared = heads[1].iter().filter(|digest| heads[0].contains(digest)).count();
+    assert_eq!((shared, heads[1].len()), (7, 8));
 }
 
 /// Review finding: the full snapshot's admission reserved for the cap its
@@ -1403,6 +1372,7 @@ fn the_full_snapshot_admission_follows_the_stage_not_its_cap() {
         1,
         &CursorKey::from_bytes([0x41; 32]),
         SourceDbPhysicalFragmentLimits::default(),
+        &StableChunkReuse::default(),
     )
     .expect_err("no volume holds the floor");
     let SourceDbPhysicalPublicationError::Pack(ProjectionPackError::InsufficientFreeSpace { required, .. }) = error

@@ -687,7 +687,7 @@ pub enum SourceDbProjectionStateError {
 }
 
 #[cfg(test)]
-mod n1_src_import_source_db_projection_state_transfer_validation_rs_display_tests {
+mod import_source_db_projection_state_transfer_validation_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

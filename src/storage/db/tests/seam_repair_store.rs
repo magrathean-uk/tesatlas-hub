@@ -59,7 +59,7 @@ pub(super) fn seam_repair_store_refused_v79_store_is_unchanged_twice() {
             .expect("v79 image without the keyring column");
     }
     let raw = || Connection::open(temporary.path().join("hub.sqlite")).expect("raw catalogue");
-    let before = super::g2_4_m1::schema_snapshot(&raw());
+    let before = super::schema_floor::schema_snapshot(&raw());
     assert_eq!(before.0, 79);
     assert!(!seam_repair_keyring_column(&raw()));
     for attempt in 0..2 {
@@ -77,7 +77,7 @@ pub(super) fn seam_repair_store_refused_v79_store_is_unchanged_twice() {
             "{test}: attempt {attempt}: the credential repair did not run"
         );
         assert_eq!(
-            super::g2_4_m1::schema_snapshot(&raw()),
+            super::schema_floor::schema_snapshot(&raw()),
             before,
             "{test}: attempt {attempt}: version, schema and every row are unchanged"
         );
@@ -441,6 +441,39 @@ pub(super) fn seam_repair_store_inherited_drive_stays_the_hubs_on_replay() {
         kept = rows;
         journal = mutations;
     }
+}
+
+/// A window from before the takeover holds a short Hub drive that the
+/// recorder's longer copy covers. The handback of a recording store keeps the
+/// Hub's row, so its plan is not refused.
+#[test]
+pub(super) fn seam_repair_store_a_recording_store_keeps_a_short_hub_drive() {
+    let (_temporary, store, vehicle, binding, _car) = seam_store();
+    let car_id = binding.selected_car_id;
+    seam_window(&store, 1, SEAM_T, Some(SEAM_T + 60 * SEAM_MINUTE));
+    let short = HUB_ID_BASE + 1;
+    seam_hub_drive(&store, &vehicle, &seam_drive(short, car_id, SEAM_T + 2_000, SEAM_T + 40_000));
+    let source = vec![seam_drive(10, car_id, SEAM_T - 4 * SEAM_MINUTE, SEAM_T + 40_000)];
+    let vehicle_key = vehicle.vehicle_id.to_string();
+    let planned = || {
+        let connection = store.open().expect("catalogue");
+        let prior = durable_prior_imported_drive_ids_in_transaction(&connection, &vehicle_key)
+            .expect("prior import");
+        let (_, plan) =
+            import_seam_plan_in_transaction(&connection, vehicle.vehicle_id, &source, &[], &prior)
+                .expect("plan");
+        let admitted =
+            refuse_always_on_removals_in_transaction(&connection, &vehicle_key, &plan).is_ok();
+        (plan.drives, admitted)
+    };
+    assert_eq!(planned().0.superseded.len(), 1, "an import gives the drive to the longer copy");
+
+    begin_always_on_era(&store.open().expect("catalogue"), SEAM_T + 120 * SEAM_MINUTE)
+        .expect("the store becomes the recorder");
+    let (drives, admitted) = planned();
+    assert!(admitted, "{drives:?}");
+    assert!(drives.superseded.is_empty(), "{drives:?}");
+    assert_eq!(drives.hub_kept, vec![short]);
 }
 
 // Second part (M03-T18): the same two guarantees for charges and charge

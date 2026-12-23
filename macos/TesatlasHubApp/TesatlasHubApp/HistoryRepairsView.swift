@@ -158,6 +158,7 @@ final class HistoryRepairsView: NSView {
         switch summary.lastOutcome {
         case "repaired"?: return text("repaired", "The last check repaired history")
         case "no_change"?: return text("noChange", "The last check found nothing to repair")
+        case "refused"?: return HubL10n.text("hub.repairs.done.refused", fallback: "Hub found gaps, but it cannot repair them.")
         default: return text("none", "No check has run yet")
         }
     }
@@ -182,6 +183,7 @@ final class HistoryRepairsView: NSView {
         func text(_ key: String, _ fallback: String) -> String { HubL10n.text("hub.repairs.done." + key, fallback: fallback) }
         switch result {
         case .noChange: return text("noChange", "Nothing needed repairing.")
+        case .refused: return HubL10n.text("hub.repairs.done.refused", fallback: "Hub found gaps, but it cannot repair them.")
         case let .repaired(batch):
             return HubL10n.format("hub.repairs.done.repaired", fallback: "History repaired (batch %1$@). You can undo it.", arguments: [String(batch)])
         case .deferred: return text("deferred", "The check was postponed. Hub will look again later.")

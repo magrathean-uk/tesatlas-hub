@@ -3,7 +3,9 @@
 ## Mac history-only bundle
 
 Keep the previous bundle and verify an encrypted generation before replacing it.
-Check the new download's version and checksum against the Mac release page.
+No Mac download is published: build the new app yourself
+([Build from source](../guides/build-from-source.md)) and note its version and
+source commit.
 Stop the Hub from the app and quit it. Keep the old app, its verified backup
 and a private copy of its `config.toml` while you open the new app. The default
 configuration is in `~/Library/Application Support/Tesatlas Hub/`. Check the
@@ -56,7 +58,8 @@ printf '%s\n' "$BACKUP_PASSWORD" | hub verify-backup --source "$BACKUP_FILE"
 Keep `$BACKUP_FILE`, the password and the old package. A backup holds the history
 and the catalogue, not the configuration, the TLS identity, the saved source
 password file or paired phones (see [Backup and recovery](../operations/backup-and-recovery.md)).
-Then install the new package over the old one and check it:
+Put the new package in a folder of its own, so that the pattern below matches only
+that file, then install it over the old one and check it:
 
 <!-- journey: upgrade -->
 ```sh
@@ -65,8 +68,10 @@ systemctl start tesatlas-hub.service
 hub status
 ```
 
-The package keeps your configuration, the data is migrated forward by the new
-build, and the service restarts if it was running. Every build has its own
+The package keeps your configuration, data of schema 78 or later is migrated
+forward by the new build, and the service restarts if it was running. Older data
+is refused before anything changes, and the previous build is put back (see
+[Data from before schema 78](#data-from-before-schema-78)). Every build has its own
 Debian version (`2026.36.2-1+build<count>.<commit as letters>`, see
 [packaging/README.md](../../packaging/README.md)), so a later build is a
 normal upgrade and `--reinstall` is only for putting back the very same build.
@@ -79,8 +84,13 @@ because the program in place is the previous one. After a migration the previous
 build cannot read the data, so the new one stays, stopped. Clear the cause the
 message names and run `dpkg --configure tesatlas-hub`, which also starts the Hub
 again if it was running. An upgrade that was cut off during its migration is
-finished in the same way, or by installing a newer package file. A sign-in that has ended is only a warning: the Hub
-keeps serving its history.
+finished in the same way, or by installing a newer package file; until then
+`status` says that the upgrade is unfinished. If the disk is too full for the
+last step, which only makes the database file smaller, the Hub starts without it
+and tries again at each start. A sign-in that has ended is only a warning: the Hub
+keeps serving its history. A history pack that is missing or damaged is a
+warning too: the Hub runs and serves the rest. Run `doctor`, then import again
+or restore a backup.
 
 A history-only Hub keeps its stored history basis across an upgrade unless the
 new build changes the history projection revision (its release notes say so).
@@ -92,19 +102,50 @@ history in the background at once, without waiting for
 `full_rebuild_interval_minutes`; until it finishes `status` shows the earlier
 history, with the rebuild's progress.
 
+### Data from before schema 78
+
+This build reads schemas 78 to 85. `verify-backup` and `restore-data` accept
+backups of the same range and refuse any other, naming the backup's schema (see
+[Which backups this build restores](../operations/backup-and-recovery.md#which-backups-this-build-restores)).
+Every tagged version holds older data:
+`v1.0.0-alpha.1` schema 49, `v1.0.0-beta.1` schema 56, `v1.0.0` and `v2026.36.1`
+schema 57. If the recorder still has the history,
+[import it](../guides/install-debian.md#import-the-first-history) into a new Hub:
+that is the simple and tested way.
+
+To carry the old data over instead, build the source commit
+`01f9490aef0c5fcb53095d39db74c24ee9e42417` in a separate checkout as a stepping
+stone. It is the last commit that migrates every older schema, and it stops at
+schema 78; no tagged release does this. Its program still has the package's
+earlier name.
+
+1. Stop the old Hub and copy its data folder. Work only on the copy, and keep
+   the original with the build that wrote it.
+2. Run `init` of the stepping stone build with a configuration whose `data_dir`
+   is the copy.
+3. Run `init` of the present build with a configuration whose `data_dir` is the
+   same copy, then `status`. Check the car, the latest drive and the latest
+   charge before you put the copy in place of the new Hub's data.
+
+The third step accepts only history that came from an import. Data with drives
+or charges that an older Hub collected itself is refused with
+`schema v80 refuses this store`, and the copy stays at schema 78. Keep the
+original and the build that wrote it to read that history.
+
 ### Moving from the package's earlier name
 
 Source builds made before 16 November 2026 were called `teslatlas-hub`, with
 the service `teslatlas-hub.service` and the data in `/var/lib/teslatlas-hub`.
 The present package is separate from it: it starts empty beside the old one, on
 the same default address, and prints a warning when it finds the old folder.
-Nothing is moved or deleted for you. (A Compose installation of that time kept
-its data in the volume `teslatlas-hub-data`.)
+Nothing is moved or deleted for you. A Compose installation of that time kept
+its data in the volume `teslatlas-hub-data`; see
+[Data from the project's earlier name](../guides/install-docker.md#data-from-the-projects-earlier-name).
 
 The present build reads data of schema 78 or later. Older data, including that
-of the tagged `2026.36.1`, cannot be moved: leave it where it is and
+of the tagged `2026.36.1`, cannot be moved as it is: leave it and
 [import from the recorder](../guides/install-debian.md#import-the-first-history)
-into the new Hub.
+into the new Hub, or see [Data from before schema 78](#data-from-before-schema-78).
 
 To move newer data, install the present package, set up its configuration as in
 the [install guide](../guides/install-debian.md), and copy the data while both
@@ -264,15 +305,18 @@ for a build that qualifies. To go back to one of those, keep the earlier package
 stop nothing by hand, and run:
 
 ```sh
-apt install --allow-downgrades ./tesatlas-hub_<earlier-build>_"$(dpkg --print-architecture)".deb
+apt install --allow-downgrades ./tesatlas-hub_<earlier Debian version>_"$(dpkg --print-architecture)".deb
 ```
 
-(`dpkg -i` does the same.) The data folder is kept. The earlier build reads the
-data the later one wrote, including the stored refresh row, as long as the
-schema is the same. If the schema differs, the install is refused as described
-above and the data is untouched. To go back to a build older than
-`81431078`, do not install it over the newer data: restore the backup you made
-before upgrading, as in the next section.
+(`dpkg -i` does the same.) `scripts/build-deb.sh --output-dir` names each package
+after its full Debian version. For a file with another name,
+`dpkg-deb --field FILE.deb Version` prints the version.
+
+The data folder is kept. The earlier build reads the data the later one wrote,
+including the stored refresh row, as long as the schema is the same. If the
+schema differs, the install is refused as described above and the data is
+untouched. To go back to a build older than `81431078`, do not install it over the
+newer data: restore the backup you made before upgrading, as in the next section.
 
 ### Going back to a build older than commit 81431078 at the same schema
 
@@ -290,6 +334,12 @@ row unreadable. A change to the shape of an existing field is not covered. To go
 restore the backup you made before upgrading, as above, instead of installing
 the older package over the newer data. A backup taken by this build holds the
 same row and fails in the same way.
+
+## Docker
+
+For a Compose installation, follow
+[Back up, upgrade and go back](../guides/install-docker.md#back-up-upgrade-and-go-back):
+it keeps the old image, backs up to a host folder and restores into a new volume.
 
 ## Prepare
 
@@ -330,8 +380,9 @@ Verify the previous backup, restore it into a new private directory, restore
 its separately exported recovery credentials when applicable, then select that
 restored directory while the service remains stopped before installing the
 matching previous app or Debian package. The exact synthetic Debian ARM64
-`2026.36.1-1 -> 2026.36.2-1` journey was rolled back this way; it is not a
-general cross-version downgrade promise. Never let old and new instances
+`2026.36.1-1 -> 2026.36.2-1` journey was rolled back this way with an earlier
+build of `2026.36.2`; the present build no longer migrates the data of
+`2026.36.1`, and this is not a general cross-version downgrade promise. Never let old and new instances
 refresh the same credentials concurrently.
 
 After a direct CLI migration on macOS, open the app and choose **Start Hub**

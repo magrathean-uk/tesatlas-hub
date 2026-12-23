@@ -1,2 +1,0 @@
-# Hub batch 76 (day, no builds): M01-T03 round 2 retry on claude-5 after its 5-hour reset (batch 75 hit the limit after 42 s).
---task REV-M01-T02 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T02.md --inplace --tags size:L,review,hard --timeout 14400

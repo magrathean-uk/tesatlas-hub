@@ -765,4 +765,4 @@ pub(crate) mod seam {
 
 #[cfg(test)]
 #[path = "credential_migration/tests.rs"]
-pub(in crate::auth) mod g24_m2_m;
+pub(in crate::auth) mod migration_tests;

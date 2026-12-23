@@ -335,6 +335,38 @@ fn sweep_capture_staging(
     }
 }
 
+/// Names the scratch folder an archived capture is opened in again.
+const HISTORY_POSITION_REUSE_PREFIX: &str = "history-position-reuse-";
+
+/// Removes the source captures and scratch folders that killed imports left
+/// in the imports staging folder. A capture is removed when its import ends,
+/// so only a kill leaves one, and no later run takes it up again: an
+/// interrupted publication is finished from the packs directory. Every
+/// import holds the publication gate for as long as it owns a capture here,
+/// so under the gate none is in use. Other names are left.
+fn sweep_abandoned_captures(store: &HubStore, _publication_gate: &PublicationGate) {
+    let staging = store.imports_dir().join(".staging");
+    if !std::fs::symlink_metadata(&staging).is_ok_and(|metadata| metadata.is_dir()) {
+        return;
+    }
+    sweep_capture_staging(&staging, Path::new(".staging"), &Default::default());
+    let Ok(entries) = std::fs::read_dir(&staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let scratch = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(HISTORY_POSITION_REUSE_PREFIX));
+        if scratch
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
+        {
+            tracing::warn!(kind = ?error.kind(), "could not remove an interrupted import's scratch folder");
+        }
+    }
+}
+
 /// Writes the import's capture durably and records its intent, before the
 /// import's first commit (issue #60). A failure leaves nothing named and the
 /// import must not commit.
@@ -352,6 +384,11 @@ fn capture_import_publication(
 ) -> Result<crate::db::ImportPublicationIntent, SourceDbImportError> {
     let vehicle_id = binding.vehicle_id;
     sweep_import_publication_files(store);
+    // A run that failed after its capture had moved to the kept directory
+    // left files there that no record names.
+    if let Ok(record) = store.physical_v3_kept(vehicle_id) {
+        remove_superseded_kept_files(store, vehicle_id, record.as_ref());
+    }
     let directory = import_publication_dir(store);
     let generation = Uuid::new_v4();
     let written = (|| -> Result<crate::db::ImportPublicationIntent, String> {
@@ -603,7 +640,9 @@ pub(crate) fn resume_import_publications(
             None => ImportPublicationOutcome::Refused(
                 "the import's publication intent does not read back".into(),
             ),
-            Some(intent) => resume_import_publication(store, cursor_key, publication_gate, intent)?,
+            Some(intent) => checked_resume_outcome(resume_import_publication(
+                store, cursor_key, publication_gate, intent,
+            ))?,
         };
         match &outcome {
             ImportPublicationOutcome::Refused(reason) => tracing::warn!(
@@ -618,6 +657,20 @@ pub(crate) fn resume_import_publications(
     }
     sweep_import_publication_files(store);
     Ok(outcomes)
+}
+
+/// A catalogue row that contradicts the current physical head is this
+/// vehicle's alone: it refuses the vehicle's publication, as it does in a
+/// handback, and never the import or repair of another one.
+fn checked_resume_outcome(
+    result: Result<ImportPublicationOutcome, SourceDbImportError>,
+) -> Result<ImportPublicationOutcome, SourceDbImportError> {
+    match result {
+        Err(error) if handback_admission_conflict(&error) => Ok(ImportPublicationOutcome::Refused(
+            "the current physical head failed admission".into(),
+        )),
+        other => other,
+    }
 }
 
 fn resume_import_publication(
@@ -843,7 +896,9 @@ fn resume_import_publications_in_handback(
         }
         outcomes.push((
             vehicle,
-            resume_import_publication_in_handback(store, cursor_key, run, clock, vehicle)?,
+            checked_resume_outcome(resume_import_publication_in_handback(
+                store, cursor_key, run, clock, vehicle,
+            ))?,
         ));
     }
     Ok(outcomes)
@@ -1261,7 +1316,7 @@ struct HistoryCatchupInput<'a> {
     drives: &'a [ProjectionDrive],
     charges: &'a [ProjectionCharge],
     stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
-    refresh_budget: Option<&'a HistoryRefreshBudget>,
+    policy: CaptureCutoverPolicy<'a>,
 }
 
 /// Capture one direct source snapshot for either the normal import path or
@@ -1376,6 +1431,7 @@ async fn capture_direct_import_snapshot(
             capture_snapshot_id,
             capture_range,
             stage_capture,
+            window_rebind,
             progress,
             capture_factory,
         )
@@ -1407,7 +1463,7 @@ fn prepare_history_position_reuse(
             let load = || {
                 crate::hub_pack::ensure_private_staging_directory(&staging).map_err(|error| error.to_string())?;
                 let scratch = tempfile::Builder::new()
-                    .prefix("history-position-reuse-")
+                    .prefix(HISTORY_POSITION_REUSE_PREFIX)
                     .permissions(std::fs::Permissions::from_mode(0o700))
                     .tempdir_in(&staging)
                     .map_err(|error| error.to_string())?;
@@ -1487,10 +1543,8 @@ fn prepare_history_catchup<'a>(
 ) -> Result<PreparedHistoryCatchup<'a>, SourceDbImportError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges, refresh_budget, .. } = *input;
-    if let Some(budget) = refresh_budget {
-        budget.check()?;
-    }
+    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges, policy, .. } = *input;
+    policy.check()?;
     let vehicle_id = intent.binding.vehicle_id;
     let failure = |reason| SourceDbImportError::HistoryPublicationPreparation { vehicle_id, reason };
     let now_ms = handback_clock_ms()?;
@@ -1514,6 +1568,7 @@ fn prepare_history_catchup<'a>(
         ResumeImportPhysicalError::Unplannable(reason) | ResumeImportPhysicalError::Refused(reason) => failure(reason),
     })?;
     let head = physical.head.ok_or_else(|| failure("the physical import plan no longer matches the active repair".into()))?;
+    policy.check()?;
     let physical_head = head.install_for_history_import(store, gate, now_ms)?;
     let current_manifest = store.manifest_for_vehicle(vehicle_id)?;
     let expected_manifest = current_manifest.as_ref().map(|manifest| manifest.snapshot_id);
@@ -1531,10 +1586,10 @@ fn prepare_history_catchup<'a>(
         store.prepare_schema_22_manifest_pair(gate, &candidate.manifest, &candidate.noop, current_updates)?;
     }
     let expected_kept = store.physical_v3_kept(vehicle_id)?;
+    // The time limit is most likely to be reached here, after the head was
+    // built. Check it before the capture leaves the folder that is swept.
+    policy.check()?;
     install_import_publication_capture_files(store, gate, intent).map_err(failure)?;
-    if let Some(budget) = refresh_budget {
-        budget.check()?;
-    }
     Ok(PreparedHistoryCatchup {
         transaction: crate::db::PreparedHistorySuccessor {
             intent,

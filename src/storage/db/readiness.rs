@@ -215,6 +215,14 @@ impl LeaseRow {
             && self.lease_until_ms > self.heartbeat_at_ms
             && matches!(self.state.as_str(), "active" | "auth_terminal")
     }
+
+    /// Whether the lease shows a collector running at `now_ms`: unexpired, and
+    /// not dated more than one lease length ahead. Such a heartbeat was written
+    /// before the clock was set back and says nothing about now.
+    fn is_live_at(&self, now_ms: i64) -> bool {
+        self.lease_until_ms > now_ms
+            && self.heartbeat_at_ms <= now_ms.saturating_add(SUPERVISED_COLLECTOR_LEASE_MS)
+    }
 }
 
 /// Everything the attention and detail tiers read, in one pass.
@@ -372,7 +380,7 @@ impl HubStore {
         let lease = self.read_lease_row();
         let running = matches!(
             &lease,
-            Ok(Some(row)) if row.is_coherent() && row.lease_until_ms > context.now_ms
+            Ok(Some(row)) if row.is_coherent() && row.is_live_at(context.now_ms)
         );
         let facts = self.collection_facts(context);
         let mut service = base;
@@ -415,9 +423,9 @@ impl HubStore {
     }
 
     /// The lease phase of the service check, then the applicable effective
-    /// `signed_out` (C5 R52, R43): absent, malformed, expired, terminal, signed
-    /// out. The caller has already turned a fault in the added facts read into
-    /// `catalogue_unavailable`, ahead of this phase.
+    /// `signed_out` (C5 R52, R43): absent, malformed, expired (or dated ahead of
+    /// the clock), terminal, signed out. The caller has already turned a fault in
+    /// the added facts read into `catalogue_unavailable`, ahead of this phase.
     fn lease_and_auth_service(
         &self,
         context: &ReadinessContext,
@@ -437,7 +445,7 @@ impl HubStore {
         if !row.is_coherent() {
             return Err(service_failure(ReadinessReasonCode::CatalogueUnavailable));
         }
-        if row.lease_until_ms <= context.now_ms {
+        if !row.is_live_at(context.now_ms) {
             return Err(service_failure(ReadinessReasonCode::CollectorStale));
         }
         if row.state == SupervisedCollectorState::AuthenticationTerminal.as_str() {

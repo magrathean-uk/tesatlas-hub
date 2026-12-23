@@ -111,6 +111,7 @@
       "estimated_range": {"name": "Estimated range"},
       "fleet_cost": {"name": "Estimated Fleet API cost"},
       "inside_temperature": {"name": "Inside temperature"},
+      "last_telemetry": {"name": "Last telemetry"},
       "odometer": {"name": "Odometer"},
       "outside_temperature": {"name": "Outside temperature"},
       "software_update_state": {"name": "Software update state"},

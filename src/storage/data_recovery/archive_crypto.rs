@@ -191,7 +191,8 @@ fn chunk_nonce(prefix: &[u8; NONCE_PREFIX_BYTES], counter: u32, last: bool) -> [
 }
 
 /// A random 160-bit recovery password in eight dash-separated groups of four
-/// base32 characters. The Hub shows it once; the user keeps it.
+/// base32 characters. `generate-backup-password` prints it once; the user
+/// keeps it. A chosen password may be weaker: only its length is checked.
 pub fn generate_recovery_password() -> Result<String, DataRecoveryError> {
     const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let mut entropy = Zeroizing::new([0_u8; 20]);

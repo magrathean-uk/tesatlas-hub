@@ -18,6 +18,7 @@ final class LogsWindowController: NSWindowController {
     let secondaryActionsMenu = NSMenu(title: HubL10n.text("hub.LogsWindowController.18.1713", fallback: "Log actions"))
     private let moreButton = HubActionButton(title: HubL10n.text("hub.LogsWindowController.19.1714", fallback: "More"), target: nil, action: nil)
     private let refreshItem = NSMenuItem(title: HubL10n.text("hub.LogsWindowController.20.1715", fallback: "Refresh"), action: #selector(refreshPressed), keyEquivalent: "")
+    private let findItem = NSMenuItem(title: HubL10n.text("hub.logs.find", fallback: "Find…"), action: #selector(findPressed), keyEquivalent: "")
     private let diagnosticsItem = NSMenuItem(title: HubL10n.text("hub.HubDashboardView.99.1355", fallback: "Run Diagnostics"), action: #selector(diagnosticsPressed), keyEquivalent: "")
     private let copyButton = HubActionButton(title: HubL10n.text("hub.AppDelegate.87.24", fallback: "Copy"), target: nil, action: nil)
     private let saveButton = HubActionButton(title: HubL10n.text("hub.LogsWindowController.23.1718", fallback: "Save…"), target: nil, action: nil)
@@ -108,6 +109,8 @@ final class LogsWindowController: NSWindowController {
         scroll.documentView = textView
         textView.isEditable = false
         textView.isSelectable = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.drawsBackground = true
         textView.backgroundColor = HubPalette.elevated
         textView.textColor = HubPalette.foreground.withAlphaComponent(0.90)
@@ -129,13 +132,13 @@ final class LogsWindowController: NSWindowController {
         moreButton.imagePosition = .imageOnly
         moreButton.toolTip = HubL10n.text("hub.LogsWindowController.113.1730", fallback: "More log actions")
         secondaryActionsMenu.autoenablesItems = false
-        for item in [refreshItem, diagnosticsItem] {
+        for item in [refreshItem, findItem, diagnosticsItem] {
             item.target = self
             secondaryActionsMenu.addItem(item)
         }
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = HubPalette.mutedForeground
-        statusLabel.setAccessibilityLabel("Logs status")
+        statusLabel.setAccessibilityLabel(HubL10n.text("hub.logs.status_label", fallback: "Logs status"))
         let privacy = NSTextField(wrappingLabelWithString:
             HubL10n.text("hub.LogsWindowController.123.1732", fallback: "Displayed, copied, and saved logs redact credentials and private identifiers. Review before sharing."))
         privacy.font = .systemFont(ofSize: 10.5)
@@ -175,37 +178,63 @@ final class LogsWindowController: NSWindowController {
         appLog.record("refresh.requested", category: "logs", level: "INFO", fields: [:])
         setActionsEnabled(false)
         statusLabel.stringValue = HubL10n.text("hub.LogsWindowController.17.1712", fallback: "Loading logs…")
-        statusLabel.setAccessibilityValue("Loading logs")
-        HubAccessibility.announce("Loading logs.", from: embeddedPage ?? statusLabel)
+        statusLabel.setAccessibilityValue(statusLabel.stringValue)
+        HubAccessibility.announce(statusLabel.stringValue, from: embeddedPage ?? statusLabel)
 
-        controller.logs { [weak self] text in
-            self?.finishRefresh(serviceText: text, started: started)
+        controller.logs { [weak self] serviceText in
+            guard let self else { return }
+            // The service log comes last, so the page opens at its newest entries.
+            Self.prepare(appLog: self.appLog, after: "== Hub service logs ==\n\(serviceText)") { [weak self] prepared in
+                guard let self else { return }
+                self.show(prepared, status: HubL10n.text("hub.LogsWindowController.175.1743", fallback: "Files read just now · entries may be historical"),
+                          atEnd: true)
+                self.appLog.record("refresh.completed", category: "logs", level: "INFO", fields: [
+                    "duration_ms": String(Int(Date().timeIntervalSince(started) * 1000)),
+                    "service_bytes": String(serviceText.utf8.count)
+                ])
+            }
         }
     }
 
-    private func finishRefresh(serviceText: String, started: Date) {
-        let appText = appLog.recentText(maximumBytes: 256 * 1024)
-        let combined = Self.shareableText([
-            "== app and import diagnostics ==\n\(appText)",
-            "== Hub service logs ==\n\(serviceText)"
-        ].joined(separator: "\n"))
-        renderLogs(combined, status: HubL10n.text("hub.LogsWindowController.175.1743", fallback: "Files read just now · entries may be historical"))
-        appLog.record("refresh.completed", category: "logs", level: "INFO", fields: [
-            "duration_ms": String(Int(Date().timeIntervalSince(started) * 1000)),
-            "service_bytes": String(serviceText.utf8.count)
-        ])
+    /// Log text ready to show: redacted once, for the page, Copy and Save alike.
+    private struct PreparedText {
+        let shareable: String
+        let numbered: String
+
+        init(_ text: String) {
+            shareable = LogsWindowController.shareableText(text)
+            numbered = LogsWindowController.numberedPresentation(shareable)
+        }
     }
 
-    func renderLogs(_ redactedText: String, status: String = HubL10n.text("hub.LogsWindowController.175.1743", fallback: "Files read just now · entries may be historical")) {
-        let combined = Self.shareableText(redactedText)
-        latestText = combined
-        textView.string = Self.numberedPresentation(combined)
+    /// Reads the app log and redacts the whole text away from the main queue: full log files
+    /// take many passes over hundreds of kilobytes, and the app must respond meanwhile.
+    private nonisolated static func prepare(appLog: HubAppLogging, before: String? = nil, after: String? = nil,
+                                            completion: @escaping (PreparedText) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let appText = "== app and import diagnostics ==\n\(appLog.recentText(maximumBytes: 256 * 1024))"
+            let prepared = PreparedText([before, appText, after].compactMap { $0 }.joined(separator: "\n"))
+            DispatchQueue.main.async { completion(prepared) }
+        }
+    }
+
+    func renderLogs(_ text: String, status: String = HubL10n.text("hub.LogsWindowController.175.1743", fallback: "Files read just now · entries may be historical")) {
+        show(PreparedText(text), status: status, atEnd: true)
+    }
+
+    private func show(_ prepared: PreparedText, status: String, atEnd: Bool) {
+        latestText = prepared.shareable
+        textView.string = prepared.numbered
         (embeddedPage ?? window?.contentView)?.layoutSubtreeIfNeeded()
         textView.fitDocument()
-        textView.scrollToBeginningOfDocument(nil)
+        if atEnd {
+            textView.scrollToEndOfDocument(nil)
+        } else {
+            textView.scrollToBeginningOfDocument(nil)
+        }
         statusLabel.stringValue = status
         statusLabel.setAccessibilityValue(status)
-        setActionsEnabled(!combined.isEmpty)
+        setActionsEnabled(!prepared.shareable.isEmpty)
         operationInProgress = false
         HubAccessibility.announce(status, from: embeddedPage ?? statusLabel)
     }
@@ -217,30 +246,29 @@ final class LogsWindowController: NSWindowController {
                                    at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
     }
 
+    /// Opens the text view's own find bar.
+    @objc private func findPressed() {
+        textView.window?.makeFirstResponder(textView)
+        let request = NSMenuItem()
+        request.tag = NSTextFinder.Action.showFindInterface.rawValue
+        textView.performTextFinderAction(request)
+    }
+
     @objc private func diagnosticsPressed() {
         guard !controller.previewMode else { return }
         guard !operationInProgress else { return }
         operationInProgress = true
         setActionsEnabled(false)
         statusLabel.stringValue = HubL10n.text("hub.LogsWindowController.208.1750", fallback: "Running diagnostics…")
-        statusLabel.setAccessibilityValue("Running diagnostics")
-        HubAccessibility.announce("Log diagnostics started.", from: embeddedPage ?? statusLabel)
+        statusLabel.setAccessibilityValue(statusLabel.stringValue)
+        HubAccessibility.announce(statusLabel.stringValue, from: embeddedPage ?? statusLabel)
         textView.string = HubL10n.text("hub.LogsWindowController.211.1753", fallback: "Running database, credential, connection, and service checks…")
         controller.runFullDiagnostics { [weak self] report in
             guard let self else { return }
-            let combined = Self.shareableText([
-                "== app and import diagnostics ==\n\(self.appLog.recentText(maximumBytes: 256 * 1024))",
-                "== full Hub diagnostics ==\n\(report)"
-            ].joined(separator: "\n"))
-            self.latestText = combined
-            self.textView.string = Self.numberedPresentation(combined)
-            self.textView.fitDocument()
-            self.statusLabel.stringValue = Self.diagnosticsStatus(for: report)
-            self.statusLabel.setAccessibilityValue(self.statusLabel.stringValue)
-            self.setActionsEnabled(true)
-            self.operationInProgress = false
-            HubAccessibility.announce(self.statusLabel.stringValue,
-                                      from: self.embeddedPage ?? self.statusLabel)
+            // The report that was asked for comes first, the app log after it.
+            Self.prepare(appLog: self.appLog, before: "== full Hub diagnostics ==\n\(report)") { [weak self] prepared in
+                self?.show(prepared, status: Self.diagnosticsStatus(for: report), atEnd: false)
+            }
         }
     }
 
@@ -248,7 +276,7 @@ final class LogsWindowController: NSWindowController {
         guard !controller.previewMode else { return }
         guard !latestText.isEmpty else { return }
         pasteboard.clearContents()
-        pasteboard.setString(Self.shareableText(latestText), forType: .string)
+        pasteboard.setString(latestText, forType: .string)
         statusLabel.stringValue = HubL10n.text("hub.LogsWindowController.235.1757", fallback: "Redacted logs copied")
     }
 
@@ -256,7 +284,7 @@ final class LogsWindowController: NSWindowController {
         guard !controller.previewMode else { return }
         guard !latestText.isEmpty,
               let presentationWindow = embeddedPage?.window ?? window else { return }
-        let report = Self.shareableText(latestText)
+        let report = latestText
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "tesatlas-hub-logs.txt"
         panel.canCreateDirectories = true
@@ -287,11 +315,11 @@ final class LogsWindowController: NSWindowController {
         saveButton.isEnabled = enabled
     }
 
-    static func shareableText(_ text: String) -> String {
+    nonisolated static func shareableText(_ text: String) -> String {
         HubShareRedactor.redact(text)
     }
 
-    static func numberedPresentation(_ text: String) -> String {
+    nonisolated static func numberedPresentation(_ text: String) -> String {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         let visible = lines.last?.isEmpty == true ? Array(lines.dropLast()) : Array(lines)
         let width = max(2, String(visible.count).count)

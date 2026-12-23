@@ -579,4 +579,4 @@ pub(crate) fn open_value(
 
 #[cfg(test)]
 #[path = "credential_envelope/tests.rs"]
-mod g24_m2_e;
+mod envelope_tests;

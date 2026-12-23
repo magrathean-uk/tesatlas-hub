@@ -633,35 +633,56 @@ impl HubStore {
             .transpose()
     }
 
-    /// Retain the latest observation seen by a source probe. This is
-    /// status evidence only. It does not move any import or lifecycle cursor.
+    /// [`Self::record_source_recorder_observation_until`] without a clock.
+    #[cfg(test)]
     pub(crate) fn record_source_recorder_observation(
         &self,
         vehicle_id: Uuid,
         source_key: &str,
         at_ms: i64,
     ) -> Result<(), StoreError> {
+        self.record_source_recorder_observation_until(vehicle_id, source_key, at_ms, i64::MAX)
+    }
+
+    /// Retain the latest observation seen by a source probe. This is
+    /// status evidence only. It does not move any import or lifecycle cursor.
+    /// A time after `latest_ms`, the newest one the caller's clock allows, is
+    /// not kept, and a kept one that is after it gives way to an earlier time.
+    pub(crate) fn record_source_recorder_observation_until(
+        &self,
+        vehicle_id: Uuid,
+        source_key: &str,
+        at_ms: i64,
+        latest_ms: i64,
+    ) -> Result<(), StoreError> {
         validate_timestamp("source recorder observation", at_ms)?;
+        if at_ms > latest_ms {
+            return Ok(());
+        }
         self.open()?
             .execute(
                 "INSERT INTO hub_metadata(key, value)
                  SELECT ?5 || ?1 || ':' || source_id, ?2 FROM source_identities
                   WHERE source_kind = ?3 AND source_key = ?4
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                 WHERE CAST(excluded.value AS INTEGER) > CAST(hub_metadata.value AS INTEGER)",
+                 WHERE CAST(excluded.value AS INTEGER) > CAST(hub_metadata.value AS INTEGER)
+                    OR CAST(hub_metadata.value AS INTEGER) > ?6",
                 params![
                     vehicle_id.to_string(), at_ms.to_string(), IMPORT_SOURCE_KIND, source_key,
-                    RECORDER_OBSERVATION_PREFIX,
+                    RECORDER_OBSERVATION_PREFIX, latest_ms,
                 ],
             )
             .map_err(StoreError::Query)?;
         Ok(())
     }
 
+    /// The newest observation of the recorder that is not after `latest_ms`:
+    /// one row dated ahead must not hide that the recorder has stopped.
     pub(crate) fn recorder_observation(
         &self,
         source: crate::runtime::recorder_freshness::RecorderSource,
         vehicle_id: Option<Uuid>,
+        latest_ms: i64,
     ) -> Result<(crate::runtime::recorder_freshness::RecorderSource, Option<i64>), StoreError> {
         use crate::runtime::recorder_freshness::RecorderSource;
         let mut connection = self.open_read_only_connection()?;
@@ -669,12 +690,12 @@ impl HubStore {
         // A history-only restart does not hand recording back to the source.
         // Read the mark and both clocks from the same vehicle-scoped snapshot.
         if metadata_value_in(&transaction, ALWAYS_ON_RECORDER_KEY)?.is_some() {
-            let own = hub_recorder_observation_in(&transaction, vehicle_id)?;
-            let imported = history_source_observation_in(&transaction, vehicle_id, None)?;
+            let own = hub_recorder_observation_in(&transaction, vehicle_id, latest_ms)?;
+            let imported = history_source_observation_in(&transaction, vehicle_id, None, latest_ms)?;
             return Ok((RecorderSource::HubCollector, own.max(imported)));
         }
         let last = match source {
-            RecorderSource::HubCollector => hub_recorder_observation_in(&transaction, vehicle_id)?,
+            RecorderSource::HubCollector => hub_recorder_observation_in(&transaction, vehicle_id, latest_ms)?,
             RecorderSource::HistoryOnly => {
                 let saved = metadata_value_in(&transaction, "history_refresh_source")?
                     .map(|value| serde_json::from_str::<crate::runtime::history_refresh::HistoryRefreshSource>(&value)
@@ -683,14 +704,14 @@ impl HubStore {
                 if let Some(saved) = saved.filter(|saved| vehicle_id.is_none_or(|id| id == saved.vehicle_id)) {
                     let descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, saved.source_key);
                     match find_source(&transaction, &descriptor)? {
-                        Some(source) => history_source_observation_in(&transaction, Some(saved.vehicle_id), Some(source.source_id))?,
+                        Some(source) => history_source_observation_in(&transaction, Some(saved.vehicle_id), Some(source.source_id), latest_ms)?,
                         None => None,
                     }
                 } else {
-                    history_source_observation_in(&transaction, vehicle_id, None)?
+                    history_source_observation_in(&transaction, vehicle_id, None, latest_ms)?
                 }
             }
-            RecorderSource::Windows => history_source_observation_in(&transaction, vehicle_id, None)?,
+            RecorderSource::Windows => history_source_observation_in(&transaction, vehicle_id, None, latest_ms)?,
         };
         Ok((source, last))
     }
@@ -718,7 +739,12 @@ impl HubStore {
                 params![binding.vehicle_id.to_string(), binding.selected_car_id],
                 |row| row.get(0),
             ).map_err(StoreError::Query)?;
-            let observed = history_source_observation_in(&transaction, Some(binding.vehicle_id), Some(binding.account_id))?;
+            let observed = history_source_observation_in(
+                &transaction,
+                Some(binding.vehicle_id),
+                Some(binding.account_id),
+                now_ms.saturating_add(crate::runtime::recorder_freshness::RECORDER_CLOCK_SKEW_MS),
+            )?;
             // The incremental history view (H6 P2) may show newer sessions
             // than the last import revision.
             let completed = match history_refresh_view_completed_dates_in(&transaction, binding.vehicle_id)? {
@@ -1042,14 +1068,19 @@ impl HubStore {
 // Each key ends with the vehicle and source UUIDs, separated by a colon.
 const RECORDER_OBSERVATION_PREFIX: &str = "recorder_source_observation:";
 
-fn hub_recorder_observation_in(connection: &Connection, vehicle_id: Option<Uuid>) -> Result<Option<i64>, StoreError> {
+fn hub_recorder_observation_in(
+    connection: &Connection,
+    vehicle_id: Option<Uuid>,
+    latest_ms: i64,
+) -> Result<Option<i64>, StoreError> {
     connection.query_row(
         "SELECT MAX(o.observed_at_ms) FROM current_observations o
          JOIN vehicles v ON v.vehicle_id = o.vehicle_id
          WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
+           AND o.observed_at_ms <= ?2
            AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1',
                                  'owner_api_discovery_v1', 'fleet_api_discovery_v1')",
-        [vehicle_id.map(|id| id.to_string())],
+        params![vehicle_id.map(|id| id.to_string()), latest_ms],
         |row| row.get(0),
     ).map_err(StoreError::Query)
 }
@@ -1058,6 +1089,7 @@ fn history_source_observation_in(
     connection: &Connection,
     vehicle_id: Option<Uuid>,
     source_id: Option<Uuid>,
+    latest_ms: i64,
 ) -> Result<Option<i64>, StoreError> {
     connection.query_row(
         "WITH observations AS (
@@ -1075,13 +1107,15 @@ fn history_source_observation_in(
            JOIN vehicles v ON v.vehicle_id = o.vehicle_id
           WHERE v.retired_at_ms IS NULL AND s.source_kind = ?3
             AND (?1 IS NULL OR o.vehicle_id = ?1)
-            AND (?2 IS NULL OR o.source_id = ?2)",
+            AND (?2 IS NULL OR o.source_id = ?2)
+            AND o.at_ms <= ?6",
         params![
             vehicle_id.map(|id| id.to_string()),
             source_id.map(|id| id.to_string()),
             IMPORT_SOURCE_KIND,
             crate::collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE,
             RECORDER_OBSERVATION_PREFIX,
+            latest_ms,
         ],
         |row| row.get(0),
     ).map_err(StoreError::Query)

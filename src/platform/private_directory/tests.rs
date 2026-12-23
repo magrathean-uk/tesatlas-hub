@@ -387,6 +387,28 @@ fn directories_created_below_an_inheritable_acl_do_not_keep_the_inherited_entrie
 
 #[cfg(target_os = "macos")]
 #[test]
+fn the_catalogue_folders_lose_an_inherited_acl_at_start() {
+    let base = tempdir().unwrap();
+    let parent = base.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    add_acl(&parent, INHERITED_BY_CHILDREN);
+    let data = parent.join("data");
+    let packs = data.join("packs");
+    create_directory_all_durably(&packs).unwrap();
+    for folder in [&data, &packs] {
+        assert_eq!(mode_of(folder), 0o700);
+        assert_eq!(acl_entries(folder).len(), 1, "the created folder inherits the entry");
+    }
+
+    crate::db::HubStore::initialize(&data).unwrap();
+
+    assert!(acl_entries(&data).is_empty());
+    assert!(acl_entries(&packs).is_empty());
+    assert!(acl_entries(&data.join("hub.sqlite")).is_empty(), "a new file inherits nothing");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_directory_that_still_shows_an_acl_after_the_clear_is_refused() {
     let base = tempdir().unwrap();
     let leaf = base.path().join("leaf");

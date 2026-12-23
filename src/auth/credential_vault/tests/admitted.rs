@@ -134,7 +134,7 @@ fn ct062_admitted_open() {
     let vault = open(&restored); assert!(vault.load(OWNER).expect("restored empty Owner").is_none() && vault.load(CredentialSlot::FleetApi).expect("restored empty Fleet").is_none(), "CT62.restore has no pair");
     assert!(vault.test_commit_counts() == (0,0), "CT62.complete restore no Phase B commit");
     drop(vault);
-    credential_migration::g24_m2_m::ct062_data_backup();
+    credential_migration::migration_tests::ct062_data_backup();
 }
 
 #[test]

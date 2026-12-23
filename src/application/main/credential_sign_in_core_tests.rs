@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}};
-use tesatlas_hub::{CredentialVaultEntry, auth::credential_sign_in::{self as sign_in, CredentialCommandError, SignInAttempt, SignInSettings}, platform::r78_lifecycle::{Completion, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure}};
+use tesatlas_hub::{CredentialVaultEntry, auth::credential_sign_in::{self as sign_in, CredentialCommandError, SignInAttempt, SignInSettings}, platform::service_coordination::{Completion, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure}};
 use zeroize::Zeroizing;
 
 static SIGN_IN_LOG: std::sync::OnceLock<Arc<Mutex<Zeroizing<Vec<u8>>>>> = std::sync::OnceLock::new();

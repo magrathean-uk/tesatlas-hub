@@ -66,22 +66,23 @@ FORBIDDEN_TOOL_ROOTS = {
 FORBIDDEN_TOOL_FILES = {"GROK.md"}
 ALLOWED_ROOT_MARKDOWN = {"AGENTS.md", "NEXT-RELEASE-URLS.md"}
 MAX_RUST_SOURCE_LINES = 3_000
-LEGACY_DOCUMENT_PREFIXES = (
-    "docs/development/archive/",
-    "docs/superpowers/",
-    "protocol/docs/development/archive/",
-    "sdk-typescript/docs/development/archive/",
-    "edge/docs/development/archive/",
-    "edge/docs/reference/product-versioning.md",
-    "home-assistant/docs/development/archive/",
-    "sdk-swift/docs/development/archive/",
-)
 # Programme documents, not part of any release: not checked as repository content.
 EXCLUDED_PREFIX = "workspace/"
-LEGACY_PLAN_POINTER = "docs/development/PLAN.md"
 LEGACY_RUST_LINE_LIMITS = {"src/api/server/tests.rs": 3_200}
+# A module counts with the fragments it includes, which share its privacy.
+# Lower the two larger limits as responsibilities leave for modules of their own.
+MAX_RUST_MODULE_LINES = 15_000
+LEGACY_RUST_MODULE_LIMITS = {
+    "src/storage/db.rs": 63_000,
+    "src/collection/collector.rs": 30_000,
+}
+RUST_INCLUDE_RE = re.compile(r'^\s*include!\("([^"]+\.rs)"\);', re.MULTILINE)
+MAC_APP_SOURCES = "macos/TesatlasHubApp/TesatlasHubApp/"
+MAX_SWIFT_SOURCE_LINES = 3_000
 DOC_NAME_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$")
 RUST_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.rs$")
+# A name says what the file holds; a task code belongs in its header comment.
+TASK_CODE_NAME_RE = re.compile(r"^(?:b|c|g|h|hg|m|n|pg|r)\d+[_.]")
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 HTML_LINK_RE = re.compile(r'(?:href|src)="([^"]+)"')
 REMOTE_PREFIXES = ("#", "http://", "https://", "mailto:")
@@ -158,14 +159,10 @@ def local_target(raw: str) -> str | None:
     return value.split("#", 1)[0] or None
 
 
-def is_legacy_document(relative: str) -> bool:
-    return relative.startswith(LEGACY_DOCUMENT_PREFIXES)
-
-
 def verify_links(repo: Path, paths: set[str]) -> list[str]:
     directories = tracked_directories(paths)
     errors: list[str] = []
-    for relative in sorted(path for path in paths if path.endswith(".md") and not is_legacy_document(path)):
+    for relative in sorted(path for path in paths if path.endswith(".md")):
         source = regular_file(repo, relative)
         try:
             text = source.read_text(encoding="utf-8", errors="strict")
@@ -233,6 +230,16 @@ def verify_legal_lock(repo: Path, paths: set[str]) -> list[str]:
     return errors
 
 
+def module_lines(repo: Path, relative: str) -> int:
+    """The lines of a Rust file and of every fragment it includes."""
+    text = (repo / relative).read_text(encoding="utf-8", errors="strict")
+    folder = posixpath.dirname(relative)
+    return len(text.splitlines()) + sum(
+        module_lines(repo, posixpath.normpath(posixpath.join(folder, included)))
+        for included in RUST_INCLUDE_RE.findall(text)
+    )
+
+
 def verify(repo: Path, source_paths: set[str] | None = None) -> None:
     paths = source_paths if source_paths is not None else tracked_paths(repo)
     errors: list[str] = []
@@ -274,6 +281,8 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
         parts = PurePosixPath(relative).parts
         if not RUST_NAME_RE.fullmatch(parts[-1]):
             errors.append(f"Rust filename is not lowercase snake_case: {relative}")
+        if TASK_CODE_NAME_RE.match(parts[-1]):
+            errors.append(f"Rust filename starts with a task code: {relative}")
         for directory in parts[1:-1]:
             if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", directory):
                 errors.append(f"Rust source directory is not lowercase snake_case: {relative}")
@@ -289,12 +298,35 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
             errors.append(
                 f"Rust source exceeds {line_limit} lines: {relative} ({line_count})"
             )
-    for relative in sorted(
-        path for path in paths if path.startswith("docs/") and path.endswith(".md") and not is_legacy_document(path)
-    ):
-        if relative == LEGACY_PLAN_POINTER:
-            regular_file(repo, relative)
+        if parts[-1] == "tests.rs":
             continue
+        module_limit = LEGACY_RUST_MODULE_LIMITS.get(relative, MAX_RUST_MODULE_LINES)
+        try:
+            module_count = module_lines(repo, relative)
+        except (OSError, UnicodeError):
+            errors.append(f"Rust source includes a missing fragment: {relative}")
+            continue
+        if module_count > module_limit:
+            errors.append(
+                f"Rust module exceeds {module_limit} lines with its includes: "
+                f"{relative} ({module_count})"
+            )
+    for relative in sorted(
+        path for path in paths if path.startswith(MAC_APP_SOURCES) and path.endswith(".swift")
+    ):
+        try:
+            line_count = len((repo / relative).read_text(encoding="utf-8", errors="strict").splitlines())
+        except (OSError, UnicodeError):
+            errors.append(f"Swift source is missing or not UTF-8: {relative}")
+            continue
+        line_limit = MAX_SWIFT_SOURCE_LINES
+        if line_count > line_limit:
+            errors.append(
+                f"Swift source exceeds {line_limit} lines: {relative} ({line_count})"
+            )
+    for relative in sorted(
+        path for path in paths if path.startswith("docs/") and path.endswith(".md")
+    ):
         parts = PurePosixPath(relative).parts
         if len(parts) == 2 and relative != "docs/index.md":
             errors.append(f"uncategorised documentation path: {relative}")

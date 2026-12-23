@@ -10,12 +10,24 @@ fn admit_store_version(version: i32, maximum: i32) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The last commit whose build migrates data of any older schema, up to
+/// `MIN_STORE_VERSION`. The next one removed those steps, and no tagged release
+/// has that schema, so the refusal names the commit.
+const OLDER_SCHEMA_STEPPING_STONE_COMMIT: &str = "01f9490a";
+
 fn unsupported_schema_message(version: i32) -> String {
     if version < MIN_STORE_VERSION {
         format!(
             "hub schema version {version} is below minimum {MIN_STORE_VERSION}; \
-             re-import from the source into a new store, or upgrade first with an \
-             earlier release that supports schema {MIN_STORE_VERSION}"
+             re-import from the source into a new store, or migrate a copy first with a build \
+             of source commit {OLDER_SCHEMA_STEPPING_STONE_COMMIT}, which brings older data to \
+             schema {MIN_STORE_VERSION} (docs/releases/upgrade.md)"
+        )
+    } else if version <= SCHEMA_VERSION {
+        format!(
+            "hub schema version {version} is a step of an unfinished upgrade to schema \
+             {SCHEMA_VERSION}: the data is complete, but it can be read only once the upgrade has \
+             finished; start this build again (or run init with the service stopped) to finish it"
         )
     } else {
         format!(
@@ -201,6 +213,10 @@ impl HubStore {
         }
         validate_private_store_directory(data_dir)
             .map_err(|()| StoreError::UnsafeDataDir(data_dir.to_path_buf()))?;
+        // On macOS an inherited access entry can let other users in although the
+        // mode is 0700. Cleared here, once per start, before the catalogue is made.
+        crate::platform::private_directory::clear_owned_directory_acl(data_dir)
+            .map_err(|_| StoreError::UnsafeDataDir(data_dir.to_path_buf()))?;
         let packs_dir = data_dir.join("packs");
         if packs_dir.exists() {
             validate_private_store_directory(&packs_dir)
@@ -250,6 +266,8 @@ impl HubStore {
         }
         validate_private_store_directory(&packs_dir)
             .map_err(|()| StoreError::UnsafePacksDir(packs_dir.clone()))?;
+        crate::platform::private_directory::clear_owned_directory_acl(&packs_dir)
+            .map_err(|_| StoreError::UnsafePacksDir(packs_dir.clone()))?;
         store.ensure_schema_22_noop_directory()?;
         migrate(&connection)?;
         // C6 R54, R57 (C6 section 7 item 11): the one-time identity tidy runs
@@ -696,7 +714,7 @@ impl HubStore {
             .map_err(StoreError::Open)?
         };
         configure_read_only(&connection)?;
-        crate::runtime::operator::authority::HandbackBuildStop::watch_sql(&mut connection)
+        crate::platform::build_stop::HandbackBuildStop::watch_sql(&mut connection)
             .map_err(StoreError::Configure)?;
         Ok(connection)
     }
@@ -868,7 +886,7 @@ fn record_credential_commit_pragmas(connection: &Connection) -> Result<(), Store
 }
 
 #[cfg(test)]
-mod pg3_maintenance_tests {
+mod maintenance_tests {
     use super::*;
     use crate::import::source_db::importer::HandbackRunFile;
 

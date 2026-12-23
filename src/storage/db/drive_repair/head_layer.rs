@@ -296,7 +296,7 @@ fn prune_held_pre_rows_in(
 impl HubStore {
     /// Every pre-rows record of one component: the current one, then those
     /// kept for recorded heads planned from earlier ones, oldest first.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the takeover lane task adds the caller"))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d in workspace/.plan/BACKLOG.md"))]
     pub(crate) fn drive_repair_recorded_pre_rows(
         &self,
         vehicle_id: Uuid,
@@ -567,7 +567,7 @@ impl HubStore {
 
     /// The repair layer the vehicle's head `snapshot_id` was planned with,
     /// if it was planned with one: the frozen head's layer is its record.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the takeover lane task adds the caller"))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d in workspace/.plan/BACKLOG.md"))]
     pub(crate) fn physical_v3_repair_layer(
         &self,
         vehicle_id: Uuid,

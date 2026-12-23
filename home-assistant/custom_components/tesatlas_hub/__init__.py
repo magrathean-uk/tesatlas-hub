@@ -25,6 +25,7 @@ from .const import (
 )
 from .coordinator import TesatlasDataCoordinator
 from .models import HubEndpoint
+from .revocation import async_revoke_device
 
 if TYPE_CHECKING:
     from homeassistant.helpers.typing import ConfigType
@@ -93,6 +94,14 @@ async def async_unload_entry(
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         await entry.runtime_data.async_shutdown()
     return unload_ok
+
+
+async def async_remove_entry(
+    hass: HomeAssistant,
+    entry: TesatlasConfigEntry,
+) -> None:
+    """End the access of this entry, because backups can still hold its token."""
+    await async_revoke_device(hass, entry.data)
 
 
 async def async_migrate_entry(

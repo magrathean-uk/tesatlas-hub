@@ -196,51 +196,6 @@ fn lifecycle_id_seed_uses_covering_import_indexes_once() {
     );
 }
 
-#[test]
-fn fleet_proxy_root_certificate_is_descriptor_pinned_and_private() {
-    let temporary = tempfile::tempdir().expect("temporary certificate root");
-    let certificate = temporary.path().join("proxy-ca.pem");
-    fs::write(&certificate, b"trusted-ca").expect("write certificate");
-    fs::set_permissions(&certificate, fs::Permissions::from_mode(0o600))
-        .expect("protect certificate");
-    assert_eq!(
-        read_fleet_proxy_root_certificate(&certificate, 128).expect("read safe certificate"),
-        b"trusted-ca"
-    );
-
-    let link = temporary.path().join("proxy-ca-link.pem");
-    symlink(&certificate, &link).expect("certificate symlink");
-    assert!(matches!(
-        read_fleet_proxy_root_certificate(&link, 128),
-        Err(FleetApiConfigError::InvalidRootCertificate)
-    ));
-
-    fs::set_permissions(&certificate, fs::Permissions::from_mode(0o622))
-        .expect("make certificate writable");
-    assert!(matches!(
-        read_fleet_proxy_root_certificate(&certificate, 128),
-        Err(FleetApiConfigError::InvalidRootCertificate)
-    ));
-    fs::set_permissions(&certificate, fs::Permissions::from_mode(0o600))
-        .expect("restore certificate mode");
-
-    assert!(matches!(
-        read_fleet_proxy_root_certificate(&certificate, 4),
-        Err(FleetApiConfigError::InvalidRootCertificate)
-    ));
-
-    let replacement = temporary.path().join("replacement.pem");
-    fs::write(&replacement, b"other-ca").expect("write replacement");
-    fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600))
-        .expect("protect replacement");
-    assert!(matches!(
-        read_fleet_proxy_root_certificate_after_open(&certificate, 128, || {
-            fs::rename(&replacement, &certificate).expect("replace admitted certificate");
-        }),
-        Err(FleetApiConfigError::InvalidRootCertificate)
-    ));
-}
-
 #[tokio::test]
 async fn stream_task_completion_outcomes_are_typed_and_secret_safe() {
     let normal = classify_stream_task_result(
@@ -599,105 +554,6 @@ async fn fleet_setup_requires_every_configured_vehicle_by_eid_or_vin() {
 }
 
 #[tokio::test]
-async fn receiver_commits_and_restores_through_fleet_projection() {
-    const VIN: &str = "5YJ3E1EA7KF000001";
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
-    let cursor_key = crate::legacy_owner_credentials::load_or_create_cursor_key(temporary.path())
-        .expect("cursor key");
-    finish_collection_for_provider(
-        &store,
-        &cursor_key,
-        &ManualCollection {
-            vehicles: vec![Vehicle::for_test(70, VIN, "online")],
-            snapshots: Vec::new(),
-            failures: Vec::new(),
-        },
-        CollectorProvider::Fleet,
-    )
-    .await
-    .expect("configured Fleet vehicle");
-    assert!(
-        fleet_telemetry_seed_for_vin(&store, VIN)
-            .expect("empty seed lookup")
-            .is_none()
-    );
-
-    let receiver = FleetReceiver::new(crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT);
-    let t0 = 1_800_000_000_000_i64;
-    receiver.hooks().set_clock(move || t0 + 500);
-    let body = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "vin": VIN,
-        "txid": "tx-drive-1",
-        "tx_type": "vehicle_data",
-        "received_at_ms": t0 + 100,
-        "timestamp_ms": t0,
-        "payload": {
-            "vin": VIN,
-            "createdAt": "2027-01-15T08:00:00Z",
-            "data": {
-                "Location": {"locationValue": {"latitude": 51.5, "longitude": -0.12}},
-                "VehicleSpeed": {"doubleValue": 48.0},
-                "Gear": {"stringValue": "drive"},
-                "Power": {"doubleValue": 12.0},
-                "BatteryLevel": {"doubleValue": 80.0},
-                "Soc": {"doubleValue": 79.0}
-            }
-        }
-    }))
-    .expect("telemetry JSON");
-    receiver
-        .ingest(&store, &cursor_key, &body)
-        .await
-        .expect("telemetry commit");
-    let observation_rows = |store: &HubStore| -> Vec<(i64, i64, i64)> {
-        store
-            .open()
-            .expect("database")
-            .prepare(
-                "SELECT observation_id, observed_at_ms, received_at_ms FROM current_observations
-                  WHERE record_type = 'fleet_api_vehicle_data_v1'",
-            )
-            .expect("statement")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .expect("rows")
-            .collect::<Result<_, _>>()
-            .expect("row")
-    };
-    let stored = observation_rows(&store);
-    assert_eq!(stored.len(), 1, "one observation is stored");
-    assert_eq!(stored[0].2, t0 + 500, "its receipt time is the Hub admission time");
-
-    let restored = fleet_telemetry_seed_for_vin(&store, VIN)
-        .expect("restored seed")
-        .expect("Fleet state");
-    assert_eq!(restored["charge_state"]["battery_level"], 80);
-    assert_eq!(restored["drive_state"]["shift_state"], "D");
-
-    let raw_before: i64 = store
-        .open()
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM raw_observations", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    receiver
-        .ingest(&store, &cursor_key, &body)
-        .await
-        .expect("duplicate telemetry commit");
-    assert_eq!(observation_rows(&store), stored, "a duplicate inserts nothing");
-    let raw_after: i64 = store
-        .open()
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM raw_observations", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(raw_after, raw_before);
-}
-
-#[tokio::test]
 async fn fleet_vin_match_rotates_eid_without_losing_car_settings() {
     const VIN: &str = "5YJ3E1EA7KF000001";
     let temporary = crate::private_tempdir().expect("temporary Hub");
@@ -774,10 +630,6 @@ async fn fleet_vin_match_rotates_eid_without_losing_car_settings() {
             .expect("canonical identity"),
         Some((999, Some(VIN.to_owned())))
     );
-    assert!(matches!(
-        configured_fleet_vehicle_for_vin(&store, VIN),
-        Err(CollectorError::SelectedVehicleMissing)
-    ));
 }
 
 #[derive(Clone, Copy)]
@@ -1583,8 +1435,6 @@ async fn production_stream_queue_backpressures_and_drains_without_event_loss() {
 
 #[test]
 fn active_streams_bound_collection_sleep_below_queue_capacity() {
-    assert_eq!(collection_sleep_cap(false), CONTROL_SETTINGS_REFRESH);
-    assert_eq!(collection_sleep_cap(true), K_STREAM_DRAIN_CAP);
     assert!(K_STREAM_DRAIN_CAP < Duration::from_secs(1));
     const {
         assert!(STREAM_EVENT_CHANNEL_CAPACITY > MAX_STREAM_EVENTS_PER_DRAIN);
@@ -1660,7 +1510,8 @@ impl M09T19FleetRig {
             let binding = crate::auth::credential_sign_in::begin_fleet_sign_in_with_stub_for_test(&entry, begin.as_bytes(), token_url.as_str())
                 .expect("begin");
             let redeem = json!({"code": format!("m09-t19-{}", Uuid::new_v4()), "redirectUri": "https://owner.example/fleet/callback", "clientId": "m09-t19-client",
-                "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string()}).to_string();
+                "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string(),
+                "state": binding.returned_state_for_test()}).to_string();
             let mut held = Some(binding);
             crate::auth::credential_sign_in::exchange_fleet_code_with_stub_for_test(&entry, &mut held, redeem.as_bytes(), token_url.as_str())
                 .await
@@ -1745,13 +1596,12 @@ async fn m09_t19_the_fleet_service_refuses_every_vehicle_action_inside_an_open_w
 }
 
 /// M09-T19 ruling 2: a configuration that carries `[collector.fleet_telemetry]`
-/// past admission (built in code, as no file can) still never starts the
-/// telemetry maintenance loop: the supervised Fleet run, with the admitted
-/// own login inside an Open window, ends with the polling-only refusal, and
-/// the configuration send refuses on its own, both with nothing sent. The
-/// login is due for refresh, so a refresh before either refusal would show.
+/// past admission (built in code, as no file can) does not start a run: the
+/// supervised Fleet run, with the admitted own login inside an Open window,
+/// ends with the polling-only refusal and nothing sent. The login is due for
+/// refresh, so a refresh before the refusal would show.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn m09_t19_the_telemetry_maintenance_loop_never_starts() {
+async fn m09_t19_a_telemetry_configuration_never_starts_a_fleet_run() {
     let rig = M09T19FleetRig::new().await;
     rig.manager.lock().await.mark_refresh_due();
     let mut config = supervised_restart_test_config(rig.temporary.path());
@@ -1762,20 +1612,6 @@ async fn m09_t19_the_telemetry_maintenance_loop_never_starts() {
         ca_certificate_path: std::path::PathBuf::from("/etc/tesatlas-hub/telemetry/ca.pem"),
         ingest_token_path: std::path::PathBuf::from("/var/lib/tesatlas-hub/secrets/telemetry-token"),
     });
-    let counter = RequestLedger::standalone(&rig.store, &core_cadence().fleet_policy()).expect("request counter");
-    let (_api, auth_api) = rig.api();
-    let refused = apply_fleet_telemetry_configuration(
-        &rig.store,
-        &config,
-        &mut *rig.manager.lock().await,
-        &auth_api,
-        &rig.admission,
-        &counter,
-    )
-    .await
-    .expect_err("the configuration send is refused");
-    assert!(matches!(refused, CollectorError::Config(ConfigError::FleetTelemetryNotOffered)), "{refused:?}");
-
     let (api, auth_api) = rig.api();
     let cursor_key = crate::legacy_owner_credentials::load_or_create_cursor_key(rig.temporary.path()).expect("cursor key");
     let (ready_tx, _ready_rx) = oneshot::channel();
@@ -1787,7 +1623,6 @@ async fn m09_t19_the_telemetry_maintenance_loop_never_starts() {
             supervised_restart_test_cadence(),
             api,
             auth_api,
-            None,
             Arc::clone(&rig.manager),
             cursor_key,
             ready_tx,

@@ -1,3 +1,0 @@
-# Hub batch 78 (day, no builds): M05-T06 Opus lenses, round 2 (DEC-044), with 250 turns.
---task REV-M05-R5B-O --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-CMP.md --readonly --sha eefa1b1 --tags size:L,review,hard --max-turns 250 --timeout 14400
---task REV-M05-R912-O --role sol --account claude-4 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-CMP.md --readonly --sha eefa1b1 --tags size:M,review,hard --max-turns 250 --timeout 14400

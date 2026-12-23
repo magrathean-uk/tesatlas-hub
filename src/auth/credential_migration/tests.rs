@@ -1094,7 +1094,7 @@ fn ct055_complete_store_leftovers() {
         is_complete(&env.state()),
         "CT55.failed_barrier completes on retry"
     );
-    // The failed-probe portion of CT55 is V1's (g24_m2_v1::ct103_read_only_complete_cleanup).
+    // The failed-probe portion of CT55 is V1's (vault_tests::ct103_read_only_complete_cleanup).
 }
 
 include!("tests/cases_b.rs");

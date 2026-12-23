@@ -28,7 +28,6 @@ fn readiness_app(
         None,
         None,
         Some(Sha256Digest::of_bytes(b"configuration digest")),
-        None,
     );
     if let Some(mode) = mode {
         state = state.with_readiness_mode(mode);
@@ -154,7 +153,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
     let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
     config.import_source.mode = ImportSourceMode::HistoryOnly;
     let phone = pack_delivery::pair_phone(&store, "current reader");
-    let legacy_state = AppState::new(store.clone(), false, true, false, None, None, None, None)
+    let legacy_state = AppState::new(store.clone(), false, true, false, None, None, None)
         .with_summary_now_ms(Some(NOW_MS + 1));
     let legacy_app = router_for_state(legacy_state.clone(), CorsPolicy::default());
     let state = legacy_state.with_history_only(true).with_recorder_source(&config);
@@ -176,7 +175,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
         "recorderStatusReason": "no_new_data",
     }));
     let uri = format!("/v1/vehicles/{}/current", saved.vehicle_id);
-    assert_eq!(b3_c6_c1::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(current_and_history_aliases::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
     let request = || pack_delivery::authorised_get(&uri, &phone.bearer);
     let current = app.clone().oneshot(request()).await.unwrap();
     let legacy = legacy_app.oneshot(request()).await.unwrap();
@@ -873,6 +872,22 @@ async fn fleet_unresolved_refresh_is_attention_not_service_failure() {
         Some(crate::db::CollectionAttentionCode::CollectorFleetRefreshOutcomeUnknown)
     );
     assert!(view.detail.is_empty(), "no duplicate healthy detail");
+}
+
+/// The credential part is read with the service part, at most once a second: on
+/// a Mac it starts a process, and the route needs no bearer.
+#[tokio::test]
+async fn quick_readyz_requests_share_one_credential_read() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (app, state) = readiness_app(&store, false, Some(CollectorMode::Legacy));
+    let (first, _, first_body) = ready_response(&app).await;
+    let (second, _, second_body) = ready_response(&app).await;
+    assert_eq!((first, first_body), (second, second_body));
+    assert_eq!(state.credential_reads.load(Ordering::SeqCst), 1);
+    drop_cache(&state);
+    ready_response(&app).await;
+    assert_eq!(state.credential_reads.load(Ordering::SeqCst), 2);
 }
 
 /// A history-only Hub with nothing imported is `ready` on the wire (the body

@@ -32,9 +32,9 @@ conflict is resolved and the local validation gate passes.
 
 | Layer | Artifact | Purpose |
 | --- | --- | --- |
-| Current-Hub HTTP | `profiles/hub-http-v1/1.3.0/` (and the retained `1.2.0`) | Discovery, pairing, authenticated reads and pages, rotation, revocation, and the bounded conformance contract |
-| Hub sync | `profiles/hub-sync-v1/{1.3.0,1.4.0,1.5.0}/` | Changes-since, no-op, key discovery, and signed packs |
-| Receiver envelope | `profiles/receiver-v1/1.0.0/` | The envelope a self-hosted telemetry receiver posts to the Hub, with its two annotated rules and vectors |
+| Current-Hub HTTP | `profiles/hub-http-v1/1.3.0/` (with the retained `1.2.0` and the additive `1.4.0`) | Discovery, pairing, authenticated reads and pages, rotation, revocation, and the bounded conformance contract |
+| Hub sync | `profiles/hub-sync-v1/{1.3.0,1.4.0,1.5.0,1.6.0,1.7.0,1.8.0,1.9.0}/` | Changes-since, no-op, key discovery, signed packs, the live overlay, pack bundle, live wait and stable chunks |
+| Receiver envelope | `profiles/receiver-v1/1.0.0/` | The envelope of a self-hosted telemetry receiver, with its two annotated rules and vectors; the current Hub does not serve it |
 | Conformance | `conformance/` | The `hub-sync-v1@1.3.0` fixture cases and the `hub-http-v1@1.2.0` and `hub-http-v1@1.3.0` offline and native checks |
 
 ## Public rules

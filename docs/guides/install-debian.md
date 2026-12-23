@@ -154,6 +154,13 @@ unset SOURCE_PASSWORD
   need verified TLS. Loopback is not an exception: a recorder on the same
   machine is probed like any other.
 
+  Someone on the network could fake the answer "no TLS" and obtain the reader
+  password, so use this option only on a network you trust, and choose verified
+  TLS whenever the server has a certificate this machine trusts. Once the Hub has
+  used verified TLS with a recorder, it keeps requiring it: a refusal then shows as
+  `source_tls_declined` in `historyFreshness.reason`. If you turned TLS off on
+  purpose, import again with the URL without `sslmode`.
+
   **PostgreSQL from the Debian or Ubuntu packages starts with `ssl = on` and a
   self-signed "snakeoil" certificate**, so a recorder you installed from them
   does offer TLS, and this option fails at `source-check` with
@@ -214,10 +221,17 @@ hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --online-snapshot --history-only --accept-schema-evidence
 ```
 
-The import reserves free space on the data volume before it publishes: a two-car
-fixture of a few rows needed 30,786,191,360 bytes (about 29 GiB) free, however small the
-history. Check `df -h /var/lib/tesatlas-hub` first; with less free space the import
-stops with `projection full snapshot needs ... free bytes` and publishes nothing.
+The import needs free space on the data volume that follows the size of the history.
+Allow 1 GiB, plus about 2.5 KiB for each position and charge sample in the recorder:
+
+| Source rows | Free space |
+|---|---|
+| A few thousand | A little over 1 GiB (the fixed reserve, worked out from the program) |
+| 12.6 million | About 33 GB (12.0 GB in use before publishing, then a reserve of about 20.5 GB, from a measured history rebuild, which is the same import) |
+
+Check `df -h /var/lib/tesatlas-hub` first. The import checks again before it
+publishes; with less free space it stops with `projection full snapshot needs ...
+free bytes` and publishes nothing.
 
 The time depends on the number of position rows and, above all, on the disk.
 As a guide, a history of about 12 million positions from a PostgreSQL on the
@@ -312,14 +326,18 @@ ended appears within about that time, and it compares its whole copy with the
 recorder every 6 hours (both are set under `[history]` in the
 [configuration guide](configuration.md#history-refresh-of-a-history-only-hub)).
 If the source is unreachable it keeps serving the previous history, reports the
-outcome in `historyFreshness` and tries again after one minute. A refresh that
+outcome in `historyFreshness` and tries again after one minute and then at every
+probe, so it catches up by itself when the source returns. A refresh that
 ends `needs_attention` is retried every 30 minutes, and `stale` in
-`historyFreshness` turns `true` when nothing has succeeded for 30 minutes. After
-the source returns, or if the Hub was stopped while the recorder moved on,
-restarting the service catches up at once: `systemctl restart
-tesatlas-hub.service`. A refresh that adds to a very large history can need a
-manual import: stop the service, run the `migrate` command above again, then
-start it.
+`historyFreshness` turns `true` when nothing has succeeded for 30 minutes. To
+refresh at once, restart the service: `systemctl restart tesatlas-hub.service`.
+
+A large history needs no manual import. When a change is too large for a
+refresh, the Hub reads the whole history again
+[in the background](configuration.md#background-full-rebuild) and keeps serving
+the previous one until that succeeds. Import by hand only if you set
+`full_rebuild = false` or that rebuild keeps failing: stop the service, run the
+`migrate` command above again, then start it.
 
 Recreating the recorder's database from a dump of itself (restore, rename or
 swap) is not a change: the Hub compares row values, so a restore that gives the
@@ -501,7 +519,8 @@ identity, paired phones): follow
 
 **Stop here for a history-only install.** Leave the existing recorder running.
 Hub reads its database without taking over its login. A history-only Hub
-refuses `bootstrap`, `setup` and `pair`. Use `control pair` while it runs.
+refuses the sign-in and collection commands (`setup`, `setup-fleet`, `window open`).
+Pair a phone with `control pair` while it runs.
 
 For a separate collection-capable install, choose the
 [collection path](collection-paths.md) and agree which service owns refresh
@@ -527,13 +546,34 @@ hub window status --help
   for the authorisation flow and how to check the result before retrying.
 - For [Fleet polling](fleet-setup.md), use your own registered application.
   `hub setup-fleet begin` starts the sign-in flow. `hub setup-fleet`
-  completes the exchange. Activation is a separate step after consent.
+  completes the exchange with the `code` and the `state` from the address Tesla
+  redirects your browser to. Activation is a separate step after consent. The
+  packaged service may read its configuration but not change it, so
+  `hub setup-fleet activate` answers `collection_interval_unavailable` while
+  `interval_seconds` is 0. Set `interval_seconds = 300` in the `[collector]`
+  table of `/etc/tesatlas-hub/config.toml` as `root`, then run
+  `systemctl restart tesatlas-hub.service`; activation needs no second run.
   Neither a command proxy nor a telemetry receiver is required or supported.
 
 Keep sign-in material out of shell arguments, logs and command history.
 Check `hub window status` and `hub status`. Verify that observations advance
 while the car is active and that the next closed session reaches the reader.
 A ready service alone cannot tell you that.
+
+### Sign out, or rotate the credential key
+
+Both commands need the service stopped and must run as the service user, because
+only that account may use the data folder. Stop the service as `root` first:
+
+```sh
+systemctl stop tesatlas-hub.service
+hub control sign-out
+systemctl start tesatlas-hub.service
+```
+
+`sign-out` removes the stored Tesla login. Use `hub control rotate-credential-key`
+in its place to keep the login and protect it with a new key. Any other account,
+`root` included, is refused before anything is stopped or changed.
 
 ## Paths and sandboxing
 

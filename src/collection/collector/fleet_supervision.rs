@@ -7,7 +7,6 @@ async fn run_fleet_supervised_with_access<F>(
     cadence: CollectorCadence,
     api: FleetApi,
     auth_api: FleetAuthApi,
-    command_proxy: Option<FleetCommandProxy>,
     manager: Arc<tokio::sync::Mutex<FleetAuthManager>>,
     cursor_key: CursorKey,
     ready: oneshot::Sender<CursorKey>,
@@ -63,31 +62,9 @@ where
     #[cfg(target_os = "linux")]
     let store = &recording_store;
     let collector_start = start_collector_run_with_identity(store, config, &cadence, "", previous_heartbeat_ms, &credential_identity)?;
-    let (collector_state, collector_state_rx) = watch::channel(SupervisedCollectorState::Active);
-    let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
-    let mut heartbeat_task = tokio::spawn(supervised_test_scoped(
-        run_supervised_collector_heartbeat_with(
-            store.clone(),
-            collector_lease,
-            collector_state_rx,
-            heartbeat_stop,
-            SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL,
-            Arc::new(SystemCollectorClock),
-            Some(Arc::clone(&admission)),
-            admission_fence.clone(),
-            write_guard.window().clone(),
-        ),
-    ));
-    let mut terrain_worker = terrain_worker::spawn_terrain_worker(
-        config.data_dir.clone(),
-        config.terrain.clone(),
-        cursor_key.clone(),
-        write_guard.clone(),
-        store.clone(),
-    );
-    let terrain_wake = terrain_worker.wake.clone();
-    let mut startup_result = terrain_worker.wait_until_initialized().await;
-    terrain_worker.log_status_phase();
+    let (mut workers, collector_state, mut startup_result) =
+        RunWorkers::start(store, config, collector_lease, &cursor_key, &write_guard).await;
+    let terrain_wake = workers.terrain.wake.clone();
     if startup_result.is_ok() {
         startup_result = assert_runtime_sensitive_access(Some(&*admission));
     }
@@ -103,20 +80,13 @@ where
             .map_err(Into::into);
     }
     if startup_result.is_ok() {
-        startup_result = terrain_worker.start();
+        startup_result = workers.terrain.start();
     }
-    if startup_result.is_ok() && (heartbeat_task.is_finished() || terrain_worker.task.is_finished())
-    {
-        startup_result = Err(CollectorError::SupervisedHeartbeatTask);
+    if startup_result.is_ok() {
+        startup_result = workers.check_running();
     }
     let resident_socket = if startup_result.is_ok() && allow_refresh {
-        match ResidentControlSocket::bind(&config.data_dir) {
-            Ok(socket) => Some(socket),
-            Err(error) => {
-                startup_result = Err(error);
-                None
-            }
-        }
+        ResidentControlSocket::bind_for_run(&config.data_dir)
     } else {
         None
     };
@@ -148,6 +118,7 @@ where
     // The owner's unapplied actions, read at each settings refresh and applied in
     // the next tick (C3 R65).
     let mut owner_actions: Vec<OwnerActionRow> = Vec::new();
+    let mut next_enrichment = None;
     let (mut collection_result, heartbeat_finished, terrain_finished) = {
         let resident_control_loop = async {
             match resident_socket {
@@ -158,24 +129,6 @@ where
         tokio::pin!(resident_control_loop);
         let collection_loop = async {
             startup_result?;
-            if config.collector.fleet_telemetry.is_some() {
-                // Polling only (M09-T19 ruling 2): the maintenance loop never
-                // starts; the run was refused at its start already.
-                refuse_fleet_telemetry()?;
-                return run_fleet_telemetry_maintenance_loop(
-                    store,
-                    config,
-                    &auth_api,
-                    &manager,
-                    &cursor_key,
-                    &terrain_wake,
-                    &admission,
-                    allow_refresh,
-                    &ledger,
-                    &write_guard,
-                )
-                .await;
-            }
             loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -230,18 +183,18 @@ where
                 // C3 R11: wait for the earliest due action, never less than
                 // `K_LOOP_FLOOR` after an iteration that sent nothing and wrote
                 // nothing.
-                let wait =
-                    scheduler.next_wait(clock.mono_now(), false, !(requests_sent || tick_wrote));
+                let wait = scheduler.next_wait(clock.mono_now(), !(requests_sent || tick_wrote));
                 let vehicles = scheduler.vehicles();
                 assert_run_may_write("before-enrichment", &write_guard).await?;
-                run_address_enrichment_once_guarded(
+                run_address_enrichment_supervised(
                     store,
                     config,
                     &cursor_key,
                     &vehicles,
                     clock.wall_now_ms()?,
                     Some(&admission),
-                    Some(&write_guard),
+                    &write_guard,
+                    &mut next_enrichment,
                 )
                 .await?;
                 assert_run_may_write("before-export-replay", &write_guard).await?;
@@ -279,7 +232,7 @@ where
             result = &mut resident_control_loop => (result, false, false),
             result = &mut collection_loop => (result, false, false),
             () = &mut shutdown => (Ok(()), false, false),
-            result = &mut heartbeat_task => {
+            result = &mut workers.heartbeat_task => {
                 let result = result
                     .map_err(|_| CollectorError::SupervisedHeartbeatTask)
                     .and_then(|result| result);
@@ -287,7 +240,7 @@ where
                 supervised_test_log(LoopEvent::RenewalEnded);
                 (result, true, false)
             }
-            result = terrain_worker.wait_until_exit() => (result, false, true),
+            result = workers.terrain.wait_until_exit() => (result, false, true),
         }
     };
     #[cfg(test)]
@@ -316,22 +269,8 @@ where
     // or its stop went unrecorded, before the settlement or any other cleanup can
     // wait (R8, B2 clarification 3); a loss a later outcome first reveals does the
     // same where it is merged.
-    let mut heartbeat_shutdown = Some(heartbeat_shutdown);
-    let mut heartbeat_running = !heartbeat_finished;
-    macro_rules! fence_renewal {
-        ($unrecorded:expr) => {
-            fence_renewal_if_due(
-                &mut heartbeat_task,
-                &mut heartbeat_shutdown,
-                &mut heartbeat_running,
-                &mut collection_result,
-                &mut loss,
-                $unrecorded,
-            )
-            .await
-        };
-    }
-    fence_renewal!(stop == StopRecord::Unrecorded);
+    workers.heartbeat_running = !heartbeat_finished;
+    workers.fence_renewal(&mut collection_result, &mut loss, stop == StopRecord::Unrecorded).await;
     if loss.observed() {
         loss.merge(&mut collection_result, Err(CollectorError::SensitiveAccessUnavailable));
     }
@@ -362,7 +301,7 @@ where
             settled = &mut settlement => settled,
             _ = &mut lost => {
                 loss.note();
-                fence_renewal!(false);
+                workers.fence_renewal(&mut collection_result, &mut loss, false).await;
                 settlement.await
             }
         }
@@ -371,46 +310,29 @@ where
             report_terminal_auth_failure(&collector_state, error);
         }
         loss.merge(&mut collection_result, settled);
-        fence_renewal!(false);
+        workers.fence_renewal(&mut collection_result, &mut loss, false).await;
     }
-    // Release every Fleet HTTP pool/proxy handle before the worker can report
+    // Release every Fleet HTTP pool before the worker can report
     // stopped.
-    drop(command_proxy);
     drop(auth_api);
     drop(api);
-    let terrain_result = terrain_worker.shutdown(terrain_finished).await;
-    loss.merge(&mut collection_result, terrain_result);
-    fence_renewal!(false);
-    finish_supervised_collector(
-        store,
-        collector_lease,
-        collection_result,
-        &mut heartbeat_task,
-        heartbeat_shutdown,
-        !heartbeat_running,
-        stop,
-        loss,
-        Some(&*admission),
-    )
-    .await
+    workers
+        .finish(
+            store,
+            collection_result,
+            terrain_finished,
+            stop,
+            loss,
+            Some(&*admission),
+            &write_guard.replay_job,
+        )
+        .await
 }
 
-/// How long a graceful shutdown waits for a token exchange that had started (C5
-/// R33a, Codex R06): the 60-second bound of the token request itself (headers and
-/// body included) plus a five-second allowance for the completion that follows the
-/// answer. It is not a total deadline of the synchronous store work the completion
-/// then does, and it proves no platform acceptance.
-const FLEET_EXCHANGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(65);
-
-/// The least shutdown allowance the service definitions give the Hub (C5 R33a): the
-/// settlement fits inside it, and the token request fits inside the settlement.
-const SERVICE_SHUTDOWN_ALLOWANCE: Duration = Duration::from_secs(90);
-
-const _: () = assert!(
-    crate::fleet_api::FLEET_TOKEN_REQUEST_MAX_TIMEOUT.as_secs()
-        < FLEET_EXCHANGE_SHUTDOWN_WAIT.as_secs()
-        && FLEET_EXCHANGE_SHUTDOWN_WAIT.as_secs() < SERVICE_SHUTDOWN_ALLOWANCE.as_secs()
-);
+/// How long the settlement waits for a token exchange that had started (C5 R33a,
+/// Codex R06). It is the process stop's own limit, which is checked against the token
+/// request and the service definitions where it is defined.
+const FLEET_EXCHANGE_SHUTDOWN_WAIT: Duration = crate::runtime::shutdown::TOKEN_EXCHANGE_STOP_WAIT;
 
 /// What waiting for a Fleet token exchange at shutdown came to (C3 R8, C5 R23, B2
 /// clarification 3). The settlement returns its actual outcome instead of dropping
@@ -877,187 +799,12 @@ async fn run_fleet_tick(
     })
 }
 
-/// Keep Fleet credentials, deferred publication, and local enrichment healthy
-/// while native Fleet Telemetry supplies observations. This mode deliberately
-/// makes no Fleet list or vehicle-data requests and has no polling fallback.
-#[allow(clippy::too_many_arguments)]
-async fn run_fleet_telemetry_maintenance_loop(
-    store: &HubStore,
-    config: &HubConfig,
-    auth_api: &FleetAuthApi,
-    manager: &Arc<tokio::sync::Mutex<FleetAuthManager>>,
-    cursor_key: &CursorKey,
-    terrain_wake: &mpsc::Sender<()>,
-    admission: &Arc<crate::hub_user_process::AdmittedUserHub>,
-    allow_refresh: bool,
-    counter: &RequestLedger,
-    write_guard: &RunWriteGuard,
-) -> Result<(), CollectorError> {
-    const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
-    tracing::info!("Fleet Telemetry push collection active; paid vehicle-data polling is disabled");
-    let mut next_configuration_renewal = Instant::now();
-    // The identified unresolved refresh is reported once per episode (as polling
-    // mode's single attention transition is), and again only after it has cleared.
-    let mut unknown_outcome_reported = false;
-    loop {
-        write_guard.check("telemetry-iteration")?;
-        let vehicles = configured_fleet_telemetry_vehicles(store)?;
-        if allow_refresh && Instant::now() >= next_configuration_renewal {
-            let result = {
-                let mut manager = manager.lock().await;
-                apply_fleet_telemetry_configuration(
-                    store,
-                    config,
-                    &mut manager,
-                    auth_api,
-                    admission,
-                    counter,
-                )
-                .await
-            };
-            // This mode makes no ticks to carry the count of the configuration
-            // requests (C3 R25), so they are written now; a store fault only delays
-            // them to the next renewal, and the cap governs no request here.
-            flush_telemetry_request_counts(store, counter, write_guard)?;
-            let retry_after = match result {
-                Ok(report) if report.vehicles_skipped == 0 => {
-                    tracing::info!(
-                        vehicles_configured = report.vehicles_configured,
-                        vehicles_revoked = report.vehicles_revoked,
-                        expires_at = report.expires_at,
-                        "Fleet Telemetry configuration renewed"
-                    );
-                    FLEET_TELEMETRY_CONFIG_RENEWAL_INTERVAL
-                }
-                Ok(report) => {
-                    tracing::warn!(
-                        vehicles_configured = report.vehicles_configured,
-                        vehicles_skipped = report.vehicles_skipped,
-                        vehicles_revoked = report.vehicles_revoked,
-                        "Fleet Telemetry configuration skipped vehicles; retrying"
-                    );
-                    FLEET_TELEMETRY_CONFIG_RETRY_INTERVAL
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error, "Fleet Telemetry configuration renewal failed; existing push collection remains active");
-                    FLEET_TELEMETRY_CONFIG_RETRY_INTERVAL
-                }
-            };
-            next_configuration_renewal = Instant::now() + retry_after;
-        }
-        if allow_refresh {
-            let refresh = manager
-                .lock()
-                .await
-                .refresh_if_due(auth_api, SystemTime::now())
-                .await;
-            match refresh {
-                Err(error)
-                    if matches!(error, FleetCredentialError::RotationOutcomeUnknown)
-                        && store.identified_unresolved_fleet_refresh().unwrap_or(false) =>
-                {
-                    // C5 R47: an identified unresolved refresh sends nothing; the
-                    // push collection and the lease go on until the owner
-                    // reconnects and restarts. Only the token refresh is skipped
-                    // (B2 round 3, I3-01): the Hub's own tail work below (address
-                    // enrichment, export-outbox replay, the terrain wake) sends no
-                    // Fleet request and goes on every maintenance interval.
-                    if !unknown_outcome_reported {
-                        unknown_outcome_reported = true;
-                        tracing::warn!(
-                            "Fleet token refresh outcome is unknown; no Fleet request is sent until the owner reconnects"
-                        );
-                    }
-                }
-                Err(error) => {
-                    unknown_outcome_reported = false;
-                    if let Some(delay) = fleet_refresh_retry_delay(&error) {
-                        tracing::warn!(
-                            retry_seconds = delay.as_secs(),
-                            "Fleet token refresh request was not sent; push collection remains active"
-                        );
-                        sleep(delay).await;
-                        continue;
-                    }
-                    return Err(error.into());
-                }
-                Ok(()) => unknown_outcome_reported = false,
-            }
-        }
-        if vehicles.is_empty() {
-            sleep(MAINTENANCE_INTERVAL).await;
-            continue;
-        }
-        let now_ms = current_epoch_millis()?;
-        run_address_enrichment_once_guarded(
-            store,
-            config,
-            cursor_key,
-            &vehicles,
-            now_ms,
-            Some(admission),
-            Some(write_guard),
-        )
-        .await?;
-        replay_export_outbox_guarded(store, cursor_key, &vehicles, now_ms, false, Some(write_guard))
-            .await?;
-        let _ = terrain_wake.try_send(());
-        sleep(MAINTENANCE_INTERVAL).await;
-    }
-}
-
-/// Write the Fleet Telemetry maintenance loop's request counts (C3 R25). The flush is a
-/// store mutation of its own, after the configuration work that preceded it awaited:
-/// the run's write guard stands in front of it (B2 fix round, P3b fix 2, R-P3bF2-1),
-/// and a refused write is the run's loss, not a fault of the counts. A store fault only
-/// delays the counts to the next renewal.
-fn flush_telemetry_request_counts(
-    store: &HubStore,
-    counter: &RequestLedger,
-    write_guard: &RunWriteGuard,
-) -> Result<(), CollectorError> {
-    write_guard.check("telemetry-counter-flush")?;
-    if let Err(error) = counter.flush_to_store(store) {
-        tracing::warn!(error = %error, "Fleet request counts could not be written");
-    }
-    Ok(())
-}
-
 fn fleet_refresh_retry_delay(error: &FleetCredentialError) -> Option<Duration> {
     matches!(
         error,
         FleetCredentialError::Api(FleetApiError::RequestNotSent)
     )
     .then_some(FLEET_REFRESH_REQUEST_NOT_SENT_RETRY)
-}
-
-fn configured_fleet_telemetry_vehicles(store: &HubStore) -> Result<Vec<Vehicle>, CollectorError> {
-    let mut vehicles = Vec::new();
-    for (vehicle_id, eid, settings) in store.configured_tesla_vehicles()? {
-        if !settings.enabled {
-            continue;
-        }
-        let Some((identity_eid, vin)) = store.configured_tesla_vehicle_identity(vehicle_id)? else {
-            return Err(CollectorError::SelectedVehicleMissing);
-        };
-        if identity_eid != eid {
-            return Err(CollectorError::SelectedVehicleMissing);
-        }
-        let vin = vin.ok_or(CollectorError::SelectedVehicleMissing)?;
-        let id = VehicleId::try_from_i64(eid).ok_or(CollectorError::SelectedVehicleMissing)?;
-        let stream_id = crate::owner_api::StreamVehicleId::try_from_i64(eid)
-            .ok_or(CollectorError::SelectedVehicleMissing)?;
-        let materialised = store.materialised_car_for_vehicle(vehicle_id)?;
-        vehicles.push(Vehicle {
-            id,
-            stream_id,
-            vin,
-            state: "online".to_owned(),
-            display_name: materialised.map(|car| car.name),
-            settings,
-        });
-    }
-    Ok(vehicles)
 }
 
 fn owner_failure_for_collector_error(error: CollectorError) -> OwnerApiError {

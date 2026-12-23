@@ -1215,7 +1215,10 @@ fn import_seam_hub_drives_in_connection(
         .values()
         .filter_map(|position| position.drive_id)
         .collect();
-    let mut rows = HubRows::default();
+    let mut rows = HubRows {
+        recorder: cut.recorder,
+        ..HubRows::default()
+    };
     let mut hub_side = HashSet::new();
     for (id, drive) in &stored {
         let inherited = !prior_imported_drive_ids.contains(id)

@@ -15,23 +15,28 @@
 //! [`physical`]): its receipts are derived from the re-signed manifests, so
 //! they are renamed, the delta transitions are invalidated and the current
 //! heads' prepared months are re-issued.
+//!
+//! A Hub retains a manifest per publication and each lists all its packs, so
+//! the manifests are read, re-signed and checked one row at a time.
 
 mod physical;
 
 use std::{
-    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use uuid::Uuid;
 
 use super::{
-    DataRecoveryError, current_schema_22_noop_pairs, invalid, sha256_bytes_hex, sync_directory,
-    sync_file, validate_schema_22_noop_directory,
+    DataRecoveryError, current_noop_manifest, current_schema_22_noop_pairs, invalid,
+    open_immutable_catalogue, sha256_bytes_hex, sync_directory, sync_file,
+    validate_schema_22_noop_directory,
 };
 use crate::{
     protocol::{
@@ -40,6 +45,9 @@ use crate::{
     },
     updates_delivery::SignedNoOpState,
 };
+
+/// The tables that keep one signed manifest per row.
+const MANIFEST_TABLES: [&str; 2] = ["sync_manifests", "sync_retired_lineages"];
 
 /// Whether the staged catalogue holds state a cursor key signed: generic sync
 /// manifests, heads and retired lineages, or any physical signed state.
@@ -145,60 +153,63 @@ fn replace_cursor(
     Ok(replaced)
 }
 
+/// The next row of `table` after `after` that holds a manifest: its rowid and
+/// the manifest.
+fn next_manifest(
+    connection: &Connection,
+    table: &'static str,
+    after: i64,
+) -> Result<Option<(i64, Vec<u8>)>, DataRecoveryError> {
+    // The table names are this module's own constants, never input.
+    connection
+        .prepare_cached(&format!(
+            "SELECT rowid, manifest_json FROM {table} WHERE rowid > ?1 ORDER BY rowid LIMIT 1"
+        ))
+        .and_then(|mut statement| {
+            statement
+                .query_row([after], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(DataRecoveryError::CatalogueIdentity)
+}
+
+/// Re-signs the cursor of every manifest in `table`, one row in memory at a
+/// time. A delta row carries no cursor and stays as it is.
+fn reissue_manifests(
+    transaction: &Transaction<'_>,
+    key: &CursorKey,
+    table: &'static str,
+) -> Result<(), DataRecoveryError> {
+    let mut after = i64::MIN;
+    while let Some((rowid, bytes)) = next_manifest(transaction, table, after)? {
+        after = rowid;
+        let Some((claims, old)) = manifest_cursor(&bytes)? else {
+            continue;
+        };
+        let replaced = replace_cursor(&bytes, &old, &issue(key, claims)?)?;
+        transaction
+            .execute(
+                &format!("UPDATE {table} SET manifest_json = ?1 WHERE rowid = ?2"),
+                params![replaced, rowid],
+            )
+            .map_err(DataRecoveryError::CatalogueIdentity)?;
+    }
+    Ok(())
+}
+
 /// Rewrites every manifest, retired-lineage and head cursor, and applies the
-/// prepared physical re-keying, in one transaction. Returns each re-signed
-/// snapshot cursor by snapshot id.
+/// prepared physical re-keying, in one transaction.
 fn reissue_catalogue(
     connection: &mut Connection,
     key: &CursorKey,
     physical: &physical::PhysicalRekey,
-) -> Result<BTreeMap<String, OpaqueCursor>, DataRecoveryError> {
+) -> Result<(), DataRecoveryError> {
     let sql = DataRecoveryError::CatalogueIdentity;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql)?;
-    let mut snapshot_cursors = BTreeMap::new();
-
-    let manifests: Vec<(String, Vec<u8>)> = transaction
-        .prepare("SELECT snapshot_id, manifest_json FROM sync_manifests")
-        .map_err(sql)?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    for (snapshot_id, bytes) in manifests {
-        let Some((claims, old)) = manifest_cursor(&bytes)? else {
-            continue;
-        };
-        let new = issue(key, claims)?;
-        let replaced = replace_cursor(&bytes, &old, &new)?;
-        transaction
-            .execute(
-                "UPDATE sync_manifests SET manifest_json = ?1 WHERE snapshot_id = ?2",
-                params![replaced, snapshot_id],
-            )
-            .map_err(sql)?;
-        snapshot_cursors.insert(snapshot_id, new);
-    }
-
-    let retired: Vec<(i64, Vec<u8>)> = transaction
-        .prepare("SELECT rowid, manifest_json FROM sync_retired_lineages")
-        .map_err(sql)?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    for (rowid, bytes) in retired {
-        let lineage: LineageManifestV2 = serde_json::from_slice(&bytes)
-            .map_err(|_| invalid("restored retired lineage has an unknown shape"))?;
-        let new = issue(key, lineage_claims(&lineage, lineage.head_sequence))?;
-        let replaced = replace_cursor(&bytes, &lineage.terminal_cursor, &new)?;
-        transaction
-            .execute(
-                "UPDATE sync_retired_lineages SET manifest_json = ?1 WHERE rowid = ?2",
-                params![replaced, rowid],
-            )
-            .map_err(sql)?;
+    for table in MANIFEST_TABLES {
+        reissue_manifests(&transaction, key, table)?;
     }
 
     let heads: Vec<(String, i64, Option<Vec<u8>>)> = transaction
@@ -229,25 +240,24 @@ fn reissue_catalogue(
     }
     physical::apply(&transaction, physical)?;
     transaction.commit().map_err(sql)?;
-    Ok(snapshot_cursors)
+    Ok(())
 }
 
 /// Rewrites each schema 2.2 no-op body with its manifest's re-signed cursor
 /// (temporary file and rename, inside the staged tree).
-fn reissue_noops(
-    root: &Path,
-    snapshot_cursors: &BTreeMap<String, OpaqueCursor>,
-) -> Result<(), DataRecoveryError> {
+fn reissue_noops(root: &Path) -> Result<(), DataRecoveryError> {
     let directory = root.join("packs").join("noop");
-    for name in current_schema_22_noop_pairs(root)?.into_keys() {
+    let catalogue = open_immutable_catalogue(root)?;
+    for (name, snapshot_id) in current_schema_22_noop_pairs(root)? {
         let path = directory.join(&name);
         let bytes = fs::read(&path)
             .map_err(|source| super::io_error("reading a restored no-op", &path, source))?;
         let mut noop: SignedNoOpState =
             serde_json::from_slice(&bytes).map_err(DataRecoveryError::Decode)?;
-        let cursor = snapshot_cursors
-            .get(&noop.snapshot_id.to_string())
-            .ok_or_else(|| invalid("restored no-op has no re-signed manifest"))?;
+        if noop.snapshot_id != snapshot_id {
+            return Err(invalid("restored no-op does not name its own snapshot"));
+        }
+        let cursor = current_noop_manifest(&catalogue, snapshot_id)?.terminal_cursor;
         noop.terminal_cursor = cursor.clone();
         if let Some(witness) = noop.source_witness.as_mut() {
             witness.terminal_cursor_sha256 = sha256_bytes_hex(cursor.as_str().as_bytes());
@@ -290,19 +300,13 @@ fn verify_catalogue(connection: &Connection, key: &CursorKey) -> Result<(), Data
             _ => Err(invalid("a restored cursor is not signed by the new cursor key")),
         }
     };
-    let rows: Vec<Vec<u8>> = connection
-        .prepare(
-            "SELECT manifest_json FROM sync_manifests
-             UNION ALL SELECT manifest_json FROM sync_retired_lineages",
-        )
-        .map_err(sql)?
-        .query_map([], |row| row.get(0))
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    for bytes in rows {
-        if let Some((claims, cursor)) = manifest_cursor(&bytes)? {
-            check(claims, &cursor)?;
+    for table in MANIFEST_TABLES {
+        let mut after = i64::MIN;
+        while let Some((rowid, bytes)) = next_manifest(connection, table, after)? {
+            after = rowid;
+            if let Some((claims, cursor)) = manifest_cursor(&bytes)? {
+                check(claims, &cursor)?;
+            }
         }
     }
     let heads: Vec<(i64, String, Option<Vec<u8>>)> = connection
@@ -358,12 +362,12 @@ pub(super) fn regenerate_cursor_key(root: &Path) -> Result<bool, DataRecoveryErr
     // Re-issued prepared packs land in the staged tree before the one
     // transaction below names them; nothing is published until it commits.
     let physical = physical::prepare(root, &connection, &key)?;
-    let snapshot_cursors = reissue_catalogue(&mut connection, &key, &physical)?;
+    reissue_catalogue(&mut connection, &key, &physical)?;
     verify_catalogue(&connection, &key)?;
     physical::verify(root, &connection, &key)?;
     drop(connection);
     sync_file(&catalogue)?;
-    reissue_noops(root, &snapshot_cursors)?;
+    reissue_noops(root)?;
     // The no-op bodies still pair with their (re-signed) manifests.
     validate_schema_22_noop_directory(root, &current_schema_22_noop_pairs(root)?)?;
     Ok(true)

@@ -22,6 +22,8 @@ final class FakeMaintenanceBackend: HubMaintenanceBackend {
     var deviceListCalls = 0
     var revoked: [UUID] = []
     var revokeCompletion: ((Result<Void, Error>) -> Void)?
+    var generated: Result<String, Error> = .failure(HubMaintenanceError.unreadableReport)
+    var generateCalls = 0
 
     func loadBackupSchedule() -> Result<HubBackupSchedule, Error> { .success(schedule) }
 
@@ -46,6 +48,11 @@ final class FakeMaintenanceBackend: HubMaintenanceBackend {
     func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {
         backUpNowCalls += 1
         backUpNowCompletion = completion
+    }
+
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+        generateCalls += 1
+        completion(generated)
     }
 
     func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) {
@@ -100,6 +107,8 @@ final class FakePasswordStore: HubBackupPasswordStore {
     }
 
     func hasPassword(account: String) throws -> Bool { items[account] != nil }
+
+    func generate() throws -> String { throw failure ?? HubMaintenanceError.unreadableReport }
 }
 
 private extension Result {
@@ -167,10 +176,13 @@ final class BackupSettingsTests: XCTestCase {
 
     private func makeView(_ backend: FakeMaintenanceBackend,
                           mutationAllowed: @escaping () -> Bool = { true },
-                          scheduled: @escaping (TimeInterval, @escaping () -> Void) -> Void = { _, _ in })
+                          scheduled: @escaping (TimeInterval, @escaping () -> Void) -> Void = { _, _ in },
+                          presentPassword: @escaping BackupSettingsView.PasswordPresenter = { _, _, completion in completion(.cancel) },
+                          pasteboard: NSPasteboard = .general)
         -> BackupSettingsView {
         BackupSettingsView(backend: backend, mutationAllowed: mutationAllowed, pollInterval: 1,
                            chooseFolder: { _, _, completion in completion(URL(fileURLWithPath: "/Volumes/Backup/Hub")) },
+                           presentPassword: presentPassword, pasteboard: pasteboard,
                            schedule: scheduled, date: fixedDate)
     }
 
@@ -213,6 +225,23 @@ final class BackupSettingsTests: XCTestCase {
         XCTAssertEqual(off.nextRunText(), "Not scheduled: choose a folder and a password")
         XCTAssertEqual(off.lastGoodText(), "None yet")
         XCTAssertNil(HubBackupStatus(report: "not json"))
+    }
+
+    func testTheStatusSaysWhyOlderBackupsAreStillThere() throws {
+        func rows(_ code: Any) throws -> [(label: String, value: String)] {
+            let report = statusJSON(["enabled": true, "configured": true, "lastSuccessMs": 1_700_000_000_000,
+                                     "lastGeneration": "generation-7", "retentionCode": code])
+            return try XCTUnwrap(HubBackupStatus(report: report)).rows(date: fixedDate)
+        }
+        XCTAssertEqual(try rows(NSNull()).map { $0.label }, ["Last good backup", "Next backup"])
+        let kept = try rows("backup_retention_unprotected")
+        XCTAssertEqual(kept.map { $0.label }, ["Last good backup", "Older backups", "Next backup"])
+        XCTAssertTrue(kept[1].value.hasPrefix("None are removed: this folder is on a network share"), kept[1].value)
+        XCTAssertTrue(try rows("backup_retention_incomplete")[1].value.hasPrefix("Not all were removed as Keep says."))
+
+        let view = makeView(FakeMaintenanceBackend())
+        XCTAssertEqual(view.keepNoteLabel.identifier?.rawValue, "hub.backup.keep-note")
+        XCTAssertTrue(view.keepNoteLabel.stringValue.contains("removes no old backups, whatever Keep says"))
     }
 
     // MARK: Back up now
@@ -545,6 +574,60 @@ final class BackupSettingsTests: XCTestCase {
         XCTAssertEqual(view.noteLabel.stringValue, "Choose a backup folder outside the Hub data folder.")
     }
 
+    func testAGeneratedPasswordIsShownInASheetAndUsedOnlyWhenTheOwnerTakesIt() throws {
+        let password = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
+        let backend = FakeMaintenanceBackend()
+        backend.generated = .success(password)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("hub.tests.backup.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        var sheets: [(alert: NSAlert, answer: (NSApplication.ModalResponse) -> Void)] = []
+        let view = makeView(backend, presentPassword: { alert, _, answer in sheets.append((alert, answer)) },
+                            pasteboard: pasteboard)
+        view.reload()
+
+        view.generatePasswordButton.performClick(nil)
+        XCTAssertEqual(backend.generateCalls, 1)
+        XCTAssertEqual(sheets.count, 1)
+        let shown = try XCTUnwrap(sheets.first)
+        let accessory = try XCTUnwrap(shown.alert.accessoryView)
+        XCTAssertTrue(labels(accessory).contains(password))
+        XCTAssertGreaterThan(accessory.frame.height, 0)
+        XCTAssertEqual(shown.alert.informativeText, "Keep this password outside this Mac. Without it no backup opens.")
+        XCTAssertEqual(view.passwordField.stringValue, "", "nothing is taken before the owner answers")
+        let copy = try XCTUnwrap(buttons(accessory).first { $0.title == "Copy" })
+        copy.performClick(nil)
+        XCTAssertEqual(pasteboard.string(forType: .string), password)
+
+        shown.answer(.alertSecondButtonReturn)
+        XCTAssertEqual(view.passwordField.stringValue, "", "Cancel takes nothing")
+        XCTAssertFalse(view.hasPendingEdits)
+        pasteboard.clearContents()
+        copy.performClick(nil)
+        XCTAssertNil(pasteboard.string(forType: .string), "a closed sheet holds no password")
+
+        view.generatePasswordButton.performClick(nil)
+        try XCTUnwrap(sheets.last).answer(.alertFirstButtonReturn)
+        XCTAssertEqual(view.passwordField.stringValue, password)
+        XCTAssertTrue(view.hasPendingEdits)
+        XCTAssertTrue(backend.saved.isEmpty, "only Save schedule saves it")
+    }
+
+    func testAPasswordThatCannotBeGeneratedIsSaidAndTheButtonFollowsTheField() {
+        let backend = FakeMaintenanceBackend()
+        let failure = HubActionError.commandFailed("fixture failure")
+        backend.generated = .failure(failure)
+        let view = makeView(backend, presentPassword: { _, _, _ in XCTFail("no sheet without a password") })
+        view.reload()
+        view.generatePasswordButton.performClick(nil)
+        XCTAssertEqual(view.noteLabel.stringValue, failure.localizedDescription)
+        XCTAssertTrue(view.generatePasswordButton.isEnabled)
+
+        view.setMutationsEnabled(false)
+        XCTAssertFalse(view.generatePasswordButton.isEnabled)
+        view.generatePasswordPressed()
+        XCTAssertEqual(backend.generateCalls, 1)
+    }
+
     func testSavingDuringARunKeepsProgressAndShowsThePendingRestartUntilItIsKnown() {
         let backend = FakeMaintenanceBackend()
         backend.schedule = HubBackupSchedule(intervalHours: 24, keep: 7)
@@ -633,6 +716,38 @@ final class BackupSettingsTests: XCTestCase {
             resume.signal()
         }
         wait(for: [mainContinued, finished], timeout: 3, enforceOrder: true)
+    }
+
+    func testTheHubProgramGeneratesThePasswordAndNoOtherAnswerIsTaken() throws {
+        let hub = try hubFolder("BackupGenerate")
+        defer { try? FileManager.default.removeItem(at: hub.home) }
+        let before = try Data(contentsOf: hub.config)
+        let password = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
+        var calls: [[String]] = []
+        var inputs: [String] = []
+        let store = HubServiceBackupPasswordStore { arguments, input in
+            XCTAssertFalse(Thread.isMainThread)
+            calls.append(arguments)
+            if let input { inputs.append(input) }
+            return .success(password + "\n")
+        }
+        let generated = expectation(description: "password delivered")
+        HubControllerMaintenance(controller: hub.controller, passwordStore: store).generateBackupPassword { result in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(try? result.get(), password)
+            generated.fulfill()
+        }
+        wait(for: [generated], timeout: 3)
+        XCTAssertEqual(calls, [["generate-backup-password"]])
+        XCTAssertEqual(inputs, [])
+        XCTAssertEqual(try Data(contentsOf: hub.config), before)
+
+        for answer in ["", "warning: something\n" + password, "ABCD-EFGH", password.lowercased()] {
+            let odd = HubServiceBackupPasswordStore { _, _ in .success(answer) }
+            XCTAssertThrowsError(try odd.generate(), answer) {
+                XCTAssertEqual($0 as? HubMaintenanceError, .unreadableReport)
+            }
+        }
     }
 
     // MARK: Keychain (M06-T12)

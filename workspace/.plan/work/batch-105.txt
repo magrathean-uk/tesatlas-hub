@@ -1,3 +1,0 @@
-# Hub batch 105: M05-T06 comparison review of area 12, both lenses (window: no clean-side writer runs; upstream copies in the coordinator scratch).
---task REV-M05-T03-12-O --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-T03-12.md --readonly --sha 38062b8 --tags size:M,review,hard --max-turns 250 --timeout 14400
---task REV-M05-T03-12-X --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-T03-12.md --readonly --sha 38062b8 --tags size:M,review --timeout 10800

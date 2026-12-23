@@ -185,7 +185,7 @@ pub(crate) fn effective_auth_row(
 }
 
 #[cfg(test)]
-mod n1_src_auth_legacy_auth_effective_rs_display_tests {
+mod auth_legacy_auth_effective_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

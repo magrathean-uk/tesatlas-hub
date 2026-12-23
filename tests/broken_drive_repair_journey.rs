@@ -73,8 +73,9 @@ impl Hub {
             fs::set_permissions(tmp.path().join(dir), fs::Permissions::from_mode(0o700))
                 .expect("private dir");
         }
-        // Every proxy variable points at a counting endpoint that never
-        // answers, so any connection the binary tries is counted.
+        // Every proxy variable and the vehicle stream, which follows no
+        // proxy, point at a counting endpoint that never answers, so an HTTP
+        // request or a stream the binary tries is counted.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let proxy = format!("http://{}", listener.local_addr().expect("address"));
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -92,7 +93,10 @@ impl Hub {
         };
         let vehicle = journey::seed_repair_journey(&tmp.path().join("data"), &tmp.path().join("stage"));
         let hub = Self { tmp, accepted, proxy, vehicle };
-        let doubles = serde_json::json!({ "anchorDir": hub.path("anchor") });
+        let doubles = serde_json::json!({
+            "anchorDir": hub.path("anchor"),
+            "streamEndpoint": format!("{}/streaming/", hub.proxy.replacen("http://", "wss://", 1)),
+        });
         fs::write(hub.path("doubles.json"), doubles.to_string()).expect("doubles");
         let config = format!(
             "data_dir = {:?}\nbind = \"127.0.0.1:{port}\"\n\n[geocoder]\nenabled = false\n\n[terrain]\nenabled = false\n",

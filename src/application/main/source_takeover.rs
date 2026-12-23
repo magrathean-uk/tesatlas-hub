@@ -26,7 +26,8 @@
 //! 6. the store and the credential vault are opened;
 //! 7. the source token row is read over the Hub's own read-only, repeatable
 //!    read connection, which refuses `source_still_running` while another
-//!    client is connected to the source database, and is decrypted and
+//!    client is connected to the source database, or `source_sessions_hidden`
+//!    while its role cannot see what another session is, and is decrypted and
 //!    checked against Tesla's token grammar and issuer pin;
 //! 8. the vault's single take-over writer stores it as origin `source_token`
 //!    with the Hub as refresher, due for refresh at the next window (in
@@ -34,8 +35,8 @@
 //!
 //! Every refusal keeps its stable code from the reader or the vault
 //! (`slot_occupied`, `fresh_sign_in_required`, `refresh_token_spent`,
-//! `source_still_running`, `source_token_key_mismatch`,
-//! `source_token_invalid`, ...). Nothing is sent to Tesla, nothing is written
+//! `source_still_running`, `source_sessions_hidden`,
+//! `source_token_key_mismatch`, `source_token_invalid`, ...). Nothing is sent to Tesla, nothing is written
 //! to the source, and no password, key, token or fingerprint is printed or
 //! logged.
 
@@ -145,6 +146,7 @@ fn read_input(input: impl Read) -> Result<Zeroizing<Vec<u8>>, OperatorRefusal> {
 pub(crate) fn reader_refusal(error: SourceTokenRowError) -> OperatorRefusal {
     let message = match error {
         SourceTokenRowError::SourceStillRunning => "another client is connected to the source database; stop the source application and its dashboards, then try again",
+        SourceTokenRowError::SourceSessionsHidden => "other sessions are connected to the source database and this database role cannot see whose they are, so the Hub cannot tell whether the source application is stopped; use the source application's own database role, or one that may read all session statistics (pg_read_all_stats)",
         SourceTokenRowError::RowMissing => "the source database holds no stored Tesla login",
         SourceTokenRowError::RowsAmbiguous => "the source database holds more than one stored Tesla login",
         SourceTokenRowError::TooLarge => "the source's stored Tesla login is larger than the Hub accepts",
@@ -173,8 +175,8 @@ pub(crate) struct TakeoverReport {
     first_refresh: Option<&'static str>,
     /// The status projection's `legacyCredentials.refreshProgress` (M09-T16, B5).
     refresh_progress: Option<&'static str>,
-    /// The reader refuses while any other client is connected, so a
-    /// completed take-over saw none.
+    /// The reader refuses while any other client is connected, or a session it
+    /// may not look into, so a completed take-over saw none.
     source_sessions_seen: u32,
     source_never_mutated: bool,
 }
@@ -369,6 +371,7 @@ mod double {
         if let Some(code) = double.refusal {
             let all = [
                 SourceTokenRowError::SourceStillRunning,
+                SourceTokenRowError::SourceSessionsHidden,
                 SourceTokenRowError::RowMissing,
                 SourceTokenRowError::RowsAmbiguous,
                 SourceTokenRowError::TooLarge,
@@ -535,6 +538,7 @@ mod tests {
     fn source_takeover_refusals_keep_the_reader_codes_and_the_report_holds_no_secret() {
         for error in [
             SourceTokenRowError::SourceStillRunning,
+            SourceTokenRowError::SourceSessionsHidden,
             SourceTokenRowError::RowMissing,
             SourceTokenRowError::RowsAmbiguous,
             SourceTokenRowError::TooLarge,

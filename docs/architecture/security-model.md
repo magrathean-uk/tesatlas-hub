@@ -4,7 +4,7 @@
 
 - Hub's own Tesla access and refresh tokens;
 - the window issuer key and its ledger;
-- the Fleet key pair Hub creates;
+- the Fleet public key Hub creates (it does not keep the private half);
 - device pairing bearers and cursor-signing keys;
 - exact vehicle identity, location, and travel history; and
 - backup and recovery keys.
@@ -35,8 +35,10 @@ verb reads the encrypted `access` and `refresh` values from exactly one row in
 application's database role, with a bounded, read-only, repeatable-read
 transaction, separate from the history import connection. Before reading the
 row it checks for other client sessions on that database and refuses if any
-exist, including dashboards. It never writes to the source database or sends
-anything to Tesla. Stopped application containers remain discoverable by the
+exist, including dashboards. It also refuses (`source_sessions_hidden`) when the
+role cannot see what another session is, because PostgreSQL hides that from a role
+without the right to read all statistics. It never writes to the source database or
+sends anything to Tesla. Stopped application containers remain discoverable by the
 Mac app. They must not be running or automatically restart; closing the web
 page or pausing collection is insufficient. Keep PostgreSQL running and the
 source application stopped, including between windows.

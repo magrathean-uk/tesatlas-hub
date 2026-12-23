@@ -18,8 +18,7 @@ enabled = false
 
 The plaintext listener must remain on loopback. Every request must use one
 matching `Host` header. Protected routes also require the private local bearer.
-Health, readiness, and discovery routes do not require that bearer. Fleet
-Telemetry ingress uses its own bearer check.
+Health, readiness, and discovery routes do not require that bearer.
 
 ## TLS and paired devices
 
@@ -140,7 +139,11 @@ writes `bind` and `[tls]` into the configuration, which needs a configuration
 folder the Hub user can write; with `--identity-only` it writes only the
 identity and you copy the printed values into the configuration yourself.
 Running it again for the same address answers `existing` and changes nothing.
-Restart the Hub after any change.
+Restart the Hub after any change. On a Mac you need none of this by hand:
+**Pair a phone…** in the app picks a private IPv4 address of the Mac, runs the
+command and restarts the Hub, and renews the identity when the Mac no longer has
+that address. The other form, `lan-tls --host`, is for a Mac Hub set up with the
+owner sign-in and refuses a history-only Hub.
 
 To change the address, or to replace the certificate before it expires, run
 `lan-tls --listen-ip <address> --renew`. The new certificate has a new pin, so
@@ -185,8 +188,8 @@ routes once they reach CORS admission. An outer queue timeout can first return
 503. Requests without `Origin` retain their ordinary native authentication
 path. Browser support for those capabilities has not been selected.
 
-Internal Fleet ingress has no CORS access. Allowed responses vary by origin and
-expose `ETag`, `X-Request-ID`, `Accept-Ranges`, `Content-Range`, `Content-Length`,
+Allowed responses vary by origin and expose `ETag`, `X-Request-ID`,
+`Accept-Ranges`, `Content-Range`, `Content-Length`,
 `Content-Encoding`, `X-Teslatlas-Manifest-Signature` and
 `X-Teslatlas-Native-Config-Sha256`.
 An allowed-route non-preflight request that reaches the bounded handler/queue timeout
@@ -332,8 +335,10 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
   scheduled backup or broken-drive repair waits for it to finish. The one that
   only brings the App's packs up to the JSON view gives way instead: a backup
-  that is waiting cancels it, and it runs again at once, as interrupted, after
-  the backup. A rebuild a refusal started is not cancelled: the backup logs that
+  that is waiting cancels it. The rebuild ends at its next step before it
+  commits, then the backup runs, and the rebuild runs again at once, as
+  interrupted, after it. A rebuild that has already committed counts as done and
+  is not repeated. A rebuild a refusal started is not cancelled: the backup logs that
   it is waiting, and `backup-status` shows `waitingFor: "rebuild"`.
 - **Status.** `status` adds `historyFreshness.rebuild` while a rebuild runs
   (`state` `rebuilding`, its `phase`, `completedRows`, `totalRows`, `startedMs`,
@@ -368,16 +373,22 @@ is waiting for its turn), after a refresh request, on macOS when the Mac wakes
 from sleep, or at a restart. Read the last outcome as `historyFreshness.outcome`
 in `tesatlas-hub status`; `stale` is `true` when no refresh has succeeded for 30
 minutes. The 30-minute figure is the retry and staleness limit, not a refresh
-interval, and has no configuration key.
+interval, and has no configuration key. After a refresh or rebuild that read the
+whole source, `historyFreshness.rowsLeftOut` counts what the history leaves out
+because a figure is missing: `positions` without a usable coordinate, `updates`
+without an end or a version, and `chargeSamples` that the Hub collected without
+charger power, energy added or ideal range. The log gives the same counts when
+one is not zero.
 
 ## Collector mode
 
-The collector reads from Tesla in one of three modes. Two settings choose it.
+The collector has three modes, and two settings choose one. Only Legacy and Fleet
+polling collect in this version.
 
 | Mode | Chosen by | What it uses |
 |---|---|---|
 | Legacy (default) | `provider = "legacy"` and `owner_api_base_url` at one of Tesla's Owner API origins | The Owner API on Tesla's own host and the legacy stream. Requests are not billed. |
-| Provider | `provider = "legacy"` and `owner_api_base_url` at any other origin | An Owner-API-compatible service at that URL, with its stream URL. Its own pricing and rules apply. |
+| Provider | `provider = "legacy"` and `owner_api_base_url` at any other origin | Collects nothing yet. It is meant for an Owner-API-compatible service at that URL, but this version has no way to enter or store that service's token, and never sends it a Tesla login. |
 | Fleet polling | `provider = "fleet"` | Consented requests to Tesla's Fleet API with your own application. Tesla bills each request. |
 
 The mode follows the origin of `owner_api_base_url`: scheme, host and port. Case, a
@@ -414,7 +425,8 @@ owner's statement of the region, `stream_region = "global"` or `"china"` under
 issuer is not one of Tesla's two, the collector starts but sends nothing and says why
 in its status; imports, the read API, sync and backups keep running.
 
-Provider mode has no issuer check. Name the provider's token endpoint with `token_url`:
+Provider mode collects nothing yet, but its settings load. It has no issuer check
+and takes the provider's token endpoint from `token_url`:
 
 ```toml
 [collector.legacy_auth]
@@ -631,8 +643,9 @@ Tesla's monthly discount). With the defaults a month of ordinary use is about $2
 so collection stops around day 14 of the month. Raise the cap, widen the intervals
 or accept the stop. Tesla's own billing limit stays the authoritative cap. Tesla's
 published rates are 500 data requests per dollar, 1,000 commands, 50 wakes and 150,000
-streamed signals. The Hub treats state checks as billed like data until Tesla's pricing
-category for the list and vehicle endpoints has been recorded.
+streamed signals. The Hub sends no command or wake and uses no Fleet streaming. It
+treats state checks as billed like data until Tesla's pricing category for the list
+and vehicle endpoints has been recorded.
 
 The Hub counts and costs every scheduled request by category (data, state, wake and
 command) for each UTC calendar month, in every collector mode, and enforces the cap in
@@ -643,8 +656,8 @@ is sent only when the cap allows it and a reservation for it has been stored, so
 most a block of 20 requests of count (the next start counts a reserved request as sent and
 billed, at most $0.04 of over-estimate per category). When the cap is reached, collection
 stops until the next month, until the cap is raised and the Hub restarted, or until you
-retry collection. The cap governs scheduled polling only: wakes, commands, setup and
-Fleet Telemetry configuration requests are counted and shown but never blocked.
+retry collection. The cap governs scheduled polling only: set-up requests are never
+blocked by it.
 
 The counts, the month's cost and the expected stop date are computed by the Hub and kept
 in its own tables. Status shows only the 80 % warning (`collector_cap_warning`, a healthy
@@ -740,8 +753,8 @@ Owner-visible changes in this release:
   defaults a month of ordinary use costs about $22 gross, so collection stops around day
   14 of the month, until the next month, a raised cap and a restart, or a retry.
 - A Legacy token without a readable issuer now needs `stream_region`, and an
-  `owner_api_base_url` that is not Tesla's is Provider mode and needs
-  `[collector.legacy_auth] token_url`. Without them the collector sends nothing and shows
+  `owner_api_base_url` that is not Tesla's is Provider mode, which collects nothing yet.
+  In both cases the collector sends nothing, and with a stored login it shows
   `collector_auth_configuration_error`.
 - New commands `collector retry`, `collector resume <vehicle UUID>` and
   `collector gaps acknowledge` (see [When collection stops or a car is held](#when-collection-stops-or-a-car-is-held)
@@ -767,7 +780,7 @@ keep working.
 
 | Account state | What caused it | What ends it |
 |---|---|---|
-| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | Choose a provider or consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart; `collector retry` does not lift it |
+| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | Choose consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart; `collector retry` does not lift it |
 | Provider refused | The provider answered 402, 410 or 403 as above | Resolve it with the provider, then `collector retry`, or change the provider settings |
 | Billing suspended (Fleet) | Tesla answered 402 | The Hub asks for the car list every 6 hours and at the start of each month, and resumes on the first answer |
 | Fleet access refused | 403 on the car list | Re-consent in Tesla's console, then `collector retry` |
@@ -831,49 +844,11 @@ and are not undone by a collector retry.
 
 ### Fleet polling only
 
-Use [Fleet setup](fleet-setup.md) for registration, sign-in and consent.
+Use the `setup-fleet` command for registration, consent and sign-in, as
+[Fleet setup](fleet-setup.md) describes. The Mac app does not offer Fleet.
 The Hub refuses `[collector.fleet_telemetry]`. Fleet configuration also
 refuses `fleet_command_proxy_url` and `fleet_command_proxy_root_certificate_path`.
 Remove these settings before starting the service. Leave inbound ports closed.
-
-### What the receiver route accepts
-
-The receiver profile below describes offline protocol fixtures. The installed
-Hub does not offer a receiver.
-
-The self-hosted receiver posts one envelope per request to the Hub's private
-route (profile `receiver-v1`, `protocol/profiles/receiver-v1/1.0.0/`).
-Before sending, [check the payload for its transaction type](../../protocol/README.md#check-a-receiver-request-before-sending).
-Vehicle data requires `data` with at most 256 fields. Connectivity requires
-`status` or its alias `Status`.
-
-- VINs are uppercase and use the 17 characters without I, O or Q. Only the
-  documented envelope keys are accepted: `version`, `vin`, `txid`, `tx_type`,
-  `received_at_ms`, `timestamp_ms`, `payload` and the optional snake-case
-  `device_client_version` and `firmware_version`. Camel-case spellings, an
-  explicit `null` and a payload that is not an object get a 400.
-- `alerts` and `errors` records are kept as events and stay in the store when
-  the processed observations are pruned. They never change the vehicle's current
-  state. The stored record carries the receiver's own event
-  time as the time it happened and the Hub's admission time as the time it was
-  received; the dispatcher's arrival time is not the admission time.
-- A cumulative charge-energy figure appears only when the vehicle sends
-  `DCChargingEnergyIn`; `ChargeEnergyAdded` is recognised and never fills it.
-  Charger power uses the AC figure while it is above zero, then the DC figure,
-  and the generic charger figure only until a specific one arrives on the
-  connection. `FastChargerPresent` and `FastChargerType` are requested every
-  15 seconds.
-- A connectivity record that reports offline, or a different connection ID,
-  ends the connection: its groups are cleared and later frames stamped at or
-  before that moment are ignored, even after a restart. If the offline record
-  itself is lost, the old values stay until a later offline record or a new
-  connection ID arrives; that is a known limit.
-- The receiver persists each vehicle's accumulated state across restarts.
-  If a stored state cannot be used, the Hub logs one warning (the vehicle's Hub
-  identifier only) and starts again from the vehicle's latest stored values.
-- The receiver fixtures cover drive closure after
-  `offline_drive_timeout_seconds` of silence. Neither `[collector.edge]` nor
-  `[collector.fleet_telemetry]` enables an installed receiver. Both are refused.
 
 ## Geocoding and terrain
 
@@ -945,6 +920,11 @@ connect_timeout_seconds = 15
 read_timeout_seconds = 60
 ```
 
+`read_timeout_seconds` is the longest wait for the next part of a download, not
+a limit on the whole download: a slow but steady connection can finish a tile.
+A tile that is not complete within five minutes is given up and tried again
+later.
+
 On a cache miss, terrain enrichment sends an HTTPS request first to
 `https://elevation-tiles-prod.s3.amazonaws.com/` and, if that source is
 unusable, to the ESA STEP SRTMGL1 fallback at
@@ -974,7 +954,8 @@ A cached tile is used only when its SHA-256 equals the digest the Hub recorded
 in its catalogue when it downloaded that tile. A tile with no record or a
 different digest is ignored, deleted and fetched again, so tiles cached by an
 earlier version, or copied in by hand, are downloaded once more the next time
-they are needed.
+they are needed. A tile that the Hub cannot open for a passing reason, such as a
+shortage of file descriptors, is kept and tried again later.
 
 To prevent all terrain-provider egress and terrain downloads, set:
 
@@ -991,9 +972,12 @@ Cached tiles remain local until removed under the operator's retention policy.
 command use the same scratch settings. `enabled` turns the schedule on,
 `destination` names an existing folder outside `data_dir`, `interval_hours`
 (1 to 8784, default 24) and `keep` (1 to 1000 generations, default 7) set the
-rhythm, and the recovery password's source (`password_source`,
-`password_file`) is described in
+rhythm (on a network share or a disk that ignores ownership no old backup is
+removed, whatever `keep` says), and the recovery password's source
+(`password_source`, `password_file`) is described in
 [Backup and recovery](../operations/backup-and-recovery.md#where-scheduled-encrypted-backups-read-the-recovery-password).
+An old backup goes only after the new one has been written and read back, so the
+folder needs room for one backup more than `keep`.
 Two optional keys control where a large catalogue is copied while a backup
 runs:
 

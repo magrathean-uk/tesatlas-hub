@@ -1,2 +1,0 @@
-# Hub batch 51 (day-safe, read-only): CHK-M05-T02 round 2, last check of the five M05 sheets (claude-5, Opus).
---task CHK-M05-T02 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CHK-M05-T02.md --inplace --tags size:M --timeout 7200

@@ -1,2 +1,0 @@
-# Hub batch 104: CLS-IND12, classification of area 12's rollout records (Opus on claude-5).
---task CLS-IND12 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-IND12.md --inplace --tags size:L,hard --max-turns 250 --timeout 14400

@@ -1046,16 +1046,18 @@ fn backup_schedule_the_keychain_password_runs_the_backup_and_an_unreadable_item_
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "real Keychain calls; run with --ignored and TESATLAS_HUB_KEYCHAIN_GUEST=1 in a disposable-keychain environment"]
 fn backup_schedule_the_service_reads_a_disposable_keychain_without_a_prompt() {
     use keychain::{KEYCHAIN_SERVICE, KeychainFailure, PasswordKeychain, SystemKeychain, classify};
     use security_framework::os::macos::keychain::CreateOptions;
-    // DEC-156: this test makes real Keychain calls, so it is skipped unless
-    // `TESATLAS_HUB_KEYCHAIN_GUEST=1` is set, which marks a disposable-keychain
-    // environment; elsewhere the injected stores above cover the same rules.
-    if std::env::var_os("TESATLAS_HUB_KEYCHAIN_GUEST").is_none() {
-        eprintln!("skipped here: needs TESATLAS_HUB_KEYCHAIN_GUEST=1 (a disposable-keychain environment)");
-        return;
-    }
+    // DEC-156: this test makes real Keychain calls, so it is ignored and also
+    // refuses to run unless `TESATLAS_HUB_KEYCHAIN_GUEST=1` marks a
+    // disposable-keychain environment; elsewhere the injected stores above
+    // cover the same rules.
+    assert!(
+        std::env::var_os("TESATLAS_HUB_KEYCHAIN_GUEST").is_some(),
+        "needs TESATLAS_HUB_KEYCHAIN_GUEST=1 (a disposable-keychain environment)"
+    );
     // A disposable keychain in a private folder under the temp folder; the
     // login keychain is never touched. Its own (random, unprinted) password
     // unlocks it.
@@ -1497,7 +1499,10 @@ fn backup_schedule_linux_a_zero_mask_acl_grant_is_refused_by_the_acl_check() {
         .status()
         .is_ok_and(|status| status.success());
     if !granted {
-        eprintln!("setfacl is not available here; the zero-mask file case is not run");
+        assert!(
+            std::env::var_os("TESATLAS_HUB_ALLOW_SKIPPED_TESTS").is_some(),
+            "setfacl could not set the grant; install the acl tools, or set TESATLAS_HUB_ALLOW_SKIPPED_TESTS to go without this check"
+        );
         return;
     }
     assert_eq!(fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o600);
@@ -1747,7 +1752,8 @@ fn backup_schedule_warns_when_rotation_fails_without_leaking_the_report_or_retry
     .enumerate()
     {
         let generation = format!("saved-{index}");
-        script.next(Ok(json!({"generation": generation, "path": "/private/backup", "rotationError": rotation_error})));
+        let retention_code = rotation_error.map(|_| "backup_retention_incomplete");
+        script.next(Ok(json!({"generation": generation, "path": "/private/backup", "rotationError": rotation_error, "retentionCode": retention_code})));
         let due = first + i64::try_from(index).unwrap() * 6 * HOUR;
         assert!(matches!(schedule.tick(due), Tick::Ran(Ok(()))));
         assert!(matches!(
@@ -1770,6 +1776,38 @@ fn backup_schedule_warns_when_rotation_fails_without_leaking_the_report_or_retry
             (index + 1).min(2)
         );
     }
+}
+
+/// A keep count that cannot be met stays visible beside the last good backup,
+/// across a failed attempt and a restart, until a backup meets it.
+#[test]
+fn backup_schedule_status_names_the_retention_of_the_last_good_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let schedule = scheduler(settings(true), script.clone(), dir.path(), 0);
+    assert_eq!(schedule.status()["retentionCode"], Value::Null);
+    script.next(Ok(json!({
+        "generation": "saved-0",
+        "rotationError": "kept at /private/generations",
+        "retentionCode": "backup_retention_unprotected",
+    })));
+    assert!(matches!(schedule.tick(HOUR), Tick::Ran(Ok(()))));
+    assert_eq!(schedule.status()["retentionCode"], json!("backup_retention_unprotected"));
+    script.next(Err(OperatorRefusal::new("fixture_refused", "synthetic refusal")));
+    assert!(matches!(schedule.tick(8 * HOUR), Tick::Ran(Err(_))));
+    drop(schedule);
+    let state = fs::read_to_string(dir.path().join(state::STATE_FILE)).unwrap();
+    assert!(!state.contains("/private"), "the state holds a code only");
+
+    let restarted = scheduler(settings(true), script.clone(), dir.path(), 9 * HOUR);
+    assert_eq!(restarted.status()["retentionCode"], json!("backup_retention_unprotected"));
+    // Text that is no code of the operation is never passed on.
+    script.next(Ok(json!({"generation": "saved-1", "retentionCode": "/private/generations"})));
+    assert!(matches!(restarted.tick(10 * HOUR), Tick::Ran(Ok(()))));
+    assert_eq!(restarted.status()["retentionCode"], Value::Null);
+    // An earlier build refuses a field it does not know, so none is left.
+    let state = fs::read_to_string(dir.path().join(state::STATE_FILE)).unwrap();
+    assert!(!state.contains("last_retention_code"), "{state}");
 }
 
 #[test]

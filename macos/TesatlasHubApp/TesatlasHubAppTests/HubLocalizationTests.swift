@@ -22,7 +22,6 @@ final class HubLocalizationTests: XCTestCase {
         // every other language falls back to English for them until they are translated.
         let englishOnly = englishKeys.filter { $0.hasPrefix("hub.fleetSetup.") || $0 == "hub.backup.spaceNeeds" }
         XCTAssertEqual(englishOnly.count, 127)
-        XCTAssertEqual(englishKeys.count, 737 + 127 + 62, "M02-T22 adds six first-start lines and drops four, then three window-state lines; M03-T28c adds the 62 history-repair lines")
         XCTAssertEqual(pluralKeys.count, 6)
         for language in languages {
             let directory = resources.appendingPathComponent("\(language).lproj")
@@ -42,6 +41,72 @@ final class HubLocalizationTests: XCTestCase {
         }
     }
 
+    func testEveryTextKeyTheSourcesUseIsInTheEnglishTableAndTheTableHoldsNoOther() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TesatlasHubApp")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "HubL10n.swift" }
+        XCTAssertFalse(files.isEmpty)
+        var used = Set<String>()
+        var builtCalls: [String] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let found = try Self.textKeys(in: source)
+            used.formUnion(found.keys)
+            builtCalls += Array(repeating: file.lastPathComponent, count: found.builtCalls)
+        }
+        // A key that is not one whole literal at the call is found by a pattern in textKeys(in:).
+        XCTAssertEqual(builtCalls.sorted(), Array(repeating: "HistoryRepairsView.swift", count: 7)
+                       + ["HubControllerTypes.swift", "HubLaunchAgent.swift"]
+                       + Array(repeating: "HubSourceCheckResult.swift", count: 2),
+                       "a call with a built key needs its pattern in textKeys(in:)")
+
+        let english = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("en.lproj")
+        var table = Set<String>()
+        for name in ["Localizable.strings", "Localizable.stringsdict"] {
+            let data = try Data(contentsOf: english.appendingPathComponent(name))
+            let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+            table.formUnion(plist.keys)
+        }
+        XCTAssertEqual(used.subtracting(table).sorted(), [], "used by the app and absent from en.lproj")
+        XCTAssertEqual(table.subtracting(used).sorted(), [], "in en.lproj and used by nothing")
+    }
+
+    /// The text keys one source file names, and how many of its calls build their key.
+    static func textKeys(in source: String) throws -> (keys: Set<String>, builtCalls: Int) {
+        func captures(_ pattern: String, in text: String) throws -> [(groups: [String], end: String.Index)] {
+            let expression = try NSRegularExpression(pattern: pattern)
+            return expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+                guard let whole = Range(match.range, in: text) else { return nil }
+                let groups = (1..<match.numberOfRanges).map { index in
+                    Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+                }
+                return (groups, whole.upperBound)
+            }
+        }
+        var keys = Set<String>()
+        let calls = try captures(#"HubL10n\s*\.\s*(text|format|plural)\("#, in: source).count
+        let whole = try captures(#"HubL10n\s*\.\s*(?:text|format|plural)\(\s*"([^"\\]+)"\s*,"#, in: source)
+        keys.formUnion(whole.map { $0.groups[0] })
+
+        // Whole keys handed to a helper.
+        for pattern in [#"\bline\("(hub\.[\w.]+)""#, #"return[^"\n]*"(hub\.import\.\w+)""#] {
+            keys.formUnion(try captures(pattern, in: source).map { $0.groups[0] })
+        }
+        keys.formUnion(try captures(#"\bfailure\("(\w+)""#, in: source).map { "hub.launchAgent." + $0.groups[0] })
+        for prompt in try captures(#"\bask\("(\w+)""#, in: source) {
+            keys.formUnion(["title", "info", "confirm"].map { "hub.repairs.\(prompt.groups[0]).\($0)" })
+        }
+        // `text("name", …)` takes the prefix its nearest definition above names.
+        for helper in try captures(#"HubL10n\.text\("(hub\.[\w.]+\.)" \+ key"#, in: source) {
+            let rest = String(source[helper.end...])
+            let next = rest.range(of: "func text(_ key: String")?.lowerBound ?? rest.endIndex
+            keys.formUnion(try captures(#"\btext\("(\w+)""#, in: String(rest[..<next])).map { helper.groups[0] + $0.groups[0] })
+        }
+        return (keys, calls - whole.count)
+    }
+
     func testTheHistoryRepairLinesAreTranslatedInEveryLocale() throws {
         let resources = try XCTUnwrap(Bundle.main.resourceURL)
         func table(_ language: String) throws -> [String: String] {
@@ -57,7 +122,7 @@ final class HubLocalizationTests: XCTestCase {
                 .sorted()
         }
         let english = try table("en").filter { $0.key.hasPrefix("hub.repairs.") }
-        XCTAssertEqual(english.count, 62)
+        XCTAssertEqual(english.count, 71)
         XCTAssertEqual(english["hub.repairs.title"], "History repairs")
         XCTAssertEqual(placeholders(try XCTUnwrap(english["hub.repairs.done.attested"])), ["%1$@", "%2$@"])
         let longLines = ["hub.repairs.title", "hub.repairs.intro", "hub.repairs.on.info",
@@ -222,7 +287,6 @@ final class HubLocalizationTests: XCTestCase {
             "hub.signIn.idle.detail": "Tesla sign-in opens only during a collection window. Closing this window leaves Hub running.",
             "hub.signIn.pageSubtitle": "Sign in with Tesla while a collection window is open.",
             "hub.signIn.privacy": "Your Tesla password goes only to Tesla. Hub keeps its own login, encrypted on this Mac.",
-            "hub.signIn.fleetDetail": "Tesla's official streaming API, with your own Fleet API app.",
             "hub.signIn.done": "Done",
             // Repair round: a faulted or unreadable window and the close note, each in every locale.
             "hub.signIn.windowFaulted": "Hub's collection window needs a new trust document before it can open, so Tesla sign-in is not available. Nothing was changed.",

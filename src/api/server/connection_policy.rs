@@ -3,11 +3,12 @@
 //! Shared listener policy and its in-memory boundary tests.
 
 use std::{
+    collections::HashMap,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll},
     time::Duration,
 };
@@ -16,11 +17,16 @@ use axum_server::accept::Accept;
 use hyper_util::rt::TokioTimer;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::TcpStream,
     sync::{OwnedSemaphorePermit, Semaphore},
     time::Sleep,
 };
 
 const MAX_CONNECTIONS: usize = 128;
+/// The most connections one address may hold, so no single device can keep the
+/// others off the listener. It leaves room for a household whose devices all
+/// arrive through one translated address.
+const MAX_CONNECTIONS_PER_ADDRESS: usize = 32;
 const READ_DEADLINE: Duration = Duration::from_secs(30);
 const HTTP2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -41,6 +47,7 @@ pub(super) fn configure_http_server<A>(
     server.map(|inner| ConnectionAcceptor {
         inner,
         slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        addresses: AddressSlots::default(),
     })
 }
 
@@ -48,10 +55,79 @@ pub(super) fn configure_http_server<A>(
 pub(super) struct ConnectionAcceptor<A> {
     inner: A,
     slots: Arc<Semaphore>,
+    addresses: AddressSlots,
+}
+
+/// The remote address a connection is counted under.
+pub(super) trait RemoteAddress {
+    fn remote_address(&self) -> Option<IpAddr>;
+}
+
+impl RemoteAddress for TcpStream {
+    fn remote_address(&self) -> Option<IpAddr> {
+        self.peer_addr().ok().map(|address| address.ip())
+    }
+}
+
+#[cfg(test)]
+impl RemoteAddress for tokio::io::DuplexStream {
+    fn remote_address(&self) -> Option<IpAddr> {
+        None
+    }
+}
+
+/// The connections each remote address holds now.
+#[derive(Clone, Default)]
+struct AddressSlots {
+    held: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl AddressSlots {
+    /// A slot for one more connection of `address`, or `None` when it already
+    /// holds the most it may. This computer is not counted: its own clients and
+    /// a proxy in front of the Hub share its address.
+    fn acquire(&self, address: Option<IpAddr>) -> Option<AddressSlot> {
+        let address = address
+            .map(|address| address.to_canonical())
+            .filter(|address| !address.is_loopback());
+        if let Some(address) = address {
+            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            let count = held.entry(address).or_default();
+            if *count >= MAX_CONNECTIONS_PER_ADDRESS {
+                return None;
+            }
+            *count += 1;
+        }
+        Some(AddressSlot {
+            address,
+            slots: self.clone(),
+        })
+    }
+}
+
+struct AddressSlot {
+    address: Option<IpAddr>,
+    slots: AddressSlots,
+}
+
+impl Drop for AddressSlot {
+    fn drop(&mut self) {
+        let Some(address) = self.address else {
+            return;
+        };
+        let mut held = self.slots.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = held.get_mut(&address) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                held.remove(&address);
+            }
+        }
+    }
 }
 
 impl<I, S, A> Accept<I, S> for ConnectionAcceptor<A>
 where
+    I: RemoteAddress,
     A: Accept<I, S>,
     A::Future: Send + 'static,
     A::Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -62,7 +138,10 @@ where
     type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
-        let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+        let (Some(address), Ok(permit)) = (
+            self.addresses.acquire(stream.remote_address()),
+            self.slots.clone().try_acquire_owned(),
+        ) else {
             return Box::pin(async {
                 Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -78,6 +157,7 @@ where
                 ConnectionIo {
                     inner,
                     _permit: permit,
+                    _address: address,
                     initial_deadline: Box::pin(tokio::time::sleep(READ_DEADLINE)),
                     write_deadline: None,
                     matched_preface_bytes: 0,
@@ -92,6 +172,7 @@ where
 pub(super) struct ConnectionIo<I> {
     inner: I,
     _permit: OwnedSemaphorePermit,
+    _address: AddressSlot,
     initial_deadline: Pin<Box<Sleep>>,
     write_deadline: Option<Pin<Box<Sleep>>>,
     matched_preface_bytes: usize,
@@ -258,6 +339,29 @@ mod tests {
             server.get_ref().accept(io, ()).await.is_ok(),
             "closed connection releases admission"
         );
+    }
+
+    #[test]
+    fn one_address_cannot_hold_every_connection() {
+        let slots = AddressSlots::default();
+        let noisy = Some(IpAddr::from([192, 0, 2, 1]));
+        let mut held: Vec<_> = (0..MAX_CONNECTIONS_PER_ADDRESS)
+            .map(|_| slots.acquire(noisy).expect("below the bound"))
+            .collect();
+        assert!(slots.acquire(noisy).is_none(), "the address has its share");
+        // The same address in its IPv6 form is the same device.
+        let mapped = std::net::Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped();
+        assert!(slots.acquire(Some(mapped.into())).is_none());
+        assert!(slots.acquire(Some(IpAddr::from([192, 0, 2, 2]))).is_some());
+        held.pop();
+        assert!(slots.acquire(noisy).is_some(), "a closed connection frees its slot");
+        held.clear();
+        assert!(slots.held.lock().unwrap().is_empty(), "idle addresses are forgotten");
+        // Local clients and a local proxy are bounded by the total alone.
+        let local: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| slots.acquire(Some(IpAddr::from([127, 0, 0, 1]))))
+            .collect();
+        assert!(local.iter().all(Option::is_some));
     }
 
     #[tokio::test]

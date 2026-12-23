@@ -324,6 +324,60 @@ fn window_resume_repeated_small_rollbacks_are_caught_by_drift() {
     assert_eq!(hub.status().close_reason, Some(CloseReason::ClockInvalid));
 }
 
+fn cut_short(ledger: &std::path::Path) {
+    let mut bytes = fs::read(ledger).unwrap();
+    bytes.extend_from_slice(b"{\"n\":9,\"prev\":\"00");
+    fs::write(ledger, bytes).unwrap();
+}
+
+/// A ledger line that a full disk or a power loss cut short stops neither the
+/// close of a window, in the same process or after a restart, nor the issuer.
+#[test]
+fn a_ledger_line_cut_short_stops_neither_the_close_nor_the_issuer() {
+    for restart in [false, true] {
+        let rig = Rig::new();
+        let mut hub = open_hub(&rig, 0, 3600);
+        rig.clock.advance(60);
+        hub.close(CloseReason::OperatorClose);
+        cut_short(&rig.window_dir().join("ledger.jsonl"));
+        if restart {
+            drop(hub);
+            let (started, outcome) = rig.start_hub();
+            assert_eq!(outcome, ResumeOutcome::ClosedAtStart(CloseReason::OperatorClose));
+            hub = started;
+        } else {
+            assert!(hub.finish_close().unwrap().is_some());
+        }
+        assert!(!hub.status().faulted);
+        assert_eq!(hub.status().phase, Phase::Closed);
+        assert_eq!(closed_entries(&rig), 1);
+
+        cut_short(&rig.issuer.ledger_path());
+        assert_eq!(rig.issuer.bump_trust_epoch(&rig.key_path).unwrap().trust_epoch, 2);
+        assert_eq!(rig.issuer.trust_document(&rig.key_path).unwrap().trust_epoch, 2);
+    }
+}
+
+/// A power loss while the issuer's ledger is created leaves a file without one
+/// whole line. The issuer can be set up again; a ledger with a line cannot.
+#[test]
+fn an_issuer_ledger_cut_short_in_its_first_line_can_be_created_again() {
+    let rig = Rig::new();
+    let ledger = rig.issuer.ledger_path();
+    let complete = fs::read(&ledger).unwrap();
+    let whole = complete.len();
+    for (attempt, length) in [0, 10, whole - 1].into_iter().enumerate() {
+        fs::write(&ledger, &complete[..length]).unwrap();
+        let key = rig.tmp.path().join(format!("issuer-{attempt}.key"));
+        rig.issuer.init(&key).unwrap();
+        assert_eq!(rig.issuer.trust_document(&key).unwrap().trust_epoch, 1);
+    }
+    let created = fs::read(&ledger).unwrap();
+    let refused = rig.issuer.init(&rig.tmp.path().join("refused.key"));
+    assert_eq!(refused.unwrap_err(), Refusal::IssuerExists);
+    assert_eq!(fs::read(&ledger).unwrap(), created);
+}
+
 #[test]
 fn window_resume_corrupt_state_or_ledger_fails_closed_until_trust_is_rerun() {
     for damage in [

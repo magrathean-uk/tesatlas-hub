@@ -3,7 +3,8 @@
 import Foundation
 
 /// Safe, deterministic UI states used for design review and visual regression captures.
-/// Preview scenes never execute service, Tesla, migration, or filesystem mutations.
+/// Preview scenes never execute service, Tesla, migration, or filesystem mutations. Only a
+/// debug build can choose one from the environment.
 enum HubPreviewScene: String, CaseIterable {
     case welcome = "r01-welcome"
     case choose = "r02-choose"
@@ -25,6 +26,7 @@ enum HubPreviewScene: String, CaseIterable {
     case finish = "r18-finish"
     case importing = "r19-importing"
 
+    #if DEBUG
     init?(environmentValue: String?) {
         guard let value = environmentValue?.lowercased() else { return nil }
         let aliases: [String: HubPreviewScene] = [
@@ -55,6 +57,7 @@ enum HubPreviewScene: String, CaseIterable {
             self.init(rawValue: value)
         }
     }
+    #endif
 
     var onboardingRoute: String? {
         switch self {

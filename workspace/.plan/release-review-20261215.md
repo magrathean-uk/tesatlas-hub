@@ -1,5 +1,7 @@
 # Release review and evidence · 15 December 2026
 
+> Historical record of 15 December 2026. The workspace repository named here is private, so its links do not open. Follow the [handover](STATE.md) and the [plan](master-plan.md).
+
 **Blocked · review coverage partial · planning records and tracker verified.**
 
 G authorised review, planning records and GitHub issues and milestones only. The 14 December development pause stands. No staging, commits, implementation, deployment, device work, distribution, service or account changes. Keep public work self-contained and synthetic. Leave the Hub's untracked planning link alone.
@@ -16,7 +18,7 @@ At intake, all three tracked trees and indexes were clean. Only H had an untrack
 
 ## Release judgement
 
-**Blocked.** [Specification](ARCHITECTURE.md) · [Roadmap](master-plan.md) · [Reconciliation and verified issues](release-reconciliation-20261215.md)
+**Blocked.** [Specification](ARCHITECTURE.md) · [Release sequence](roadmap-20261217.md) · [Reconciliation and verified issues](release-reconciliation-20261215.md)
 
 At the reviewed source combination there are reproducible gate failures in **both children**. No distribution, live service or device acceptance was established. The tracker ledger distinguishes the original inventory from newly published records.
 
@@ -174,7 +176,7 @@ The W/A/H key above binds each row to its full Git SHA. Git tree inventories cov
 
 ### Release and longevity evidence
 
-- The [UK Store listing](https://apps.apple.com/gb/app/tesatlas/id6759248159) read on 15 December showed **6.5.1** and Full Access **£19.99**. This agrees with the newer [release index](../app/docs/releases/README.md). Earlier rejection of build 35 does not identify the live binary. The status of 6.6 beyond the dated build record and private Store state was not checked. Do not assume which archive is live. H describes [source distribution](../hub/docs/releases/verification.md). No GitHub release objects were returned. Tags including H v2026.36.1 and A v6.1 are historical.
+- The [UK Store listing](https://apps.apple.com/gb/app/tesatlas/id6759248159) read on 15 December showed **6.5.1** and Full Access **£19.99**. This agrees with the newer release index (private App, `docs/releases/README.md`). Earlier rejection of build 35 does not identify the live binary. The status of 6.6 beyond the dated build record and private Store state was not checked. Do not assume which archive is live. H describes [source distribution](../../docs/releases/verification.md). No GitHub release objects were returned. Tags including H v2026.36.1 and A v6.1 are historical.
 - A project settings specify iOS and macOS 26.0 targets, Xcode 27.2 (27B52) is present and Rust 1.98.1 is installed alongside the newer default. Recheck the [Apple submission requirements](https://developer.apple.com/support/upcoming-requirements/) against the actual archive at submission. Device support and test-host requirements differ. Direct Mac is a compile and isolation obligation only.
 - [Debian 13](https://www.debian.org/releases/trixie/) lists full support through 9 August 2028 and LTS through 30 June 2030 with narrower architecture coverage. Recheck both release architectures before relying on LTS. [Node 26](https://nodejs.org/en/about/previous-releases) is an LTS line. The SDK enforces exact Node 26.10.0 and npm 12.1.0 pins. H root documents Rust 1.98 while Compute requires 1.98.1. Rehearse clean installs without an inherited tool cache. No general dependency, abandoned-library or deprecation clearance was established.
 - External services include the recorder, MyTeslaMate, Apple commerce, OS permissions, maps, weather and optional reporting. Keep offline degradation, refusal of unknown schemas and support instructions testable. Reduce maintainer effort by reusing the shared core, generated SDK boundary and recorded fixtures. Preserve licence separation. Keep the archived mirrors out of builds. A public maintainer must be able to start from a clean public clone without W.

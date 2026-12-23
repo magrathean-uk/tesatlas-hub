@@ -1,0 +1,154 @@
+{
+  "cases": [
+    {
+      "expected_errors": [],
+      "id": "physical-changed-set",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-changed-set.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "request violates 1.4 schema"
+      ],
+      "id": "physical-changed-set-unsupported-client",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "request_remove": [
+        "accepted_changed_set_formats"
+      ],
+      "response": "../1.4.0/examples/changes-since-physical-changed-set.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "base checkpoint mismatch"
+      ],
+      "id": "physical-changed-set-wrong-base",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "request_set": {
+        "base_receipt_id": "receipt_other"
+      },
+      "response": "../1.4.0/examples/changes-since-physical-changed-set.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "incomplete impacted root"
+      ],
+      "id": "physical-changed-set-missing-closure",
+      "pack": "../1.4.0/packs/negative/physical-missing-closure.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-missing-closure.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "physical pack binding mismatch"
+      ],
+      "id": "physical-changed-set-wrong-binding",
+      "pack": "../1.4.0/packs/negative/physical-wrong-binding.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-wrong-binding.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "source vehicle mismatch"
+      ],
+      "id": "physical-changed-set-wrong-source",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-wrong-source.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "source binding mismatch"
+      ],
+      "id": "physical-changed-set-wrong-generation",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-wrong-generation.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "impacted root open/closed state mismatch"
+      ],
+      "id": "physical-changed-set-wrong-open-state",
+      "pack": "../1.4.0/packs/negative/physical-wrong-open-state.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-wrong-open-state.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "receipt violates 1.4 schema"
+      ],
+      "id": "physical-changed-set-over-limit",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-over-limit.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "pack digest mismatch"
+      ],
+      "id": "physical-changed-set-tampered-pack",
+      "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+      "pack_append_hex": "78",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-changed-set.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [],
+      "id": "physical-changed-set-compacted-base",
+      "replacement_manifest": "../1.4.0/examples/signed-full-manifest-43.json",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-rebase.json",
+      "status": 409
+    },
+    {
+      "expected_errors": [],
+      "id": "physical-changed-set-full-rebase-over-64",
+      "replacement_manifest": "../1.4.0/examples/signed-full-manifest-43-large.json",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-rebase-large.json",
+      "status": 409
+    },
+    {
+      "expected_errors": [],
+      "id": "physical-absent-drive-surviving-position",
+      "pack": "../1.4.0/packs/physical-absent-drive-surviving-position.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-absent-drive-surviving-position.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "incomplete impacted root"
+      ],
+      "id": "physical-absent-drive-missing-surviving-position",
+      "pack": "../1.4.0/packs/negative/physical-absent-drive-missing-surviving-position.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-absent-drive-missing-surviving-position.json",
+      "status": 200
+    },
+    {
+      "expected_errors": [
+        "missing surviving-child recomputation scope"
+      ],
+      "id": "physical-absent-drive-missing-detach-scope",
+      "pack": "../1.4.0/packs/negative/physical-absent-drive-missing-detach-scope.sqlite.zst",
+      "request": "../1.4.0/examples/changes-since-request-physical.json",
+      "response": "../1.4.0/examples/changes-since-physical-absent-drive-missing-detach-scope.json",
+      "status": 200
+    }
+  ],
+  "profile_id": "hub-sync-v1@1.4.2"
+}

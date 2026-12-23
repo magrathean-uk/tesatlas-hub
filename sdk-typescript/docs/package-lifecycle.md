@@ -10,6 +10,5 @@ archive contents and `npm run test:package` builds clean and stale trees, compar
 two archives byte for byte, and installs, reinstalls and removes the archive in a fresh
 consumer project.
 
-Receipts that the retired gates produced stay under [`development/`](development/).
-They record what an earlier source revision did and are not evidence for the current
-one.
+The [acceptance history](acceptance-history.md) sums up what the retired gates recorded
+for an earlier source revision. It is not evidence for the current one.

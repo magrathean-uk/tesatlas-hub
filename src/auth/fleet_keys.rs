@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Fleet command identity, separate from the Hub's LAN TLS identity.
+//! The key registered for the owner's Fleet domain, separate from the Hub's
+//! LAN TLS identity.
+//!
+//! Tesla asks an application's domain for a public key, whose private half
+//! would sign vehicle commands. The Hub sends none, so only the public half is
+//! ever stored, and a key pair that an earlier Hub stored is reduced to it.
 //!
 //! Library-owned PEM and DER buffers are bounded and wiped. rcgen keeps an
 //! internal DER vector and signing key without a wiping API; that dependency
@@ -24,12 +29,21 @@ use zeroize::Zeroizing;
 
 const PRIVATE_KEY_BEGIN: &str = concat!("-----BEGIN ", "PRIVATE KEY-----");
 const PRIVATE_KEY_END: &str = concat!("-----END ", "PRIVATE KEY-----");
+const PUBLIC_KEY_BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
+const PUBLIC_KEY_END: &str = "-----END PUBLIC KEY-----";
+/// What comes before the point in every P-256 SubjectPublicKeyInfo (RFC 5480).
+const P256_PUBLIC_KEY_PREFIX: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+/// An uncompressed P-256 point: 0x04, then X and Y.
+const P256_POINT_BYTES: usize = 65;
 
 const KEY_NAME: &str = "fleet-command-key.pem";
 const LOCK_NAME: &str = "fleet-command-key.lock";
 const MAX_KEY_BYTES: u64 = 4096;
 
-/// Public export only. The private key never leaves `data_dir/secrets`.
+/// The public half, which is all the Hub keeps.
 pub struct CommandPublicKey {
     pem: String,
     /// The uncompressed P-256 point, as Tesla reports a registered key.
@@ -89,7 +103,9 @@ pub enum FleetKeyError {
 }
 
 /// Create once, or export the existing P-256 identity after verifying backup
-/// exclusion and durability. An empty or torn legacy file is refused with
+/// exclusion and durability. The private half of a new key is dropped at once,
+/// and that of a key pair an earlier Hub stored is replaced by the public one:
+/// the registered key stays the same. An empty or torn legacy file is refused with
 /// `fleet_partner_key_invalid`, left unchanged, and never silently rotated.
 pub fn ensure_command_key(data_dir: &Path) -> Result<CommandPublicKey, FleetKeyError> {
     #[cfg(not(test))]
@@ -99,6 +115,29 @@ pub fn ensure_command_key(data_dir: &Path) -> Result<CommandPublicKey, FleetKeyE
     #[cfg(test)]
     let exclusion = TestExclusion;
     ensure_command_key_with(data_dir, &exclusion)
+}
+
+/// Drops the private half of a key pair that an earlier Hub stored. Creates
+/// nothing where no key is stored.
+pub(crate) fn drop_stored_private_half(data_dir: &Path) -> Result<(), FleetKeyError> {
+    let Some(secrets) = private_directory::open_validated_read_only(&data_dir.join("secrets"))
+        .map_err(|_| FleetKeyError::Storage)?
+    else {
+        return Ok(());
+    };
+    match secrets
+        .inspect_entry(KEY_NAME)
+        .map_err(|_| FleetKeyError::Storage)?
+    {
+        EntryState::Absent => Ok(()),
+        EntryState::Unsafe(_) => Err(FleetKeyError::Unsafe),
+        EntryState::Regular(fd) => {
+            if read_key(&File::from(fd))?.private_half {
+                ensure_command_key(data_dir)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn ensure_command_key_with(
@@ -165,11 +204,15 @@ pub(crate) fn ensure_command_key_with(
     {
         EntryState::Regular(fd) => {
             let file = File::from(fd);
-            let public = read_key(&file)?;
+            let stored = read_key(&file)?;
+            if stored.private_half {
+                store_public_key(&directory, &stored.public)?;
+                return Ok(stored.public);
+            }
             private_directory::durable_sync_fd(std::os::fd::AsFd::as_fd(&file))
                 .map_err(|_| FleetKeyError::Storage)?;
             sync_directory(&directory)?;
-            Ok(public)
+            Ok(stored.public)
         }
         EntryState::Unsafe(_) => Err(FleetKeyError::Unsafe),
         EntryState::Absent => create_key(&directory),
@@ -213,7 +256,21 @@ fn validate_file(file: &File) -> Result<(), FleetKeyError> {
     Ok(())
 }
 
-fn read_key(file: &File) -> Result<CommandPublicKey, FleetKeyError> {
+/// The key file as it was found.
+struct StoredKey {
+    public: CommandPublicKey,
+    /// The file is an earlier Hub's and holds the whole key pair.
+    private_half: bool,
+}
+
+/// The base64 body between two PEM markers, or `None` when they are not there.
+fn pem_body<'a>(pem: &'a str, begin: &str, end: &str) -> Option<&'a str> {
+    pem.trim()
+        .strip_prefix(begin)
+        .and_then(|body| body.strip_suffix(end))
+}
+
+fn read_key(file: &File) -> Result<StoredKey, FleetKeyError> {
     validate_file(file)?;
     let mut pem = Zeroizing::new(String::with_capacity(MAX_KEY_BYTES as usize + 1));
     file.take(MAX_KEY_BYTES + 1)
@@ -222,11 +279,13 @@ fn read_key(file: &File) -> Result<CommandPublicKey, FleetKeyError> {
     if pem.len() as u64 > MAX_KEY_BYTES {
         return Err(FleetKeyError::Invalid);
     }
-    let encoded = pem
-        .trim()
-        .strip_prefix(PRIVATE_KEY_BEGIN)
-        .and_then(|s| s.strip_suffix(PRIVATE_KEY_END))
-        .ok_or(FleetKeyError::Invalid)?;
+    let (encoded, private_half) =
+        if let Some(body) = pem_body(&pem, PUBLIC_KEY_BEGIN, PUBLIC_KEY_END) {
+            (body, false)
+        } else {
+            let body = pem_body(&pem, PRIVATE_KEY_BEGIN, PRIVATE_KEY_END);
+            (body.ok_or(FleetKeyError::Invalid)?, true)
+        };
     let mut base64 = Zeroizing::new(Vec::with_capacity(MAX_KEY_BYTES as usize));
     base64.extend(encoded.bytes().filter(|b| !b.is_ascii_whitespace()));
     let mut der = Zeroizing::new(vec![0u8; MAX_KEY_BYTES as usize]);
@@ -234,44 +293,58 @@ fn read_key(file: &File) -> Result<CommandPublicKey, FleetKeyError> {
         .decode_slice(&base64, &mut der)
         .map_err(|_| FleetKeyError::Invalid)?;
     der.truncate(len);
+    if !private_half {
+        let point = der
+            .strip_prefix(&P256_PUBLIC_KEY_PREFIX)
+            .filter(|point| point.len() == P256_POINT_BYTES && point[0] == 0x04)
+            .ok_or(FleetKeyError::Invalid)?;
+        let public = CommandPublicKey {
+            pem: pem.to_string(),
+            point: point.to_vec(),
+        };
+        return Ok(StoredKey {
+            public,
+            private_half,
+        });
+    }
     let key = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
         &rustls::pki_types::PrivatePkcs8KeyDer::from(der.as_slice()),
         &rcgen::PKCS_ECDSA_P256_SHA256,
     )
     .map_err(|_| FleetKeyError::Invalid)?;
-    Ok(CommandPublicKey::of(&key))
+    Ok(StoredKey {
+        public: CommandPublicKey::of(&key),
+        private_half,
+    })
 }
 
 fn create_key(directory: &PrivateDirectory) -> Result<CommandPublicKey, FleetKeyError> {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .map_err(|_| FleetKeyError::Generation)?;
-    let der = Zeroizing::new(key.serialize_der());
-    let mut encoded = Zeroizing::new(vec![0u8; MAX_KEY_BYTES as usize]);
-    let len = STANDARD
-        .encode_slice(&der, &mut encoded)
-        .map_err(|_| FleetKeyError::Generation)?;
-    let mut pem = Zeroizing::new(Vec::with_capacity(MAX_KEY_BYTES as usize));
-    pem.extend_from_slice(PRIVATE_KEY_BEGIN.as_bytes());
-    pem.push(b'\n');
-    for line in encoded[..len].chunks(64) {
-        pem.extend_from_slice(line);
-        pem.push(b'\n');
-    }
-    pem.extend_from_slice(PRIVATE_KEY_END.as_bytes());
-    pem.push(b'\n');
+    let public = CommandPublicKey::of(&key);
+    store_public_key(directory, &public)?;
+    Ok(public)
+}
+
+/// Writes the public half beside the key file, makes it durable and renames it
+/// into place, over a key pair that an earlier Hub stored if there is one.
+fn store_public_key(
+    directory: &PrivateDirectory,
+    public: &CommandPublicKey,
+) -> Result<(), FleetKeyError> {
     let name = format!("fleet-command-key-{}.tmp", uuid::Uuid::new_v4());
     let mut file = directory
         .create_exclusive(&name)
         .map_err(|_| FleetKeyError::Storage)?;
     let result = (|| {
-        file.write_all(&pem).map_err(|_| FleetKeyError::Storage)?;
+        file.write_all(public.pem.as_bytes())
+            .map_err(|_| FleetKeyError::Storage)?;
         private_directory::durable_sync_fd(std::os::fd::AsFd::as_fd(&file))
             .map_err(|_| FleetKeyError::Storage)?;
         directory
             .rename(&name, KEY_NAME)
             .map_err(|_| FleetKeyError::Storage)?;
-        sync_directory(directory)?;
-        Ok(CommandPublicKey::of(&key))
+        sync_directory(directory)
     })();
     if result.is_err() {
         // A complete renamed file remains recoverable when the final directory
@@ -286,8 +359,23 @@ fn create_key(directory: &PrivateDirectory) -> Result<CommandPublicKey, FleetKey
 mod tests {
     use super::*;
 
+    /// The key pair as an earlier Hub stored it.
+    fn store_key_pair(data_dir: &Path) -> rcgen::KeyPair {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let dir = private_directory::open_validated(&data_dir.join("secrets"), true).unwrap();
+        dir.create_exclusive(KEY_NAME)
+            .unwrap()
+            .write_all(Zeroizing::new(key.serialize_pem()).as_bytes())
+            .unwrap();
+        key
+    }
+
+    fn stored_text(data_dir: &Path) -> Zeroizing<String> {
+        Zeroizing::new(std::fs::read_to_string(data_dir.join("secrets").join(KEY_NAME)).unwrap())
+    }
+
     #[test]
-    fn fleet_keys_is_p256_private_and_reused() {
+    fn fleet_keys_is_p256_public_only_and_reused() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = crate::private_tempdir().expect("synthetic data directory");
         let first = ensure_command_key(tmp.path()).expect("create test key");
@@ -299,20 +387,13 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let pem = zeroize::Zeroizing::new(std::fs::read_to_string(path).unwrap());
-        let key = rcgen::KeyPair::from_pem(&pem).expect("parse test private key");
-        assert_eq!(key.algorithm(), &rcgen::PKCS_ECDSA_P256_SHA256);
-        assert!(key.public_key_pem() == first.public_pem());
+        assert!(
+            stored_text(tmp.path()).as_str() == first.public_pem(),
+            "the file holds the public half alone"
+        );
         // The uncompressed point Tesla reports: 0x04, then X and Y.
         let hex = first.public_point_hex();
         assert!(hex.len() == 130 && hex.starts_with("04") && hex == second.public_point_hex());
-        assert!(
-            hex == key
-                .public_key_raw()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
         assert!(
             crate::storage::data_recovery::CAR_CONTROL_SECRET_FILES
                 .contains(&"fleet-command-key.pem")
@@ -320,17 +401,43 @@ mod tests {
     }
 
     #[test]
-    fn fleet_keys_pem_bytes_match_pkcs8_serializer() {
+    fn fleet_keys_keep_the_identity_and_drop_the_private_half_of_an_earlier_key_pair() {
+        // By the owner's next key export or registration, and by a sign-out.
+        for by_sign_out in [false, true] {
+            let tmp = crate::private_tempdir().unwrap();
+            let key = store_key_pair(tmp.path());
+            if by_sign_out {
+                drop_stored_private_half(tmp.path()).unwrap();
+            } else {
+                assert!(
+                    ensure_command_key(tmp.path()).unwrap().public_pem() == key.public_key_pem()
+                );
+            }
+            assert!(stored_text(tmp.path()).as_str() == key.public_key_pem());
+            let stored = ensure_command_key(tmp.path()).unwrap();
+            assert!(stored.public_pem() == key.public_key_pem());
+            let point: String = key
+                .public_key_raw()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(stored.public_point_hex(), point);
+        }
+    }
+
+    #[test]
+    fn fleet_keys_sign_out_creates_no_key() {
         let tmp = crate::private_tempdir().unwrap();
-        ensure_command_key(tmp.path()).unwrap();
-        let pem = Zeroizing::new(
-            std::fs::read_to_string(tmp.path().join("secrets").join(KEY_NAME)).unwrap(),
+        drop_stored_private_half(tmp.path()).unwrap();
+        assert!(!tmp.path().join("secrets").exists());
+        private_directory::open_validated(&tmp.path().join("secrets"), true).unwrap();
+        drop_stored_private_half(tmp.path()).unwrap();
+        assert!(
+            std::fs::read_dir(tmp.path().join("secrets"))
+                .unwrap()
+                .next()
+                .is_none()
         );
-        let key = rcgen::KeyPair::from_pem(&pem).unwrap();
-        // Independent serializer pins both PKCS#8 markers, LF newlines,
-        // base64 wrapping and the trailing newline without source key material.
-        let expected = Zeroizing::new(key.serialize_pem());
-        assert!(pem.as_bytes() == expected.as_bytes());
     }
 
     #[test]
@@ -343,6 +450,9 @@ mod tests {
             rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
                 .unwrap()
                 .serialize_pem(),
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+                .unwrap()
+                .public_key_pem(),
         ] {
             let tmp = crate::private_tempdir().unwrap();
             let dir = private_directory::open_validated(&tmp.path().join("secrets"), true).unwrap();
@@ -578,7 +688,7 @@ mod tests {
             ));
             drop(reset);
             let file = File::open(tmp.path().join("secrets").join(KEY_NAME)).unwrap();
-            let preserved = read_key(&file).unwrap();
+            let preserved = read_key(&file).unwrap().public;
             let recovered = ensure_command_key(tmp.path()).unwrap();
             assert_eq!(preserved.public_pem(), recovered.public_pem());
             if let Some(before) = before {

@@ -8,7 +8,9 @@ fn migration_clock_ms() -> Result<i64, StoreError> {
 }
 
 impl HubStore {
-    /// The stored complete accumulator state of one vehicle, if any.
+    /// The stored complete accumulator state of one vehicle, if any. This release
+    /// writes none; the rows of earlier versions are kept and read.
+    #[cfg(test)]
     pub(crate) fn load_receiver_state(
         &self,
         vehicle_id: Uuid,
@@ -33,7 +35,8 @@ impl HubStore {
     }
 
     /// Upsert one vehicle's complete accumulator state (version 2) inside the
-    /// caller's transaction.
+    /// caller's transaction, as earlier versions did.
+    #[cfg(test)]
     pub(crate) fn put_receiver_state_in_transaction(
         transaction: &Transaction<'_>,
         vehicle_id: Uuid,

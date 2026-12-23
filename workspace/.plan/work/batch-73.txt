@@ -1,2 +1,0 @@
-# Hub batch 73 (day, no builds): CLS-V1 round 2, classify the r8 to r10 V1 rollouts (DEC-030).
---task CLS-V1 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V1.md --inplace --tags size:M --timeout 7200

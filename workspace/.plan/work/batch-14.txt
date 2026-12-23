@@ -1,4 +1,0 @@
-# Hub batch 14: other-family reviews of M02-T01 (Tier A, credentials) and M01-T01 (runner); terra spot-check of the M05-T01 gap list. Read-only; no builds.
---task REV-M02-T01 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M02-T01.md --readonly --tags review,hard --timeout 3600
---task REV-M01-T01 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T01.md --readonly --tags review,debug --timeout 2400
---task CHK-M05-T01 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CHK-M05-T01.md --readonly --effort medium --timeout 1800

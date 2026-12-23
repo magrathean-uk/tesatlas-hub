@@ -255,9 +255,11 @@ fn raw(store: &HubStore) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// The materialised and catalogued rows an import of `runs` leaves: the
+/// The materialised and catalogued rows a repair of `runs` needs: the
 /// destinations with their samples, the fragment samples detached, and the
-/// fragments themselves (unclosed) not stored as journeys.
+/// fragments themselves (unclosed) not stored as journeys. An import alone
+/// keeps its samples in its packs and does not leave these rows, so a repair
+/// of an imported history is refused.
 pub fn seed_imported(store: &HubStore, vehicle: Uuid, runs: &[Run]) {
     let connection = raw(store).expect("raw catalogue");
     let vehicle = vehicle.to_string();

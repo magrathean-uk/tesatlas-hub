@@ -12,4 +12,14 @@
 - Removed clean worktrees with `git worktree remove` (branches kept): hub M08-T01, M01-T14h, flake-check-main; 12 workspace worktrees from 7 November.
 - Left for G: six `appkit-*` worktrees of a separate clone and two `v1-r9b-*` folders under `/Volumes/4TB/dev/worktrees/teslatlas-service/`; m2v2b's build output (stage B still running at the pause).
 
-- Leftover directory `/Volumes/4TB/dev/work/worktrees/app/fast-first-sync` (9 Dec 2026): worktree deregistered after merge but ignored files remain; `clean-development rm` refuses (no git repo). Remove by hand or let the nightly run take it.
+- Leftover directory `/Volumes/4TB/dev/work/worktrees/app/fast-first-sync` (9 Dec 2026): worktree deregistered after merge but ignored files remain; `clean-development rm` refuses (no git repo). Remove by hand or let the nightly run take it. No result is recorded here.
+
+## Hub code, November and December 2026
+- Dead code and unused parts of the library surface: merged on 26 November (`db6e5d99`) and 27 November (`5dce34b3`). This closes HUB-DEAD-CODE for the Hub.
+- Retired packages and the Hub's development archive: removed on 23 December (`f817c779`).
+
+## This folder, 23 December 2026
+Generated files that only repeated others were removed. Commit `47a47458` holds a copy of each.
+- `.plan/work/*/dispatch.txt` (613 files) and `.plan/work/batch-*.txt` (134): launch commands and settings of finished jobs.
+- `.plan/work/*/brief.md` (123): rendered copies whose text is in `.plan/work/briefs/` under the same name. The other rendered briefs hold text of their own, such as a later review round, and stay.
+- `docs/development/archive`: 82 machine-written JSON snapshots. The [archive page](../docs/development/archive/README.md) says which.

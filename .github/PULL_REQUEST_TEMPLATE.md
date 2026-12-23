@@ -12,6 +12,7 @@ relevant failure paths.
 ## Risk and recovery
 
 Describe any effect on data, privacy, security, providers or compatibility.
+Never post vulnerability details here; follow the security policy.
 For changes to stored data or installation, explain rollback or recovery.
 
 ## Rights

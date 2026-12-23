@@ -25,6 +25,7 @@ use crate::{
         encrypted_backup::{
             HUB_PEAK_MEMORY_BYTES, HookAction, MAX_CATALOGUE_IMAGE_BYTES, MAX_HELD_NOOP_BYTES,
             SERVICE_RESERVE_BYTES, STREAM_BUFFER_BYTES, clear_hook, copy_catalogue_into_memory, set_hook,
+            write_test_archive,
         },
         generate_recovery_password, live_backup_pack_pins, restore_encrypted_backup,
         verify_encrypted_backup,
@@ -53,6 +54,11 @@ struct Rig {
 /// A store holding one pack and one signed no-op body, and a destination
 /// folder.
 fn rig() -> Rig {
+    rig_after(|_| {})
+}
+
+/// [`rig`], with what `prepare` publishes first.
+fn rig_after(prepare: impl FnOnce(&HubStore)) -> Rig {
     clear_hook();
     // M06-T02: these runs remove partials and rotate, which happens only on a
     // volume that enforces ownership; the scratch volume may not.
@@ -60,6 +66,7 @@ fn rig() -> Rig {
         crate::data_recovery::backup_admission::VolumeTrust::Posix,
     ));
     let (temporary, store) = create_fixture();
+    prepare(&store);
     publish_schema_22_fixture(&store);
     let destination = temporary.path().join("destination");
     private_backup_destination(&destination);
@@ -554,7 +561,7 @@ fn backup_catalogue_makes_progress_across_live_recorder_commits() {
         }
         HookAction::Continue
     });
-    let copy = copy_catalogue_into_memory(&rig.store);
+    let copy = copy_catalogue_into_memory(&rig.store, &Arc::default());
     clear_hook();
     let copy = copy.expect("online backup while the recorder is writing");
     let sequence = |db: &rusqlite::Connection| {
@@ -571,7 +578,7 @@ fn backup_catalogue_makes_progress_across_live_recorder_commits() {
 #[test]
 fn backup_no_plaintext_staging_catalogue_copy_is_memory_only() {
     let rig = rig();
-    let memory = copy_catalogue_into_memory(&rig.store).expect("in-memory copy");
+    let memory = copy_catalogue_into_memory(&rig.store, &Arc::default()).expect("in-memory copy");
     // No file backs the copy, so no journal, WAL or temporary file can.
     let main_file: String = memory
         .query_row(
@@ -1363,6 +1370,145 @@ fn data_recovery_a_pack_changed_under_the_run_fails_it() {
     assert_eq!(pin_rows(&rig.store), 0);
 }
 
+/// A leftover pack file that nothing references is not history: damaged or
+/// not, it stays out of the archive and never stops the backup.
+#[test]
+fn encrypted_backup_leaves_out_a_damaged_pack_that_nothing_references() {
+    let rig = rig();
+    let whole = rig.backup();
+    assert_eq!(whole.unreferenced_packs, 0);
+    tick();
+    let leftover = pack_path(&rig.store, "3a".repeat(32));
+    fs::write(&leftover, b"not the bytes its name promises").unwrap();
+
+    let report = rig.backup();
+    assert_eq!(report.unreferenced_packs, 1, "the leftover is counted for the owner");
+    assert_eq!(report.member_count, whole.member_count);
+    verify_encrypted_backup(&report.path, PASSWORD).expect("a good generation");
+    let restored = rig.temporary.path().join("restored");
+    restore_encrypted_backup(&report.path, PASSWORD, &restored).expect("restore");
+    assert!(!restored.join("packs/sha256").join(leftover.file_name().unwrap()).exists());
+    assert!(leftover.is_file(), "a backup removes nothing from the live store");
+
+    // A referenced pack that is gone still refuses the run.
+    tick();
+    fs::remove_file(the_referenced_pack(&rig.store)).unwrap();
+    create_encrypted_backup(&rig.store, &rig.request()).expect_err("a hole in the history");
+    rig.assert_only_good(&[&whole, &report]);
+}
+
+/// A rig whose vehicle also has a replaced head, retained until
+/// `expires_at_ms`, and the digest of the one pack only that head names.
+fn rig_with_a_replaced_head(expires_at_ms: i64) -> (Rig, Sha256Digest) {
+    let mut digest = None;
+    let rig = rig_after(|store| {
+        let current = publish_lineage_fixture(store, &CursorKey::from_bytes([9; 32]));
+        digest = Some(retire_lineage_fixture(store, &current, expires_at_ms));
+    });
+    (rig, digest.expect("a replaced head"))
+}
+
+/// The packs of a head that expired within the delete grace are left out, but
+/// they are no leftovers: the count names exactly what `repair` removes.
+#[test]
+fn encrypted_backup_counts_as_unreferenced_only_what_repair_removes() {
+    let (rig, retired) = rig_with_a_replaced_head(now_ms() - 1_000);
+    let leftover = pack_path(&rig.store, "3a".repeat(32));
+    fs::write(&leftover, b"what an interrupted publication left").unwrap();
+
+    let report = rig.backup();
+    assert_eq!(report.member_count, 5, "catalogue, three packs and one no-op");
+    assert_eq!(report.unreferenced_packs, 1);
+    assert_eq!(rig.store.repair().expect("repair").orphaned_packs_removed, 1);
+    assert!(!leftover.exists());
+    assert!(pack_path(&rig.store, retired).is_file(), "repair keeps it through the grace");
+}
+
+/// A computer whose clock is behind the backup restores it: a replaced head
+/// that had expired when the backup was made is not live again there. The
+/// clock here cannot be moved, so the head expires in an hour and the archive
+/// is dated after that.
+#[test]
+fn encrypted_restore_accepts_an_archive_newer_than_the_clock() {
+    let expires_at_ms = now_ms() + 60 * 60 * 1_000;
+    let (rig, retired) = rig_with_a_replaced_head(expires_at_ms);
+    let generation = rig.temporary.path().join("listed-generation");
+    create_data_backup(&rig.store, &generation).expect("listed generation");
+    let mut manifest: BackupManifest =
+        parse_canonical_json(&fs::read(generation.join(MANIFEST_NAME)).expect("manifest bytes"))
+            .expect("listed manifest");
+    let left_out = format!("{PACK_DIRECTORY}/{retired}.sqlite.zst");
+    let members = manifest.members.len();
+    manifest.members.retain(|member| member.path != left_out);
+    assert_eq!(manifest.members.len(), members - 1, "precondition: the pack was in it");
+    let bodies: Vec<(String, Vec<u8>)> = manifest
+        .members
+        .iter()
+        .map(|member| {
+            let bytes = fs::read(generation.join(&member.path)).expect("member bytes");
+            (member.path.clone(), bytes)
+        })
+        .collect();
+    let records: Vec<(&str, &[u8])> = bodies
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .collect();
+    let restored = rig.temporary.path().join("restored");
+    let mut restore_dated = |created_at_ms: i64| {
+        manifest.created_at_ms = created_at_ms;
+        let bytes = canonical_json(&manifest).expect("manifest");
+        let archive =
+            write_test_archive(&rig.destination, PASSWORD, TEST_KDF, &bytes, &records, false)
+                .expect("archive");
+        restore_encrypted_backup(&archive, PASSWORD, &restored)
+    };
+
+    restore_dated(expires_at_ms - 1).expect_err("the head was live then, so its pack is missing");
+    assert!(!restored.exists());
+    restore_dated(expires_at_ms + 1).expect("the head had expired by then");
+    assert!(restored.join("hub.sqlite").is_file());
+}
+
+/// The first pack the catalogue references.
+fn the_referenced_pack(store: &HubStore) -> PathBuf {
+    let digest: String = store
+        .open()
+        .unwrap()
+        .query_row("SELECT sha256 FROM sync_packs LIMIT 1", [], |row| row.get(0))
+        .expect("a referenced pack");
+    pack_path(store, digest)
+}
+
+/// A restore reads every pack back once, last. A pack that changed on disk
+/// after it was written is still refused, and nothing is published.
+#[test]
+fn encrypted_restore_refuses_a_staged_pack_that_changed_after_it_was_written() {
+    let rig = rig();
+    reference_packs(&rig.store, (0..4).map(|index| format!("restored pack {index}").into_bytes()));
+    let report = rig.backup();
+    let changed = Rc::new(Cell::new(false));
+    let done = changed.clone();
+    set_hook(move |stage, root| {
+        if stage == "restore_member" && !done.get() {
+            let written = fs::read_dir(root.join("packs/sha256")).unwrap().flatten().next();
+            if let Some(written) = written {
+                let mut bytes = fs::read(written.path()).unwrap();
+                bytes[0] ^= 0xFF;
+                fs::write(written.path(), bytes).unwrap();
+                done.set(true);
+            }
+        }
+        HookAction::Continue
+    });
+    let restored = rig.temporary.path().join("restored");
+    let result = restore_encrypted_backup(&report.path, PASSWORD, &restored);
+    clear_hook();
+    assert!(changed.get(), "precondition: a written pack was changed");
+    let error = result.expect_err("the read-back refuses the pack");
+    assert!(error.to_string().contains("differs from its bundle"), "{error}");
+    assert!(!restored.exists());
+}
+
 #[test]
 fn data_recovery_rotation_failure_keeps_the_new_and_the_last_good_generations() {
     let rig = rig();
@@ -1394,6 +1540,7 @@ fn data_recovery_rotation_failure_keeps_the_new_and_the_last_good_generations() 
         report.rotation_error.is_some(),
         "the rotation failure is reported"
     );
+    assert_eq!(report.retention_code, Some("backup_retention_incomplete"));
     for generation in [&oldest, &middle, &report] {
         verify_encrypted_backup(&generation.path, PASSWORD).expect("every generation survives");
     }
@@ -1404,6 +1551,7 @@ fn data_recovery_rotation_failure_keeps_the_new_and_the_last_good_generations() 
     request.keep = std::num::NonZeroUsize::new(2);
     let latest = create_encrypted_backup(&rig.store, &request).expect("rotating backup");
     assert!(latest.rotation_error.is_none());
+    assert_eq!(latest.retention_code, None);
     assert_eq!(latest.rotated_generations, 2);
     assert!(!oldest.path.exists() && !middle.path.exists());
     verify_encrypted_backup(&report.path, PASSWORD).expect("kept generation");
@@ -1431,7 +1579,7 @@ fn design_later_98_encrypted_backup_leaves_out_an_expired_lease_only_pack() {
         .expect("paired device")
         .device_id;
     // One object only an expired offer lease names, and one stray object no
-    // row names (the default walk still carries those).
+    // row names. Neither is in the backup; only the stray one is a leftover.
     let expired = vec![0x98_u8; 100];
     let expired_digest = Sha256Digest::of_bytes(&expired);
     fs::write(pack_path(store, expired_digest), &expired).expect("expired lease object");
@@ -1455,7 +1603,8 @@ fn design_later_98_encrypted_backup_leaves_out_an_expired_lease_only_pack() {
         restored.join("packs/sha256").join(format!("{digest}.sqlite.zst"))
     };
     assert!(!restored_pack(expired_digest).exists());
-    assert!(restored_pack(stray_digest).is_file());
+    assert!(!restored_pack(stray_digest).exists());
+    assert_eq!(report.unreferenced_packs, 1);
     assert_eq!(pin_rows(store), 0, "the run released its pins");
 }
 
