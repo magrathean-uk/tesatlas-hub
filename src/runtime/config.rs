@@ -538,11 +538,11 @@ pub struct CollectorConfig {
     /// Region for provider tokens; absent means derive from the API host.
     #[serde(default)]
     pub stream_region: Option<crate::tesla_stream::StreamRegion>,
-    /// Optional loopback Tesla vehicle-command proxy used by Fleet commands.
-    /// Fleet wake remains a direct Fleet API call and does not use this proxy.
+    /// Address of the retired loopback command proxy. A Fleet configuration that
+    /// sets it is refused; a Legacy one still loads, and nothing uses the value.
     #[serde(default)]
     pub fleet_command_proxy_url: Option<String>,
-    /// Optional PEM trust root for the loopback Fleet command proxy.
+    /// PEM trust root of the retired command proxy; see `fleet_command_proxy_url`.
     #[serde(default)]
     pub fleet_command_proxy_root_certificate_path: Option<PathBuf>,
     /// Native Fleet Telemetry receiver configuration. When present, Fleet

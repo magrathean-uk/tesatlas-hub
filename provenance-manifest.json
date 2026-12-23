@@ -641,7 +641,6 @@
         "src/api/server/tests/server_limits.rs",
         "src/api/server/tests/stable_chunks.rs",
         "src/api/server/tests/vehicle_grants.rs",
-        "src/collection/current_state/summary_serialiser_tests.rs",
         "src/collection/current_state/http_serializers.rs",
         "src/collection/source_db_current.rs",
         "src/collection/source_db_current/tests.rs",
@@ -653,7 +652,8 @@
         "src/runtime/lifecycle/gate_tests/reader_tests.rs",
         "src/runtime/lifecycle/gate_tests/reader.rs",
         "src/runtime/lifecycle/gate_tests/report.rs",
-        "src/runtime/lifecycle/gate_tests/support.rs"
+        "src/runtime/lifecycle/gate_tests/support.rs",
+        "src/storage/data_recovery/encrypted_backup/retention/full_reads.rs"
       ],
       "globs": [
         "src/collection/current_state/summary_*.rs"
