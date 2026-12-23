@@ -48,6 +48,11 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 /// Requests the service handles at once; one more is refused busy, so a slow
 /// client never stands between the operator and `window close`.
 pub const MAX_ACTIVE_REQUESTS: usize = 4;
+/// How long a new connection waits for a place before it is refused as busy. A
+/// command that refuses its own input leaves at once, but its place is only free
+/// when the service has looked up who it was; a few in a row must not shut out the
+/// next one.
+const PLACE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 /// How long a stopping service waits for active requests it has interrupted.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 /// How long a connection refused as busy stays open after its answer, and how
@@ -681,7 +686,7 @@ impl fmt::Debug for ChannelServer {
 #[derive(Default)]
 struct Active {
     streams: Mutex<Vec<(u64, UnixStream)>>,
-    idle: Condvar,
+    left: Condvar,
     next: std::sync::atomic::AtomicU64,
 }
 
@@ -692,9 +697,12 @@ impl Active {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Registers a connection, or `None` when the service is at capacity.
-    fn enter(&self, stream: &UnixStream) -> Option<u64> {
-        let mut streams = self.lock();
+    /// Registers a connection, or `None` when no place became free within `wait`.
+    fn enter(&self, stream: &UnixStream, wait: Duration) -> Option<u64> {
+        let (mut streams, _) = self
+            .left
+            .wait_timeout_while(self.lock(), wait, |streams| streams.len() >= MAX_ACTIVE_REQUESTS)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if streams.len() >= MAX_ACTIVE_REQUESTS {
             return None;
         }
@@ -707,9 +715,7 @@ impl Active {
     fn leave(&self, id: u64) {
         let mut streams = self.lock();
         streams.retain(|(other, _)| *other != id);
-        if streams.is_empty() {
-            self.idle.notify_all();
-        }
+        self.left.notify_all();
     }
 
     /// Shuts down every active connection, so blocked reads and writes end,
@@ -726,7 +732,7 @@ impl Active {
                 break;
             }
             streams = self
-                .idle
+                .left
                 .wait_timeout(streams, left)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
@@ -874,7 +880,7 @@ impl ChannelServer {
                         match listener.accept() {
                             Ok((mut stream, _)) => {
                                 let _ = stream.set_nonblocking(false);
-                                let Some(id) = active.enter(&stream) else {
+                                let Some(id) = active.enter(&stream, PLACE_WAIT) else {
                                     answer(
                                         &mut stream,
                                         Err(OperatorRefusal::new(

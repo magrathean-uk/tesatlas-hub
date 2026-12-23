@@ -55,6 +55,24 @@ fn a_handler_that_panics_answers_and_keeps_no_place() {
 }
 
 #[test]
+fn a_new_connection_waits_for_the_next_free_place() {
+    let active = Arc::new(Active::default());
+    let (stream, _other_end) = UnixStream::pair().expect("pair");
+    let taken: Vec<_> =
+        (0..MAX_ACTIVE_REQUESTS).map(|_| active.enter(&stream, Duration::ZERO).expect("a free place")).collect();
+    assert_eq!(active.enter(&stream, Duration::ZERO), None, "full");
+    let leaving = {
+        let active = active.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            active.leave(taken[0]);
+        })
+    };
+    assert!(active.enter(&stream, Duration::from_secs(30)).is_some(), "the place that became free");
+    leaving.join().expect("leaves");
+}
+
+#[test]
 fn a_full_service_answers_busy_and_the_command_says_so() {
     let root = channel_root();
     let (handler, entered, let_go) = Handler::new();
