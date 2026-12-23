@@ -1263,7 +1263,6 @@ async fn fleet_unresolved_refresh_starts_a_running_credential_stop() {
                 cadence,
                 api,
                 auth_api,
-                None,
                 task_manager,
                 cursor_key,
                 ready_tx,
@@ -1415,104 +1414,6 @@ async fn fleet_unresolved_refresh_starts_a_running_credential_stop() {
         drop(admission);
         server.abort();
     }
-}
-
-#[tokio::test(start_paused = true)]
-#[ignore = "DEC-187: Fleet telemetry push is not offered; this test drives the telemetry maintenance loop"]
-async fn fleet_telemetry_maintenance_keeps_running_over_an_identified_unresolved_refresh() {
-    // Native Fleet Telemetry keeps its push collection and its lease while the stored
-    // pair's refresh outcome is unknown: the maintenance loop sends nothing (its token
-    // use is fenced), logs it and tries again a minute later, instead of ending the
-    // run and sending the service into a restart loop.
-    crate::crypto::install_default_provider();
-    // What the loop logs is captured (this runtime runs the task on this thread).
-    #[derive(Clone, Default)]
-    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Sink {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let sink = Sink::default();
-    let writer = sink.clone();
-    let _logging = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .without_time()
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
-    tracing::callsite::rebuild_interest_cache();
-    let (temporary, store, cursor_key, _generation) = p3_unresolved_fleet_hub();
-    let config = supervised_restart_test_config(temporary.path());
-    let admission =
-        crate::auth::credential_vault::fixtures::fixture_admission(&store, temporary.path());
-    let manager = {
-    let runtime_store = store.clone();
-    let runtime_path = temporary.path();
-    let runtime_admission = Arc::clone(&admission);
-    let runtime_loss = None;
-    crate::auth::credential_vault::CredentialVault::open_for_runtime(
-        runtime_store.clone(), std::sync::Arc::clone(&runtime_admission), runtime_path, runtime_loss.as_ref(),
-    )
-    .map_err(crate::fleet_credentials::FleetCredentialError::from)
-    .and_then(|vault| FleetAuthManager::from_store_for_supervised_start(vault, runtime_path, runtime_admission, runtime_loss))
-}
-    .expect("the supervised start admits it");
-    assert!(manager.is_input_fenced());
-    let manager = Arc::new(tokio::sync::Mutex::new(manager));
-    let auth_api = FleetAuthApi::for_fake_http(
-        url::Url::parse("http://127.0.0.1:9/oauth2/v3/token").expect("token URL"),
-        Duration::from_secs(1),
-    )
-    .expect("auth client");
-    let (terrain_wake, _terrain_rx) = mpsc::channel(8);
-    let scheduler = VehicleScheduler::new_for_mode(
-        p3_fleet_cadence(1_000),
-        crate::config::CollectorMode::FleetPolling,
-        Instant::now(),
-    );
-    let ledger = scheduler.request_ledger();
-    let task_store = store.clone();
-    let task_admission = Arc::clone(&admission);
-    let evidence_before = p3_fleet_evidence(&store);
-    let task = tokio::spawn(async move {
-        run_fleet_telemetry_maintenance_loop(
-            &task_store,
-            &config,
-            &auth_api,
-            &manager,
-            &cursor_key,
-            &terrain_wake,
-            &task_admission,
-            true,
-            &ledger,
-            &RunWriteGuard::new(AdmissionFence::default(), Some(Arc::clone(&task_admission))),
-        )
-        .await
-    });
-    for _ in 0..5 {
-        tokio::time::advance(Duration::from_secs(61)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
-        assert!(!task.is_finished(), "the run goes on over the unknown outcome");
-    }
-    task.abort();
-    assert_eq!(p3_fleet_evidence(&store), evidence_before, "credentials and evidence untouched");
-    // The standing condition is reported once for the episode, as polling mode's
-    // single attention transition is, not once a minute.
-    let logged = String::from_utf8(sink.0.lock().unwrap().clone()).expect("log text");
-    assert_eq!(
-        logged.matches("Fleet token refresh outcome is unknown").count(),
-        1,
-        "one warning for the episode: {logged}"
-    );
 }
 
 // ---- P3b (B2 fix round): a denial that arrives while the Fleet settlement is held ----------------------

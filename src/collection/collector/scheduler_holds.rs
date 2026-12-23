@@ -482,10 +482,9 @@ impl VehicleScheduler {
 
     /// Any successful answer to the billing probe resumes collection (C3 R50): the
     /// account collects again, `telemetry_check_due` is set and the decision log
-    /// carries `billing_resumed`, which the Fleet Telemetry maintenance path of
-    /// G2-6 uses to check the cars' configurations (section 8 item 14). Only the
-    /// probe's list resumes: a read still in flight when the 402 arrived is not
-    /// evidence that Tesla has lifted the suspension.
+    /// carries `billing_resumed`. Only the probe's list resumes: a read still in
+    /// flight when the 402 arrived is not evidence that Tesla has lifted the
+    /// suspension.
     fn resume_from_billing(&mut self) {
         if self.account.state != AccountState::BillingSuspended {
             return;

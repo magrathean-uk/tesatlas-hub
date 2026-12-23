@@ -23,8 +23,6 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 - Health (`GET /healthz`), readiness (`GET /readyz`) and the registered discovery route are intentionally unauthenticated on TLS and loopback, including automatic HEAD. Their response fields remain public for the Mac app, serving check and phone. Browser access still follows CORS admission.
 - `POST /v1/pairings/{pairing_id}/claim` is the sole unauthenticated mutation
   and accepts only a live, single-use invitation.
-- Internal Fleet Telemetry ingestion uses a separate private bearer and must
-  remain on loopback behind the supervised receiver.
 - Ordinary request bodies are capped at 4 KiB. Concurrency and handler time are
   bounded. The routes that need no bearer have request limits of their own, and
   a pairing claim must send its body within 5 seconds, so a device that is not
@@ -61,7 +59,6 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/bundle` | Stream every pack of a bootstrap manifest as one framed response (`sync.pack_bundle`, `hub-sync-v1@1.6.0`; see Pack bundle). |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/wait` | Long poll: answer when the vehicle has new data, or empty at the timeout (`sync.live_wait`, `hub-sync-v1@1.7.0`; see Live wait). |
 | `GET` | `/v1/packs/sha256/{object_name}` | Stream one manifest-authorized immutable pack. |
-| `POST` | `/v1/internal/fleet-telemetry` | Private supervised Fleet Telemetry ingestion. |
 
 `/readyz` answers 200 `{"status":"ready"}` or 503 `{"status":"not_ready","reason":R}`,
 where `R` is `catalogue_unavailable`, `lifecycle_quarantined`,

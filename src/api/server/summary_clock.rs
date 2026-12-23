@@ -64,7 +64,6 @@ pub fn paired_router_at(
             Some(ManifestSigning::from_cursor_key(cursor_key)),
             Some(cursor_key.clone()),
             None,
-            None,
         )
         .with_summary_now_ms(summary_now_ms),
         CorsPolicy::default(),

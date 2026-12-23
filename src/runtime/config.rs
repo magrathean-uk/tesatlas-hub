@@ -28,17 +28,6 @@ mod collection_mode;
 pub use collection_mode::CollectionMode;
 
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
-pub(crate) const FLEET_TELEMETRY_INGRESS_PORT: u16 = 8080;
-
-/// The patched Fleet receiver forwards plaintext telemetry to this fixed,
-/// private endpoint. It is separate from the configured public Hub listener
-/// whenever TLS is enabled.
-pub(crate) fn fleet_telemetry_ingress_bind() -> SocketAddr {
-    SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        FLEET_TELEMETRY_INGRESS_PORT,
-    )
-}
 
 /// The canonical public URL of a history-only Hub's private LAN listener: the
 /// exact IPv4 literal and port, origin only (`https://<ip>/` on port 443, as URL
@@ -48,18 +37,6 @@ pub fn history_lan_public_url(ip: Ipv4Addr, port: u16) -> String {
         format!("https://{ip}/")
     } else {
         format!("https://{ip}:{port}/")
-    }
-}
-
-fn fleet_telemetry_listener_collides(bind: SocketAddr) -> bool {
-    if bind.port() != FLEET_TELEMETRY_INGRESS_PORT {
-        return false;
-    }
-    match bind.ip() {
-        IpAddr::V4(address) => address.is_unspecified() || address == Ipv4Addr::LOCALHOST,
-        // An IPv6 wildcard may also claim the IPv4 loopback port on platforms
-        // with dual-stack sockets, so reject it conservatively.
-        IpAddr::V6(address) => address.is_unspecified(),
     }
 }
 
@@ -538,16 +515,15 @@ pub struct CollectorConfig {
     /// Region for provider tokens; absent means derive from the API host.
     #[serde(default)]
     pub stream_region: Option<crate::tesla_stream::StreamRegion>,
-    /// Optional loopback Tesla vehicle-command proxy used by Fleet commands.
-    /// Fleet wake remains a direct Fleet API call and does not use this proxy.
+    /// The retired vehicle-command proxy. A Fleet Hub that sets it is refused; a
+    /// Legacy Hub never uses it, so an old configuration keeps loading.
     #[serde(default)]
     pub fleet_command_proxy_url: Option<String>,
-    /// Optional PEM trust root for the loopback Fleet command proxy.
+    /// The PEM trust root of the retired command proxy, treated the same way.
     #[serde(default)]
     pub fleet_command_proxy_root_certificate_path: Option<PathBuf>,
-    /// Native Fleet Telemetry receiver configuration. When present, Fleet
-    /// collection is push-only and never falls back to paid vehicle-data
-    /// polling.
+    /// The refused Fleet Telemetry table. It is read only so that validation
+    /// can name it: a configuration that carries it is not admitted.
     #[serde(default)]
     pub fleet_telemetry: Option<FleetTelemetryConfig>,
     #[serde(default = "default_stream_health_timeout_seconds")]
@@ -1247,11 +1223,8 @@ impl ConfigNotice {
     }
 }
 
-/// Public Tesla Fleet Telemetry endpoint and its local Hub ingress secret.
-///
-/// The hostname is sent to the vehicle. TLS termination happens in the
-/// companion receiver; the Rust Hub uses the fixed private loopback ingress
-/// alongside its configured public TLS listener when both are enabled.
+/// The keys of the refused `[collector.fleet_telemetry]` table. Telemetry push
+/// is not offered, so nothing reads the values.
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FleetTelemetryConfig {
@@ -1276,36 +1249,6 @@ impl fmt::Debug for FleetTelemetryConfig {
 
 const fn default_fleet_telemetry_port() -> u16 {
     443
-}
-
-impl FleetTelemetryConfig {
-    fn validate(&self) -> Result<(), ConfigError> {
-        let hostname = self.hostname.as_str();
-        let hostname_valid = !hostname.is_empty()
-            && hostname.len() <= 253
-            && hostname.is_ascii()
-            && !hostname.starts_with('.')
-            && !hostname.ends_with('.')
-            && hostname.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            });
-        if !hostname_valid || self.port == 0 {
-            return Err(ConfigError::InvalidFleetTelemetry);
-        }
-        if !self.ca_certificate_path.is_absolute()
-            || !self.ingest_token_path.is_absolute()
-            || self.ca_certificate_path == self.ingest_token_path
-        {
-            return Err(ConfigError::InvalidFleetTelemetry);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -2607,21 +2550,6 @@ impl HubConfig {
         {
             return Err(ConfigError::InvalidFleetCommandProxy);
         }
-        if let Some(telemetry) = &self.collector.fleet_telemetry {
-            telemetry.validate()?;
-            if self.collector.provider != CollectorProvider::Fleet
-                || self.collector.fleet_command_proxy_url.is_none()
-            {
-                return Err(ConfigError::InvalidFleetTelemetry);
-            }
-            if let Some(_tls) = &self.tls {
-                if fleet_telemetry_listener_collides(self.bind) {
-                    return Err(ConfigError::FleetTelemetryListenerCollision);
-                }
-            } else if self.bind != fleet_telemetry_ingress_bind() {
-                return Err(ConfigError::InvalidFleetTelemetry);
-            }
-        }
         let source_set = self.import_source.source_url.is_some();
         let source_key_set = self.import_source.source_key.is_some();
         if source_set != source_key_set {
@@ -2747,12 +2675,6 @@ pub enum ConfigError {
     InvalidStreamEndpoint,
     #[error("Fleet command proxy configuration is invalid or unsafe")]
     InvalidFleetCommandProxy,
-    #[error("Fleet Telemetry configuration is invalid or unsafe")]
-    InvalidFleetTelemetry,
-    #[error(
-        "Fleet Telemetry private ingress uses 127.0.0.1:8080; choose another TLS bind address or port"
-    )]
-    FleetTelemetryListenerCollision,
     #[error(
         "[collector.edge] is no longer supported: Edge delivery was retired. Remove the table."
     )]
@@ -2906,8 +2828,6 @@ mod n1_src_runtime_config_rs_display_tests {
                 ConfigError::StreamRegionRequired => (),
                 ConfigError::InvalidStreamEndpoint => (),
                 ConfigError::InvalidFleetCommandProxy => (),
-                ConfigError::InvalidFleetTelemetry => (),
-                ConfigError::FleetTelemetryListenerCollision => (),
                 ConfigError::EdgeDeliveryRetired => (),
                 ConfigError::FleetTelemetryNotOffered => (),
                 ConfigError::FleetCommandProxyNotOffered => (),
@@ -2949,8 +2869,6 @@ mod n1_src_runtime_config_rs_display_tests {
         check_config_error(ConfigError::StreamRegionRequired);
         check_config_error(ConfigError::InvalidStreamEndpoint);
         check_config_error(ConfigError::InvalidFleetCommandProxy);
-        check_config_error(ConfigError::InvalidFleetTelemetry);
-        check_config_error(ConfigError::FleetTelemetryListenerCollision);
         check_config_error(ConfigError::AlwaysOnNotOnMacos);
         check_config_error(ConfigError::EdgeDeliveryRetired);
         check_config_error(ConfigError::FleetTelemetryNotOffered);

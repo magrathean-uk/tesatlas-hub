@@ -142,11 +142,7 @@ fn fleet_error_billable(error: &FleetApiError) -> bool {
         // Never sent: rejected before the network.
         FleetApiError::RequestNotSent
         | FleetApiError::InvalidEndpoint
-        | FleetApiError::InvalidCommand
-        | FleetApiError::InvalidTelemetryConfig
-        | FleetApiError::TelemetryConfigTooLarge
-        | FleetApiError::CommandProxyUnavailable
-        | FleetApiError::InvalidChargeLimit => false,
+        | FleetApiError::InvalidCommand => false,
         // Unknown delivery.
         FleetApiError::RequestTimeout | FleetApiError::Transport => true,
         FleetApiError::HttpStatus(status) | FleetApiError::ProviderHttpStatus { status, .. } => {
@@ -157,8 +153,7 @@ fn fleet_error_billable(error: &FleetApiError) -> bool {
         // Tesla answered below 500 and the Hub rejected the answer.
         FleetApiError::ResponseTooLarge
         | FleetApiError::ResponseRead
-        | FleetApiError::InvalidResponse
-        | FleetApiError::CommandRejected => true,
+        | FleetApiError::InvalidResponse => true,
     }
 }
 
@@ -168,18 +163,13 @@ fn fleet_result_billable<T>(result: &Result<T, FleetApiError>) -> bool {
 }
 
 /// Whether a request was attempted at all (C3 R24): the errors that arise before a
-/// request exists (an invalid endpoint, command or configuration, no command
-/// proxy) are no request and no count. `RequestNotSent` is different: the request
-/// was handed to the client and is counted as sent, but it is not billed.
+/// request exists (an invalid endpoint or command) are no request and no count.
+/// `RequestNotSent` is different: the request was handed to the client and is
+/// counted as sent, but it is not billed.
 fn fleet_result_attempted<T>(result: &Result<T, FleetApiError>) -> bool {
     !matches!(
         result,
-        Err(FleetApiError::InvalidEndpoint
-            | FleetApiError::InvalidCommand
-            | FleetApiError::InvalidTelemetryConfig
-            | FleetApiError::TelemetryConfigTooLarge
-            | FleetApiError::CommandProxyUnavailable
-            | FleetApiError::InvalidChargeLimit)
+        Err(FleetApiError::InvalidEndpoint | FleetApiError::InvalidCommand)
     )
 }
 
@@ -995,8 +985,7 @@ impl RequestLedger {
     }
 
     /// Write the rows that differ from the store in a transaction of their own, for
-    /// a sender with no tick to ride on: a one-shot setup command, or the Fleet
-    /// Telemetry maintenance loop, which makes no scheduled requests (C3 R25).
+    /// a sender with no tick to ride on: a one-shot setup command (C3 R25).
     fn flush_to_store(&self, store: &HubStore) -> Result<(), StoreError> {
         let (rows, now_ms) = {
             let state = self.lock();

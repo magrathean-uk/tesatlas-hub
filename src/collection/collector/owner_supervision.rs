@@ -167,32 +167,12 @@ where
         refresh.register_shutdown(manager.shutdown_flag());
         manager.apply_collector_start(&collector_start.credential_view());
     }
-    let (collector_state, collector_state_rx) = watch::channel(SupervisedCollectorState::Active);
-    let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
-    let mut heartbeat_task = tokio::spawn(supervised_test_scoped(
-        run_supervised_collector_heartbeat_with(
-            store.clone(),
-            collector_lease,
-            collector_state_rx,
-            heartbeat_stop,
-            SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL,
-            Arc::new(SystemCollectorClock),
-            runtime_admission.clone(),
-            admission_fence.clone(),
-            window.clone(),
-        ),
-    ));
-    let mut terrain_worker = terrain_worker::spawn_terrain_worker(
-        config.data_dir.clone(),
-        config.terrain.clone(),
-        cursor_key.clone(),
-        write_guard.clone(),
-        store.clone(),
-    );
-    let terrain_wake = terrain_worker.wake.clone();
-    let mut startup_result = terrain_worker.wait_until_initialized().await;
-    terrain_worker.log_status_phase();
-    if startup_result.is_ok() && heartbeat_task.is_finished() {
+    let (mut supervised, collector_state) =
+        SupervisedRun::begin(store, config, &cursor_key, &write_guard, collector_lease);
+    let terrain_wake = supervised.terrain_worker.wake.clone();
+    let mut startup_result = supervised.terrain_worker.wait_until_initialized().await;
+    supervised.terrain_worker.log_status_phase();
+    if startup_result.is_ok() && supervised.renewal.is_finished() {
         startup_result = Err(CollectorError::SupervisedHeartbeatTask);
     }
     if startup_result.is_ok() {
@@ -209,16 +189,13 @@ where
             .map_err(normalize_sensitive_access_error);
     }
     if startup_result.is_ok() {
-        startup_result = terrain_worker.start();
+        startup_result = supervised.terrain_worker.start();
     }
     // C5 R26: no token request is sent at start. An imported pair is refreshed
     // when the first Owner API request or stream admission needs a token, so a
     // collector that C3 has stopped sends none at all.
-    if startup_result.is_ok() && heartbeat_task.is_finished() {
-        startup_result = Err(CollectorError::SupervisedHeartbeatTask);
-    }
-    if startup_result.is_ok() && terrain_worker.task.is_finished() {
-        startup_result = Err(CollectorError::TerrainWorkerTask);
+    if startup_result.is_ok() {
+        startup_result = supervised.check_tasks_running();
     }
     if startup_result.is_ok() {
         startup_result = assert_runtime_sensitive_access(runtime_admission.as_deref());
@@ -1103,7 +1080,7 @@ where
                 stop_grant.follow(allowance.into_grant());
                 (Ok(()), false, false)
             }
-            result = &mut heartbeat_task => {
+            result = &mut supervised.renewal => {
                 let result = result
                     .map_err(|_| CollectorError::SupervisedHeartbeatTask)
                     .and_then(|result| result);
@@ -1111,7 +1088,7 @@ where
                 supervised_test_log(LoopEvent::RenewalEnded);
                 (result, true, false)
             }
-            result = terrain_worker.wait_until_exit() => {
+            result = supervised.terrain_worker.wait_until_exit() => {
                 (result, false, true)
             }
         }
@@ -1168,19 +1145,12 @@ where
     // that is retained to expire must not be renewed by the process that gave it up
     // (R8, B2 clarification 3). A loss that a later outcome first reveals does the
     // same where it is merged.
-    let mut heartbeat_shutdown = Some(heartbeat_shutdown);
-    let mut heartbeat_running = !heartbeat_finished;
+    supervised.renewal_running = !heartbeat_finished;
     macro_rules! fence_renewal {
         ($unrecorded:expr) => {
-            fence_renewal_if_due(
-                &mut heartbeat_task,
-                &mut heartbeat_shutdown,
-                &mut heartbeat_running,
-                &mut collection_result,
-                &mut loss,
-                $unrecorded,
-            )
-            .await
+            supervised
+                .fence_renewal(&mut collection_result, &mut loss, $unrecorded)
+                .await
         };
     }
     fence_renewal!(stop == StopRecord::Unrecorded);
@@ -1329,22 +1299,16 @@ where
     // shutdown, so Serve cannot return with an idle outbound connection alive.
     drop(client);
     drop(auth);
-    let terrain_result = terrain_worker.shutdown(terrain_finished).await;
-    loss.merge(&mut collection_result, terrain_result);
-    fence_renewal!(false);
-    finish_supervised_collector(
-        store,
-        collector_lease,
-        collection_result,
-        &mut heartbeat_task,
-        heartbeat_shutdown,
-        !heartbeat_running,
-        stop,
-        loss,
-        runtime_admission.as_deref(),
-        &write_guard.replay_job,
-    )
-    .await
+    supervised
+        .finish(
+            store,
+            terrain_finished,
+            collection_result,
+            stop,
+            loss,
+            &write_guard,
+        )
+        .await
 }
 
 /// Append the `service_refused` Hub event for a car that entered service mode with
@@ -2483,10 +2447,10 @@ fn is_compaction_catalog_capacity_error(error: &StoreError) -> bool {
 
 // Publication independent of collection (G2-6 6A S9, C-7). A Hub whose collector
 // does not run still holds derived work that must reach the lineage: the v74
-// step marks the vehicles of a retired consumer in the export outbox, and the
-// receiver publishes only what its own POSTs commit. `serve_for_admitted_user`
-// starts one task that walks the outbox in bounded keyset pages and publishes
-// each v2-based vehicle's unpublished mutations one bounded claim at a time.
+// step marks the vehicles of a retired consumer in the export outbox.
+// `serve_for_admitted_user` starts one task that walks the outbox in bounded keyset
+// pages and publishes each v2-based vehicle's unpublished mutations one bounded
+// claim at a time.
 // It claims, completes and fails no outbox row; ordinary replay completes an empty
 // row when a collector next runs.
 

@@ -429,7 +429,7 @@ fn persist_collection_mode(
             source_id: source.source_id,
             vehicle_id,
             observed_at_ms: observation_timestamp(snapshot, received_at_ms),
-            payload: observation_payload(snapshot, source_vehicle_state, provider, None),
+            payload: observation_payload(snapshot, source_vehicle_state, provider),
         };
         let append = if atomic_lifecycle {
             let pack_car_id = projection_car_id_for_vehicle(store, vehicle_id, source_vehicle_id)?;
@@ -937,37 +937,8 @@ fn publish_compatibility_snapshots_for_provider_guarded(
     Ok(published)
 }
 
-/// The publication of vehicles whose identities were resolved earlier (G2-6 6A S5,
-/// C-6): the self-hosted receiver resolves them read-only, writes the car, its
-/// settings and the lifecycle inside its intake transaction, and publishes after
-/// that commit. This form calls neither `register_source` nor `register_vehicle`
-/// and repeats none of the intake's writes; the claim, the delta pack and the
-/// catalogue commit are those of the registering form.
-fn publish_compatibility_snapshots_with_identities(
-    store: &HubStore,
-    publication_gate: &crate::db::PublicationGate,
-    cursor_key: &CursorKey,
-    identities: &[Registered],
-    published_at_ms: i64,
-    guard: Option<&RunWriteGuard>,
-) -> Result<usize, CollectorError> {
-    let mut published = 0;
-    for identity in identities {
-        published += publish_resolved_vehicle(
-            store,
-            publication_gate,
-            cursor_key,
-            identity,
-            published_at_ms,
-            guard,
-        )?;
-    }
-    Ok(published)
-}
-
-/// The part of a vehicle's publication that follows its identity, shared by the
-/// registering and the identity-taking forms: the v2 delta of its sync mutations
-/// when it has a v2 base, otherwise the full snapshot.
+/// The part of a vehicle's publication that follows its identity: the v2 delta of
+/// its sync mutations when it has a v2 base, otherwise the full snapshot.
 fn publish_resolved_vehicle(
     store: &HubStore,
     publication_gate: &crate::db::PublicationGate,
@@ -1257,19 +1228,12 @@ fn observation_payload(
     snapshot: &VehicleData,
     source_vehicle_state: &str,
     provider: CollectorProvider,
-    provider_feed: Option<&str>,
 ) -> Value {
     let mut payload = Map::new();
     payload.insert(
         "record_type".to_owned(),
         Value::String(provider_vehicle_data_record_type(provider).to_owned()),
     );
-    if let Some(provider_feed) = provider_feed {
-        payload.insert(
-            "provider_feed".to_owned(),
-            Value::String(provider_feed.to_owned()),
-        );
-    }
     payload.insert(
         "source_vehicle_id".to_owned(),
         Value::String(snapshot.vehicle_id().get().to_string()),

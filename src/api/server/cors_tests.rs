@@ -8,14 +8,13 @@ fn app() -> (tempfile::TempDir, Router) {
     let root = crate::private_tempdir().unwrap();
     let store = HubStore::initialize(root.path().join("data")).unwrap();
     let key = CursorKey::from_bytes([41; 32]);
-    let app = router_with_access_telemetry_and_http(
+    let app = router_with_access_and_http(
         store,
         false,
         true,
         true,
         Some(ManifestSigning::from_cursor_key(&key)),
         Some(key),
-        None,
         None,
         CorsPolicy {
             http: crate::config::HttpConfig {
@@ -296,28 +295,8 @@ async fn cors_rejects_unlisted_origins_methods_and_headers_before_handlers() {
 }
 
 #[tokio::test]
-async fn cors_internal_ingress_is_never_exposed_and_native_requests_still_work() {
+async fn cors_leaves_native_requests_without_an_allowed_origin() {
     let (_root, app) = app();
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("OPTIONS")
-                .uri("/v1/internal/fleet-telemetry")
-                .header("Origin", "https://client.example")
-                .header("Access-Control-Request-Method", "POST")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert!(
-        response
-            .headers()
-            .get("access-control-allow-origin")
-            .is_none()
-    );
     let response = app
         .oneshot(
             Request::builder()
@@ -482,7 +461,7 @@ async fn cors_decorates_public_timeouts_without_exposing_internal_timeouts() {
                 cors.clone(),
                 browser_cors::apply,
             ));
-    let internal = Router::new().route("/v1/internal/fleet-telemetry", post(delayed));
+    let internal = Router::new().route("/v1/internal/unlisted", post(delayed));
     let app = apply_http_resource_limits_with_cors(
         public.merge(internal),
         1,
@@ -518,7 +497,7 @@ async fn cors_decorates_public_timeouts_without_exposing_internal_timeouts() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1/internal/fleet-telemetry")
+                .uri("/v1/internal/unlisted")
                 .header("Origin", "https://client.example")
                 .body(Body::empty())
                 .unwrap(),

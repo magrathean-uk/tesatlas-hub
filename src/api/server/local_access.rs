@@ -134,7 +134,7 @@ pub(super) async fn require_local_loopback_access(
     }
     if matches!(
         request.uri().path(),
-        "/healthz" | "/readyz" | "/.well-known/teslatlas-hub" | "/v1/internal/fleet-telemetry"
+        "/healthz" | "/readyz" | "/.well-known/teslatlas-hub"
     ) || crate::platform::name_migration::wire::is_discovery_path(request.uri().path())
         || is_cors_preflight(&request)
     {

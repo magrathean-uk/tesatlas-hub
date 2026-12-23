@@ -314,8 +314,8 @@ fn a_result_that_names_no_request_counts_nothing() {
     let mut counted =
         CountedStart::resend(Some(&bed.ledger), RequestCategory::Data).expect("start");
     assert_eq!(bed.sent(RequestCategory::Data), 1);
-    // The command proxy was not configured: no request was made.
-    counted.complete::<()>(&Err(FleetApiError::CommandProxyUnavailable));
+    // The endpoint was refused before the client was asked: no request was made.
+    counted.complete::<()>(&Err(FleetApiError::InvalidEndpoint));
     assert_eq!(bed.sent(RequestCategory::Data), 0);
     // The same holds for a request nobody admitted.
     bed.ledger.record_fleet_result::<()>(

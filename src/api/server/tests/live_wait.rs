@@ -31,7 +31,6 @@ fn state_for(store: &HubStore, key: &CursorKey, live: &Arc<LiveWait>) -> AppStat
         Some(ManifestSigning::from_cursor_key(key)),
         Some(key.clone()),
         None,
-        None,
     )
     .with_live_wait(Arc::clone(live))
 }

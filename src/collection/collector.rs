@@ -11,7 +11,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
-    io::Read,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
@@ -21,10 +20,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rustix::{
-    fs::{FileType, Mode, OFlags, fstat, open},
-    process::getuid,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -50,11 +45,9 @@ use crate::{
         SupervisedCollectorLease, SupervisedCollectorState, VehicleDescriptor,
     },
     fleet_api::{
-        FleetApi, FleetApiConfigError, FleetApiError, FleetAuthApi, FleetCommandProxy,
-        FleetCommandProxyBase, FleetTelemetryConfigBuilder, FleetTelemetryVins, VehicleVin,
+        FleetApi, FleetApiConfigError, FleetApiError, FleetAuthApi, VehicleVin,
     },
     fleet_credentials::{FleetAuthManager, FleetCredentialError, FleetSetupCredentials},
-    fleet_telemetry::{FleetTelemetryAccumulator, ReceiverEnvelope, ReceiverKind, parse_envelope},
     geocoder::{AdmittedUserEgressGuard, Geocoder, GeocoderError, LookupGate, lookup_gate},
     hub_pack::{
         ProjectionBinding, ProjectionCar, ProjectionDeltaPackRequest, ProjectionPackError,
@@ -70,8 +63,8 @@ use crate::{
     location::Wgs84Point,
     owner_api::{
         LegacyVehicleAction, LegacyVehicleActionResult, ManualCollection, OwnerApi,
-        OwnerApiAuthError, OwnerApiConfigError, OwnerApiError, ProviderSecrets, StreamVehicleId,
-        Vehicle, VehicleCollectionFailure, VehicleData, VehicleId,
+        OwnerApiAuthError, OwnerApiConfigError, OwnerApiError, StreamVehicleId, Vehicle,
+        VehicleCollectionFailure, VehicleData, VehicleId,
     },
     protocol::{
         CursorClaims, CursorKey, HUB_PROJECTION_SCHEMA_V2, LineageDelta, OpaqueCursor, PROTOCOL_V1,
@@ -97,9 +90,6 @@ const FLEET_API_SOURCE_KEY: &str = "local_installation_v1";
 use crate::lifecycle::{K_EARLIEST_MS, K_SKEW_MS};
 const STREAM_SOURCE_KIND: &str = OWNER_API_SOURCE_KIND;
 const STREAM_SOURCE_KEY: &str = OWNER_API_SOURCE_KEY;
-const FLEET_TELEMETRY_CONFIG_LIFETIME_SECONDS: u64 = 30 * 24 * 60 * 60;
-const FLEET_TELEMETRY_CONFIG_RENEWAL_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const FLEET_TELEMETRY_CONFIG_RETRY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// The most mutations one publication claim takes.
 const SYNC_CLAIM_MUTATION_LIMIT: usize = 10_000;
 const FLEET_REFRESH_REQUEST_NOT_SENT_RETRY: Duration = Duration::from_secs(5 * 60);
@@ -121,6 +111,7 @@ mod terrain_worker {
 use terrain_worker::TerrainStatus;
 #[cfg(test)]
 use terrain_worker::TerrainWorkerPhase;
+include!("collector/supervised_run.rs");
 include!("collector/fleet_supervision.rs");
 include!("collector/owner_supervision.rs");
 include!("collector/streaming.rs");
@@ -132,7 +123,6 @@ include!("collector/scheduler_holds.rs");
 include!("collector/scheduler_counters.rs");
 include!("collector/tick.rs");
 include!("collector/projection.rs");
-include!("collector/receiver.rs");
 include!("collector/errors.rs");
 
 /// What one bounded publication turn did (G2-6 6A S9).

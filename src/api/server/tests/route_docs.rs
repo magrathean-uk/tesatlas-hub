@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// The route table of docs/guides/api.md and the routers of src/api/server.rs
+// The route table of docs/guides/api.md and the router of src/api/server.rs
 // name the same method and path pairs. The source is read as text because an
 // axum router cannot list its routes.
 
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 const SERVER: &str = include_str!("../../server.rs");
 const GUIDE: &str = include_str!("../../../../docs/guides/api.md");
-const ROUTERS: [&str; 2] = ["router_for_state", "fleet_telemetry_router"];
+const ROUTER: &str = "router_for_state";
 
 type Pair = (String, String);
 
@@ -21,19 +21,17 @@ fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
-/// Every `.route("<path>", <method>(` of the two production routers.
+/// Every `.route("<path>", <method>(` of the production router.
 fn served_routes() -> BTreeSet<Pair> {
     let mut routes = BTreeSet::new();
-    for name in ROUTERS {
-        let mut rest = function_body(SERVER, name);
-        while let Some(at) = rest.find(".route(") {
-            rest = rest[at + ".route(".len()..].trim_start();
-            let Some(after_quote) = rest.strip_prefix('"') else { continue };
-            let (path, tail) = after_quote.split_once('"').expect("closing quote of a route path");
-            let tail = tail.trim_start().strip_prefix(',').expect("method after the path").trim_start();
-            let method = tail.split('(').next().expect("method name").trim();
-            routes.insert((method.to_ascii_uppercase(), path.to_owned()));
-        }
+    let mut rest = function_body(SERVER, ROUTER);
+    while let Some(at) = rest.find(".route(") {
+        rest = rest[at + ".route(".len()..].trim_start();
+        let Some(after_quote) = rest.strip_prefix('"') else { continue };
+        let (path, tail) = after_quote.split_once('"').expect("closing quote of a route path");
+        let tail = tail.trim_start().strip_prefix(',').expect("method after the path").trim_start();
+        let method = tail.split('(').next().expect("method name").trim();
+        routes.insert((method.to_ascii_uppercase(), path.to_owned()));
     }
     routes
 }

@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Narrow Tesla Fleet REST wake and command client.
+//! Narrow Tesla Fleet REST client.
 //!
-//! Fleet REST calls use fixed regional Tesla endpoints. Vehicle commands are
-//! sent only to an explicitly configured loopback instance of Tesla's command
-//! proxy, which owns the vehicle-command signing protocol.
+//! Fleet REST calls use fixed regional Tesla endpoints. The client reads the
+//! vehicle list and vehicle data; it sends no vehicle command.
 
 pub mod partner;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    net::IpAddr,
-    time::Duration,
-};
+use std::{fmt, net::IpAddr, time::Duration};
 
 use futures_util::StreamExt;
 use reqwest::{
@@ -50,15 +44,7 @@ pub(crate) const MOBILE_ACCESS_DISABLED_CODE: &str = "mobile_access_disabled";
 /// (C3 R42, R52). Tesla's own text is uncontrolled prose and is never kept.
 pub(crate) const VEHICLE_IN_SERVICE_CODE: &str = "vehicle_in_service";
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
-const MAX_REASON_BYTES: usize = 1024;
-const MAX_CA_CERTIFICATE_BYTES: usize = 128 * 1024;
 const MAX_CLIENT_ID_BYTES: usize = 255;
-const MAX_TELEMETRY_CONFIG_BODY_BYTES: usize = 128 * 1024;
-const MAX_TELEMETRY_VINS: usize = 100;
-const MAX_TELEMETRY_FIELDS: usize = 64;
-const MAX_TELEMETRY_HOSTNAME_BYTES: usize = 253;
-const MAX_TELEMETRY_FIELD_INTERVAL_SECONDS: u32 = 365 * 24 * 60 * 60;
-const FLEET_TELEMETRY_DELIVERY_POLICY: &str = "latest";
 const MIN_TOKEN_LIFETIME_SECONDS: u64 = 60;
 const MAX_TOKEN_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// The longest a Fleet token request may take, headers and body included (C3
@@ -69,7 +55,6 @@ const MAX_TOKEN_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// (`runtime::shutdown::TOKEN_EXCHANGE_STOP_WAIT`).
 pub(crate) const FLEET_TOKEN_REQUEST_MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_JSON: HeaderValue = HeaderValue::from_static("application/json");
-const CONTENT_TYPE_JSON: HeaderValue = HeaderValue::from_static("application/json");
 const CONTENT_TYPE_FORM: HeaderValue =
     HeaderValue::from_static("application/x-www-form-urlencoded");
 
@@ -427,472 +412,9 @@ impl fmt::Display for VehicleVin {
     }
 }
 
-/// Explicit command allowlist. No arbitrary endpoint or body is accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FleetCommand {
-    ClimateStart,
-    ClimateStop,
-    Lock,
-    Unlock,
-    ChargeStart,
-    ChargeStop,
-    SetChargeLimit { percent: u8 },
-    FlashLights,
-    HonkHorn,
-}
-
-/// Fields accepted by the Fleet Telemetry configuration contract.
-///
-/// Keep this list explicit: the proxy signs the resulting configuration, so
-/// callers must not be able to smuggle arbitrary claims into it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum FleetTelemetryField {
-    #[serde(rename = "Location")]
-    Location,
-    #[serde(rename = "VehicleSpeed")]
-    VehicleSpeed,
-    #[serde(rename = "Gear")]
-    Gear,
-    #[serde(rename = "GpsHeading")]
-    GpsHeading,
-    #[serde(rename = "PackVoltage")]
-    PackVoltage,
-    #[serde(rename = "PackCurrent")]
-    PackCurrent,
-    #[serde(rename = "Soc")]
-    Soc,
-    #[serde(rename = "BatteryLevel")]
-    BatteryLevel,
-    #[serde(rename = "RatedRange")]
-    RatedRange,
-    #[serde(rename = "EstBatteryRange")]
-    EstBatteryRange,
-    #[serde(rename = "IdealBatteryRange")]
-    IdealBatteryRange,
-    #[serde(rename = "DetailedChargeState")]
-    DetailedChargeState,
-    #[serde(rename = "DCChargingEnergyIn")]
-    DcChargingEnergyIn,
-    #[serde(rename = "ACChargingPower")]
-    AcChargingPower,
-    #[serde(rename = "DCChargingPower")]
-    DcChargingPower,
-    #[serde(rename = "FastChargerPresent")]
-    FastChargerPresent,
-    #[serde(rename = "FastChargerType")]
-    FastChargerType,
-    #[serde(rename = "ChargeAmps")]
-    ChargeAmps,
-    #[serde(rename = "ChargeLimitSoc")]
-    ChargeLimitSoc,
-    #[serde(rename = "ChargePortDoorOpen")]
-    ChargePortDoorOpen,
-    #[serde(rename = "Odometer")]
-    Odometer,
-    #[serde(rename = "InsideTemp")]
-    InsideTemp,
-    #[serde(rename = "OutsideTemp")]
-    OutsideTemp,
-    #[serde(rename = "HvacPower")]
-    HvacPower,
-    #[serde(rename = "HvacFanStatus")]
-    HvacFanStatus,
-    #[serde(rename = "HvacLeftTemperatureRequest")]
-    HvacLeftTemperatureRequest,
-    #[serde(rename = "HvacRightTemperatureRequest")]
-    HvacRightTemperatureRequest,
-    #[serde(rename = "PreconditioningEnabled")]
-    PreconditioningEnabled,
-    #[serde(rename = "Locked")]
-    Locked,
-    #[serde(rename = "SentryMode")]
-    SentryMode,
-    #[serde(rename = "ServiceMode")]
-    ServiceMode,
-    #[serde(rename = "DoorState")]
-    DoorState,
-    #[serde(rename = "FdWindow")]
-    FdWindow,
-    #[serde(rename = "RdWindow")]
-    RdWindow,
-    #[serde(rename = "FpWindow")]
-    FpWindow,
-    #[serde(rename = "RpWindow")]
-    RpWindow,
-    #[serde(rename = "TpmsPressureFl")]
-    TpmsPressureFl,
-    #[serde(rename = "TpmsPressureFr")]
-    TpmsPressureFr,
-    #[serde(rename = "TpmsPressureRl")]
-    TpmsPressureRl,
-    #[serde(rename = "TpmsPressureRr")]
-    TpmsPressureRr,
-    #[serde(rename = "TpmsSoftWarnings")]
-    TpmsSoftWarnings,
-    #[serde(rename = "Version")]
-    Version,
-    #[serde(rename = "CarType")]
-    CarType,
-    #[serde(rename = "Trim")]
-    Trim,
-    #[serde(rename = "ExteriorColor")]
-    ExteriorColor,
-    #[serde(rename = "WheelType")]
-    WheelType,
-    #[serde(rename = "SoftwareUpdateVersion")]
-    SoftwareUpdateVersion,
-    #[serde(rename = "SoftwareUpdateDownloadPercentComplete")]
-    SoftwareUpdateDownloadPercentComplete,
-    #[serde(rename = "SoftwareUpdateInstallationPercentComplete")]
-    SoftwareUpdateInstallationPercentComplete,
-}
-
-/// One bounded Fleet Telemetry field policy.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct FleetTelemetryFieldConfig {
-    pub interval_seconds: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub minimum_delta: Option<f64>,
-}
-
-impl FleetTelemetryFieldConfig {
-    pub fn new(interval_seconds: u32) -> Result<Self, FleetApiConfigError> {
-        if !(1..=MAX_TELEMETRY_FIELD_INTERVAL_SECONDS).contains(&interval_seconds) {
-            return Err(FleetApiConfigError::InvalidTelemetryFieldInterval);
-        }
-        Ok(Self {
-            interval_seconds,
-            minimum_delta: None,
-        })
-    }
-
-    pub fn with_minimum_delta(mut self, minimum_delta: f64) -> Result<Self, FleetApiConfigError> {
-        if !minimum_delta.is_finite() || minimum_delta <= 0.0 {
-            return Err(FleetApiConfigError::InvalidTelemetryMinimumDelta);
-        }
-        self.minimum_delta = Some(minimum_delta);
-        Ok(self)
-    }
-}
-
-/// A validated Fleet Telemetry destination and field selection.
-#[derive(Clone, PartialEq, Serialize)]
-pub struct FleetTelemetryConfig {
-    hostname: String,
-    port: u16,
-    ca: String,
-    #[serde(rename = "exp")]
-    expiration: u64,
-    #[serde(rename = "delivery_policy")]
-    delivery_policy: &'static str,
-    fields: BTreeMap<FleetTelemetryField, FleetTelemetryFieldConfig>,
-}
-
-impl fmt::Debug for FleetTelemetryConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FleetTelemetryConfig")
-            .field("hostname", &self.hostname)
-            .field("port", &self.port)
-            .field("ca", &"[redacted]")
-            .field("expiration", &self.expiration)
-            .field("delivery_policy", &self.delivery_policy)
-            .field("fields", &self.fields)
-            .finish()
-    }
-}
-
-impl FleetTelemetryConfig {
-    pub fn hostname(&self) -> &str {
-        &self.hostname
-    }
-
-    pub const fn port(&self) -> u16 {
-        self.port
-    }
-
-    pub const fn expiration(&self) -> u64 {
-        self.expiration
-    }
-
-    pub fn fields(&self) -> &BTreeMap<FleetTelemetryField, FleetTelemetryFieldConfig> {
-        &self.fields
-    }
-}
-
-/// Builder for the fixed Fleet Telemetry request contract.
-#[derive(Clone, Default)]
-pub struct FleetTelemetryConfigBuilder {
-    hostname: Option<String>,
-    port: Option<u16>,
-    ca: Option<String>,
-    expiration: Option<u64>,
-    fields: BTreeMap<FleetTelemetryField, FleetTelemetryFieldConfig>,
-}
-
-impl fmt::Debug for FleetTelemetryConfigBuilder {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FleetTelemetryConfigBuilder")
-            .field("hostname", &self.hostname)
-            .field("port", &self.port)
-            .field("ca", &self.ca.as_ref().map(|_| "[redacted]"))
-            .field("expiration", &self.expiration)
-            .field("fields", &self.fields)
-            .finish()
-    }
-}
-
-impl FleetTelemetryConfigBuilder {
-    pub fn new(
-        hostname: impl Into<String>,
-        port: u16,
-        ca: impl Into<String>,
-        expiration: u64,
-    ) -> Self {
-        Self {
-            hostname: Some(hostname.into()),
-            port: Some(port),
-            ca: Some(ca.into()),
-            expiration: Some(expiration),
-            fields: BTreeMap::new(),
-        }
-    }
-
-    pub fn field(mut self, field: FleetTelemetryField, config: FleetTelemetryFieldConfig) -> Self {
-        self.fields.insert(field, config);
-        self
-    }
-
-    pub fn fields<I>(mut self, fields: I) -> Self
-    where
-        I: IntoIterator<Item = (FleetTelemetryField, FleetTelemetryFieldConfig)>,
-    {
-        self.fields.extend(fields);
-        self
-    }
-
-    /// The conservative field set used by the cost-focused setup path.
-    pub fn recommended_fields() -> BTreeMap<FleetTelemetryField, FleetTelemetryFieldConfig> {
-        [
-            (FleetTelemetryField::Location, 5, None),
-            (FleetTelemetryField::VehicleSpeed, 5, None),
-            (FleetTelemetryField::Gear, 1, None),
-            (FleetTelemetryField::GpsHeading, 5, None),
-            (FleetTelemetryField::PackVoltage, 5, None),
-            (FleetTelemetryField::PackCurrent, 5, None),
-            (FleetTelemetryField::Soc, 30, None),
-            (FleetTelemetryField::BatteryLevel, 30, None),
-            (FleetTelemetryField::RatedRange, 30, None),
-            (FleetTelemetryField::EstBatteryRange, 30, None),
-            (FleetTelemetryField::IdealBatteryRange, 30, None),
-            (FleetTelemetryField::DetailedChargeState, 1, None),
-            (FleetTelemetryField::DcChargingEnergyIn, 15, None),
-            (FleetTelemetryField::AcChargingPower, 15, None),
-            (FleetTelemetryField::DcChargingPower, 15, None),
-            (FleetTelemetryField::FastChargerPresent, 15, None),
-            (FleetTelemetryField::FastChargerType, 15, None),
-            (FleetTelemetryField::ChargeAmps, 15, None),
-            (FleetTelemetryField::ChargeLimitSoc, 30, None),
-            (FleetTelemetryField::ChargePortDoorOpen, 1, None),
-            (FleetTelemetryField::Odometer, 60, None),
-            (FleetTelemetryField::InsideTemp, 60, None),
-            (FleetTelemetryField::OutsideTemp, 60, None),
-            (FleetTelemetryField::HvacPower, 60, None),
-            (FleetTelemetryField::HvacFanStatus, 60, None),
-            (FleetTelemetryField::HvacLeftTemperatureRequest, 60, None),
-            (FleetTelemetryField::HvacRightTemperatureRequest, 60, None),
-            (FleetTelemetryField::PreconditioningEnabled, 60, None),
-            (FleetTelemetryField::Locked, 1, None),
-            (FleetTelemetryField::SentryMode, 5, None),
-            (FleetTelemetryField::ServiceMode, 5, None),
-            (FleetTelemetryField::DoorState, 1, None),
-            (FleetTelemetryField::FdWindow, 1, None),
-            (FleetTelemetryField::RdWindow, 1, None),
-            (FleetTelemetryField::FpWindow, 1, None),
-            (FleetTelemetryField::RpWindow, 1, None),
-            (FleetTelemetryField::TpmsPressureFl, 300, None),
-            (FleetTelemetryField::TpmsPressureFr, 300, None),
-            (FleetTelemetryField::TpmsPressureRl, 300, None),
-            (FleetTelemetryField::TpmsPressureRr, 300, None),
-            (FleetTelemetryField::TpmsSoftWarnings, 300, None),
-            (FleetTelemetryField::Version, 3600, None),
-            (FleetTelemetryField::CarType, 3600, None),
-            (FleetTelemetryField::Trim, 3600, None),
-            (FleetTelemetryField::ExteriorColor, 3600, None),
-            (FleetTelemetryField::WheelType, 3600, None),
-            (FleetTelemetryField::SoftwareUpdateVersion, 300, None),
-            (
-                FleetTelemetryField::SoftwareUpdateDownloadPercentComplete,
-                60,
-                None,
-            ),
-            (
-                FleetTelemetryField::SoftwareUpdateInstallationPercentComplete,
-                60,
-                None,
-            ),
-        ]
-        .into_iter()
-        .map(|(field, interval, minimum_delta)| {
-            (
-                field,
-                FleetTelemetryFieldConfig {
-                    interval_seconds: interval,
-                    minimum_delta,
-                },
-            )
-        })
-        .collect()
-    }
-
-    pub fn with_recommended_fields(mut self) -> Self {
-        self.fields = Self::recommended_fields();
-        self
-    }
-
-    pub fn build(self) -> Result<FleetTelemetryConfig, FleetApiConfigError> {
-        let hostname = self
-            .hostname
-            .ok_or(FleetApiConfigError::InvalidTelemetryHostname)?;
-        validate_telemetry_hostname(&hostname)?;
-        let port = self.port.ok_or(FleetApiConfigError::InvalidTelemetryPort)?;
-        if port == 0 {
-            return Err(FleetApiConfigError::InvalidTelemetryPort);
-        }
-        let ca = self.ca.ok_or(FleetApiConfigError::InvalidTelemetryCa)?;
-        validate_telemetry_ca(&ca)?;
-        let expiration = self
-            .expiration
-            .ok_or(FleetApiConfigError::InvalidTelemetryExpiration)?;
-        if expiration == 0 || expiration > i64::MAX as u64 {
-            return Err(FleetApiConfigError::InvalidTelemetryExpiration);
-        }
-        if self.fields.is_empty() || self.fields.len() > MAX_TELEMETRY_FIELDS {
-            return Err(FleetApiConfigError::InvalidTelemetryFields);
-        }
-        for (field, config) in &self.fields {
-            FleetTelemetryFieldConfig::new(config.interval_seconds)?;
-            if let Some(minimum_delta) = config.minimum_delta
-                && (*field != FleetTelemetryField::Location
-                    || !minimum_delta.is_finite()
-                    || minimum_delta <= 0.0)
-            {
-                return Err(FleetApiConfigError::InvalidTelemetryMinimumDelta);
-            }
-        }
-        Ok(FleetTelemetryConfig {
-            hostname,
-            port,
-            ca,
-            expiration,
-            delivery_policy: FLEET_TELEMETRY_DELIVERY_POLICY,
-            fields: self.fields,
-        })
-    }
-}
-
-/// A validated list of VINs targeted by one signed configuration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FleetTelemetryVins(Vec<VehicleVin>);
-
-impl FleetTelemetryVins {
-    pub fn new<I>(vins: I) -> Result<Self, FleetApiConfigError>
-    where
-        I: IntoIterator<Item = VehicleVin>,
-    {
-        let mut values = Vec::new();
-        for vin in vins {
-            if values.len() >= MAX_TELEMETRY_VINS {
-                return Err(FleetApiConfigError::InvalidTelemetryVins);
-            }
-            if values.iter().any(|existing| existing == &vin) {
-                return Err(FleetApiConfigError::DuplicateTelemetryVin);
-            }
-            values.push(vin);
-        }
-        if values.is_empty() {
-            return Err(FleetApiConfigError::InvalidTelemetryVins);
-        }
-        Ok(Self(values))
-    }
-
-    pub fn parse<I, S>(vins: I) -> Result<Self, FleetApiConfigError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let mut values = Vec::new();
-        for vin in vins {
-            if values.len() >= MAX_TELEMETRY_VINS {
-                return Err(FleetApiConfigError::InvalidTelemetryVins);
-            }
-            let vin = VehicleVin::parse(vin.as_ref())?;
-            if values.iter().any(|existing| existing == &vin) {
-                return Err(FleetApiConfigError::DuplicateTelemetryVin);
-            }
-            values.push(vin);
-        }
-        if values.is_empty() {
-            return Err(FleetApiConfigError::InvalidTelemetryVins);
-        }
-        Ok(Self(values))
-    }
-
-    pub fn as_slice(&self) -> &[VehicleVin] {
-        &self.0
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FleetTelemetrySkippedVehicle {
-    pub vin: VehicleVin,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FleetTelemetryConfigureResult {
-    pub updated_vehicles: usize,
-    pub skipped_vehicles: Vec<FleetTelemetrySkippedVehicle>,
-}
-
-#[cfg(test)]
-impl FleetCommand {
-    fn endpoint(self) -> &'static str {
-        match self {
-            Self::ClimateStart => "auto_conditioning_start",
-            Self::ClimateStop => "auto_conditioning_stop",
-            Self::Lock => "door_lock",
-            Self::Unlock => "door_unlock",
-            Self::ChargeStart => "charge_start",
-            Self::ChargeStop => "charge_stop",
-            Self::SetChargeLimit { .. } => "set_charge_limit",
-            Self::FlashLights => "flash_lights",
-            Self::HonkHorn => "honk_horn",
-        }
-    }
-
-    fn body(self) -> Result<Vec<u8>, FleetApiError> {
-        match self {
-            Self::SetChargeLimit { percent } if !(50..=100).contains(&percent) => {
-                Err(FleetApiError::InvalidChargeLimit)
-            }
-            Self::SetChargeLimit { percent } => serde_json::to_vec(&ChargeLimitBody { percent })
-                .map_err(|_| FleetApiError::InvalidCommand),
-            _ => Ok(b"{}".to_vec()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeResult {
     pub state: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FleetCommandResult {
-    pub result: bool,
-    pub reason: Option<String>,
 }
 
 /// Direct Fleet REST client. Its base cannot be configured in production.
@@ -1091,7 +613,9 @@ impl fmt::Debug for FleetApi {
     }
 }
 
-/// Validated local Tesla command-proxy base.
+/// Validated base of the retired local command proxy. Nothing is sent to it: an
+/// old Legacy configuration may still name one, and its address is checked as
+/// before.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FleetCommandProxyBase {
     url: Url,
@@ -1099,13 +623,9 @@ pub struct FleetCommandProxyBase {
 
 impl FleetCommandProxyBase {
     pub fn parse(value: &str) -> Result<Self, FleetApiConfigError> {
-        let url = Url::parse(value).map_err(|_| FleetApiConfigError::InvalidProxyUrl)?;
-        Self::from_url(url, false)
-    }
-
-    fn from_url(mut url: Url, allow_insecure_loopback: bool) -> Result<Self, FleetApiConfigError> {
+        let mut url = Url::parse(value).map_err(|_| FleetApiConfigError::InvalidProxyUrl)?;
         validate_base_url(&url, true)?;
-        if url.scheme() != "https" && !(allow_insecure_loopback && is_loopback_http(&url)) {
+        if url.scheme() != "https" {
             return Err(FleetApiConfigError::HttpsRequired);
         }
         if !is_loopback_host(url.host_str()) {
@@ -1121,12 +641,6 @@ impl FleetCommandProxyBase {
     pub fn as_str(&self) -> &str {
         self.url.as_str()
     }
-
-    #[cfg(test)]
-    pub(crate) fn parse_loopback_http_for_test(value: &str) -> Result<Self, FleetApiConfigError> {
-        let url = Url::parse(value).map_err(|_| FleetApiConfigError::InvalidProxyUrl)?;
-        Self::from_url(url, true)
-    }
 }
 
 impl fmt::Debug for FleetCommandProxyBase {
@@ -1134,180 +648,6 @@ impl fmt::Debug for FleetCommandProxyBase {
         formatter
             .debug_tuple("FleetCommandProxyBase")
             .field(&"[loopback]")
-            .finish()
-    }
-}
-
-#[derive(Clone)]
-pub struct FleetCommandProxy {
-    client: Client,
-    base_url: FleetCommandProxyBase,
-}
-
-impl FleetCommandProxy {
-    pub fn new(
-        base_url: FleetCommandProxyBase,
-        request_timeout: Duration,
-        root_certificate_pem: Option<&[u8]>,
-    ) -> Result<Self, FleetApiConfigError> {
-        Self::build(base_url, request_timeout, root_certificate_pem, false)
-    }
-
-    fn build(
-        base_url: FleetCommandProxyBase,
-        request_timeout: Duration,
-        root_certificate_pem: Option<&[u8]>,
-        allow_insecure_loopback: bool,
-    ) -> Result<Self, FleetApiConfigError> {
-        if request_timeout.is_zero() {
-            return Err(FleetApiConfigError::ZeroTimeout);
-        }
-        if base_url.url.scheme() != "https" && !allow_insecure_loopback {
-            return Err(FleetApiConfigError::HttpsRequired);
-        }
-        crate::crypto::install_default_provider();
-        let client = command_proxy_client_builder(
-            request_timeout,
-            root_certificate_pem,
-            allow_insecure_loopback,
-        )?
-        .build()
-        .map_err(|_| FleetApiConfigError::ClientBuild)?;
-        Ok(Self { client, base_url })
-    }
-
-    /// Retired vehicle actions are refused before any request is prepared.
-    pub async fn execute(
-        &self,
-        _access_token: &FleetAccessToken,
-        _vin: &VehicleVin,
-        _command: FleetCommand,
-    ) -> Result<FleetCommandResult, FleetApiError> {
-        Err(FleetApiError::InvalidCommand)
-    }
-
-    #[cfg(test)]
-    async fn execute_for_test(
-        &self,
-        access_token: &FleetAccessToken,
-        vin: &VehicleVin,
-        command: FleetCommand,
-    ) -> Result<FleetCommandResult, FleetApiError> {
-        let body = command.body()?;
-        let endpoint = endpoint(
-            &self.base_url.url,
-            &format!("api/1/vehicles/{vin}/command/{}", command.endpoint()),
-        )?;
-        let envelope: ResponseEnvelope<CommandWire> = execute_json(
-            self.client
-                .post(endpoint)
-                .header(ACCEPT, ACCEPT_JSON.clone())
-                .header(CONTENT_TYPE, CONTENT_TYPE_JSON.clone())
-                .bearer_auth(access_token.expose())
-                .body(body),
-        )
-        .await?;
-        let reason = envelope.response.reason.filter(|reason| !reason.is_empty());
-        if reason.as_deref().is_some_and(|reason| {
-            reason.len() > MAX_REASON_BYTES || reason.chars().any(char::is_control)
-        }) {
-            return Err(FleetApiError::InvalidResponse);
-        }
-        if !envelope.response.result {
-            return Err(FleetApiError::CommandRejected);
-        }
-        Ok(FleetCommandResult {
-            result: envelope.response.result,
-            reason,
-        })
-    }
-
-    /// Configure Fleet Telemetry through the proxy's signing path.
-    ///
-    /// The proxy signs this fixed request before forwarding it to Tesla. The
-    /// request intentionally accepts only the typed destination and field
-    /// policy above; callers cannot select an arbitrary proxy endpoint or add
-    /// signing claims.
-    pub async fn configure_fleet_telemetry(
-        &self,
-        access_token: &FleetAccessToken,
-        vins: &FleetTelemetryVins,
-        config: &FleetTelemetryConfig,
-    ) -> Result<FleetTelemetryConfigureResult, FleetApiError> {
-        let request = FleetTelemetryConfigRequest { vins, config };
-        let body =
-            serde_json::to_vec(&request).map_err(|_| FleetApiError::InvalidTelemetryConfig)?;
-        if body.len() > MAX_TELEMETRY_CONFIG_BODY_BYTES {
-            return Err(FleetApiError::TelemetryConfigTooLarge);
-        }
-        let endpoint =
-            fixed_proxy_endpoint(&self.base_url.url, "/api/1/vehicles/fleet_telemetry_config")?;
-        let envelope: ResponseEnvelope<FleetTelemetryConfigureWire> = execute_json(
-            self.client
-                .post(endpoint)
-                .header(ACCEPT, ACCEPT_JSON.clone())
-                .header(CONTENT_TYPE, CONTENT_TYPE_JSON.clone())
-                .bearer_auth(access_token.expose())
-                .body(body),
-        )
-        .await?;
-        envelope.response.into_result(vins)
-    }
-
-    /// Remove this application's Fleet Telemetry configuration from one
-    /// validated vehicle through the proxy's signing path.
-    pub async fn remove_fleet_telemetry(
-        &self,
-        access_token: &FleetAccessToken,
-        vin: &VehicleVin,
-    ) -> Result<(), FleetApiError> {
-        let path = format!("/api/1/vehicles/{vin}/fleet_telemetry_config");
-        let endpoint = fixed_proxy_endpoint(&self.base_url.url, &path)?;
-        let _: ResponseEnvelope<Value> = execute_json(
-            self.client
-                .delete(endpoint)
-                .header(ACCEPT, ACCEPT_JSON.clone())
-                .bearer_auth(access_token.expose()),
-        )
-        .await?;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_fake_http(
-        base_url: FleetCommandProxyBase,
-        request_timeout: Duration,
-    ) -> Result<Self, FleetApiConfigError> {
-        Self::build(base_url, request_timeout, None, true)
-    }
-}
-
-fn command_proxy_client_builder(
-    request_timeout: Duration,
-    root_certificate_pem: Option<&[u8]>,
-    allow_insecure_loopback: bool,
-) -> Result<reqwest::ClientBuilder, FleetApiConfigError> {
-    let builder = Client::builder()
-        .https_only(!allow_insecure_loopback)
-        .redirect(Policy::none())
-        .timeout(request_timeout);
-    let Some(pem) = root_certificate_pem else {
-        return Ok(builder);
-    };
-    if pem.is_empty() || pem.len() > MAX_CA_CERTIFICATE_BYTES {
-        return Err(FleetApiConfigError::InvalidRootCertificate);
-    }
-    let certificate = reqwest::Certificate::from_pem(pem)
-        .map_err(|_| FleetApiConfigError::InvalidRootCertificate)?;
-    Ok(builder.tls_certs_only([certificate]))
-}
-
-impl fmt::Debug for FleetCommandProxy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FleetCommandProxy")
-            .field("base_url", &self.base_url)
-            .field("redirects", &"disabled")
             .finish()
     }
 }
@@ -1342,26 +682,6 @@ pub enum FleetApiConfigError {
     PathTraversal,
     #[error("Fleet request timeout must be greater than zero")]
     ZeroTimeout,
-    #[error("Fleet command proxy root certificate is invalid")]
-    InvalidRootCertificate,
-    #[error("Fleet Telemetry hostname is invalid")]
-    InvalidTelemetryHostname,
-    #[error("Fleet Telemetry port is invalid")]
-    InvalidTelemetryPort,
-    #[error("Fleet Telemetry CA certificate is invalid")]
-    InvalidTelemetryCa,
-    #[error("Fleet Telemetry expiration is invalid")]
-    InvalidTelemetryExpiration,
-    #[error("Fleet Telemetry field selection is invalid")]
-    InvalidTelemetryFields,
-    #[error("Fleet Telemetry field interval is invalid")]
-    InvalidTelemetryFieldInterval,
-    #[error("Fleet Telemetry minimum delta is invalid")]
-    InvalidTelemetryMinimumDelta,
-    #[error("Fleet Telemetry VIN list is invalid")]
-    InvalidTelemetryVins,
-    #[error("Fleet Telemetry VIN list contains a duplicate")]
-    DuplicateTelemetryVin,
     #[error("Fleet HTTP client could not be constructed")]
     ClientBuild,
 }
@@ -1396,16 +716,6 @@ pub enum FleetApiError {
     InvalidResponse,
     #[error("Fleet command is invalid")]
     InvalidCommand,
-    #[error("Fleet command was rejected")]
-    CommandRejected,
-    #[error("Fleet Telemetry configuration is invalid")]
-    InvalidTelemetryConfig,
-    #[error("Fleet Telemetry configuration exceeds the size limit")]
-    TelemetryConfigTooLarge,
-    #[error("Fleet command proxy is not configured")]
-    CommandProxyUnavailable,
-    #[error("charge limit must be between 50 and 100 percent")]
-    InvalidChargeLimit,
 }
 
 impl FleetApiError {
@@ -1476,72 +786,6 @@ impl FleetVehicleWire {
 #[derive(Deserialize)]
 struct WakeWire {
     state: String,
-}
-
-#[cfg(test)]
-#[derive(Deserialize)]
-struct CommandWire {
-    result: bool,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Serialize)]
-struct FleetTelemetryConfigRequest<'a> {
-    vins: &'a FleetTelemetryVins,
-    config: &'a FleetTelemetryConfig,
-}
-
-#[derive(Deserialize)]
-struct FleetTelemetryConfigureWire {
-    updated_vehicles: usize,
-    #[serde(default)]
-    skipped_vehicles: BTreeMap<String, Vec<String>>,
-}
-
-impl FleetTelemetryConfigureWire {
-    fn into_result(
-        self,
-        requested: &FleetTelemetryVins,
-    ) -> Result<FleetTelemetryConfigureResult, FleetApiError> {
-        if self.updated_vehicles > requested.as_slice().len()
-            || self.skipped_vehicles.len() > MAX_TELEMETRY_VINS
-        {
-            return Err(FleetApiError::InvalidResponse);
-        }
-        let mut skipped_vehicles = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (reason, vins) in self.skipped_vehicles {
-            if reason.is_empty()
-                || reason.len() > MAX_REASON_BYTES
-                || !reason
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-            {
-                return Err(FleetApiError::InvalidResponse);
-            }
-            for vin in vins {
-                if skipped_vehicles.len() >= MAX_TELEMETRY_VINS {
-                    return Err(FleetApiError::InvalidResponse);
-                }
-                let vin = VehicleVin::parse(&vin).map_err(|_| FleetApiError::InvalidResponse)?;
-                if !requested.as_slice().contains(&vin) || !seen.insert(vin.to_string()) {
-                    return Err(FleetApiError::InvalidResponse);
-                }
-                skipped_vehicles.push(FleetTelemetrySkippedVehicle {
-                    vin,
-                    reason: reason.clone(),
-                });
-            }
-        }
-        if self.updated_vehicles + skipped_vehicles.len() != requested.as_slice().len() {
-            return Err(FleetApiError::InvalidResponse);
-        }
-        Ok(FleetTelemetryConfigureResult {
-            updated_vehicles: self.updated_vehicles,
-            skipped_vehicles,
-        })
-    }
 }
 
 /// A decoded token owns its wiping allocation even before its containing
@@ -2199,12 +1443,6 @@ mod escape_free_json_tests {
     }
 }
 
-#[cfg(test)]
-#[derive(Serialize)]
-struct ChargeLimitBody {
-    percent: u8,
-}
-
 fn validate_base_url(url: &Url, require_loopback: bool) -> Result<(), FleetApiConfigError> {
     if url.cannot_be_a_base() || url.host_str().is_none() {
         return Err(FleetApiConfigError::HostRequired);
@@ -2227,53 +1465,6 @@ fn validate_base_url(url: &Url, require_loopback: bool) -> Result<(), FleetApiCo
     Ok(())
 }
 
-fn validate_telemetry_hostname(hostname: &str) -> Result<(), FleetApiConfigError> {
-    if hostname.is_empty()
-        || hostname.len() > MAX_TELEMETRY_HOSTNAME_BYTES
-        || !hostname.is_ascii()
-        || hostname.ends_with('.')
-    {
-        return Err(FleetApiConfigError::InvalidTelemetryHostname);
-    }
-    if hostname.parse::<IpAddr>().is_ok() || hostname.contains(':') || hostname.contains('/') {
-        return Err(FleetApiConfigError::InvalidTelemetryHostname);
-    }
-    for label in hostname.split('.') {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        {
-            return Err(FleetApiConfigError::InvalidTelemetryHostname);
-        }
-    }
-    Ok(())
-}
-
-fn validate_telemetry_ca(ca: &str) -> Result<(), FleetApiConfigError> {
-    if ca.is_empty() || ca.len() > MAX_CA_CERTIFICATE_BYTES {
-        return Err(FleetApiConfigError::InvalidTelemetryCa);
-    }
-    use rustls::pki_types::{CertificateDer, pem::PemObject};
-
-    let certificates = CertificateDer::pem_slice_iter(ca.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| FleetApiConfigError::InvalidTelemetryCa)?;
-    if certificates.is_empty() {
-        return Err(FleetApiConfigError::InvalidTelemetryCa);
-    }
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in certificates {
-        roots
-            .add(certificate)
-            .map_err(|_| FleetApiConfigError::InvalidTelemetryCa)?;
-    }
-    Ok(())
-}
-
 fn is_loopback_http(url: &Url) -> bool {
     url.scheme() == "http" && is_loopback_host(url.host_str())
 }
@@ -2289,17 +1480,6 @@ fn endpoint(base_url: &Url, suffix: &str) -> Result<Url, FleetApiError> {
     base_url
         .join(suffix)
         .map_err(|_| FleetApiError::InvalidEndpoint)
-}
-
-fn fixed_proxy_endpoint(base_url: &Url, path: &str) -> Result<Url, FleetApiError> {
-    let mut endpoint = base_url.clone();
-    endpoint.set_path(path);
-    endpoint.set_query(None);
-    endpoint.set_fragment(None);
-    if endpoint.path() != path {
-        return Err(FleetApiError::InvalidEndpoint);
-    }
-    Ok(endpoint)
 }
 
 async fn execute_json<T>(request: reqwest::RequestBuilder) -> Result<T, FleetApiError>

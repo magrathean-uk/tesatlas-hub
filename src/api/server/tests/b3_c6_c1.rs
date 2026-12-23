@@ -191,7 +191,7 @@ async fn astra_p06_current_route_reads_one_catalogue_snapshot() {
         .expect("initial online observation");
     mark_vehicle_published(&store, vehicle_id);
     let app = router_for_state(
-        AppState::new(store.clone(), false, false, false, None, None, None, None)
+        AppState::new(store.clone(), false, false, false, None, None, None)
             .with_summary_now_ms(Some(T0 + 1_000)),
         CorsPolicy::default(),
     );
@@ -256,7 +256,7 @@ async fn c6_st_s33_http() {
         .expect("owner observation");
     mark_vehicle_published(&store, vehicle.vehicle_id);
     let state = |store: &HubStore| {
-        AppState::new(store.clone(), false, false, false, None, None, None, None)
+        AppState::new(store.clone(), false, false, false, None, None, None)
             .with_summary_now_ms(Some(T0))
     };
     let app = router_for_state(state(&store), CorsPolicy::default());

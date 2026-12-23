@@ -202,12 +202,7 @@ fn classify_fleet(error: &FleetApiError, request: RequestKind) -> ErrorClass {
         | FleetApiError::ResponseRead
         | FleetApiError::InvalidResponse
         | FleetApiError::InvalidEndpoint
-        | FleetApiError::InvalidCommand
-        | FleetApiError::CommandRejected
-        | FleetApiError::InvalidTelemetryConfig
-        | FleetApiError::TelemetryConfigTooLarge
-        | FleetApiError::CommandProxyUnavailable
-        | FleetApiError::InvalidChargeLimit => ErrorClass::Protocol,
+        | FleetApiError::InvalidCommand => ErrorClass::Protocol,
     }
 }
 

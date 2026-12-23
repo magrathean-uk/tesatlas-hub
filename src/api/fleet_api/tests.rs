@@ -30,16 +30,6 @@ impl FleetApiError {
     }
 }
 
-fn telemetry_ca_pem() -> String {
-    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("CA params");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params.key_usages.push(rcgen::KeyUsagePurpose::KeyCertSign);
-    params
-        .self_signed(&rcgen::KeyPair::generate().expect("CA key"))
-        .expect("CA certificate")
-        .pem()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RecordedRequest {
     method: String,
@@ -119,12 +109,6 @@ impl FakeServer {
     fn fleet_client(&self) -> FleetApi {
         FleetApi::for_fake_http(self.base_url.clone(), Duration::from_secs(2))
             .expect("fake Fleet client")
-    }
-
-    fn proxy_client(&self) -> FleetCommandProxy {
-        let base = FleetCommandProxyBase::parse_loopback_http_for_test(self.base_url.as_str())
-            .expect("fake proxy base");
-        FleetCommandProxy::for_fake_http(base, Duration::from_secs(2)).expect("fake proxy client")
     }
 }
 
@@ -271,12 +255,6 @@ async fn fake_handler(State(state): State<FakeState>, request: Request<Body>) ->
             .into_response()
     } else if route_path.ends_with("/wake_up") {
         (StatusCode::OK, r#"{"response":{"state":"online"}}"#).into_response()
-    } else if route_path == "/api/1/vehicles/fleet_telemetry_config" {
-        (
-            StatusCode::OK,
-            r#"{"response":{"updated_vehicles":1,"skipped_vehicles":{}}}"#,
-        )
-            .into_response()
     } else {
         (
             StatusCode::OK,
@@ -374,30 +352,6 @@ fn proxy_requires_loopback_https_without_url_secrets() {
     }
 }
 
-#[test]
-fn proxy_custom_root_uses_exclusive_reqwest_trust_mode() {
-    crate::crypto::install_default_provider();
-    let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-        .expect("test certificate")
-        .cert
-        .pem();
-
-    command_proxy_client_builder(Duration::from_secs(2), Some(certificate.as_bytes()), false)
-        .expect("custom-root builder")
-        .tls_danger_accept_invalid_hostnames(true)
-        .build()
-        .expect("exclusive-root mode permits the reqwest-only hostname override");
-
-    assert!(
-        command_proxy_client_builder(Duration::from_secs(2), None, false)
-            .expect("platform-root builder")
-            .tls_danger_accept_invalid_hostnames(true)
-            .build()
-            .is_err(),
-        "no custom root must retain reqwest's platform verifier mode"
-    );
-}
-
 #[tokio::test]
 async fn wake_uses_exact_vin_path_and_bearer() {
     let fake = FakeServer::spawn(FakeResponse::Normal).await;
@@ -455,240 +409,6 @@ async fn fleet_reads_discovery_and_vehicle_data_without_wake() {
         )
     );
     assert!(requests.iter().all(|request| request.method == "GET"));
-}
-
-#[tokio::test]
-async fn typed_commands_use_exact_proxy_paths_and_bodies() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    let proxy = fake.proxy_client();
-    let token = FleetAccessToken::new(TEST_TOKEN).expect("token");
-    let vin = VehicleVin::parse(TEST_VIN).expect("VIN");
-    let commands = [
-        (
-            FleetCommand::ClimateStart,
-            "auto_conditioning_start",
-            b"{}".as_slice(),
-        ),
-        (
-            FleetCommand::ClimateStop,
-            "auto_conditioning_stop",
-            b"{}".as_slice(),
-        ),
-        (FleetCommand::Lock, "door_lock", b"{}".as_slice()),
-        (FleetCommand::Unlock, "door_unlock", b"{}".as_slice()),
-        (FleetCommand::ChargeStart, "charge_start", b"{}".as_slice()),
-        (FleetCommand::ChargeStop, "charge_stop", b"{}".as_slice()),
-        (FleetCommand::FlashLights, "flash_lights", b"{}".as_slice()),
-        (FleetCommand::HonkHorn, "honk_horn", b"{}".as_slice()),
-        (
-            FleetCommand::SetChargeLimit { percent: 80 },
-            "set_charge_limit",
-            br#"{"percent":80}"#.as_slice(),
-        ),
-    ];
-    for (command, _, _) in commands {
-        assert_eq!(
-            proxy.execute_for_test(&token, &vin, command).await.expect("command"),
-            FleetCommandResult {
-                result: true,
-                reason: None,
-            }
-        );
-    }
-    let requests = fake.state.requests.lock().expect("ledger");
-    assert_eq!(requests.len(), commands.len());
-    for (request, (_, endpoint, body)) in requests.iter().zip(commands) {
-        assert_eq!(request.method, "POST");
-        assert_eq!(
-            request.path,
-            format!("/api/1/vehicles/{TEST_VIN}/command/{endpoint}")
-        );
-        assert!(request.authorization_ok);
-        assert!(request.content_type_json);
-        assert_eq!(request.body, body);
-    }
-}
-
-#[tokio::test]
-async fn fleet_telemetry_configuration_uses_fixed_proxy_path_and_typed_body() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    let certificate = telemetry_ca_pem();
-    let config =
-        FleetTelemetryConfigBuilder::new("telemetry.example.com", 443, certificate, 1_900_000_000)
-            .with_recommended_fields()
-            .build()
-            .expect("telemetry config");
-    let vins = FleetTelemetryVins::parse([TEST_VIN]).expect("VIN list");
-    let result = fake
-        .proxy_client()
-        .configure_fleet_telemetry(
-            &FleetAccessToken::new(TEST_TOKEN).expect("token"),
-            &vins,
-            &config,
-        )
-        .await
-        .expect("telemetry configuration");
-    assert!(result.skipped_vehicles.is_empty());
-
-    let requests = fake.state.requests.lock().expect("ledger");
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, "POST");
-    assert_eq!(requests[0].path, "/api/1/vehicles/fleet_telemetry_config");
-    assert!(requests[0].authorization_ok);
-    assert!(requests[0].content_type_json);
-    let body: Value = serde_json::from_slice(&requests[0].body).expect("JSON body");
-    assert_eq!(body["vins"][0], TEST_VIN);
-    assert_eq!(body["config"]["hostname"], "telemetry.example.com");
-    assert_eq!(body["config"]["port"], 443);
-    assert_eq!(body["config"]["exp"], 1_900_000_000u64);
-    assert_eq!(body["config"]["delivery_policy"], "latest");
-    assert_eq!(body["config"]["fields"]["Location"]["interval_seconds"], 5);
-    assert_eq!(
-        body["config"]["fields"]["Version"]["interval_seconds"],
-        3600
-    );
-    assert_eq!(result.updated_vehicles, 1);
-}
-
-#[tokio::test]
-async fn fleet_telemetry_removal_uses_one_validated_vin_and_no_body() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    fake.proxy_client()
-        .remove_fleet_telemetry(
-            &FleetAccessToken::new(TEST_TOKEN).expect("token"),
-            &VehicleVin::parse(TEST_VIN).expect("VIN"),
-        )
-        .await
-        .expect("telemetry removal");
-
-    let requests = fake.state.requests.lock().expect("ledger");
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, "DELETE");
-    assert_eq!(
-        requests[0].path,
-        format!("/api/1/vehicles/{TEST_VIN}/fleet_telemetry_config")
-    );
-    assert!(requests[0].authorization_ok);
-    assert!(!requests[0].content_type_json);
-    assert!(requests[0].body.is_empty());
-}
-
-#[test]
-fn fleet_telemetry_configuration_parses_reason_grouped_skips() {
-    let requested = FleetTelemetryVins::parse([TEST_VIN, "5YJ3E1EA7KF317001", "5YJ3E1EA7KF317002"])
-        .expect("requested VINs");
-    let wire: FleetTelemetryConfigureWire = serde_json::from_value(serde_json::json!({
-        "updated_vehicles": 1,
-        "skipped_vehicles": {
-            "missing_key": ["5YJ3E1EA7KF317001"],
-            "unsupported_firmware": ["5YJ3E1EA7KF317002"]
-        }
-    }))
-    .expect("Tesla response shape");
-    let result = wire.into_result(&requested).expect("validated result");
-    assert_eq!(result.updated_vehicles, 1);
-    assert_eq!(result.skipped_vehicles.len(), 2);
-    assert_eq!(result.skipped_vehicles[0].reason, "missing_key");
-    assert_eq!(result.skipped_vehicles[1].reason, "unsupported_firmware");
-
-    let inconsistent: FleetTelemetryConfigureWire = serde_json::from_value(serde_json::json!({
-        "updated_vehicles": 1,
-        "skipped_vehicles": {}
-    }))
-    .expect("response shape");
-    assert_eq!(
-        inconsistent.into_result(&requested),
-        Err(FleetApiError::InvalidResponse)
-    );
-}
-
-#[test]
-fn fleet_telemetry_builder_rejects_unsafe_or_ambiguous_values() {
-    let certificate = telemetry_ca_pem();
-    assert_eq!(
-        FleetTelemetryConfigBuilder::new(
-            "https://telemetry.example.com",
-            443,
-            certificate.as_str(),
-            1,
-        )
-        .with_recommended_fields()
-        .build()
-        .expect_err("URL is not a hostname"),
-        FleetApiConfigError::InvalidTelemetryHostname
-    );
-    assert_eq!(
-        FleetTelemetryConfigBuilder::new("telemetry.example.com", 0, certificate.as_str(), 1)
-            .with_recommended_fields()
-            .build()
-            .expect_err("zero port"),
-        FleetApiConfigError::InvalidTelemetryPort
-    );
-    assert_eq!(
-        FleetTelemetryConfigBuilder::new("telemetry.example.com", 443, "not a certificate", 1)
-            .with_recommended_fields()
-            .build()
-            .expect_err("invalid CA"),
-        FleetApiConfigError::InvalidTelemetryCa
-    );
-    assert_eq!(
-        FleetTelemetryConfigBuilder::new("telemetry.example.com", 443, certificate.as_str(), 1)
-            .build()
-            .expect_err("empty fields"),
-        FleetApiConfigError::InvalidTelemetryFields
-    );
-    let minimum_delta = FleetTelemetryFieldConfig::new(60)
-        .expect("field interval")
-        .with_minimum_delta(1.0)
-        .expect("minimum delta");
-    assert_eq!(
-        FleetTelemetryConfigBuilder::new("telemetry.example.com", 443, certificate.as_str(), 1,)
-            .field(FleetTelemetryField::VehicleSpeed, minimum_delta)
-            .build()
-            .expect_err("minimum delta is Location-only"),
-        FleetApiConfigError::InvalidTelemetryMinimumDelta
-    );
-    assert_eq!(
-        FleetTelemetryVins::parse([TEST_VIN, TEST_VIN]).expect_err("duplicate VIN"),
-        FleetApiConfigError::DuplicateTelemetryVin
-    );
-}
-
-#[test]
-fn fleet_telemetry_debug_redacts_ca() {
-    let config = FleetTelemetryConfigBuilder::new(
-        "telemetry.example.com",
-        443,
-        "-----BEGIN CERTIFICATE-----\nsecret-ca\n-----END CERTIFICATE-----",
-        1,
-    );
-    assert!(!format!("{config:?}").contains("secret-ca"));
-}
-
-#[test]
-fn fleet_telemetry_typed_policy_matches_ingest_mapping_policy() {
-    let typed = serde_json::to_value(FleetTelemetryConfigBuilder::recommended_fields())
-        .expect("typed field policy JSON");
-    assert_eq!(
-        typed,
-        crate::fleet_telemetry::recommended_cheap_fields_config()["fields"]
-    );
-}
-
-#[tokio::test]
-async fn invalid_charge_limit_fails_before_transport() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    let error = fake
-        .proxy_client()
-        .execute_for_test(
-            &FleetAccessToken::new(TEST_TOKEN).expect("token"),
-            &VehicleVin::parse(TEST_VIN).expect("VIN"),
-            FleetCommand::SetChargeLimit { percent: 49 },
-        )
-        .await
-        .expect_err("invalid limit");
-    assert_eq!(error, FleetApiError::InvalidChargeLimit);
-    assert!(fake.state.requests.lock().expect("ledger").is_empty());
 }
 
 #[tokio::test]
