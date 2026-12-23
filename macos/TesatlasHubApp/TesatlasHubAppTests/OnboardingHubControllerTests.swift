@@ -293,7 +293,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         let folder = home.appendingPathComponent("Library/Application Support/Tesatlas Hub")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let config = folder.appendingPathComponent("config.toml")
-        try "data_dir = \"/Volumes/4TB/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
+        try "data_dir = \"/Volumes/External/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
             to: config, atomically: true, encoding: .utf8)
         let events = OnboardingEvents()
         let runner = OnboardingRunner(events: events, compatibilityResult: .success(
@@ -1045,7 +1045,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         let folder = home.appendingPathComponent("Library/Application Support/Tesatlas Hub")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let config = folder.appendingPathComponent("config.toml")
-        try "data_dir = \"/Volumes/4TB/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
+        try "data_dir = \"/Volumes/External/history-test\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n".write(
             to: config, atomically: true, encoding: .utf8)
         try #"{"phase":"awaiting_verification","previousIntervalSeconds":0,"historyOnly":true}"#.write(
             to: folder.appendingPathComponent(".teslamate-handover-pending"),
