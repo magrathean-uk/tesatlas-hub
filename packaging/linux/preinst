@@ -173,13 +173,16 @@ record_service_state() {
     hub_present=$inspected_present
     hub_active=$inspected_active
     hub_enabled=$inspected_enabled
+    # A Hub that a failed upgrade left stopped was meant to run.
+    recorded_active=$hub_active
+    [ "$kept_active" = 0 ] || recorded_active=1
 
     # Nine fields: Hub present, active, enabled, then six zeros for the retired
     # sidecars. The layout is unchanged so the previous package's rollback
     # scripts still parse it.
     state_tmp="${state_file}.$$"
     (umask 077 && printf '%s %s %s 0 0 0 0 0 0\n' \
-        "$hub_present" "$hub_active" "$hub_enabled" > "$state_tmp")
+        "$hub_present" "$recorded_active" "$hub_enabled" > "$state_tmp")
     mv -f "$state_tmp" "$state_file"
 }
 
@@ -213,10 +216,24 @@ backup_optional_file() {
     echo "Tesatlas Hub upgrade backup already exists: $backup_dir" >&2
     exit 1
 }
-[ ! -e "$state_file" ] && [ ! -L "$state_file" ] || {
-    echo "Tesatlas Hub maintainer state already exists: $state_file" >&2
-    exit 1
-}
+# An upgrade that failed after its migration keeps the state it recorded and no
+# backup. This package takes it over: otherwise a fixed package could not replace
+# the failed one. Any other content is refused.
+kept_state=
+kept_active=0
+if [ -e "$state_file" ] || [ -L "$state_file" ]; then
+    if [ -f "$state_file" ] && [ ! -L "$state_file" ]; then
+        IFS= read -r kept_state < "$state_file" || kept_state=
+    fi
+    case $kept_state in
+        [01]' '[01]' '[01]' 0 0 0 0 0 0') ;;
+        *)
+            echo "Tesatlas Hub maintainer state already exists: $state_file" >&2
+            exit 1
+            ;;
+    esac
+    case $kept_state in ?' 1 '*) kept_active=1 ;; esac
+fi
 install -d -o root -g root -m 0700 "$backup_dir"
 services_recorded=0
 hub_active=0
@@ -231,7 +248,11 @@ cleanup_on_failure() {
         fi
         rm -f "${state_file}.$$"
         if [ "$services_restored" = 1 ]; then
-            rm -f "$state_file"
+            if [ -n "$kept_state" ]; then
+                printf '%s\n' "$kept_state" > "$state_file"
+            else
+                rm -f "$state_file"
+            fi
             find "$backup_dir" -depth -delete 2>/dev/null || true
         else
             echo "Tesatlas Hub upgrade preparation failed; retained rollback state at $state_file" >&2
