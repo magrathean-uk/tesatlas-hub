@@ -467,7 +467,13 @@ async fn fence_rig(status: u16, fleet: bool) -> FenceRig {
 
 impl FenceRig {
     fn manager(&self) -> LegacyAuthManager {
-        LegacyAuthManager::from_hub_source_db_store_for_test(
+        self.manager_of(self.vault())
+    }
+
+    /// A manager of `vault`, the one credential connection that every login of a
+    /// running Hub shares.
+    fn manager_of(&self, vault: Arc<crate::auth::credential_vault::CredentialVault>) -> LegacyAuthManager {
+        LegacyAuthManager::from_vault_for_test(
             self.store.clone(),
             self.directory.path(),
             &crate::legacy_auth::AuthEndpointConfig {
@@ -479,6 +485,7 @@ impl FenceRig {
             Some(self.token_url.clone()),
             false,
             Arc::new(crate::legacy_auth::attempt::SystemEnv),
+            vault,
         )
         .expect("manager")
     }
@@ -585,22 +592,23 @@ async fn refresh_fence_legacy_waits_while_a_fleet_refresh_is_unresolved() {
     let rig = fence_rig(200, true).await;
     let fleet = rig.generation(FLEET_SLOT);
     let owner = rig.generation(OWNER_SLOT);
-    let fleet_receipt = rig.vault().begin_refresh(FLEET_SLOT, fleet).expect("Fleet attempt");
-    let mut manager = rig.manager();
+    let vault = rig.vault();
+    let fleet_receipt = vault.begin_refresh(FLEET_SLOT, fleet).expect("Fleet attempt");
+    let mut manager = rig.manager_of(Arc::clone(&vault));
     manager.refresh_now(&fence_client(), SystemTime::now()).await.expect_err("fenced");
     assert_eq!(rig.calls(), 0, "nothing is sent while the other origin refreshes");
     assert_eq!(rig.owner_attempts(), 0);
     assert!(manager.status_now().stop().is_none(), "a fenced begin is a wait, not a sign-out");
     drop(manager);
-    rig.vault().cancel_refresh(fleet_receipt, fleet).expect("Fleet resolved");
-    let receipt = rig.vault().begin_refresh(OWNER_SLOT, owner).expect("the fence opens once Fleet is resolved");
+    vault.cancel_refresh(fleet_receipt, fleet).expect("Fleet resolved");
+    let receipt = vault.begin_refresh(OWNER_SLOT, owner).expect("the fence opens once Fleet is resolved");
     assert!(matches!(
-        rig.vault().begin_refresh(FLEET_SLOT, fleet),
+        vault.begin_refresh(FLEET_SLOT, fleet),
         Err(crate::auth::credential_vault::CredentialStoreError::Store(crate::db::StoreError::WriteRefused(
             crate::db::REFRESH_FENCE_OTHER_ORIGIN
         )))
     ), "and closes again for Fleet");
-    rig.vault().cancel_refresh(receipt, owner).expect("Legacy resolved");
+    vault.cancel_refresh(receipt, owner).expect("Legacy resolved");
 }
 
 #[tokio::test]
