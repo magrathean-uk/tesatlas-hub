@@ -1013,6 +1013,11 @@ mod seam_repair_packs;
 #[path = "seam_physical_route_tests.rs"]
 mod seam_physical_route;
 
+// The paged rows of a car that was never imported; a child module so it
+// shares this fixture.
+#[path = "recorder_history_tests.rs"]
+mod recorder_history;
+
 // Issue #60: coherent publication after an interrupted re-import; a child
 // module so it shares this fixture.
 #[path = "design_later_60_tests.rs"]

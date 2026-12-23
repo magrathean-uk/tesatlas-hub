@@ -518,25 +518,28 @@ struct HandbackStagePlan {
 
 /// Apply the seam and the PREFLIGHT repair layer to the private stage. Store
 /// changes, including first pre-rows and compensation, belong to FINAL.
-fn plan_handback_stage(
+fn plan_handback_stage<'a>(
     store: &HubStore,
     binding: &ProjectionBinding,
     stage: &mut SourceDbStage,
     basis: &crate::db::PlanBasis,
     packs: &crate::import::source_db::seam::SeamPackPlan,
-    stored: &crate::db::ImportSeamStoredRows,
+    hub: impl Into<HubRows<'a>>,
     active: Option<crate::db::ActiveDriveRepairLayer>,
 ) -> Result<HandbackStagePlan, PhysicalPlanError> {
     let vehicle_id = binding.vehicle_id;
     let facts = if basis.seam_present {
         let _phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "plan");
-        Some(plan_physical_stage(
-            store,
-            binding,
-            stage,
-            packs,
-            Some(stored),
-        )?)
+        match hub.into() {
+            HubRows::Held(stored) => {
+                Some(plan_physical_stage(store, binding, stage, packs, Some(stored))?)
+            }
+            // Facts serve the early answer, which needs a kept stage.
+            HubRows::Recorder(history) => {
+                plan_physical_stage_from(binding, stage, packs, HubRows::Recorder(history))?;
+                None
+            }
+        }
     } else {
         None
     };
@@ -902,23 +905,129 @@ fn layer_drive_repair_components_noting_stale(
     Ok(first)
 }
 
-/// The Hub positions are sorted by (time, id). Only the first timestamp
-/// at or after the charge and the preceding timestamp can win. On a tie
-/// take the earlier one, then the lowest id even if the earlier timestamp
-/// occurs many times. An empty list still permits the source fallback.
-fn nearest_hub_position(hub_positions: &[(i64, i64)], start: i64) -> Option<i64> {
-    let split = hub_positions.partition_point(|&(at, _)| at < start);
-    let after = hub_positions.get(split);
-    let Some(&(before, _)) = hub_positions[..split].last() else {
-        return after.map(|&(_, id)| id);
-    };
-    if let Some(&(at, id)) = after
-        && at.abs_diff(start) < before.abs_diff(start)
-    {
-        return Some(id);
+/// The Hub position nearest each charge start, found while the positions
+/// stream past in any order. Only the first instant at or after a start and
+/// the last one before it can win, so the gaps between the sorted starts
+/// keep their first and last position and nothing else is held. On a tie the
+/// earlier instant wins, then the lowest id. Without a Hub position the
+/// source fallback still applies.
+struct NearestHubPositions {
+    /// Sorted and distinct.
+    starts: Vec<i64>,
+    /// The first and last (instant, id) of each gap: gap `n` holds the
+    /// instants at or after start `n - 1` and before start `n`.
+    gaps: Vec<Option<((i64, i64), (i64, i64))>>,
+}
+
+impl NearestHubPositions {
+    fn new(starts: impl Iterator<Item = i64>) -> Self {
+        let mut starts: Vec<i64> = starts.collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let gaps = vec![None; starts.len() + 1];
+        Self { starts, gaps }
     }
-    let first = hub_positions[..split].partition_point(|&(at, _)| at < before);
-    Some(hub_positions[first].1)
+
+    fn add(&mut self, at: i64, id: i64) {
+        let gap = self.starts.partition_point(|&start| start <= at);
+        let held = &mut self.gaps[gap];
+        *held = Some(match *held {
+            None => ((at, id), (at, id)),
+            Some((first, last)) => (first.min((at, id)), Self::later(last, (at, id))),
+        });
+    }
+
+    /// The later instant; of one instant the lower id.
+    fn later(one: (i64, i64), other: (i64, i64)) -> (i64, i64) {
+        if (other.0, std::cmp::Reverse(other.1)) > (one.0, std::cmp::Reverse(one.1)) {
+            other
+        } else {
+            one
+        }
+    }
+
+    /// The nearest position's id by charge start; empty without a position.
+    fn by_start(self) -> HashMap<i64, i64> {
+        let Self { starts, gaps } = self;
+        let mut after = vec![None; starts.len()];
+        let mut next = None;
+        for index in (0..starts.len()).rev() {
+            next = gaps[index + 1].map(|(first, _)| first).or(next);
+            after[index] = next;
+        }
+        let mut nearest = HashMap::with_capacity(starts.len());
+        let mut before: Option<(i64, i64)> = None;
+        for (index, &start) in starts.iter().enumerate() {
+            before = gaps[index].map(|(_, last)| last).or(before);
+            let id = match (before, after[index]) {
+                (Some(before), Some(after)) if after.0.abs_diff(start) < before.0.abs_diff(start) => {
+                    after.1
+                }
+                (Some(before), _) => before.1,
+                (None, Some(after)) => after.1,
+                (None, None) => continue,
+            };
+            nearest.insert(start, id);
+        }
+        nearest
+    }
+}
+
+/// Where a plan reads the Hub's kept rows. A car that was never imported has
+/// its whole history on this side, so its positions and charge samples are
+/// read in pages and never held together.
+#[derive(Clone, Copy)]
+enum HubRows<'a> {
+    Held(&'a crate::db::ImportSeamStoredRows),
+    Recorder(&'a crate::db::RecorderHistory),
+}
+
+impl<'a> From<&'a crate::db::ImportSeamStoredRows> for HubRows<'a> {
+    fn from(stored: &'a crate::db::ImportSeamStoredRows) -> Self {
+        Self::Held(stored)
+    }
+}
+
+impl<'a> HubRows<'a> {
+    fn drives(self) -> Result<std::borrow::Cow<'a, [ProjectionDrive]>, StoreError> {
+        Ok(match self {
+            Self::Held(stored) => stored.drives.as_slice().into(),
+            Self::Recorder(history) => history.drives()?.into(),
+        })
+    }
+
+    fn charges(self) -> Result<std::borrow::Cow<'a, [ProjectionCharge]>, StoreError> {
+        Ok(match self {
+            Self::Held(stored) => stored.charges.as_slice().into(),
+            Self::Recorder(history) => history.charges()?.into(),
+        })
+    }
+
+    /// Each position in id order.
+    fn for_each_position(
+        self,
+        mut visit: impl FnMut(&ProjectionPosition) -> Result<(), PhysicalPlanError>,
+    ) -> Result<(), PhysicalPlanError> {
+        match self {
+            Self::Held(stored) => stored.positions.iter().try_for_each(visit),
+            Self::Recorder(history) => {
+                history.position_pages(|page| page.iter().try_for_each(&mut visit))
+            }
+        }
+    }
+
+    /// Each charge sample in id order.
+    fn for_each_charge_sample(
+        self,
+        mut visit: impl FnMut(&ProjectionChargeSample) -> Result<(), PhysicalPlanError>,
+    ) -> Result<(), PhysicalPlanError> {
+        match self {
+            Self::Held(stored) => stored.charge_samples.iter().try_for_each(visit),
+            Self::Recorder(history) => {
+                history.charge_sample_pages(|page| page.iter().try_for_each(&mut visit))
+            }
+        }
+    }
 }
 
 /// Plans the sealed physical stage of one vehicle with the import seam, in
@@ -936,13 +1045,6 @@ fn plan_physical_stage(
     packs: &crate::import::source_db::seam::SeamPackPlan,
     stored: Option<&crate::db::ImportSeamStoredRows>,
 ) -> Result<PhysicalPlanFacts, PhysicalPlanError> {
-    use crate::import::source_db::seam::{ChildRow, PackedChild, PackedSession};
-    use crate::source_db_projection::{
-        SourceDbChargingProcessPhysicalV2_2, SourceDbDrivePhysicalV2_2,
-        SourceDbPositionPhysicalV2_2,
-    };
-    use crate::source_db_stage::StageChildTable;
-
     let read;
     let stored = match stored {
         Some(stored) => stored,
@@ -952,6 +1054,28 @@ fn plan_physical_stage(
         }
     };
     let stored_digest = stored_rows_digest(stored)?;
+    let span = plan_physical_stage_from(binding, stage, packs, HubRows::Held(stored))?;
+    Ok(PhysicalPlanFacts {
+        span,
+        stored: stored_digest,
+    })
+}
+
+/// [`plan_physical_stage`] with the Hub's rows read from `hub`. Returns the
+/// instants the stage's source children span.
+fn plan_physical_stage_from(
+    binding: &ProjectionBinding,
+    stage: &mut SourceDbStage,
+    packs: &crate::import::source_db::seam::SeamPackPlan,
+    hub: HubRows<'_>,
+) -> Result<Option<(i64, i64)>, PhysicalPlanError> {
+    use crate::import::source_db::seam::{ChildRow, PackedChild, PackedSession};
+    use crate::source_db_projection::{
+        SourceDbChargingProcessPhysicalV2_2, SourceDbDrivePhysicalV2_2,
+        SourceDbPositionPhysicalV2_2,
+    };
+    use crate::source_db_stage::StageChildTable;
+
     let mut span: Option<(i64, i64)> = None;
     let car_id = i16::try_from(binding.selected_car_id)
         .map_err(|_| PhysicalPlanError::Unplannable("the selected car id is out of range".into()))?;
@@ -1048,9 +1172,16 @@ fn plan_physical_stage(
         // The Hub's rows the store keeps.
         let mut fences = StageGeofences::new(edit.rows(SourceDbStageTable::Geofences)?);
         let mut ends: HashMap<i64, ((i64, i64), (i64, i64))> = HashMap::new();
-        let mut hub_positions: Vec<(i64, i64)> = Vec::with_capacity(stored.positions.len());
-        for position in &stored.positions {
-            hub_positions.push((position.date_ms, position.id));
+        let drives = hub.drives()?;
+        let charges = hub.charges()?;
+        let mut nearest = NearestHubPositions::new(
+            charges
+                .iter()
+                .filter(|charge| !packed(packs.charge(charge.id)))
+                .map(|charge| charge.start_date_ms),
+        );
+        hub.for_each_position(|position| {
+            nearest.add(position.date_ms, position.id);
             if let Some(drive) = position.drive_id {
                 let at = (position.date_ms, position.id);
                 ends.entry(drive)
@@ -1065,9 +1196,10 @@ fn plan_physical_stage(
                 position.id,
                 &physical_position(position, car_id)?,
             )?;
-        }
-        hub_positions.sort_unstable();
-        for drive in stored.drives.iter().filter(|drive| !packed(packs.drive(drive.id))) {
+            Ok(())
+        })?;
+        let nearest = nearest.by_start();
+        for drive in drives.iter().filter(|drive| !packed(packs.drive(drive.id))) {
             let ends = ends.get(&drive.id).copied();
             edit.put(
                 SourceDbStageTable::Drives,
@@ -1075,11 +1207,10 @@ fn plan_physical_stage(
                 &physical_drive(drive, car_id, ends.map(|(first, last)| (first.1, last.1)), &mut fences)?,
             )?;
         }
-        for charge in stored.charges.iter().filter(|charge| !packed(packs.charge(charge.id))) {
+        for charge in charges.iter().filter(|charge| !packed(packs.charge(charge.id))) {
             let start = charge.start_date_ms;
-            let nearest = nearest_hub_position(&hub_positions, start);
-            let position_id = match nearest {
-                Some(id) => id,
+            let position_id = match nearest.get(&start) {
+                Some(&id) => id,
                 None => edit.nearest_position(pg_us(start))?.ok_or_else(|| {
                     PhysicalPlanError::Unplannable(format!(
                         "Hub charge {} has no position to stand at",
@@ -1093,12 +1224,13 @@ fn plan_physical_stage(
                 &physical_charge(charge, car_id, position_id, &mut fences)?,
             )?;
         }
-        for sample in &stored.charge_samples {
+        hub.for_each_charge_sample(|sample| {
             match physical_charge_sample(sample)? {
                 Some(row) => edit.put(SourceDbStageTable::Charges, sample.id, &row)?,
                 None => omitted_samples += 1,
             }
-        }
+            Ok(())
+        })?;
 
         unnamed_geofences = fences.unnamed;
 
@@ -1143,10 +1275,7 @@ fn plan_physical_stage(
              holds those sessions without one"
         );
     }
-    Ok(PhysicalPlanFacts {
-        span,
-        stored: stored_digest,
-    })
+    Ok(span)
 }
 
 fn pg_us(ms: i64) -> i64 {

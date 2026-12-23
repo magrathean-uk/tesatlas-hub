@@ -103,6 +103,23 @@ async fn recorded_cars_without_a_database_import_offer_a_physical_bootstrap() {
         bed.wall(),
         false
     ));
+    // It waits for the interval since the last head, then asks by itself.
+    assert!(!crate::db::lineage_publication_due(
+        bed._dir.path(),
+        bed.wall(),
+        true
+    ));
+    let catalogue = rusqlite::Connection::open(bed._dir.path().join("hub.sqlite")).unwrap();
+    let key = format!("recorder_physical_state:{}", cars[0]);
+    let published: String = catalogue
+        .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0))
+        .unwrap();
+    let (state, at_ms) = published.rsplit_once(':').unwrap();
+    let earlier = format!("{state}:{}", at_ms.parse::<i64>().unwrap() - 60 * 60 * 1_000);
+    catalogue
+        .execute("UPDATE hub_metadata SET value = ?2 WHERE key = ?1", [&key, &earlier])
+        .unwrap();
+    drop(catalogue);
     assert!(
         crate::db::lineage_publication_due(bed._dir.path(), bed.wall(), true),
         "unpublished recorder sleep is invisible to the supervisor"
