@@ -4,7 +4,7 @@
 
 use rusqlite::types::ValueRef;
 
-use crate::runtime::operator::authority::HandbackBuildStop;
+use crate::runtime::build_stop::HandbackBuildStop;
 
 /// One verification (or stage write) a test observed on this thread
 /// (M08-T19): where it was made, of what (a pack's digest or a stage's

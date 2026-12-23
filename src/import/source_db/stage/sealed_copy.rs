@@ -16,7 +16,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags};
 use uuid::Uuid;
 
-use crate::runtime::operator::authority::HandbackBuildStop;
+use crate::runtime::build_stop::HandbackBuildStop;
 
 use super::{
     PrivateDirectory, STAGE_FILE_EXTENSION, STAGING_DIRECTORY, SourceDbStage, SourceDbStageError,

@@ -146,11 +146,6 @@ async fn a_head_change_wakes_a_wait_and_reports_the_head() {
     let before = f.live.state(f.vehicle_id);
     f.live.publish(f.vehicle_id, LiveChange::Head { head_sequence: 7 });
     assert_eq!(f.live.state(f.vehicle_id), before);
-    // A journal sequence is adopted only when it is ahead.
-    f.live.publish(f.vehicle_id, LiveChange::Live { live_sequence: 1 });
-    assert_eq!(f.live.state(f.vehicle_id), before);
-    f.live.publish(f.vehicle_id, LiveChange::Live { live_sequence: before.live_sequence + 10 });
-    assert_eq!(f.live.state(f.vehicle_id).live_sequence, before.live_sequence + 10);
 }
 
 #[tokio::test]

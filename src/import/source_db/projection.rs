@@ -307,7 +307,7 @@ pub struct SourceDbAddress {
 }
 
 /// Exact selected-car `car_settings` source values for the bounded schema-2.2
-/// local candidate. It is intentionally separate from the legacy settings
+/// physical capture. It is intentionally separate from the legacy settings
 /// projection, which resolves defaults and drops the physical source identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceDbCarSettingsPhysicalV2_2 {
@@ -469,7 +469,7 @@ impl From<SourceDbUpdatePhysicalV2_2> for ProjectionUpdateV2_2 {
 }
 
 /// Exact non-sensitive physical source database address values for the bounded
-/// schema-2.2 local candidate. This deliberately sits beside the legacy
+/// schema-2.2 physical capture. This deliberately sits beside the legacy
 /// `SourceDbAddress`: the compatibility/import shape remains unchanged.
 ///
 /// Source numerics retain a tagged finite-scaled-or-NaN representation, while
@@ -687,7 +687,7 @@ impl From<SourceDbDrivePhysicalV2_2> for ProjectionDriveV2_2 {
 }
 
 /// Exact physical source database `positions` values for the bounded schema-2.2
-/// local candidate. This remains separate from `SourceDbPosition`: no legacy
+/// physical capture. This remains separate from `SourceDbPosition`: no legacy
 /// time conversion, coordinate policy, relation closure, or FLOAT8 narrowing
 /// applies at this local-only boundary. Rust selected-car admission enforces
 /// the source `car_id` relation; V3 local SQLite intentionally has no FKs, and
@@ -763,8 +763,8 @@ impl From<SourceDbPositionPhysicalV2_2> for ProjectionPositionV2_2 {
     }
 }
 
-/// Exact physical source database `charging_processes` row for the unlinked
-/// schema-2.2 candidate. Source IDs stay signed, timestamps retain their raw
+/// Exact physical source database `charging_processes` row for the
+/// schema-2.2 physical capture. Source IDs stay signed, timestamps retain their raw
 /// PostgreSQL microseconds, and NUMERIC fields keep finite/NaN distinction.
 /// The source `position_id` relation is deliberately not made a V3 SQLite FK:
 /// its valid target can be omitted from the selected-car local subset.
@@ -815,8 +815,8 @@ impl From<SourceDbChargingProcessPhysicalV2_2> for ProjectionChargingProcessV2_2
     }
 }
 
-/// Exact physical source database `charges` row for the unlinked schema-2.2
-/// candidate. It represents a source sample, not a normalized charge session:
+/// Exact physical source database `charges` row for the schema-2.2
+/// physical capture. It represents a source sample, not a normalized charge session:
 /// its nullable booleans remain tri-state and varchar/numeric source contracts
 /// are retained without defaults, finite-only conversion, or policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

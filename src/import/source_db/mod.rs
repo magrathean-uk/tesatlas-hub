@@ -7,8 +7,6 @@ pub mod direct;
 pub mod fragments;
 pub mod importer;
 pub mod parity;
-pub(crate) mod physical_delta_compare;
-pub(crate) mod physical_delta_pack;
 pub mod progress;
 pub mod projection;
 pub mod projection_state;
@@ -17,3 +15,6 @@ pub mod schema;
 pub mod seam;
 pub mod source;
 pub mod stage;
+
+// The store still names the changed-set writer through this module.
+pub(crate) use crate::sync::physical_delta_pack;

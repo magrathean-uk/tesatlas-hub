@@ -4,6 +4,7 @@
 
 pub mod backup_schedule;
 pub mod broken_drive_repair;
+pub(crate) mod build_stop;
 pub mod config;
 pub mod diagnostics;
 pub mod fleet_figures;

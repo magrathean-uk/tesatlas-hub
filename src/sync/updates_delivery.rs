@@ -26,7 +26,7 @@ use crate::{
         ProjectionPackWriter, ProjectionPreferredRangeV2_2, ProjectionSnapshotV2_2,
         ProjectionUnitOfLengthV2_2, ProjectionUnitOfPressureV2_2, ProjectionUnitOfTemperatureV2_2,
     },
-    import::source_db::physical_delta_pack::verified_immutable_pack,
+    sync::physical_delta_pack::verified_immutable_pack,
     protocol::{
         CursorKey, HUB_PROJECTION_SCHEMA_V2, HUB_PROJECTION_SCHEMA_V3, OpaqueCursor,
         ProtocolLimits, SequenceRange, SyncManifest, TransportPack,

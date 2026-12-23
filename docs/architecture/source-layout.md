@@ -15,9 +15,9 @@ the narrowest owning domain; `src/lib.rs` is the only Rust file permitted at the
 | Geography | `src/geo/` | Location enrichment, terrain, geofences, and GPX export |
 | Import | `src/import/source_db/` | source capture, schema compatibility and import projection |
 | Platform | `src/platform/` | macOS launchd, Linux systemd, and process ownership |
-| Runtime | `src/runtime/` | Configuration, diagnostics, and vehicle lifecycle projection |
+| Runtime | `src/runtime/` | Configuration, diagnostics, vehicle lifecycle projection, the operator channel, and the stop of a handback build |
 | Storage | `src/storage/` | SQLite catalogue, recovery, transactions, and durable models |
-| Sync | `src/sync/` | Immutable packs, publication, prepared maps, physical-row scanning, manifests, delivery and logical updates |
+| Sync | `src/sync/` | Immutable packs, publication, changed sets between two heads, prepared maps, physical-row scanning, manifests, delivery and logical updates |
 
 The `tesatlas_hub` library is internal to this repository: the Hub binaries
 and the tests build on it, and it is not a supported external API. Its public
@@ -25,6 +25,29 @@ items may change or be removed without notice. The crate keeps short module
 paths such as `tesatlas_hub::db` and `tesatlas_hub::collector` because the
 binaries and tests use them. New code should use domain paths such as
 `tesatlas_hub::storage::db` and `tesatlas_hub::collection::collector`.
+
+## Which domain may use which
+
+The domains are meant to form layers. A domain uses the ones to its left:
+
+platform, storage, geo, auth, sync, import, collection, runtime, api, application
+
+The code does not have this shape yet: storage, sync and import still use each
+other, and the wire types in `src/api/protocol.rs` and the configuration in
+`src/runtime/config.rs` are used from every layer. The domains are therefore
+modules of one crate, not parts to read or build alone.
+
+`scripts/verify-repository-layout.py` keeps the list of today's uses against the
+direction, by pairs of domains, and refuses a pair that is not on it. When a new
+use is refused, pass the value in as an argument, or move the shared piece to the
+lowest domain that needs it. When the last use of a pair is gone, delete the pair
+from the list. Tests may use every domain.
+
+`HandbackBuildStop` in `src/runtime/build_stop.rs` cancels a private handback
+build. Storage, sync and import ask it, so it depends on no other module. It is
+bound to the thread that builds: work that a builder moves to another thread
+does not see the stop, unless the builder passes it what
+`HandbackBuildStop::signal` returns.
 
 ## Add or change code
 
@@ -39,8 +62,8 @@ binaries and tests use them. New code should use domain paths such as
    standalone commands and workspace constraints.
 
 The layout gate rejects flat source modules, nonconforming Rust names,
-tool-specific repository metadata, missing domains, and source units above the
-line ceiling.
+tool-specific repository metadata, missing domains, a new use against the
+direction of the domains, and source units above the line ceiling.
 
 ## Understand split modules
 

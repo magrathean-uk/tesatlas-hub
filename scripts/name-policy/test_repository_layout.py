@@ -107,6 +107,25 @@ class LayoutTests(unittest.TestCase):
         self.put('src/api/oversized.rs', '// line\n' * 3001)
         self.check(False)
 
+    def test_domain_direction(self):
+        self.put('src/lib.rs', 'pub use geo::{\n    gpx, terrain_cache as tiles,\n};\npub use geo::location;\n')
+        source = 'src/platform/probe.rs'
+        for text in ['use crate::geo::x;', 'use crate::{\n    db::{A, B},\n    geo::location::X,\n};',
+                     'fn f() { crate::tiles::open(); }', 'type T = crate::location::Point;']:
+            self.put(source, text + '\n')
+            with self.subTest(refused=text):
+                self.assertIn('source domain platform may not use geo', self.check(False).stderr)
+        for text in ['// crate::geo::x', 'use crate::{storage::geo, platform::gpx};', 'use crate::runtime::config;',
+                     '#[cfg(test)]\nmod checks {\n    use crate::geo::x;\n}']:
+            self.put(source, text + '\n')
+            with self.subTest(accepted=text):
+                self.check(True)
+        self.put(source, '')
+        for name in ['src/platform/probe/tests.rs', 'src/platform/probe_tests.rs', 'src/api/probe.rs']:
+            self.put(name, 'use crate::geo::x;\n')
+            with self.subTest(accepted=name):
+                self.check(True)
+
     def test_owner_lock(self):
         self.check(True)
         self.put('NOTICE', 'Changed notice\n')

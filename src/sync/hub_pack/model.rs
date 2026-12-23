@@ -831,7 +831,7 @@ pub struct ProjectionChargeSample {
 }
 
 /// Exact selected-car `car_settings` physical values for the schema-2.2
-/// local candidate. This is deliberately distinct from the compatibility
+/// physical capture. This is deliberately distinct from the compatibility
 /// `ProjectionCarSettings`, which resolves source defaults and has no source
 /// `id` identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -846,7 +846,7 @@ pub struct ProjectionCarSettingsV2_2 {
     pub lfp_battery: bool,
 }
 
-/// Exact selected-car physical values for the schema-2.2 local candidate.
+/// Exact selected-car physical values for the schema-2.2 physical capture.
 /// In particular, this retains source integer widths, optional source text,
 /// timestamp(0) PostgreSQL binary microseconds, and source `efficiency`
 /// unchanged.
@@ -870,7 +870,7 @@ pub struct ProjectionCarV2_2 {
     pub settings_id: i64,
 }
 
-/// Exact physical `states_status` labels in the schema-2.2 local candidate.
+/// Exact physical `states_status` labels in the schema-2.2 physical capture.
 /// This is separate from the legacy string projection so the local writer
 /// cannot silently broaden the reviewed source enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -891,7 +891,7 @@ impl ProjectionStateStatusV2_2 {
     }
 }
 
-/// Exact physical `states` source row for the schema-2.2 local candidate.
+/// Exact physical `states` source row for the schema-2.2 physical capture.
 /// Timestamp fields are PostgreSQL binary timestamp microseconds relative to
 /// 2000-01-01, retained as raw signed i64 values including infinity sentinels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -903,7 +903,7 @@ pub struct ProjectionStateV2_2 {
     pub end_date_pg_us: Option<i64>,
 }
 
-/// Exact physical `updates` source row for the schema-2.2 local candidate.
+/// Exact physical `updates` source row for the schema-2.2 physical capture.
 /// Timestamp fields retain PostgreSQL binary timestamp microseconds verbatim;
 /// nullable end/version values deliberately receive no interval, trim, or
 /// default policy at this boundary.
@@ -942,7 +942,7 @@ pub struct ProjectionAddressV2_2 {
 }
 
 /// A normalized, selected-car-referenced source database geofence for the
-/// schema-2.2 local candidate.  Its source numerics use exact fixed scales:
+/// schema-2.2 physical capture.  Its source numerics use exact fixed scales:
 /// latitude/longitude e6, cost-per-unit e4, and session-fee e2.  `radius`
 /// preserves the source `smallint` verbatim, including zero and signed bounds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1031,7 +1031,7 @@ pub struct ProjectionPositionV2_2 {
 }
 
 /// Exact physical source database `charging_processes` values for the schema-2.2
-/// local candidate. Compatibility charge summaries are deliberately absent:
+/// physical capture. Compatibility charge summaries are deliberately absent:
 /// this type keeps raw source IDs, timestamps, tagged NUMERIC values, and
 /// nullable source fields without interval, SOC, or relation-closure policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1088,7 +1088,7 @@ pub struct ProjectionChargeV2_2 {
 }
 
 /// Exact physical source-wide source database `settings` singleton for the schema-2.2
-/// local candidate. It deliberately remains independent of a selected car:
+/// physical capture. It deliberately remains independent of a selected car:
 /// URLs stay opaque nullable source text, language/theme keep their physical
 /// text domain, and timestamp(0) values retain raw PostgreSQL microseconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1106,7 +1106,7 @@ pub struct ProjectionGlobalSettingsV2_2 {
     pub updated_at_pg_us: i64,
 }
 
-/// A separate full-only schema-2.2 local candidate snapshot. It intentionally
+/// A separate full-only schema-2.2 physical capture snapshot. It intentionally
 /// does not reuse `ProjectionSnapshot`: 2.0/2.1 carry flattened labels, while
 /// 2.2 carries exact local physical rows. Selected-car source scope is checked
 /// in Rust; this V3 local schema deliberately emits no SQLite FKs. Some source

@@ -154,6 +154,7 @@ pub(super) fn overlay_table_max(connection: &Connection, table: &'static str) ->
 }
 
 impl HeadSeed {
+    #[cfg(test)]
     pub(crate) fn from_rows(rows: Vec<LiveRow>, max_ids: BTreeMap<&'static str, i64>) -> Self {
         Self { rows, max_ids }
     }
@@ -590,10 +591,8 @@ impl LiveStore {
             .optional()?)
     }
 
-    /// Applies the read model's mutations after the cursor, in one
-    /// transaction. Mutations at or below the cursor are skipped (a replay);
-    /// a gap above it is an error. Nothing is stored when the answer is
-    /// `NeedsRotation`.
+    /// [`Self::apply_mutations_exact`] without exact rows.
+    #[cfg(test)]
     pub(crate) fn apply_mutations(
         &mut self,
         vehicle_id: Uuid,
@@ -602,9 +601,14 @@ impl LiveStore {
         self.apply_mutations_exact(vehicle_id, mutations, &ExactRows::new())
     }
 
-    /// [`Self::apply_mutations`] with the recorder's exact rows of the
-    /// sessions: a drive, charging process, position or sample found in
-    /// `exact` is stored as it is there (with the positions, addresses and
+    /// Applies the read model's mutations after the cursor, in one
+    /// transaction. Mutations at or below the cursor are skipped (a replay);
+    /// a gap above it is an error. Nothing is stored when the answer is
+    /// `NeedsRotation`.
+    ///
+    /// `exact` holds the recorder's exact rows of the sessions: a drive,
+    /// charging process, position or sample found there is stored as it is
+    /// there (with the positions, addresses and
     /// geofences the session names) instead of being converted from the read
     /// model, so the live row is the row a full publication carries. The
     /// mutations still decide what is published and what folds.
@@ -648,21 +652,6 @@ impl LiveStore {
         }
     }
 
-    /// The highest id the overlay knows for a table: the head's own maximum
-    /// or a live row of the table, whichever is higher. A row above it is
-    /// new; a row at or below it is either a head row (an edit of history) or
-    /// one the overlay already holds.
-    pub(crate) fn known_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
-        let head_max: BTreeMap<String, i64> =
-            serde_json::from_str(&head_max_ids(&self.connection, vehicle_id)?).map_err(LiveStoreError::Json)?;
-        let live: Option<i64> = self.connection.query_row(
-            "SELECT MAX(row_id) FROM live_rows WHERE vehicle_id = ?1 AND table_name = ?2 AND origin = 1",
-            params![vehicle_id.to_string(), table],
-            |row| row.get(0),
-        )?;
-        Ok(head_max.get(table).copied().unwrap_or(0).max(live.unwrap_or(0)))
-    }
-
     /// The upper bound used by the active head for this table.
     #[cfg(test)]
     pub(crate) fn head_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
@@ -692,11 +681,6 @@ impl LiveStore {
             )?;
         }
         Ok((maxima.get("drives").copied().unwrap_or(0), maxima.get("charging_processes").copied().unwrap_or(0)))
-    }
-
-    /// Whether the overlay holds a live row.
-    pub(crate) fn has_live_row(&self, vehicle_id: Uuid, table: &'static str, id: i64) -> Result<bool, LiveStoreError> {
-        Ok(stored_row(&self.connection, vehicle_id, table, id)?.is_some_and(|stored| stored.origin == 1))
     }
 
     /// The ids of the live rows of a table (the roots and rows the overlay
@@ -893,8 +877,9 @@ impl LiveStore {
         })
     }
 
-    /// Every row the overlay holds (head context and live), for a fold or a
-    /// comparison. Live rows only with `live_only`.
+    /// Every row the overlay holds (head context and live), for a comparison
+    /// in tests. Live rows only with `live_only`.
+    #[cfg(test)]
     pub(crate) fn rows(&self, vehicle_id: Uuid, live_only: bool) -> Result<Vec<LiveRow>, LiveStoreError> {
         let mut statement = self.connection.prepare(
             "SELECT table_name, row_id, row_blob FROM live_rows
@@ -955,24 +940,6 @@ impl LiveStore {
             |row| row.get(0),
         )?;
         Ok((live as u64 >= bound.max_live_rows).then_some(FoldReason::LiveRows))
-    }
-
-    pub(super) fn stored_row(
-        &self,
-        vehicle_id: Uuid,
-        table: &'static str,
-        id: i64,
-    ) -> Result<Option<StoredRow>, LiveStoreError> {
-        stored_row(&self.connection, vehicle_id, table, id)
-    }
-
-    pub(super) fn children(
-        &self,
-        vehicle_id: Uuid,
-        table: &'static str,
-        parent_id: i64,
-    ) -> Result<Vec<StoredRow>, LiveStoreError> {
-        children_of(&self.connection, vehicle_id, table, parent_id)
     }
 }
 

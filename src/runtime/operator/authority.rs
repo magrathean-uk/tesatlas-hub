@@ -39,6 +39,8 @@ use crate::collection::window::{
     WindowStatus,
 };
 use crate::import::source_db::importer::{HandbackRunFile, HandbackRunGuard};
+// The store still names the stop through this module.
+pub(crate) use crate::runtime::build_stop::HandbackBuildStop;
 
 /// Login-keychain service holding the Hub's consumption anchor (ruling R3).
 pub const HUB_ANCHOR_SERVICE: &str = "Tesatlas Hub Window";
@@ -1071,70 +1073,6 @@ impl<'a> HandbackGateClock<'a> {
             }
         }
         Ok(None)
-    }
-}
-
-thread_local! {
-    static HANDBACK_BUILD_STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Cancellation is scoped to the private build on this thread. The shared
-/// builders also serve direct imports and FINAL, where they run to completion.
-pub(crate) struct HandbackBuildStop(Option<Arc<AtomicBool>>);
-
-impl HandbackBuildStop {
-    fn enter(stop: &Arc<AtomicBool>) -> Self {
-        Self(HANDBACK_BUILD_STOP.with(|slot| slot.replace(Some(Arc::clone(stop)))))
-    }
-
-    fn requested() -> bool {
-        HANDBACK_BUILD_STOP.with(|slot| {
-            slot.borrow().as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed))
-        })
-    }
-
-    pub(crate) fn signal() -> Option<Arc<AtomicBool>> {
-        HANDBACK_BUILD_STOP.with(|slot| slot.borrow().clone())
-    }
-
-    pub(crate) fn check() -> std::io::Result<()> {
-        if Self::requested() {
-            // Read::read and io::copy retry Interrupted.
-            return Err(std::io::Error::other("handback build stopped"));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn watch_sql(connection: &mut rusqlite::Connection) -> rusqlite::Result<()> {
-        if HANDBACK_BUILD_STOP.with(|slot| slot.borrow().is_some()) {
-            connection.progress_handler(4096, Some(Self::requested))?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn copy(
-        source: &mut impl std::io::Read,
-        target: &mut impl std::io::Write,
-    ) -> std::io::Result<u64> {
-        struct CheckedReader<R>(R);
-        impl<R: std::io::Read> std::io::Read for CheckedReader<R> {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                HandbackBuildStop::check()?;
-                self.0.read(buffer)
-            }
-        }
-        if HANDBACK_BUILD_STOP.with(|slot| slot.borrow().is_some()) {
-            std::io::copy(&mut CheckedReader(source), target)
-        } else {
-            std::io::copy(source, target)
-        }
-    }
-}
-
-impl Drop for HandbackBuildStop {
-    fn drop(&mut self) {
-        HANDBACK_BUILD_STOP.with(|slot| slot.replace(self.0.take()));
     }
 }
 

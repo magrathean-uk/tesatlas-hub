@@ -1849,7 +1849,7 @@ fn compare_physical_fixtures(
     root: &Path,
     old: &ProjectionSnapshotV2_2,
     new: &ProjectionSnapshotV2_2,
-) -> crate::import::source_db::physical_delta_compare::PhysicalDeltaComparison {
+) -> crate::sync::physical_delta_compare::PhysicalDeltaComparison {
     try_compare_physical_fixtures(root, old, new, 64 * 1024 * 1024)
         .expect("bounded exact comparison")
 }
@@ -1860,10 +1860,10 @@ fn try_compare_physical_fixtures(
     new: &ProjectionSnapshotV2_2,
     scratch_limit: u64,
 ) -> Result<
-    crate::import::source_db::physical_delta_compare::PhysicalDeltaComparison,
-    crate::import::source_db::physical_delta_compare::PhysicalCompareError,
+    crate::sync::physical_delta_compare::PhysicalDeltaComparison,
+    crate::sync::physical_delta_compare::PhysicalCompareError,
 > {
-    use crate::import::source_db::physical_delta_compare::PhysicalDeltaComparison;
+    use crate::sync::physical_delta_compare::PhysicalDeltaComparison;
 
     let packs = root.join("packs");
     let writer =
@@ -1903,7 +1903,7 @@ fn try_compare_physical_fixtures(
 }
 
 fn raw_changes(
-    comparison: &crate::import::source_db::physical_delta_compare::PhysicalDeltaComparison,
+    comparison: &crate::sync::physical_delta_compare::PhysicalDeltaComparison,
 ) -> Vec<(String, i64, bool)> {
     let mut changes = Vec::new();
     comparison
@@ -1916,7 +1916,7 @@ fn raw_changes(
 }
 
 fn projected_scope(
-    comparison: &crate::import::source_db::physical_delta_compare::PhysicalDeltaComparison,
+    comparison: &crate::sync::physical_delta_compare::PhysicalDeltaComparison,
 ) -> Vec<(String, i64, bool)> {
     let mut scope = Vec::new();
     comparison
@@ -2019,7 +2019,7 @@ fn physical_compare_reads_all_eleven_exact_typed_tables_and_ignores_pack_metadat
 
 #[test]
 fn physical_compare_rejects_corrupt_pack_and_wrong_car_identity_with_scratch_cleanup() {
-    use crate::import::source_db::physical_delta_compare::PhysicalDeltaComparison;
+    use crate::sync::physical_delta_compare::PhysicalDeltaComparison;
 
     for corrupt in [false, true] {
         let temporary = crate::private_tempdir().unwrap();
@@ -2064,7 +2064,7 @@ fn physical_compare_rejects_corrupt_pack_and_wrong_car_identity_with_scratch_cle
         );
         assert!(matches!(
             failed,
-            Err(crate::import::source_db::physical_delta_compare::PhysicalCompareError::Pack(_))
+            Err(crate::sync::physical_delta_compare::PhysicalCompareError::Pack(_))
         ));
         assert_eq!(
             packs.join(".staging").read_dir().unwrap().count(),
@@ -2171,7 +2171,7 @@ fn physical_delta_pack_preserves_surviving_soft_child_of_deleted_drive() {
         .expect("old admission");
     let next = crate::db::physical_v3_admission_from_manifest(&next_manifest, 10)
         .expect("target admission");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &old,
         &next,
         &binding(),
@@ -2277,7 +2277,7 @@ fn physical_delta_pack_splits_a_root_from_its_children_without_duplicate_rows() 
     let next = crate::db::physical_v3_admission_from_manifest(&next_manifest, 10)
         .expect("target admission");
     let delta =
-        crate::import::source_db::physical_delta_pack::prepare_changed_set_with_chunk_target(
+        crate::sync::physical_delta_pack::prepare_changed_set_with_chunk_target(
             &old,
             &next,
             &binding(),

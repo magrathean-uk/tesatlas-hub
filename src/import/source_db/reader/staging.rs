@@ -74,11 +74,11 @@ LIMIT $2
 "#;
 
 // This is deliberately a sibling of the legacy geometry query.  It is the
-// bounded THP2.2 local-candidate source shape only; `read_geofences` and the
+// bounded THP2.2 physical capture source shape only; `read_geofences` and the
 // existing source database import compatibility path must keep their legacy f64
 // representation and query unchanged.
 // This is deliberately a separate physical query from `ADDRESSES_SQL` and
-// `read_addresses`. It is bounded local-candidate work only; the existing
+// `read_addresses`. It serves the physical capture only; the existing
 // compatibility reader keeps its three-column binary-copy shape unchanged.
 // This is deliberately separate from the legacy binary-copy drive reader.
 // It retains every selected-car physical source field without completed-row
@@ -86,12 +86,12 @@ LIMIT $2
 // This is deliberately separate from the legacy binary-copy positions reader.
 // It retains all selected-car physical source columns without joins, casts,
 // defaults, coordinate policy, or timestamp/numeric/FLOAT8 normalization.
-// Dedicated source-shaped local-candidate readers for charging history. These
+// Dedicated source-shaped capture readers for charging history. These
 // do not reuse compatibility charge/session projection: every selected-car
 // process is direct, while charge rows are scoped only through an extant
 // process INNER JOIN. That scope asserts selected ownership only; source
 // constraint state is not re-attested by the local physical slice.
-// Dedicated signed-id physical source queries for the THP2.2 local candidate.
+// Dedicated signed-id physical source queries for the THP2.2 physical capture.
 // They deliberately do not reuse legacy COPY readers or compatibility epoch-ms
 // decoders: PostgreSQL timestamp binary i64 microseconds remain raw, including
 // the source infinity sentinels.
@@ -276,7 +276,6 @@ ORDER BY source.id ASC
 LIMIT $2
 "#;
 
-#[allow(dead_code)] // local candidate only; import/publication wiring is deliberately absent.
 const UPDATES_V2_2_SQL: &str = r#"
 SELECT
   source.id,
@@ -294,7 +293,6 @@ LIMIT $2
 // Source-wide singleton settings are intentionally separate from selected-car
 // history. Cast only the four PostgreSQL enum values to text so the physical
 // reader can decode their reviewed labels without a global enum codec.
-#[allow(dead_code)] // local candidate only; import/publication wiring is deliberately absent.
 const SETTINGS_V2_2_SQL: &str = r#"
 SELECT
   source.id,
@@ -354,9 +352,8 @@ LIMIT 1
 "#;
 
 // This is a dedicated, selected-car physical source relation for the THP2.2
-// local candidate. It deliberately does not reuse the legacy `CARS` query or
+// physical capture. It deliberately does not reuse the legacy `CARS` query or
 // its lossy/default-resolving decoder, and it never joins global `settings`.
-#[allow(dead_code)] // local candidate only; import/publication wiring is deliberately absent.
 const CARS_AND_CAR_SETTINGS_V2_2_SQL: &str = r#"
 SELECT
   source.id,

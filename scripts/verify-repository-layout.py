@@ -54,6 +54,21 @@ SOURCE_DOMAINS = {
     "storage",
     "sync",
 }
+# The intended direction of docs/architecture/source-layout.md: a domain uses the ones before it.
+DOMAIN_ORDER = (
+    "platform", "storage", "geo", "auth", "sync", "import", "collection", "runtime", "api", "application",
+)
+# Uses against that direction that exist today. Remove an entry with its last use, and add none.
+KNOWN_UPWARD_USES = {
+    "platform": {"storage", "auth", "sync", "collection", "runtime", "api"},
+    "storage": {"geo", "auth", "sync", "import", "collection", "runtime", "api"},
+    "geo": {"auth", "sync", "import", "runtime"},
+    "auth": {"import", "collection", "runtime", "api"},
+    "sync": {"import", "runtime", "api"},
+    "import": {"collection", "runtime", "api"},
+    "collection": {"runtime", "api"},
+    "runtime": {"api"},
+}
 FORBIDDEN_TOOL_ROOTS = {
     ".agents",
     ".claude",
@@ -69,6 +84,14 @@ MAX_RUST_SOURCE_LINES = 3_000
 # Programme documents, not part of any release: not checked as repository content.
 EXCLUDED_PREFIX = "workspace/"
 LEGACY_RUST_LINE_LIMITS = {"src/api/server/tests.rs": 3_200}
+LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+CRATE_USE_RE = re.compile(r"\bcrate::(\w+|\{)")
+LIB_REEXPORT_RE = re.compile(r"^pub(?:\(crate\))? use (\w+)::([^;]+);", re.MULTILINE)
+# An inline test module, up to its closing brace at the start of a line.
+TEST_MODULE_RE = re.compile(
+    r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\([^)]*\))? )?mod \w+ \{\n.*?^\}$",
+    re.MULTILINE | re.DOTALL,
+)
 DOC_NAME_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$")
 RUST_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.rs$")
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
@@ -218,6 +241,52 @@ def verify_legal_lock(repo: Path, paths: set[str]) -> list[str]:
     return errors
 
 
+def use_tree_items(text: str) -> list[str]:
+    """The top-level items of a use tree, from after its opening brace."""
+    items, depth = [""], 1
+    for character in text:
+        depth += (character == "{") - (character == "}")
+        if depth == 0:
+            break
+        if character == "," and depth == 1:
+            items.append("")
+        else:
+            items[-1] += character
+    return [item.strip() for item in items if item.strip()]
+
+
+def library_names(text: str) -> dict[str, str]:
+    """The names `src/lib.rs` re-exports at the crate root, by owning domain."""
+    names = {domain: domain for domain in SOURCE_DOMAINS}
+    for domain, tree in LIB_REEXPORT_RE.findall(LINE_COMMENT_RE.sub("", text)):
+        if domain in SOURCE_DOMAINS:
+            _, brace, inner = tree.partition("{")
+            for item in use_tree_items(inner) if brace else [tree]:
+                names[re.split(r"::|\s+as\s+", item.strip())[-1]] = domain
+    return names
+
+
+def is_test_source(relative: str) -> bool:
+    *directories, name = relative.split("/")
+    return name == "tests.rs" or name.endswith("_tests.rs") or any(
+        directory.endswith("tests") for directory in directories
+    )
+
+
+def new_upward_uses(relative: str, text: str, names: dict[str, str]) -> list[str]:
+    """The domains a product source uses against the direction, beyond today's list."""
+    domain = relative.split("/")[1]
+    if domain not in DOMAIN_ORDER or is_test_source(relative):
+        return []
+    text = TEST_MODULE_RE.sub("", LINE_COMMENT_RE.sub("", text))
+    used = set()
+    for match in CRATE_USE_RE.finditer(text):
+        items = [match.group(1)] if match.group(1) != "{" else use_tree_items(text[match.end():])
+        used.update(names.get(re.match(r"\w*", item).group()) for item in items)
+    above = set(DOMAIN_ORDER[DOMAIN_ORDER.index(domain) + 1:])
+    return sorted((used & above) - KNOWN_UPWARD_USES.get(domain, set()))
+
+
 def verify(repo: Path, source_paths: set[str] | None = None) -> None:
     paths = source_paths if source_paths is not None else tracked_paths(repo)
     errors: list[str] = []
@@ -255,6 +324,9 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
     )
     if flat_rust:
         errors.append("flat source modules are forbidden: " + ", ".join(flat_rust))
+    names: dict[str, str] = {}
+    if "src/lib.rs" in paths:
+        names = library_names((repo / "src/lib.rs").read_text(encoding="utf-8", errors="replace"))
     for relative in sorted(path for path in paths if path.startswith("src/") and path.endswith(".rs")):
         parts = PurePosixPath(relative).parts
         if not RUST_NAME_RE.fullmatch(parts[-1]):
@@ -265,7 +337,8 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
                 break
         source = repo / relative
         try:
-            line_count = len(source.read_text(encoding="utf-8", errors="strict").splitlines())
+            text = source.read_text(encoding="utf-8", errors="strict")
+            line_count = len(text.splitlines())
         except (OSError, UnicodeError):
             errors.append(f"Rust source is missing or not UTF-8: {relative}")
             continue
@@ -273,6 +346,11 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
         if line_count > line_limit:
             errors.append(
                 f"Rust source exceeds {line_limit} lines: {relative} ({line_count})"
+            )
+        for used in new_upward_uses(relative, text, names):
+            errors.append(
+                f"source domain {parts[1]} may not use {used}: {relative}; "
+                "see docs/architecture/source-layout.md"
             )
     for relative in sorted(
         path for path in paths if path.startswith("docs/") and path.endswith(".md")

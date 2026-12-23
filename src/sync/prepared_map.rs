@@ -25,8 +25,8 @@ use tesatlas_compute::{
 use time::{OffsetDateTime, Time};
 use uuid::Uuid;
 
-use crate::import::source_db::physical_delta_pack::verified_immutable_pack;
-use crate::runtime::operator::authority::HandbackBuildStop;
+use crate::sync::physical_delta_pack::verified_immutable_pack;
+use crate::runtime::build_stop::HandbackBuildStop;
 
 use crate::{
     db::{HubStore, PendingPhysicalV3Admission, StoreError, StoredPack, VehicleScope},

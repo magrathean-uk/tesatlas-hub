@@ -154,7 +154,7 @@ fn shutdown_budget_cancels_import_finalising_delta_and_start_resumes_it() {
             CollectorSlot, EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater,
             WindowConfig, WindowController, WindowDeps,
         },
-        import::source_db::physical_delta_compare::before_compare,
+        sync::physical_delta_compare::before_compare,
         runtime::{
             operator::authority::{SupervisorThread, publish_window_after_handback},
             shutdown::{ShutdownBudget, SystemMonotonic},

@@ -257,7 +257,7 @@ async fn production_rotation_commits_public_head_and_retained_prior_atomically()
             binding.selected_car_id,
         )
         .unwrap();
-        let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+        let delta = crate::sync::physical_delta_pack::prepare_changed_set(
             &first.admission,
             &target,
             &binding,
@@ -519,7 +519,7 @@ async fn production_caller_publishes_noops_and_rotates_under_one_gate() {
     let expected_schema = rusqlite::Connection::open_in_memory().expect("Protocol schema memory");
     expected_schema
         .execute_batch(include_str!(
-            "../../import/source_db/physical_delta_pack_v1.sql"
+            "../physical_delta_pack_v1.sql"
         ))
         .expect("frozen Protocol SQL");
     let tables = |db: &rusqlite::Connection| -> Vec<(String, String)> {
@@ -953,7 +953,7 @@ fn physical_delta_multiple_packs_are_all_referenced_and_backed_up() {
     )
     .expect("target preview");
     let delta =
-        crate::import::source_db::physical_delta_pack::prepare_changed_set_with_chunk_target(
+        crate::sync::physical_delta_pack::prepare_changed_set_with_chunk_target(
             &first,
             &preview,
             &binding,
@@ -1292,53 +1292,6 @@ fn month_stage(root: &std::path::Path, name: &str, months: u32) -> SourceDbStage
     }
     stage.seal().expect("seal physical stage");
     stage
-}
-
-#[tokio::test]
-async fn stable_layout_rotation_reuses_the_packs_of_unchanged_months() {
-    let shared_after_rotation = |layout: PhysicalPackLayout| async move {
-        let temporary = crate::private_tempdir().expect("private store root");
-        let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
-        let binding = registered_admission_binding(&store);
-        let key = CursorKey::from_bytes([0x41; 32]);
-        TEST_PACK_LAYOUT.with(|cell| cell.set(Some(layout)));
-        let first = publish_sealed_physical_v3_stage_at(
-            &store,
-            &key,
-            binding.clone(),
-            month_stage(temporary.path(), "first", 6),
-            1_000,
-        )
-        .await
-        .expect("first head");
-        assert_eq!(first.kind, PhysicalV3PublicationKind::FirstHead);
-        let second = publish_sealed_physical_v3_stage_at(
-            &store,
-            &key,
-            binding.clone(),
-            month_stage(temporary.path(), "second", 7),
-            2_000,
-        )
-        .await
-        .expect("second head");
-        TEST_PACK_LAYOUT.with(|cell| cell.set(None));
-        assert_eq!(second.kind, PhysicalV3PublicationKind::Rotation);
-        assert_eq!(second.admission.head_sequence, 2);
-        let old: std::collections::HashSet<_> =
-            first.admission.manifest.chunks.iter().map(|c| c.sha256).collect();
-        let shared = second
-            .admission
-            .manifest
-            .chunks
-            .iter()
-            .filter(|chunk| old.contains(&chunk.sha256))
-            .count();
-        (shared, second.admission.manifest.chunks.len())
-    };
-    assert_eq!(shared_after_rotation(PhysicalPackLayout::HeadBound).await.0, 0);
-    // The roots chunk and six unchanged months keep their pack; only the new
-    // month adds one.
-    assert_eq!(shared_after_rotation(PhysicalPackLayout::Stable).await, (7, 8));
 }
 
 /// Review finding: the full snapshot's admission reserved for the cap its

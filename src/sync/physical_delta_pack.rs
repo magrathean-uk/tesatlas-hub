@@ -24,7 +24,7 @@ use crate::{
     },
     manifest_signing::ManifestSigning,
     protocol::{CursorKey, Sha256Digest},
-    runtime::operator::authority::HandbackBuildStop,
+    runtime::build_stop::HandbackBuildStop,
 };
 
 const DELTA_SQL: &str = include_str!("physical_delta_pack_v1.sql");
@@ -898,7 +898,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod n1_src_import_source_db_physical_delta_pack_rs_display_tests {
+mod n1_src_sync_physical_delta_pack_rs_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 
