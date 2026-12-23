@@ -41,6 +41,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   file under another name and makes a new key.
 - A car that was never imported no longer has its whole history loaded into memory for
   each new head.
+- The Rust libraries were brought up to date. This closes seven published advisories in
+  `serde_json`, `url`, `curve25519-dalek`, `rustix` and `tokio`.
 
 ### Check these after the upgrade
 

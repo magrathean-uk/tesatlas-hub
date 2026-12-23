@@ -351,7 +351,10 @@ mod tests {
     #[test]
     fn aws_lc_provider_is_available_to_tls_callers() {
         install_default_provider();
-        let _config = rustls::ClientConfig::builder()
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("installed provider");
+        let _config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .expect("default protocol versions")
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
     }
