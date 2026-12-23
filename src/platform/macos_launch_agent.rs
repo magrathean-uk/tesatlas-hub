@@ -33,7 +33,6 @@ const PLIST_NAME: &str = "com.tesatlas.hub.plist";
 const SERVICE_UNLOAD_ATTEMPTS: usize = (ServiceBudgets::PRODUCTION.unload.as_millis() / 100) as usize;
 const SERVICE_READY_ATTEMPTS: usize = 50;
 const SERVICE_READY_STABLE_OBSERVATIONS: usize = 10;
-const LOCK_RELEASE_ATTEMPTS: usize = 100;
 pub const DEVELOPMENT_SERVE_ENV: &str = "TESATLAS_HUB_DEVELOPMENT";
 pub const DEVELOPMENT_SERVE_MODE_ENV: &str = "TESATLAS_HUB_DEVELOPMENT_MODE";
 #[cfg(not(test))]
@@ -44,10 +43,6 @@ const SERVICE_UNLOAD_DELAY: Duration = Duration::ZERO;
 const SERVICE_READY_DELAY: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const SERVICE_READY_DELAY: Duration = Duration::ZERO;
-#[cfg(not(test))]
-const LOCK_RELEASE_DELAY: Duration = Duration::from_millis(100);
-#[cfg(test)]
-const LOCK_RELEASE_DELAY: Duration = Duration::ZERO;
 const READINESS_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 
 include!("r78_deadlines.rs");
@@ -615,14 +610,6 @@ pub fn service_is_loaded() -> io::Result<bool> {
     service_is_loaded_with_runner(&service, &mut real_launchctl)
 }
 
-/// Wait for a stopped Serve process to release the lifetime lock, then retain
-/// the admission for the caller.
-pub fn admit_after_service_stop(
-    data_dir: &Path,
-) -> io::Result<std::sync::Arc<crate::hub_user_process::AdmittedUserHub>> {
-    wait_for_admission_with_probe(|| crate::hub_user_process::AdmittedUserHub::admit(data_dir))
-}
-
 /// Prove that the installed job is running, owns the Hub lifetime lock, and
 /// returns application readiness bound to that PID and exact loaded configuration.
 pub fn wait_for_installed_readiness(
@@ -642,17 +629,10 @@ pub fn wait_for_current_installed_readiness() -> io::Result<()> {
     wait_for_installed_readiness(&config, digest)
 }
 
-/// Start after the caller validated the exact loaded configuration.
-pub fn start_preflighted_installed() -> io::Result<()> {
-    let plist = installed_plist()?;
-    let (domain, service) = service_identifiers();
-    start_installed_with_runner(&plist, &domain, &service, &mut real_launchctl)
-}
-
 /// Persistently stop the per-user LaunchAgent: disable, then bootout, then wait
 /// until it is unloaded. The service stays disabled across logins until the app's
 /// Start Hub enables it. Never use this for a transient stop: a disabled job
-/// cannot be loaded, and start_preflighted_installed issues no enable. A transient
+/// cannot be loaded, and [`load_installed`] issues no enable. A transient
 /// stop is [`pause_installed`].
 pub fn stop_installed() -> io::Result<()> {
     let (_, service) = service_identifiers();
@@ -944,38 +924,6 @@ fn installed_plist() -> io::Result<PathBuf> {
     Ok(plist)
 }
 
-fn start_installed_with_runner(
-    plist: &Path,
-    domain: &str,
-    service: &str,
-    runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
-) -> io::Result<()> {
-    if !service_is_loaded_with_runner(service, runner)? {
-        run_launchctl(
-            runner,
-            &[
-                std::ffi::OsStr::new("bootstrap"),
-                std::ffi::OsStr::new(domain),
-                plist.as_os_str(),
-            ],
-        )?;
-    }
-    run_launchctl(
-        runner,
-        &[
-            std::ffi::OsStr::new("kickstart"),
-            std::ffi::OsStr::new("-k"),
-            std::ffi::OsStr::new(service),
-        ],
-    )?;
-    if !service_is_loaded_with_runner(service, runner)? {
-        return Err(io::Error::other(
-            "Hub LaunchAgent is not loaded after start",
-        ));
-    }
-    Ok(())
-}
-
 fn stop_installed_with_runner(
     service: &str,
     runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
@@ -994,25 +942,6 @@ fn pause_installed_with_runner(
     ];
     let _ = runner(&bootout)?;
     wait_for_service_unloaded_with_runner(service, runner)
-}
-
-fn wait_for_admission_with_probe<T>(
-    mut admit: impl FnMut() -> Result<T, crate::hub_user_process::UserLifetimeLockError>,
-) -> io::Result<T> {
-    for attempt in 0..LOCK_RELEASE_ATTEMPTS {
-        match admit() {
-            Ok(admission) => return Ok(admission),
-            Err(crate::hub_user_process::UserLifetimeLockError::AlreadyRunning) => {}
-            Err(error) => return Err(io::Error::other(error)),
-        }
-        if attempt + 1 < LOCK_RELEASE_ATTEMPTS {
-            std::thread::sleep(LOCK_RELEASE_DELAY);
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "Hub lifetime lock is still held after service stop",
-    ))
 }
 
 fn wait_for_service_unloaded_with_runner(

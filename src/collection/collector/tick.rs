@@ -132,8 +132,8 @@ impl IdentityCache {
     /// or, on the process's first resolution of the car, stored so that
     /// registration would leave it unchanged (M04-T01). That stored identity is
     /// read, not registered again: no write and no transaction of its own. It is
-    /// matched on the identity (source key, Tesla id and VIN aliases), as the Fleet
-    /// receiver does, not on the display name: the lifecycle commit keeps
+    /// matched on the identity (source key, Tesla id and VIN aliases), not on the
+    /// display name: the lifecycle commit keeps
     /// `vehicles.display_name` to the car's projected name, so the listed name
     /// would never match it after a restart. `None` when the car must be
     /// registered (new, or its descriptor changed while the process runs).
@@ -661,84 +661,13 @@ fn store_discovery_in_transaction(
 /// variant): each snapshot with its lifecycle delta, then each car's settings,
 /// materialised car and lifecycle catch-up, as `persist_collection_mode` and
 /// `materialise_lifecycle_for_collection_provider` do on their own transactions.
+/// Each accepted snapshot the transaction inserted is marked in `admissions`
+/// (M04-T11).
+#[allow(clippy::too_many_arguments)]
 fn finish_collection_in_transaction(
     store: &HubStore,
     transaction: &rusqlite::Transaction<'_>,
     commit: &TickCommit<'_>,
-    registered: &HashMap<VehicleId, Registered>,
-    snapshots: &[SnapshotItem],
-    admissions: &[IntakeAdmission],
-    failures: usize,
-    output: &mut TickTxOutput,
-) -> Result<(), CollectorError> {
-    intake_admitted_snapshots_in_transaction(
-        store,
-        transaction,
-        &SnapshotIntake {
-            provider: commit.provider,
-            provider_feed: None,
-            observed_at_ms: None,
-            offline_drive_timeout: commit.offline_drive_timeout,
-        },
-        registered,
-        snapshots,
-        admissions,
-        failures,
-        output,
-    )
-}
-
-/// What the shared snapshot intake needs besides the transaction and the batch
-/// (G2-6 6A S5): the provider, the sparse-feed marker and `T_gap`. The tick passes
-/// its [`TickCommit`] values and no marker; the self-hosted receiver passes the
-/// Fleet provider, its `fleet_telemetry` marker and the configured timeout.
-struct SnapshotIntake<'a> {
-    provider: CollectorProvider,
-    /// `provider_feed` written at the root of each stored observation. A
-    /// marker makes the observation sparse (C1 R76): an absent or null key is
-    /// no statement. `None` stores a full record, as every tick does.
-    provider_feed: Option<&'a str>,
-    /// The time the stored observation is ordered and de-duplicated by, when the
-    /// caller knows a better one than [`observation_timestamp`] finds in the
-    /// snapshot: the receiver passes its accumulator's event-time high-water mark,
-    /// which never moves backwards and does not change when a record is replayed.
-    /// It is used only while plausible (C1 R5); otherwise the snapshot's own rule
-    /// applies.
-    observed_at_ms: Option<i64>,
-    offline_drive_timeout: Duration,
-}
-
-/// The intake body shared by the tick and the receiver (C3 R5): each snapshot with
-/// its lifecycle delta, then each car's settings, materialised car and lifecycle
-/// catch-up, all inside the caller's transaction.
-fn intake_snapshots_in_transaction(
-    store: &HubStore,
-    transaction: &rusqlite::Transaction<'_>,
-    intake: &SnapshotIntake<'_>,
-    registered: &HashMap<VehicleId, Registered>,
-    snapshots: &[SnapshotItem],
-    failures: usize,
-    output: &mut TickTxOutput,
-) -> Result<(), CollectorError> {
-    intake_admitted_snapshots_in_transaction(
-        store,
-        transaction,
-        intake,
-        registered,
-        snapshots,
-        &[],
-        failures,
-        output,
-    )
-}
-
-/// [`intake_snapshots_in_transaction`], marking in `admissions` (M04-T11) each
-/// accepted snapshot the transaction inserted.
-#[allow(clippy::too_many_arguments)]
-fn intake_admitted_snapshots_in_transaction(
-    store: &HubStore,
-    transaction: &rusqlite::Transaction<'_>,
-    intake: &SnapshotIntake<'_>,
     registered: &HashMap<VehicleId, Registered>,
     snapshots: &[SnapshotItem],
     admissions: &[IntakeAdmission],
@@ -782,26 +711,15 @@ fn intake_admitted_snapshots_in_transaction(
         let input = ObservationInput {
             source_id: identity.source_id,
             vehicle_id: identity.hub_id,
-            observed_at_ms: intake
-                .observed_at_ms
-                .filter(|observed| {
-                    (K_EARLIEST_MS..=item.received_at_ms.saturating_add(K_SKEW_MS))
-                        .contains(observed)
-                })
-                .unwrap_or_else(|| observation_timestamp(&item.snapshot, item.received_at_ms)),
-            payload: observation_payload(
-                &item.snapshot,
-                &item.vehicle.state,
-                intake.provider,
-                intake.provider_feed,
-            ),
+            observed_at_ms: observation_timestamp(&item.snapshot, item.received_at_ms),
+            payload: observation_payload(&item.snapshot, &item.vehicle.state, commit.provider),
         };
         let result = store.accept_owner_observation_and_lifecycle_in_transaction(
             transaction,
             &input,
             item.received_at_ms,
             identity.pack_car_id,
-            intake.offline_drive_timeout,
+            commit.offline_drive_timeout,
         )?;
         if result.append.inserted {
             report.observations_inserted += 1;

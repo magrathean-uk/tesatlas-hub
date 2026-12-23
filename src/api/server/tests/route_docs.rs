@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 const SERVER: &str = include_str!("../../server.rs");
 const GUIDE: &str = include_str!("../../../../docs/guides/api.md");
-const ROUTERS: [&str; 2] = ["router_for_state", "fleet_telemetry_router"];
+const ROUTERS: [&str; 1] = ["router_for_state"];
 
 type Pair = (String, String);
 

@@ -1045,7 +1045,6 @@ async fn schema_22_retirement_leaves_http_responsive_and_pair_reads_bounded() {
         Some(ManifestSigning::from_cursor_key(&cursor_key)),
         Some(cursor_key),
         None,
-        None,
     );
     let app = Router::new()
         .route("/healthz", get(health))

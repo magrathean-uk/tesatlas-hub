@@ -418,7 +418,9 @@ impl HubStore {
     /// caller's transaction, which owns the commit (G2-6 6A S5). The record type
     /// must be [`RECEIVER_EVENT_RECORD_TYPE`]; it has no current row and is not
     /// delivered to the lifecycle. A replay of the same event (same vehicle,
-    /// event time and payload) inserts nothing.
+    /// event time and payload) inserts nothing. Earlier versions wrote these rows;
+    /// this one only keeps them, so the function is for tests.
+    #[cfg(test)]
     pub(crate) fn append_event_observation_in_transaction(
         transaction: &Transaction<'_>,
         input: &ObservationInput,
@@ -1919,98 +1921,6 @@ impl HubStore {
             samples.push(serde_json::from_str(&json).map_err(StoreError::DeserializeLifecycleRow)?);
         }
         Ok(samples)
-    }
-
-    pub fn restore_lifecycle_open_children(
-        &self,
-        vehicle_id: Uuid,
-        state: &mut crate::lifecycle::OpenSessionState,
-    ) -> Result<(), StoreError> {
-        let connection = self.open()?;
-        let vehicle = vehicle_id.to_string();
-        let mut statement = connection
-            .prepare(
-                "SELECT domain, parent_source_row_id, row_json
-                 FROM lifecycle_open_rows WHERE vehicle_id = ?1
-                 ORDER BY source_row_id",
-            )
-            .map_err(StoreError::Query)?;
-        if let Some(open) = state.open_drive.as_mut() {
-            open.positions.clear();
-        }
-        if let Some(open) = state.open_charge.as_mut() {
-            open.samples.clear();
-        }
-        let rows = statement
-            .query_map(params![vehicle], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(StoreError::Query)?;
-        for row in rows {
-            let (domain, parent_id, json) = row.map_err(StoreError::Query)?;
-            match domain.as_str() {
-                "position" => {
-                    let position: crate::hub_pack::ProjectionPosition =
-                        serde_json::from_str(&json).map_err(StoreError::DeserializeLifecycleRow)?;
-                    if state
-                        .open_drive
-                        .as_ref()
-                        .is_some_and(|open| Some(open.id) == parent_id)
-                    {
-                        state
-                            .open_drive
-                            .as_mut()
-                            .expect("open drive")
-                            .positions
-                            .push(position);
-                    }
-                }
-                "charge_sample" => {
-                    let sample: crate::hub_pack::ProjectionChargeSample =
-                        serde_json::from_str(&json).map_err(StoreError::DeserializeLifecycleRow)?;
-                    if state
-                        .open_charge
-                        .as_ref()
-                        .is_some_and(|open| Some(open.id) == parent_id)
-                    {
-                        state
-                            .open_charge
-                            .as_mut()
-                            .expect("open charge")
-                            .samples
-                            .push(sample);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(open) = state.open_drive.as_mut() {
-            if let Some(first) = open.positions.first() {
-                open.start_latitude = Some(first.latitude);
-                open.start_longitude = Some(first.longitude);
-                open.start_soc = first.battery_level;
-                open.start_rated_range_km = first.rated_battery_range_km;
-            }
-            open.outside_temp_sum = 0.0;
-            open.outside_temp_count = 0;
-            open.speed_max = None;
-            for position in &open.positions {
-                if let Some(value) = position.outside_temp {
-                    open.outside_temp_sum += value;
-                    open.outside_temp_count = open.outside_temp_count.saturating_add(1);
-                }
-                open.speed_max = match (open.speed_max, position.speed) {
-                    (Some(current), Some(next)) => Some(current.max(next)),
-                    (None, value) => value,
-                    (current, None) => current,
-                };
-            }
-        }
-        Ok(())
     }
 
     /// The vehicle's import watermarks as id floors (C1 R84): per id space the

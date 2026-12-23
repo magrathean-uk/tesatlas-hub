@@ -351,15 +351,6 @@ impl OutboundRequestTransport {
             Self::LegacyAuth => "legacy_auth",
         }
     }
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "owner_api" => Some(Self::OwnerApi),
-            "fleet_api" => Some(Self::FleetApi),
-            "stream" => Some(Self::Stream),
-            "legacy_auth" => Some(Self::LegacyAuth),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,20 +380,6 @@ impl OutboundRequestOperation {
             Self::StreamUnsubscribe => "stream_unsubscribe",
         }
     }
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "products" => Some(Self::Products),
-            "vehicle_probe" => Some(Self::VehicleProbe),
-            "vehicle_data" => Some(Self::VehicleData),
-            "vehicle_wake" => Some(Self::VehicleWake),
-            "vehicle_command" => Some(Self::VehicleCommand),
-            "token_refresh" => Some(Self::TokenRefresh),
-            "stream_connect" => Some(Self::StreamConnect),
-            "stream_subscribe" => Some(Self::StreamSubscribe),
-            "stream_unsubscribe" => Some(Self::StreamUnsubscribe),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,15 +399,6 @@ impl OutboundRequestSafetyClass {
             Self::ExplicitVehicleCommand => "explicit_vehicle_command",
         }
     }
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "non_wake_endpoint" => Some(Self::NonWakeEndpoint),
-            "conditional_read" => Some(Self::ConditionalRead),
-            "direct_wake_command" => Some(Self::DirectWakeCommand),
-            "explicit_vehicle_command" => Some(Self::ExplicitVehicleCommand),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,13 +412,6 @@ impl OutboundRequestPrecondition {
         match self {
             Self::NotRequired => "not_required",
             Self::StreamPowerConfirmed => "stream_power_confirmed",
-        }
-    }
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "not_required" => Some(Self::NotRequired),
-            "stream_power_confirmed" => Some(Self::StreamPowerConfirmed),
-            _ => None,
         }
     }
 }
@@ -569,23 +530,6 @@ impl OutboundRequestCompletion {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutboundRequestReceipt {
-    pub id: OutboundRequestReceiptId,
-    pub correlation_id: Uuid,
-    pub started_at_ms: i64,
-    pub completed_at_ms: Option<i64>,
-    pub duration_ms: Option<i64>,
-    pub vehicle_tesla_id: Option<i64>,
-    pub transport: OutboundRequestTransport,
-    pub operation: OutboundRequestOperation,
-    pub safety_class: OutboundRequestSafetyClass,
-    pub precondition: OutboundRequestPrecondition,
-    pub outcome: Option<OutboundRequestOutcome>,
-    pub http_status: Option<u16>,
-    pub retry_after_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

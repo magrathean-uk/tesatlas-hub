@@ -167,32 +167,10 @@ where
         refresh.register_shutdown(manager.shutdown_flag());
         manager.apply_collector_start(&collector_start.credential_view());
     }
-    let (collector_state, collector_state_rx) = watch::channel(SupervisedCollectorState::Active);
-    let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
-    let mut heartbeat_task = tokio::spawn(supervised_test_scoped(
-        run_supervised_collector_heartbeat_with(
-            store.clone(),
-            collector_lease,
-            collector_state_rx,
-            heartbeat_stop,
-            SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL,
-            Arc::new(SystemCollectorClock),
-            runtime_admission.clone(),
-            admission_fence.clone(),
-            window.clone(),
-        ),
-    ));
-    let mut terrain_worker = terrain_worker::spawn_terrain_worker(
-        config.data_dir.clone(),
-        config.terrain.clone(),
-        cursor_key.clone(),
-        write_guard.clone(),
-        store.clone(),
-    );
-    let terrain_wake = terrain_worker.wake.clone();
-    let mut startup_result = terrain_worker.wait_until_initialized().await;
-    terrain_worker.log_status_phase();
-    if startup_result.is_ok() && heartbeat_task.is_finished() {
+    let (mut workers, collector_state, mut startup_result) =
+        RunWorkers::start(store, config, collector_lease, &cursor_key, &write_guard).await;
+    let terrain_wake = workers.terrain.wake.clone();
+    if startup_result.is_ok() && workers.heartbeat_task.is_finished() {
         startup_result = Err(CollectorError::SupervisedHeartbeatTask);
     }
     if startup_result.is_ok() {
@@ -209,16 +187,13 @@ where
             .map_err(normalize_sensitive_access_error);
     }
     if startup_result.is_ok() {
-        startup_result = terrain_worker.start();
+        startup_result = workers.terrain.start();
     }
     // C5 R26: no token request is sent at start. An imported pair is refreshed
     // when the first Owner API request or stream admission needs a token, so a
     // collector that C3 has stopped sends none at all.
-    if startup_result.is_ok() && heartbeat_task.is_finished() {
-        startup_result = Err(CollectorError::SupervisedHeartbeatTask);
-    }
-    if startup_result.is_ok() && terrain_worker.task.is_finished() {
-        startup_result = Err(CollectorError::TerrainWorkerTask);
+    if startup_result.is_ok() {
+        startup_result = workers.check_running();
     }
     if startup_result.is_ok() {
         startup_result = assert_runtime_sensitive_access(runtime_admission.as_deref());
@@ -1103,7 +1078,7 @@ where
                 stop_grant.follow(allowance.into_grant());
                 (Ok(()), false, false)
             }
-            result = &mut heartbeat_task => {
+            result = &mut workers.heartbeat_task => {
                 let result = result
                     .map_err(|_| CollectorError::SupervisedHeartbeatTask)
                     .and_then(|result| result);
@@ -1111,7 +1086,7 @@ where
                 supervised_test_log(LoopEvent::RenewalEnded);
                 (result, true, false)
             }
-            result = terrain_worker.wait_until_exit() => {
+            result = workers.terrain.wait_until_exit() => {
                 (result, false, true)
             }
         }
@@ -1168,22 +1143,8 @@ where
     // that is retained to expire must not be renewed by the process that gave it up
     // (R8, B2 clarification 3). A loss that a later outcome first reveals does the
     // same where it is merged.
-    let mut heartbeat_shutdown = Some(heartbeat_shutdown);
-    let mut heartbeat_running = !heartbeat_finished;
-    macro_rules! fence_renewal {
-        ($unrecorded:expr) => {
-            fence_renewal_if_due(
-                &mut heartbeat_task,
-                &mut heartbeat_shutdown,
-                &mut heartbeat_running,
-                &mut collection_result,
-                &mut loss,
-                $unrecorded,
-            )
-            .await
-        };
-    }
-    fence_renewal!(stop == StopRecord::Unrecorded);
+    workers.heartbeat_running = !heartbeat_finished;
+    workers.fence_renewal(&mut collection_result, &mut loss, stop == StopRecord::Unrecorded).await;
 
     // Dropping the active collection future stops new work. If the loss is already
     // observed, close sockets before joining the refresh task. Otherwise join
@@ -1225,7 +1186,7 @@ where
                     cleaned = &mut cleanup => cleaned,
                     _ = &mut lost => {
                         loss.note();
-                        fence_renewal!(false);
+                        workers.fence_renewal(&mut collection_result, &mut loss, false).await;
                         cleanup.await
                     }
                 }
@@ -1235,7 +1196,7 @@ where
     };
     loss.merge(&mut collection_result, refresh_result);
     loss.merge(&mut collection_result, shutdown_result);
-    fence_renewal!(false);
+    workers.fence_renewal(&mut collection_result, &mut loss, false).await;
     // Revalidate before the streams' final frames are written.
     supervised_test_gate("before-final-frames").await;
     loss.check(runtime_admission.as_deref());
@@ -1243,7 +1204,7 @@ where
         if let Err(error) = &collection_result {
             report_terminal_auth_failure(&collector_state, error);
         }
-        fence_renewal!(false);
+        workers.fence_renewal(&mut collection_result, &mut loss, false).await;
         abort_and_clear_manual_probe_streams_without_egress(&mut streams).await;
     } else {
         // The orderly stop stores the frames the streams left queued (C3 R36), with
@@ -1305,13 +1266,13 @@ where
                 // A stop gap write that was due and did not commit leaves the stop
                 // unrecorded: the lease is retained to expire (re-check finding 1).
                 stop = drain_budget.stop_record(stop);
-                fence_renewal!(stop == StopRecord::Unrecorded);
+                workers.fence_renewal(&mut collection_result, &mut loss, stop == StopRecord::Unrecorded).await;
                 if loss.observed()
                     && let Err(error) = &collection_result
                 {
                     report_terminal_auth_failure(&collector_state, error);
                 }
-                fence_renewal!(false);
+                workers.fence_renewal(&mut collection_result, &mut loss, false).await;
             }
             None => {
                 loss.note();
@@ -1319,7 +1280,7 @@ where
                 if let Err(error) = &collection_result {
                     report_terminal_auth_failure(&collector_state, error);
                 }
-                fence_renewal!(false);
+                workers.fence_renewal(&mut collection_result, &mut loss, false).await;
                 abort_and_clear_manual_probe_streams_without_egress(&mut streams).await;
             }
         }
@@ -1329,22 +1290,17 @@ where
     // shutdown, so Serve cannot return with an idle outbound connection alive.
     drop(client);
     drop(auth);
-    let terrain_result = terrain_worker.shutdown(terrain_finished).await;
-    loss.merge(&mut collection_result, terrain_result);
-    fence_renewal!(false);
-    finish_supervised_collector(
-        store,
-        collector_lease,
-        collection_result,
-        &mut heartbeat_task,
-        heartbeat_shutdown,
-        !heartbeat_running,
-        stop,
-        loss,
-        runtime_admission.as_deref(),
-        &write_guard.replay_job,
-    )
-    .await
+    workers
+        .finish(
+            store,
+            collection_result,
+            terrain_finished,
+            stop,
+            loss,
+            runtime_admission.as_deref(),
+            &write_guard.replay_job,
+        )
+        .await
 }
 
 /// Append the `service_refused` Hub event for a car that entered service mode with
@@ -1550,6 +1506,141 @@ impl ReplayJob {
     /// Resolves once no job is running.
     async fn finished(&self) {
         drop(self.0.lock().await);
+    }
+}
+
+/// The background tasks of one supervised run, Owner or Fleet: the renewal of its
+/// lease and its terrain worker. Both runs start, check, fence and finish them here.
+struct RunWorkers {
+    lease: SupervisedCollectorLease,
+    heartbeat_task: JoinHandle<Result<(), CollectorError>>,
+    heartbeat_shutdown: Option<oneshot::Sender<()>>,
+    heartbeat_running: bool,
+    terrain: TerrainWorker,
+}
+
+impl RunWorkers {
+    /// Start both under the run's write guard and wait until the terrain worker is
+    /// initialised. Returns them with the sender of the lease's collector state and
+    /// the outcome of that initialisation.
+    async fn start(
+        store: &HubStore,
+        config: &HubConfig,
+        lease: SupervisedCollectorLease,
+        cursor_key: &CursorKey,
+        write_guard: &RunWriteGuard,
+    ) -> (
+        Self,
+        watch::Sender<SupervisedCollectorState>,
+        Result<(), CollectorError>,
+    ) {
+        let (state, state_rx) = watch::channel(SupervisedCollectorState::Active);
+        let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
+        let heartbeat_task = tokio::spawn(supervised_test_scoped(
+            run_supervised_collector_heartbeat_with(
+                store.clone(),
+                lease,
+                state_rx,
+                heartbeat_stop,
+                SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL,
+                Arc::new(SystemCollectorClock),
+                write_guard.admission.clone(),
+                write_guard.fence.clone(),
+                write_guard.window().clone(),
+            ),
+        ));
+        let mut terrain = terrain_worker::spawn_terrain_worker(
+            config.data_dir.clone(),
+            config.terrain.clone(),
+            cursor_key.clone(),
+            write_guard.clone(),
+            store.clone(),
+        );
+        let initialized = terrain.wait_until_initialized().await;
+        terrain.log_status_phase();
+        let workers = Self {
+            lease,
+            heartbeat_task,
+            heartbeat_shutdown: Some(heartbeat_shutdown),
+            heartbeat_running: true,
+            terrain,
+        };
+        (workers, state, initialized)
+    }
+
+    /// Neither task has ended; the error names the one that has.
+    fn check_running(&self) -> Result<(), CollectorError> {
+        if self.heartbeat_task.is_finished() {
+            return Err(CollectorError::SupervisedHeartbeatTask);
+        }
+        if self.terrain.task.is_finished() {
+            return Err(CollectorError::TerrainWorkerTask);
+        }
+        Ok(())
+    }
+
+    /// [`fence_renewal_if_due`] on this run's renewal.
+    async fn fence_renewal(
+        &mut self,
+        collection_result: &mut Result<(), CollectorError>,
+        loss: &mut AdmissionLoss,
+        unrecorded: bool,
+    ) {
+        fence_renewal_if_due(
+            &mut self.heartbeat_task,
+            &mut self.heartbeat_shutdown,
+            &mut self.heartbeat_running,
+            collection_result,
+            loss,
+            unrecorded,
+        )
+        .await;
+    }
+
+    /// Stop the terrain worker, then the last step of the run
+    /// ([`finish_supervised_collector`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn finish(
+        self,
+        store: &HubStore,
+        mut collection_result: Result<(), CollectorError>,
+        terrain_finished: bool,
+        stop: StopRecord,
+        mut loss: AdmissionLoss,
+        admission: Option<&crate::hub_user_process::AdmittedUserHub>,
+        replay_job: &ReplayJob,
+    ) -> Result<(), CollectorError> {
+        let Self {
+            lease,
+            mut heartbeat_task,
+            mut heartbeat_shutdown,
+            mut heartbeat_running,
+            terrain,
+        } = self;
+        let terrain_result = terrain.shutdown(terrain_finished).await;
+        loss.merge(&mut collection_result, terrain_result);
+        fence_renewal_if_due(
+            &mut heartbeat_task,
+            &mut heartbeat_shutdown,
+            &mut heartbeat_running,
+            &mut collection_result,
+            &mut loss,
+            false,
+        )
+        .await;
+        finish_supervised_collector(
+            store,
+            lease,
+            collection_result,
+            &mut heartbeat_task,
+            heartbeat_shutdown,
+            !heartbeat_running,
+            stop,
+            loss,
+            admission,
+            replay_job,
+        )
+        .await
     }
 }
 
@@ -2483,8 +2574,8 @@ fn is_compaction_catalog_capacity_error(error: &StoreError) -> bool {
 
 // Publication independent of collection (G2-6 6A S9, C-7). A Hub whose collector
 // does not run still holds derived work that must reach the lineage: the v74
-// step marks the vehicles of a retired consumer in the export outbox, and the
-// receiver publishes only what its own POSTs commit. `serve_for_admitted_user`
+// step marks the vehicles of a retired consumer in the export outbox.
+// `serve_for_admitted_user`
 // starts one task that walks the outbox in bounded keyset pages and publishes
 // each v2-based vehicle's unpublished mutations one bounded claim at a time.
 // It claims, completes and fails no outbox row; ordinary replay completes an empty

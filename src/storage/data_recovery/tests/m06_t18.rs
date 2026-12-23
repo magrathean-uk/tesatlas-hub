@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! M06-T18 (DEC-139): macOS Finder metadata at the checked roots is ignored,
 //! never restored; any other unknown member is still refused.
 

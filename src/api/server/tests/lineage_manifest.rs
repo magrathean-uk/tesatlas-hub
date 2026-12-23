@@ -79,7 +79,6 @@ fn lineage_state(store: HubStore) -> AppState {
         Some(ManifestSigning::from_cursor_key(&lineage_key())),
         Some(lineage_key()),
         None,
-        None,
     )
 }
 

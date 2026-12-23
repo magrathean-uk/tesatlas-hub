@@ -81,6 +81,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   once. A rate-limit gap stays open across a restart until the wait ends.
 - One car with an unusable name no longer makes the Fleet sign-in reject the whole
   vehicle list, and a car that waits for compaction no longer holds back the others.
+- On a Hub set up with the Fleet sign-in, a terrain worker that stops during the
+  start is reported as such, and no longer as a stopped lease renewal.
 - Terrain: the second elevation source is asked for the file name that it publishes, a
   slow but steady download may finish, and a passing read error no longer deletes a
   cached tile.
@@ -100,6 +102,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   volume with its space checked. A car without a positive EID or VID is imported.
 - A rebuild that gives way to a backup really stops first, and one that has committed
   is not repeated. A new head builds only the months whose rows changed.
+- For a car that was never imported, a change between online, asleep and offline is
+  published within six hours, not at once, because each publication rebuilds the whole
+  history. A finished drive or charge is still published straight away.
 - The log says when a history source goes away and comes back, then once an hour, and
   no longer names its account, server, database or car.
 - The catalogue no longer keeps a second copy of every recorded row: a storage reclaim
@@ -125,9 +130,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   configuration before the app saves it. The app and its service are signed with the
   hardened runtime, which keeps other programs' code out of the service that reads the
   backup password.
+- The app no longer contains the Fleet command proxy and the telemetry receiver, which
+  the Hub could not start. Building it no longer needs a Go toolchain.
 
 ### API, clients and Docker
 
+- `POST /v1/internal/fleet-telemetry` is gone. The Hub refuses a telemetry receiver in
+  its configuration, so the route only ever answered `404`.
 - A long database write no longer holds up other requests, and a device that is not
   paired can no longer use up the request slots and connections of paired ones.
 - On the loopback listener, browsers can use the allowed origins, and pack bundles work

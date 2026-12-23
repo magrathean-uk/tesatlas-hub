@@ -50,6 +50,53 @@ async fn aborting_outer_collector_owner_aborts_terrain_worker() {
         .expect("terrain task was dropped");
 }
 
+/// Both supervised runs check their background tasks here, so a terrain worker that
+/// ends during the start is not reported as a stopped lease renewal.
+#[tokio::test]
+async fn an_ended_run_worker_is_named_by_its_own_error() {
+    async fn ended() -> JoinHandle<Result<(), CollectorError>> {
+        let task = tokio::spawn(async { Ok(()) });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        task
+    }
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (wake, _wakes) = mpsc::channel(1);
+    let (_state, status) = watch::channel(TerrainStatus::new(false));
+    let mut workers = RunWorkers {
+        lease: store
+            .acquire_supervised_collector_lease(current_epoch_millis().expect("clock"))
+            .expect("lease"),
+        heartbeat_task: tokio::spawn(std::future::pending()),
+        heartbeat_shutdown: None,
+        heartbeat_running: true,
+        terrain: TerrainWorker {
+            status,
+            logged_phase: None,
+            wake,
+            initialized: None,
+            start: None,
+            stop: None,
+            task: tokio::spawn(std::future::pending()),
+        },
+    };
+    assert!(workers.check_running().is_ok());
+    workers.terrain.task.abort();
+    workers.terrain.task = ended().await;
+    assert!(matches!(
+        workers.check_running(),
+        Err(CollectorError::TerrainWorkerTask)
+    ));
+    workers.heartbeat_task.abort();
+    workers.heartbeat_task = ended().await;
+    assert!(matches!(
+        workers.check_running(),
+        Err(CollectorError::SupervisedHeartbeatTask)
+    ));
+}
+
 #[test]
 fn terrain_trust_failures_have_stable_persisted_codes() {
     use crate::platform::private_directory::PrivateDirectoryError;

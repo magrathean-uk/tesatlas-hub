@@ -1646,33 +1646,6 @@ impl HubStore {
         )
     }
 
-    /// Finalize an imported V2 base while retaining the exact immutable
-    /// projection binding that wrote it.
-    pub fn finalize_import_generation_with_binding(
-        &self,
-        run_id: Uuid,
-        source_id: Uuid,
-        vehicle_id: Uuid,
-        car_id: i64,
-        updated_at_ms: i64,
-        manifest: &SyncManifest,
-        fingerprint: Sha256Digest,
-        geofences: &[crate::source_db_projection::SourceDbGeofence],
-        binding: &ProjectionBinding,
-    ) -> Result<(), StoreError> {
-        self.finalize_import_generation_with_metadata(
-            run_id,
-            source_id,
-            vehicle_id,
-            car_id,
-            updated_at_ms,
-            manifest,
-            fingerprint,
-            geofences,
-            Some(binding),
-        )
-    }
-
     /// Finalize a direct source database V2 base together with its sealed,
     /// digest-only state. That state is the sole current-history catalogue:
     /// legacy deletion inventory requests derive their non-car view from it
@@ -2304,27 +2277,10 @@ impl HubStore {
     }
 
     /// Atomically catalogue a sealed import history snapshot and its source
-    /// fingerprint. Callers retain immutable pack chunks before this call.
-    pub fn finalize_import_snapshot(
-        &self,
-        manifest: &SyncManifest,
-        fingerprint: Sha256Digest,
-        geofences: &[crate::source_db_projection::SourceDbGeofence],
-    ) -> Result<(), StoreError> {
-        self.finalize_import_snapshot_with_metadata(
-            manifest,
-            fingerprint,
-            geofences,
-            None,
-            None,
-            None,
-        )
-    }
-
-    /// As [`Self::finalize_import_snapshot`], but records the exact V2 base
-    /// binding that was used to write the immutable pack.  All production V2
-    /// publishers must use this entry point; a later delta must never infer
-    /// account, generation, or selected car from mutable local state.
+    /// fingerprint, and record the exact V2 base binding that was used to write
+    /// the immutable pack. Callers retain immutable pack chunks before this call.
+    /// All production V2 publishers must use this entry point; a later delta must
+    /// never infer account, generation, or selected car from mutable local state.
     /// Its producers publish the store's own materialised history (the
     /// collector and terrain), which the seam guard does not refuse.
     pub fn finalize_import_snapshot_with_binding(

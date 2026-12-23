@@ -80,11 +80,6 @@ pub fn wait_for_service_unloaded_until(
     }
 }
 
-pub fn transient_pause_until(deadline: Instant, budgets: ServiceBudgets) -> io::Result<()> {
-    transient_bootout_until(deadline, budgets)?;
-    wait_for_service_unloaded_until(deadline, budgets)
-}
-
 pub fn admit_after_service_stop_until(
     data_dir: &Path,
     deadline: Instant,
@@ -271,14 +266,4 @@ pub fn wait_for_current_installed_readiness_until(
         configured_application_is_ready_with_bounds(&config, digest, pid, bounds, deadline)
             .map(|ready| ready.then_some(pid))
     })
-}
-
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn readiness_loop_for_test(
-    deadline: Instant,
-    bounds: ReadinessBounds,
-    observe: impl FnMut() -> io::Result<Option<u32>>,
-) -> io::Result<()> {
-    stable_readiness_until(deadline, bounds, observe)
 }
