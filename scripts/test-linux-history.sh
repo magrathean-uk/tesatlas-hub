@@ -239,7 +239,7 @@ EOF
 
 # ---------------------------------------------------------------------------------------------
 step "fresh guest and synthetic recorder"
-if [ "${REUSE_VM:-0}" = 1 ] && "$vm" status "$arch" | grep -q ': up'; then
+if [ "${REUSE_VM:-0}" = 1 ] && "$vm" status "$arch" | grep ': up' >/dev/null; then
     echo "reusing the running $arch guest"
 else
     "$vm" down "$arch" >/dev/null 2>&1 || true

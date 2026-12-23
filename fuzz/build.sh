@@ -36,7 +36,7 @@ rsync -a --delete \
   "$REPO/" "$FZ/repos/hub/"
 
 # 2. Toolchain: pinned nightly with rust-src (cargo-fuzz builds std with the sanitizer).
-if ! rustup toolchain list | grep -q "^${RUSTUP_TOOLCHAIN}"; then
+if ! rustup toolchain list | grep "^${RUSTUP_TOOLCHAIN}" >/dev/null; then
   rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src
 fi
 rustc --version
