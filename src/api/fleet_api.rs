@@ -64,8 +64,9 @@ const MAX_TOKEN_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// The longest a Fleet token request may take, headers and body included (C3
 /// R47, Codex R06, B2 clarification 3). The configured request timeout does not
 /// shorten it: a token request that was sent and got no answer in time costs the
-/// owner a new sign-in. Vehicle and list requests keep the configured timeout. The collector's exchange settlement allowance is longer
-/// than this and shorter than the platform shutdown allowance.
+/// owner a new sign-in. Vehicle and list requests keep the configured timeout. The
+/// process stop waits longer than this for a running exchange
+/// (`runtime::shutdown::TOKEN_EXCHANGE_STOP_WAIT`).
 pub(crate) const FLEET_TOKEN_REQUEST_MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_JSON: HeaderValue = HeaderValue::from_static("application/json");
 const CONTENT_TYPE_JSON: HeaderValue = HeaderValue::from_static("application/json");
@@ -1452,19 +1453,20 @@ impl FleetVehicleWire {
             .and_then(StreamVehicleId::try_from_i64)
             .ok_or(FleetApiError::InvalidResponse)?;
         let vin = VehicleVin::parse(&self.vin).map_err(|_| FleetApiError::InvalidResponse)?;
-        if !valid_short_text(&self.state)
-            || self.display_name.as_deref().is_some_and(|name| {
-                name.is_empty() || name.len() > 256 || name.chars().any(char::is_control)
-            })
-        {
+        if !valid_short_text(&self.state) {
             return Err(FleetApiError::InvalidResponse);
         }
+        // The name is only shown: one that cannot be used counts as absent, so it
+        // does not refuse the car and every other car of the list with it.
+        let display_name = self.display_name.filter(|name| {
+            !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+        });
         Ok(Vehicle {
             id,
             stream_id,
             vin: vin.to_string(),
             state: self.state,
-            display_name: self.display_name,
+            display_name,
             settings: ProjectionCarSettings::new_live(),
         })
     }

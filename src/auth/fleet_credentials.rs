@@ -379,8 +379,8 @@ pub fn read_fleet_partner_input(line: &[u8]) -> Result<FleetPartnerSettings, Fle
 }
 
 /// `setup-fleet public-key` inside the service: the Hub's Fleet public key
-/// as PEM, the key pair made on first use under `data_dir/secrets` (which
-/// backups exclude). The private key is never read out. Nothing is sent.
+/// as PEM, made on first use and kept under `data_dir/secrets` (which backups
+/// exclude). Its private half is not kept. Nothing is sent.
 pub fn fleet_public_key_pem(data_dir: &Path) -> Result<String, FleetPartnerRefusal> {
     crate::fleet_api::partner::keys::ensure_command_key(data_dir)
         .map(|key| key.public_pem().to_owned())
@@ -390,7 +390,7 @@ pub fn fleet_public_key_pem(data_dir: &Path) -> Result<String, FleetPartnerRefus
 /// `setup-fleet register` inside the service (design T-B3). Order, so that a
 /// refusal sends nothing it need not:
 /// 1. the input (token-named keys refused from the keys alone);
-/// 2. the Hub's key pair, made on first use;
+/// 2. the Hub's public key, made on first use;
 /// 3. the partner token (client credentials) and the registration, each
 ///    asking the window's egress gate (`window_closed` outside a window);
 /// 4. the key Tesla then holds for the domain must be the Hub's.
@@ -585,6 +585,9 @@ struct FleetExchangeJob {
     /// The manager's loss fence: the job outlives the supervisor's observation of the
     /// loss, so it consults the fence itself before every store mutation.
     loss: Option<crate::credentials::LossObserver>,
+    /// The process stop waits for this job until its answer is stored, even after
+    /// it has given up on the collector that started it (C5 R33a).
+    _running: crate::runtime::shutdown::TokenExchangeGuard,
     #[cfg(test)]
     encryption_entries: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(test)]
@@ -973,6 +976,7 @@ impl FleetAuthManager {
             #[cfg(unix)]
             admission: self.admission.clone(),
             loss: self.loss.clone(),
+            _running: crate::runtime::shutdown::TokenExchanges::process().enter(),
             #[cfg(test)]
             encryption_entries: self.encryption_entries.clone(),
             #[cfg(test)]

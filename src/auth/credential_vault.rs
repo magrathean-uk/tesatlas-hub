@@ -779,17 +779,27 @@ impl CredentialVault {
         Ok(())
     }
     /// TRANSITIONAL: V2's rotation command calls this locked entry point.
-    pub(crate) fn rotate(&self) -> Result<(), CredentialStoreError> {
+    /// Returns what [`Self::rotate_locked`] returns.
+    pub(crate) fn rotate(&self) -> Result<bool, CredentialStoreError> {
         let mut state = self.lock()?; self.exclusion_writable(&mut state, WriteAuthority::UNBOUNDED)?;
         let mut keys = self.keys.write().map_err(|_| CredentialStoreError::LockPoisoned)?;
         self.rotate_locked(&mut state, &mut keys)
+    }
+    /// Test only: a scrub beside an open read gives up at once, not after the
+    /// store's busy timeout at each try.
+    #[cfg(test)]
+    pub(crate) fn test_do_not_wait_for_readers(&self) {
+        self.lock().expect("fixture state").connection.test_connection().busy_timeout(std::time::Duration::ZERO).expect("busy timeout");
     }
     #[cfg(test)]
     pub(crate) fn test_rotation_barrier_failure(&self) {
         self.lock().expect("fixture state").connection.set_test_barrier_failure_at(Some(2));
         assert!(matches!(self.rotate(),Err(CredentialStoreError::DurabilityUnavailable)),"rotation cut after row commit");
     }
-    fn rotate_locked(&self, state: &mut VaultState, keys: &mut Option<KeyringHandle>) -> Result<(), CredentialStoreError> {
+    /// Returns whether the write-ahead log was emptied. When it was not (a
+    /// long read held it), rows sealed under the replaced key stay in it until
+    /// a later checkpoint; the rotation itself is complete either way.
+    fn rotate_locked(&self, state: &mut VaultState, keys: &mut Option<KeyringHandle>) -> Result<bool, CredentialStoreError> {
         state.writable(true)?; state.guard_read()?;
         // Only a rotation begun here generated its key after every recorded
         // exposure; a resumed one may hold a key the exposed file carried.
@@ -870,9 +880,10 @@ impl CredentialVault {
         *keys = Some(Self::key_result(state, finished)?);
         let exposed = keys.as_ref().unwrap().exposure_suspected;
         if exposed || fresh { state.connection.record_credential_keyring_exposure(exposed)?; }
-        state.connection.scrub_credential_wal()?;
+        let scrubbed = state.connection.scrub_credential_wal()?;
+        if !scrubbed { tracing::warn!(operation = "post_rotation_scrub", outcome = "pending", "credential scrub"); }
         #[cfg(test)] if let Some(seam) = self.lock_seam.lock().expect("rotation trace").as_ref() { seam.record("rotation_finished"); }
-        Ok(())
+        Ok(scrubbed)
     }
     fn key_result(state: &mut VaultState, result: Result<KeyringHandle, CredentialKeyError>) -> Result<KeyringHandle, CredentialStoreError> {
         if matches!(result, Err(CredentialKeyError::DurabilityUnavailable)) { state.read_only = true; }
@@ -1143,6 +1154,8 @@ impl CredentialVault {
         let _ = stored;
         authority.write(|| self.phase_b(&mut state, &mut keys))
     }
+    /// The data directory this vault serves.
+    pub(in crate::auth) fn data_dir(&self) -> &Path { &self.data_dir }
     /// TRANSITIONAL: V2 invokes the bounded WAL scrub after its clear completes.
     pub(crate) fn post_clear_scrub(&self) -> Result<bool, CredentialStoreError> {
         let mut state = self.lock()?; state.writable(false)?;

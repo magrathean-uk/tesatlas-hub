@@ -22,6 +22,8 @@ impl SignOutResult {
 
 /// Both clears use this process's single vault, each with its own barrier.
 /// A failed first clear never suppresses the attempt to clear the second slot.
+/// The private half of a Fleet key pair that an earlier Hub stored goes too;
+/// the public key stays, because the owner's domain still names it.
 pub fn sign_out(entry: &CredentialVaultEntry) -> SignOutResult {
     let vault = entry.vault();
     let mut committed = false;
@@ -42,6 +44,9 @@ pub fn sign_out(entry: &CredentialVaultEntry) -> SignOutResult {
     let aftercare_pending = (owner_api.is_none() || fleet_api.is_none())
         && vault.finish_clear_aftercare().is_err();
     let scrub_pending = aftercare_pending || (committed && !matches!(vault.post_clear_scrub(), Ok(true)));
+    if let Err(error) = crate::fleet_api::partner::keys::drop_stored_private_half(vault.data_dir()) {
+        tracing::warn!(operation = "fleet_private_key_removal", code = %error, "credential clean-up");
+    }
     SignOutResult { owner_api, fleet_api, rows_remain, scrub_pending }
 }
 
@@ -51,6 +56,11 @@ pub struct RotationResult {
     pub status: &'static str,
     pub rows: u64,
     pub key_age_days: u64,
+    /// The rotation is complete, but rows sealed under the replaced key are
+    /// still in the write-ahead log, because a long read held it. Reported
+    /// only when it is so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scrub_pending: bool,
 }
 
 pub fn rotate_credential_key(entry: &CredentialVaultEntry) -> Result<RotationResult, CredentialCommandError> {
@@ -58,8 +68,8 @@ pub fn rotate_credential_key(entry: &CredentialVaultEntry) -> Result<RotationRes
     for slot in [CredentialSlot::OwnerApi, CredentialSlot::FleetApi] {
         rows += u64::from(entry.vault().credential_pair_presence(slot)?.is_some());
     }
-    entry.vault().rotate()?;
-    Ok(RotationResult { status: "rotated", rows, key_age_days: 0 })
+    let scrubbed = entry.vault().rotate()?;
+    Ok(RotationResult { status: "rotated", rows, key_age_days: 0, scrub_pending: !scrubbed })
 }
 
 #[cfg(test)]
@@ -99,6 +109,19 @@ mod tests {
         }
         assert_eq!(counts(), before);
         assert!(std::fs::read(root.path().join("secrets").join("credential-keys")).expect("retained keyring") == keys, "keyring retained byte for byte");
+    }
+
+    #[test]
+    fn rotation_says_when_the_write_ahead_log_still_holds_the_replaced_ciphertext() {
+        let (root, _store, entry) = fixture();
+        entry.vault().test_do_not_wait_for_readers();
+        let reader = rusqlite::Connection::open(root.path().join("hub.sqlite")).expect("reader");
+        reader.execute_batch("BEGIN").expect("long read");
+        reader.query_row("SELECT count(*) FROM credential_pairs", [], |row| row.get::<_, i64>(0)).expect("snapshot");
+        let held = rotate_credential_key(&entry).expect("rotated beside the reader");
+        assert_eq!(serde_json::to_value(held).expect("result"), serde_json::json!({"status":"rotated","rows":2,"keyAgeDays":0,"scrubPending":true}));
+        reader.execute_batch("COMMIT").expect("the read ends");
+        assert!(!rotate_credential_key(&entry).expect("rotated alone").scrub_pending, "nothing held the log");
     }
 
     #[test]

@@ -496,6 +496,10 @@ pub struct CredentialConnection {
     barrier_directory: File,
     migration_state: CredentialMigrationRuntime,
     refresh_fence: RefreshFenceCapability,
+    /// The receipt of the last refresh this connection began. One refresh runs
+    /// at a time, so it is the only one that can still be in progress: any other
+    /// attempt without an outcome belongs to a process that has ended.
+    last_begun_refresh: Option<i64>,
     #[cfg(test)]
     now_ms: Option<i64>,
     #[cfg(test)]
@@ -595,6 +599,7 @@ impl HubStore {
                 barrier_directory,
                 migration_state: CredentialMigrationRuntime::default(),
                 refresh_fence: self.refresh_fence.clone(),
+                last_begun_refresh: None,
                 #[cfg(test)]
                 now_ms: None,
                 #[cfg(test)]
@@ -1055,7 +1060,7 @@ impl CredentialConnection {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        credential_refresh_fence(&tx, slot, lease, now)?;
+        credential_refresh_fence(&tx, slot, lease, self.last_begun_refresh, now)?;
         let row = tx
             .query_row(
                 "SELECT generation, refresh_present, refresh_fingerprint FROM
@@ -1155,6 +1160,7 @@ impl CredentialConnection {
         record_credential_commit_pragmas(&tx)?;
         before_commit();
         tx.commit().map_err(StoreError::CredentialCommit)?;
+        self.last_begun_refresh = Some(receipt);
         Ok(OutboundRequestReceiptId(receipt))
     }
     pub(crate) fn complete_credential_refresh(
@@ -2152,12 +2158,17 @@ fn credential_unresolved(connection: &Connection, slot: CredentialSlot) -> rusql
     )
 }
 /// The fence's checks inside the begin transaction: the held lease is the live,
-/// unexpired row, and no refresh of the other origin is unresolved. The own
-/// origin's unresolved attempt stays `AttemptInFlight`, checked by the caller.
+/// unexpired row, and no refresh of the other origin that this connection began
+/// is unresolved. The vault's connection is the only one that refreshes, so an
+/// unresolved attempt of the other origin from before it was opened was cut off.
+/// It keeps its own login fenced until a new sign-in, and must not hold up this
+/// one. The own origin's unresolved attempt stays `AttemptInFlight`, checked by
+/// the caller.
 fn credential_refresh_fence(
     tx: &Transaction<'_>,
     slot: CredentialSlot,
     lease: Option<Uuid>,
+    last_begun_refresh: Option<i64>,
     now: i64,
 ) -> Result<(), StoreError> {
     if let Some(instance) = lease {
@@ -2177,8 +2188,9 @@ fn credential_refresh_fence(
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM credential_refresh_attempts a JOIN
             outbound_request_receipts r ON r.id=a.receipt_id WHERE
-            a.account_id=1 AND a.slot<>?1 AND r.outcome='started')",
-            [slot.as_str()],
+            a.account_id=1 AND a.slot<>?1 AND a.receipt_id=?2 AND
+            r.outcome='started')",
+            params![slot.as_str(), last_begun_refresh],
             |row| row.get::<_, bool>(0),
         )
         .map_err(StoreError::CredentialRefreshReceipt)?;

@@ -60,9 +60,15 @@ web server.
 ## 2. Save and publish the public key
 
 Choose **Save public key** and pick a folder outside Hub's data folder and
-configuration folder. Hub creates its Fleet key pair on first use, keeps the
-private key in its own secrets folder (never in a backup) and writes only the
-public key to the file you chose.
+configuration folder. Hub creates its Fleet key on first use, keeps a copy of
+the public key in its own secrets folder (never in a backup) and writes the same
+public key to the file you chose. The private half would only sign vehicle
+commands, which Hub never sends, so Hub does not keep it.
+
+An earlier version kept the private half in `secrets/fleet-command-key.pem`.
+Hub removes it there when you next save the public key, register or sign out.
+The public key stays the same, so nothing has to be published or registered
+again.
 
 Publish that file on your domain at exactly:
 
@@ -97,7 +103,11 @@ With the window open, choose **Sign in with Tesla**. Hub starts one attempt,
 valid for 10 minutes, and the app opens Tesla's authorisation page in its own
 window. Approve both scopes: vehicle information and vehicle location. The app
 checks the returned `state`, then hands the code to the service, which exchanges
-it and stores the login. A grant that lacks either scope is refused and nothing
+it and stores the login. The service checks the `state` again before it sends the
+code. With the `setup-fleet` command, copy the `code` and the `state` from the
+address Tesla redirects your browser to, and pass both with the `binding` that
+`setup-fleet begin` printed. A code without this sign-in's `state` is refused
+and not sent. A grant that lacks either scope is refused and nothing
 is stored; sign in again and allow both.
 
 The sign-in lists your cars, and Tesla bills that request, which is why the
@@ -139,7 +149,9 @@ latest observation advances while a window is open and the car is awake.
 ## Revoke access
 
 Revoke the application from Tesla Account Security, then sign Hub out
-(`tesatlas-hub control sign-out`) to remove its stored credentials locally.
+(`tesatlas-hub control sign-out`) to remove its stored credentials locally. The
+public key stays in Hub's secrets folder, because your domain still names it; it
+gives no access to a car.
 
 Official references:
 

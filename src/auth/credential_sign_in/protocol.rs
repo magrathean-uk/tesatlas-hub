@@ -60,6 +60,20 @@ fn encode_secret(secret: &[u8; 32], kind: &'static str) -> SecretText {
     URL_SAFE_NO_PAD.encode_string(secret, output.buffer_mut());
     output
 }
+/// The state of `session` as it stands in its authorisation address and must
+/// come back in the redirect.
+fn encoded_state(session: &SignInSession) -> SecretText { encode_secret(session.state(), "expected_state") }
+
+/// Whether `returned` is the state of `session`. Every byte is compared; only
+/// the length, which is public, ends the comparison early.
+pub(super) fn state_matches(session: &SignInSession, returned: &str) -> bool {
+    crate::protocol::constant_time_eq(returned.as_bytes(), encoded_state(session).as_bytes())
+}
+
+/// The state a test's redirect returns for `session`.
+#[cfg(test)]
+pub(super) fn returned_state_for_test(session: &SignInSession) -> String { encoded_state(session).to_string() }
+
 pub fn pkce_verifier(secret: &[u8; 32]) -> SecretText { encode_secret(secret, "verifier") }
 
 pub fn pkce_challenge(verifier: &str) -> SecretText {
@@ -104,9 +118,10 @@ fn redirect_is_valid(text: &str) -> bool {
 /// The keys of `setup-fleet begin`'s input: the owner's own application, no
 /// secret (M09-T09).
 const FLEET_BEGIN_KEYS: [&str; 3] = ["clientId", "region", "redirectUri"];
-/// The keys of the `setup-fleet` redeem input, exactly these six: the
-/// `binding` is the identifier its begin answered (M09-T19 ruling 5).
-const FLEET_REDEEM_KEYS: [&str; 6] = ["code", "redirectUri", "clientId", "clientSecret", "region", "binding"];
+/// The keys of the `setup-fleet` redeem input, exactly these seven: the
+/// `binding` is the identifier its begin answered (M09-T19 ruling 5), and the
+/// `state` is the one the redirect returned beside the code.
+const FLEET_REDEEM_KEYS: [&str; 7] = ["code", "redirectUri", "clientId", "clientSecret", "region", "binding", "state"];
 
 /// The step of a Fleet sign-in whose standard input is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +129,7 @@ pub enum FleetSignInStep {
     /// `setup-fleet begin`: `clientId`, `region` and `redirectUri`.
     Begin,
     /// `setup-fleet`: `code`, `redirectUri`, `clientId`, `clientSecret`,
-    /// `region` and `binding`.
+    /// `region`, `binding` and `state`.
     Redeem,
 }
 
@@ -185,18 +200,19 @@ impl SignInSettings {
     }
 
     /// The `setup-fleet` redeem: exactly `code`, `redirectUri`, `clientId`,
-    /// `clientSecret`, `region` and `binding`. Returns the settings, which
-    /// hold the client secret, the authorisation code and the binding its
-    /// begin answered (a UUID). The input is read without escapes (M09-T19
-    /// B5): one that cannot be is `sign_in_settings_invalid` before any parse.
-    pub(super) fn fleet_redeem(line: &[u8]) -> Result<(Self, WireSecret, uuid::Uuid), CredentialCommandError> {
+    /// `clientSecret`, `region`, `binding` and `state`. Returns the settings,
+    /// which hold the client secret, the authorisation code, the binding its
+    /// begin answered (a UUID) and the state the redirect returned, unchecked.
+    /// The input is read without escapes (M09-T19 B5): one that cannot be is
+    /// `sign_in_settings_invalid` before any parse.
+    pub(super) fn fleet_redeem(line: &[u8]) -> Result<(Self, WireSecret, uuid::Uuid, WireSecret), CredentialCommandError> {
         let line = escape_free(line, SignInError::SettingsInvalid)?;
         refuse_token_keys(&line)?;
         let values = secret_object(&line, &FLEET_REDEEM_KEYS).map_err(|_| failure(SignInError::SettingsInvalid))?;
-        let [code, redirect_uri, client_id, client_secret, region, binding]: [WireSecret; 6] = values.try_into().map_err(|_| failure(SignInError::SettingsInvalid))?;
+        let [code, redirect_uri, client_id, client_secret, region, binding, state]: [WireSecret; 7] = values.try_into().map_err(|_| failure(SignInError::SettingsInvalid))?;
         if client_secret.as_str().is_empty() { return Err(failure(SignInError::SettingsInvalid)); }
         let binding = uuid::Uuid::try_parse(binding.as_str()).map_err(|_| failure(SignInError::SettingsInvalid))?;
-        Ok((Self::fleet_from(&client_id, &region, &redirect_uri, Some(client_secret))?, code, binding))
+        Ok((Self::fleet_from(&client_id, &region, &redirect_uri, Some(client_secret))?, code, binding, state))
     }
 
     /// Whether `other` names the same application, region and redirect as
@@ -336,11 +352,7 @@ impl<'a> SignInAttempt<'a> {
             *target = Some(value);
         }
         let state = state.ok_or_else(|| failure(SignInError::AnswerInvalid))?;
-        let expected_state = encode_secret(self.session.state(), "expected_state");
-        // Fixed-length comparison: every byte is visited and lengths are public.
-        let mut difference = state.len() ^ expected_state.len();
-        for (index, expected) in expected_state.bytes().enumerate() { difference |= usize::from(state.as_bytes().get(index).copied().unwrap_or(0) ^ expected); }
-        if difference != 0 { return Err(failure(SignInError::StateMismatch)); }
+        if !state_matches(&self.session, &state) { return Err(failure(SignInError::StateMismatch)); }
         match (code, error) {
             (Some(code), None) if !code.is_empty() => Ok(code),
             (None, Some(error)) if !error.is_empty() => Err(failure(SignInError::Refused(SignInRefusalCode::from_issuer_code(&error)))),

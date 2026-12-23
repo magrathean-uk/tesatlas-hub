@@ -1437,3 +1437,34 @@ fn fleet_snapshot(store: &HubStore) -> Result<Option<FleetSnapshot>,StoreError> 
         Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,Uuid::parse_str(&generation).ok(),r.get(5)?,r.get(6)?))
     }).optional().map_err(StoreError::Query)
 }
+
+/// A stop that has given up on the collector still counts the detached exchange,
+/// from its reservation until its answer is stored.
+#[tokio::test]
+async fn a_process_stop_counts_a_detached_fleet_exchange_as_running() {
+    let (root, store) = due_fleet_store();
+    let endpoint = url::Url::parse("http://127.0.0.1:9/oauth2/v3/token").expect("unused endpoint");
+    let api = FleetAuthApi::for_fake_http(endpoint, std::time::Duration::from_secs(2))
+        .expect("fake Fleet auth client");
+    let mut manager = FleetAuthManager::from_store(store, root.path()).expect("Fleet manager");
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let scripted = ScriptedExchange {
+        refreshed: crate::fleet_api::FleetRefreshedTokens {
+            access_token: FleetAccessToken::new(TEST_SCOPED_ACCESS).expect("access token"),
+            refresh_token: FleetRefreshToken::new("fleet-next-refresh").expect("refresh token"),
+            expires_in_seconds: 28_800,
+        },
+        hold: Box::pin(async move {
+            let _ = held.await;
+        }),
+    };
+    manager
+        .start_scripted_exchange(&api, SystemTime::now(), scripted)
+        .expect("the exchange starts");
+    assert!(
+        !crate::runtime::shutdown::test_support::stop_past_every_wait()
+            .wait_for_token_exchanges(&crate::runtime::shutdown::TokenExchanges::process())
+    );
+    release.send(()).expect("the exchange waits");
+    manager.finish_exchange().await.expect("the answer is stored");
+}

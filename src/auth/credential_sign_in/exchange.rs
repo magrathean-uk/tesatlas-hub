@@ -40,7 +40,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::CredentialVaultEntry;
 use crate::fleet_api::egress::{self, PermitKind, Provider};
-use super::{CredentialCommandError, SecretBuffer, SecretText, owner_client::{OWNER_CLIENT_ID, OWNER_REDIRECT_URI, OWNER_TOKEN_ENDPOINT}, protocol::{SignInSettings, parameter, token_answer}};
+use crate::runtime::shutdown::TokenExchanges;
+use super::{CredentialCommandError, SecretBuffer, SecretText, owner_client::{OWNER_CLIENT_ID, OWNER_REDIRECT_URI, OWNER_TOKEN_ENDPOINT}, protocol::{SignInSettings, parameter, state_matches, token_answer}};
 use super::super::{credential_envelope::CredentialSlot, credential_vault::{CredentialStoreError, RedeemedGrant, SignInError, SignInRefusalCode, SignInSession, WriteAuthority}};
 
 /// The longest authorisation code accepted. Tesla's codes are far shorter; the
@@ -354,6 +355,8 @@ async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_verifier: &s
     let permit = egress::ask(endpoint.as_str(), Provider::Legacy, PermitKind::TokenExchange)
         .map_err(|_| CredentialCommandError::new(WINDOW_CLOSED))?;
     let sent_at_s = now_s()?;
+    // A service stop waits until the answer is stored: the code is spent.
+    let _running = TokenExchanges::process().enter();
     let answer = match permit.bound(send(&client, endpoint, reqwest::Body::from(axum::body::Bytes::from_owner(body)), "application/json")).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) if error.is_connect() || error.is_builder() => return Err(failure(SignInError::Unavailable)),
@@ -512,6 +515,11 @@ impl FleetSignInBinding {
     /// The regional authorise address, with the Fleet scope and this
     /// binding's state, that the owner opens to sign in with Tesla.
     pub fn authorization_url(&self) -> SecretText { self.settings.authorization_url(&self.session) }
+
+    /// The state Tesla's redirect returns for this sign-in, for tests that
+    /// redeem without a redirect.
+    #[cfg(test)]
+    pub(crate) fn returned_state_for_test(&self) -> String { super::protocol::returned_state_for_test(&self.session) }
 }
 
 impl std::fmt::Debug for FleetSignInBinding {
@@ -582,9 +590,13 @@ fn fleet_request_form(settings: &SignInSettings, code: &str) -> Result<(SecretBu
 
 /// `setup-fleet` (M09-T09, M09-T19): redeems the code of the sign-in held
 /// in `held`, the newest one begun. Reads exactly `code`, `redirectUri`,
-/// `clientId`, `clientSecret`, `region` and `binding`; the binding must be the
-/// held one's and the application, region and redirect its begin's. Order, so
-/// that a refusal opens no connection and writes nothing:
+/// `clientId`, `clientSecret`, `region`, `binding` and `state`; the binding
+/// must be the held one's, the application, region and redirect its begin's,
+/// and the state the one its authorisation address carried. The operator copies
+/// the binding from this Hub's own answer, so only the state shows that the
+/// code came from this sign-in's redirect and not from another account's; an
+/// input without it is refused. Order, so that a refusal opens no connection
+/// and writes nothing:
 /// 1. the input and the binding are checked locally, and the vault for whether
 ///    it can store a login now; a refusal here keeps the held sign-in and
 ///    leaves the code unused;
@@ -638,12 +650,14 @@ fn fleet_grant_scopes(access: &str) -> Result<(), CredentialCommandError> {
 }
 
 async fn fleet_exchange_at(entry: &CredentialVaultEntry, held: &mut Option<FleetSignInBinding>, line: &[u8], stub: Option<Url>) -> Result<OwnerSignIn, CredentialCommandError> {
-    let (settings, code, binding_id) = SignInSettings::fleet_redeem(line)?;
+    let (settings, code, binding_id, state) = SignInSettings::fleet_redeem(line)?;
     let Some(begun) = held.as_ref() else { return Err(fleet_sign_in_not_begun()) };
     // Only the newest unused binding, for the same application, is redeemed.
     if begun.id() != binding_id || !begun.settings.same_application(&settings) {
         return Err(CredentialCommandError::new(SIGN_IN_BINDING_INVALID));
     }
+    if !state_matches(&begun.session, state.as_str()) { return Err(failure(SignInError::StateMismatch)); }
+    drop(state);
     if !code_is_valid(code.as_str()) { return Err(CredentialCommandError::new(SIGN_IN_MATERIAL_INVALID)); }
     // A binding past its expiry could not store the answer: the code is not
     // sent, so it is not spent at Tesla either; the binding is gone.
@@ -672,6 +686,8 @@ async fn fleet_exchange_at(entry: &CredentialVaultEntry, held: &mut Option<Fleet
     let permit = egress::ask(endpoint.as_str(), Provider::Fleet, PermitKind::TokenExchange)
         .map_err(|_| unsent(CredentialCommandError::new(WINDOW_CLOSED)))?;
     let sent_at_s = now_s().map_err(unsent)?;
+    // A service stop waits until the answer is stored: the code is spent.
+    let _running = TokenExchanges::process().enter();
     let answer = permit.bound(send(&client, endpoint, body, "application/x-www-form-urlencoded")).await;
     // A request that never left (no connection, or never built) sent nothing.
     if let Ok(Err(error)) = &answer && (error.is_connect() || error.is_builder()) {

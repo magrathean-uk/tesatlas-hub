@@ -1098,6 +1098,27 @@ async fn fleet_vehicle_data_scrubs_short_credentials_only_by_equality() {
     assert_no_credential_bytes(&log, &[SHORT_ACCESS, SHORT_REFRESH]);
 }
 
+/// The name is only shown: one that cannot be used leaves the car without a name
+/// and in the list. What identifies the car, and its state, stay strict.
+#[test]
+fn an_unusable_vehicle_name_does_not_refuse_the_car() {
+    let vehicle = |state: &str, name: &str| {
+        serde_json::from_value::<FleetVehicleWire>(serde_json::json!({
+            "id": 70, "vehicle_id": 71, "vin": TEST_VIN, "state": state, "display_name": name
+        }))
+        .expect("record")
+        .into_vehicle()
+    };
+    for name in [String::new(), "x".repeat(257), "Test\nVehicle".to_owned()] {
+        assert_eq!(vehicle("online", &name).expect("admitted").display_name, None);
+    }
+    assert_eq!(
+        vehicle("online", "Test Vehicle").expect("admitted").display_name.as_deref(),
+        Some("Test Vehicle")
+    );
+    assert_eq!(vehicle("", "Test Vehicle"), Err(FleetApiError::InvalidResponse));
+}
+
 #[tokio::test]
 async fn fleet_discovery_drops_vehicle_names_that_reflect_a_credential() {
     let log = LogCapture::start();

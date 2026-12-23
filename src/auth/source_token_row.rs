@@ -25,9 +25,15 @@ use crate::{
     },
 };
 
-const OTHER_CLIENTS_SQL: &str = "SELECT count(*) AS other_clients FROM pg_catalog.pg_stat_activity \
-    WHERE datname = current_database() AND pid <> pg_backend_pid() \
-    AND backend_type = 'client backend'";
+// PostgreSQL hides what kind of backend another role's session is from a role
+// without the right to read all statistics: `backend_type` is NULL there, while
+// the session's user stays visible. An autovacuum worker, whose row is hidden in
+// the same way, has no user and does not count.
+const OTHER_SESSIONS_SQL: &str = "SELECT \
+    count(*) FILTER (WHERE backend_type = 'client backend') AS other_clients, \
+    count(*) FILTER (WHERE backend_type IS NULL AND usesysid IS NOT NULL) AS hidden_sessions \
+    FROM pg_catalog.pg_stat_activity \
+    WHERE datname = current_database() AND pid <> pg_backend_pid()";
 
 // The length projection refuses oversized fields before the driver buffers
 // their bytes. LIMIT 2 supplies just enough lookahead to refuse ambiguity.
@@ -85,6 +91,10 @@ pub async fn read_source_token_row_with_transport(
 pub enum SourceTokenRowError {
     #[error("source_still_running")]
     SourceStillRunning,
+    /// Sessions of other roles are open that this role may not look into, so
+    /// it cannot show that the source application is stopped.
+    #[error("source_sessions_hidden")]
+    SourceSessionsHidden,
     #[error("source_token_row_missing")]
     RowMissing,
     #[error("source_token_rows_ambiguous")]
@@ -103,6 +113,7 @@ impl SourceTokenRowError {
     pub const fn code(self) -> &'static str {
         match self {
             Self::SourceStillRunning => "source_still_running",
+            Self::SourceSessionsHidden => "source_sessions_hidden",
             Self::RowMissing => "source_token_row_missing",
             Self::RowsAmbiguous => "source_token_rows_ambiguous",
             Self::TooLarge => "source_token_too_large",
@@ -111,6 +122,13 @@ impl SourceTokenRowError {
             Self::ReadFailed => "source_token_read_failed",
         }
     }
+}
+
+/// The other sessions on the source database, as the role in use sees them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OtherSessions {
+    clients: i64,
+    hidden: i64,
 }
 
 struct EncryptedRow {
@@ -124,7 +142,7 @@ struct EncryptedRow {
 // size checks, real decryption and endpoint validation remain the production path.
 trait TokenSnapshot {
     async fn prepare(&mut self) -> Result<(), SourceTokenRowError>;
-    async fn other_clients(&mut self, sql: &str) -> Result<i64, SourceTokenRowError>;
+    async fn other_sessions(&mut self, sql: &str) -> Result<OtherSessions, SourceTokenRowError>;
     async fn rows(&mut self, sql: &str, cap: i32)
     -> Result<Vec<EncryptedRow>, SourceTokenRowError>;
     async fn finish(self) -> Result<(), SourceTokenRowError>;
@@ -144,15 +162,21 @@ impl TokenSnapshot for PostgresSnapshot<'_> {
             .map_err(|_| SourceTokenRowError::ReadFailed)
     }
 
-    async fn other_clients(&mut self, sql: &str) -> Result<i64, SourceTokenRowError> {
+    async fn other_sessions(&mut self, sql: &str) -> Result<OtherSessions, SourceTokenRowError> {
         let row = self
             .session
             .client()
             .query_one(sql, &[])
             .await
             .map_err(|_| SourceTokenRowError::ReadFailed)?;
-        row.try_get("other_clients")
-            .map_err(|_| SourceTokenRowError::ReadFailed)
+        let count = |name: &str| {
+            row.try_get::<_, i64>(name)
+                .map_err(|_| SourceTokenRowError::ReadFailed)
+        };
+        Ok(OtherSessions {
+            clients: count("other_clients")?,
+            hidden: count("hidden_sessions")?,
+        })
     }
 
     async fn rows(
@@ -202,10 +226,15 @@ async fn read_snapshot(
 ) -> Result<OwnerTokens, SourceTokenRowError> {
     let result = async {
         snapshot.prepare().await?;
-        match snapshot.other_clients(OTHER_CLIENTS_SQL).await? {
-            0 => (),
-            count if count > 0 => return Err(SourceTokenRowError::SourceStillRunning),
-            _ => return Err(SourceTokenRowError::ReadFailed),
+        match snapshot.other_sessions(OTHER_SESSIONS_SQL).await? {
+            OtherSessions { clients: 0, hidden: 0 } => (),
+            OtherSessions { clients, hidden } if clients < 0 || hidden < 0 => {
+                return Err(SourceTokenRowError::ReadFailed);
+            }
+            OtherSessions { clients: 0, .. } => {
+                return Err(SourceTokenRowError::SourceSessionsHidden);
+            }
+            _ => return Err(SourceTokenRowError::SourceStillRunning),
         }
         let cap = i32::try_from(MAX_SOURCE_TOKEN_CIPHERTEXT_BYTES)
             .expect("source ciphertext cap fits PostgreSQL int4");
@@ -302,7 +331,7 @@ mod tests {
     struct FakeSnapshot {
         events: Events,
         prepare: Result<(), SourceTokenRowError>,
-        sessions: Result<i64, SourceTokenRowError>,
+        sessions: Result<OtherSessions, SourceTokenRowError>,
         rows: Result<Vec<EncryptedRow>, SourceTokenRowError>,
         finish: Result<(), SourceTokenRowError>,
     }
@@ -312,7 +341,7 @@ mod tests {
             Self {
                 events: Rc::default(),
                 prepare: Ok(()),
-                sessions: Ok(0),
+                sessions: Ok(OtherSessions { clients: 0, hidden: 0 }),
                 rows: Ok(rows),
                 finish: Ok(()),
             }
@@ -325,8 +354,8 @@ mod tests {
             self.prepare
         }
 
-        async fn other_clients(&mut self, sql: &str) -> Result<i64, SourceTokenRowError> {
-            assert_eq!(sql, OTHER_CLIENTS_SQL);
+        async fn other_sessions(&mut self, sql: &str) -> Result<OtherSessions, SourceTokenRowError> {
+            assert_eq!(sql, OTHER_SESSIONS_SQL);
             self.events.borrow_mut().push("sessions");
             self.sessions
         }
@@ -419,10 +448,12 @@ mod tests {
     #[test]
     fn source_token_row_sql_is_read_only_bounded_and_checks_other_database_clients() {
         assert_eq!(
-            OTHER_CLIENTS_SQL,
-            "SELECT count(*) AS other_clients FROM pg_catalog.pg_stat_activity \
-            WHERE datname = current_database() AND pid <> pg_backend_pid() \
-            AND backend_type = 'client backend'"
+            OTHER_SESSIONS_SQL,
+            "SELECT \
+            count(*) FILTER (WHERE backend_type = 'client backend') AS other_clients, \
+            count(*) FILTER (WHERE backend_type IS NULL AND usesysid IS NOT NULL) AS hidden_sessions \
+            FROM pg_catalog.pg_stat_activity \
+            WHERE datname = current_database() AND pid <> pg_backend_pid()"
         );
         assert_eq!(
             TOKEN_ROW_SQL,
@@ -521,22 +552,37 @@ mod tests {
 
     #[tokio::test]
     async fn source_token_row_other_clients_refused_before_row_read() {
-        for count in [1, 2, i64::MAX] {
+        for clients in [1, 2, i64::MAX] {
+            for hidden in [0, 3] {
+                let mut fake = FakeSnapshot::new(vec![valid_row()]);
+                fake.sessions = Ok(OtherSessions { clients, hidden });
+                let (result, events) = run(fake).await;
+                assert_eq!(result.unwrap_err(), SourceTokenRowError::SourceStillRunning);
+                assert_eq!(*events.borrow(), ["prepare", "sessions", "rollback"]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn source_token_row_sessions_the_role_cannot_see_into_are_refused_before_row_read() {
+        for hidden in [1, i64::MAX] {
             let mut fake = FakeSnapshot::new(vec![valid_row()]);
-            fake.sessions = Ok(count);
+            fake.sessions = Ok(OtherSessions { clients: 0, hidden });
             let (result, events) = run(fake).await;
-            assert_eq!(result.unwrap_err(), SourceTokenRowError::SourceStillRunning);
+            assert_eq!(result.unwrap_err(), SourceTokenRowError::SourceSessionsHidden);
             assert_eq!(*events.borrow(), ["prepare", "sessions", "rollback"]);
         }
     }
 
     #[tokio::test]
     async fn source_token_row_negative_session_count_fails_closed() {
-        let mut fake = FakeSnapshot::new(vec![valid_row()]);
-        fake.sessions = Ok(-1);
-        let (result, events) = run(fake).await;
-        assert_eq!(result.unwrap_err(), SourceTokenRowError::ReadFailed);
-        assert_eq!(*events.borrow(), ["prepare", "sessions", "rollback"]);
+        for (clients, hidden) in [(-1, 0), (0, -1), (1, -1)] {
+            let mut fake = FakeSnapshot::new(vec![valid_row()]);
+            fake.sessions = Ok(OtherSessions { clients, hidden });
+            let (result, events) = run(fake).await;
+            assert_eq!(result.unwrap_err(), SourceTokenRowError::ReadFailed);
+            assert_eq!(*events.borrow(), ["prepare", "sessions", "rollback"]);
+        }
     }
 
     #[tokio::test]
@@ -727,6 +773,7 @@ mod tests {
         );
         for error in [
             SourceTokenRowError::SourceStillRunning,
+            SourceTokenRowError::SourceSessionsHidden,
             SourceTokenRowError::RowMissing,
             SourceTokenRowError::RowsAmbiguous,
             SourceTokenRowError::TooLarge,

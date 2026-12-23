@@ -94,7 +94,12 @@ and a payment method with a billing limit on the developer account.
 **Steps.** The Hub app does not offer a Fleet or Tesla sign-in on a new Mac. On
 Linux, set Fleet up with the `setup-fleet` command: its steps save the public
 key, register your domain, sign you in with Tesla, find the vehicles and start
-polling. `setup-fleet --help` lists them. No token is ever pasted. A trip between polls may leave no sample.
+polling. `setup-fleet --help` lists them. No token is ever pasted. After you
+approve the sign-in, Tesla sends the browser to your redirect URI with a `code`
+and a `state`. Copy both from that one address: Hub sends the code to Tesla only
+when the state is the one this sign-in began with, so a code from someone else's
+sign-in is refused (`sign_in_state_mismatch`). A trip between polls may leave no
+sample.
 The Legacy migration procedure does not register a Fleet application.
 
 ## Path 4: Self-hosted Fleet Telemetry (not offered)

@@ -37,10 +37,10 @@ use state::AuthStop;
 pub use vocabulary::{
     ConfigurationReason, LoadFailureState, RefusalReason, RetryReason, SignOutReason,
 };
-pub(crate) use wire::{AUTH_CONNECT_TIMEOUT, build_auth_client};
+pub(crate) use wire::{AUTH_CONNECT_TIMEOUT, AUTH_TOTAL_TIMEOUT, build_auth_client};
 #[cfg(test)]
 pub(crate) use wire::{
-    AUTH_TOTAL_TIMEOUT, AnswerBody, Exchange, HUB_USER_AGENT, MAX_TOKEN_RESPONSE_BYTES,
+    AnswerBody, Exchange, HUB_USER_AGENT, MAX_TOKEN_RESPONSE_BYTES,
     REFRESH_REQUEST_HEADERS, RawAnswer, auth_client_builder_with_timeouts,
 };
 

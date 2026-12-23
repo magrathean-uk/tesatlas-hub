@@ -684,9 +684,11 @@ fn fleet_redeem_input(code: &str) -> String {
     serde_json::json!({"code": code, "redirectUri": FLEET_REDIRECT, "clientId": FLEET_CLIENT, "clientSecret": FLEET_SECRET, "region": "eu"}).to_string()
 }
 
-/// The redeem input with the binding its begin answered (M09-T19 ruling 5).
+/// The redeem input with the binding its begin answered (M09-T19 ruling 5)
+/// and the state its redirect returns.
 fn fleet_redeem_input_for(code: &str, binding: &FleetSignInBinding) -> String {
-    serde_json::json!({"code": code, "redirectUri": FLEET_REDIRECT, "clientId": FLEET_CLIENT, "clientSecret": FLEET_SECRET, "region": "eu", "binding": binding.id().to_string()}).to_string()
+    serde_json::json!({"code": code, "redirectUri": FLEET_REDIRECT, "clientId": FLEET_CLIENT, "clientSecret": FLEET_SECRET, "region": "eu", "binding": binding.id().to_string(),
+        "state": binding.returned_state_for_test()}).to_string()
 }
 
 /// A synthetic Fleet access token: a JWT shape whose claims carry `scopes`.
@@ -709,15 +711,15 @@ fn fleet_begin(entry: &CredentialVaultEntry, stub: &Stub) -> Result<FleetSignInB
 }
 
 /// Redeems `input` against the held `binding`. An input object without a
-/// `binding` key is given the held one's, so each test checks only its own
-/// defect.
+/// `binding` key is given the held one's binding and state, so each test
+/// checks only its own defect.
 async fn fleet_redeem(entry: &CredentialVaultEntry, binding: FleetSignInBinding, input: &str, stub: &Stub) -> Result<OwnerSignIn, CredentialCommandError> {
     // Inserted as text, so a duplicate or malformed member stays as written.
     let input = match serde_json::from_str::<serde_json::Value>(input) {
         Ok(serde_json::Value::Object(object)) if !object.contains_key("binding") && !object.keys().any(|key| key.to_ascii_lowercase().contains("token")) =>
-            format!("{{\"binding\":\"{}\"{}{}", binding.id(), if object.is_empty() { "" } else { "," }, &input.trim_start()[1..]),
+            format!("{{\"binding\":\"{}\",\"state\":\"{}\"{}{}", binding.id(), binding.returned_state_for_test(), if object.is_empty() { "" } else { "," }, &input.trim_start()[1..]),
         _ if input.trim_start().starts_with('{') && !input.contains("\"binding\"") && !input.to_ascii_lowercase().contains("token") =>
-            format!("{{\"binding\":\"{}\",{}", binding.id(), &input.trim_start()[1..]),
+            format!("{{\"binding\":\"{}\",\"state\":\"{}\",{}", binding.id(), binding.returned_state_for_test(), &input.trim_start()[1..]),
         _ => input.to_owned(),
     };
     let mut held = Some(binding);
@@ -810,10 +812,10 @@ async fn fleet_sign_in_redeem_exchanges_and_stores_through_the_hub_grant() {
 }
 
 /// The redeem reads exactly code, redirectUri, clientId, clientSecret,
-/// region and binding; any other shape is refused locally with no
+/// region, binding and state; any other shape is refused locally with no
 /// connection and nothing stored.
 #[tokio::test]
-async fn fleet_sign_in_redeem_reads_exactly_its_six_keys() {
+async fn fleet_sign_in_redeem_reads_exactly_its_seven_keys() {
     let (root, _store, entry) = fixture();
     let stub = Stub::spawn(Reply::Json(200, valid_answer())).await;
     let window = TestWindow::open(600);
@@ -971,6 +973,44 @@ async fn fleet_sign_in_redeem_must_finish_its_begin() {
     assert!(entry.vault().credential_pair_presence(CredentialSlot::FleetApi).expect("presence").is_none());
 }
 
+/// A code whose redirect carried another sign-in's state, or none, may come
+/// from another account: it is not sent and not used up, the login held in
+/// the store stays, and the redirect of this sign-in still redeems.
+#[tokio::test]
+async fn fleet_sign_in_code_without_this_sign_ins_state_is_never_sent() {
+    let (_root, _store, entry) = fixture();
+    let stub = Stub::spawn(Reply::Json(200, fleet_valid_answer())).await;
+    let url = || Some(Url::parse(&stub.url).expect("stub URL"));
+    let window = TestWindow::open(600);
+    let _route = window.route(&stub.url);
+    let other = fleet_begin(&entry, &stub).expect("another sign-in");
+    let foreign = other.returned_state_for_test();
+    abandon_fleet_sign_in(&entry, other);
+    let begun = fleet_begin(&entry, &stub).expect("begin");
+    let (id, own) = (begun.id(), begun.returned_state_for_test());
+    let valid = fleet_redeem_input_for("code-fleet-state-0001", &begun);
+    let mut held = Some(begun);
+    let mut one_byte_off = own.clone();
+    one_byte_off.replace_range(..1, if own.starts_with('A') { "B" } else { "A" });
+    for state in [foreign.as_str(), one_byte_off.as_str(), &own[..42], ""] {
+        let input = valid.replace(&own, state);
+        assert_ne!(input, valid);
+        let error = fleet_exchange_at(&entry, &mut held, input.as_bytes(), url()).await.unwrap_err();
+        assert_eq!(error.code(), "sign_in_state_mismatch");
+        assert_fleet_secret_free(&error, "code-fleet-state-0001");
+        assert_eq!(held.as_ref().map(FleetSignInBinding::id), Some(id), "the sign-in is kept");
+    }
+    let mut without: serde_json::Value = serde_json::from_str(&valid).expect("input");
+    without.as_object_mut().expect("object").remove("state");
+    let without = without.to_string();
+    assert_eq!(check_fleet_sign_in_input_for_test(super::super::FleetSignInStep::Redeem, &without), Some("sign_in_settings_invalid"));
+    assert_eq!(fleet_exchange_at(&entry, &mut held, without.as_bytes(), url()).await.unwrap_err().code(), "sign_in_settings_invalid");
+    assert_eq!(stub.accepted(), 0, "nothing sent");
+    assert!(entry.vault().credential_pair_presence(CredentialSlot::FleetApi).expect("presence").is_none(), "nothing stored");
+    fleet_exchange_at(&entry, &mut held, valid.as_bytes(), url()).await.expect("this sign-in's own redirect");
+    assert_eq!(stub.accepted(), 1);
+}
+
 /// Tesla's refusal reaches the operator as its fixed code and stores
 /// nothing; a code is exchanged at most once.
 #[tokio::test]
@@ -1104,7 +1144,8 @@ const ESCAPED_REDIRECT: &str = r#"https:~/~/owner.example~/fleet~/callback"#;
 const ESCAPED_SECRET: &str = r#"fleet-secret-~u0076alue~/0001"#;
 
 fn escaped_redeem_input(code: &str, binding: &FleetSignInBinding, secret: &str) -> String {
-    esc(&format!(r#"{{"code":"{code}","redirectUri":"{ESCAPED_REDIRECT}","clientId":"{FLEET_CLIENT}","clientSecret":"{secret}","region":"eu","binding":"{}"}}"#, binding.id()))
+    esc(&format!(r#"{{"code":"{code}","redirectUri":"{ESCAPED_REDIRECT}","clientId":"{FLEET_CLIENT}","clientSecret":"{secret}","region":"eu","binding":"{}","state":"{}"}}"#,
+        binding.id(), binding.returned_state_for_test()))
 }
 
 /// A client secret written with `\u` and `\/` escapes, and a redirect
@@ -1217,7 +1258,7 @@ async fn fleet_sign_in_slot_never_revives_a_superseded_attempt() {
     let _route = window.route(&stub.url);
     let slot = FleetSignInSlot::default();
     let mismatched = |code: &str| serde_json::json!({"code": code, "redirectUri": FLEET_REDIRECT, "clientId": FLEET_CLIENT,
-        "clientSecret": FLEET_SECRET, "region": "eu", "binding": uuid::Uuid::new_v4().to_string()}).to_string();
+        "clientSecret": FLEET_SECRET, "region": "eu", "binding": uuid::Uuid::new_v4().to_string(), "state": "another-state"}).to_string();
     let held_id = |slot: &FleetSignInSlot| {
         let mut taken = slot.take().expect("slot");
         let id = taken.as_mut().and_then(|taken| taken.attempt().as_ref().map(FleetSignInBinding::id));
@@ -1303,7 +1344,7 @@ async fn fleet_sign_in_unsent_connection_and_code_namespaces() {
     let begin = serde_json::json!({"clientId": other_client, "region": "eu", "redirectUri": FLEET_REDIRECT}).to_string();
     let other = fleet_begin_at(&entry, begin.as_bytes(), Some(&Url::parse(&stub.url).expect("URL"))).expect("begin");
     let input = serde_json::json!({"code": "code-fleet-namespace-0201", "redirectUri": FLEET_REDIRECT, "clientId": other_client,
-        "clientSecret": FLEET_SECRET, "region": "eu", "binding": other.id().to_string()}).to_string();
+        "clientSecret": FLEET_SECRET, "region": "eu", "binding": other.id().to_string(), "state": other.returned_state_for_test()}).to_string();
     let mut held = Some(other);
     fleet_exchange_at(&entry, &mut held, input.as_bytes(), Some(Url::parse(&stub.url).expect("URL"))).await
         .expect("the same text for another application is not a reused code");
@@ -1345,8 +1386,8 @@ fn fleet_request_form_never_grows_past_its_first_allocation() {
     let code = "c".repeat(MAX_OWNER_CODE_BYTES);
     for secret in ["s", "a-much-longer-synthetic-secret-0001"] {
         let input = serde_json::json!({"code": code, "redirectUri": FLEET_REDIRECT, "clientId": FLEET_CLIENT, "clientSecret": secret, "region": "eu",
-            "binding": uuid::Uuid::new_v4().to_string()}).to_string();
-        let (settings, code, _binding) = SignInSettings::fleet_redeem(input.as_bytes()).expect("input");
+            "binding": uuid::Uuid::new_v4().to_string(), "state": "another-state"}).to_string();
+        let (settings, code, _binding, _state) = SignInSettings::fleet_redeem(input.as_bytes()).expect("input");
         let (form, bounded) = fleet_request_form(&settings, code.as_str()).expect("form");
         assert_eq!(form.capacity(), bounded, "{secret}: the form never grew");
         assert!(form.len() <= bounded);
