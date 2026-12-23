@@ -278,8 +278,6 @@ where
         tokio::pin!(resident_control_loop);
         let collection_loop = async {
             startup_result?;
-            let mut configured_vehicles = Vec::new();
-            let mut next_settings_read = loop_now();
             'collection: loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -353,12 +351,9 @@ where
                     sleep(wait).await;
                     continue;
                 }
-                // A stream can bring the loop round ten times a second. The owner's
-                // settings do not change at that rate.
-                if streams.is_empty() || loop_now() >= next_settings_read {
-                    configured_vehicles = store.configured_tesla_vehicles()?;
-                    next_settings_read = loop_now() + CONTROL_SETTINGS_REFRESH;
-                }
+                // Read on every pass, before anything of it can write: the store refuses
+                // a row of a car the owner has just removed, which would end the run.
+                let configured_vehicles = store.configured_tesla_vehicles()?;
                 apply_settings_and_stop_streams(
                     store,
                     &mut scheduler,

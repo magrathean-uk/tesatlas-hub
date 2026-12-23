@@ -342,6 +342,14 @@
     {
       "path": "tests/fixtures/recovery-flags-7.bin",
       "sha256": "d4ca21803b574af61cc22fa55a7b4d1ef0c1e2c7ede90f71c80a01449bcc543e"
+    },
+    {
+      "path": "tests/fixtures/backup-archives/listed-v4-schema-78.tlbk",
+      "sha256": "821978b7e62e9f773f30bee8521871160bfcb8f388fdf1ef55999a5b3ec6153b"
+    },
+    {
+      "path": "tests/fixtures/backup-archives/streamed-v5-schema-85.tlbk",
+      "sha256": "d37bdc144f9a21afa92d1aac0fb50226de1e5f717e435260d634b01ff90bd899"
     }
   ]
 }
