@@ -465,7 +465,11 @@
         "macos/TesatlasHubApp/TesatlasHubApp/HubSourceCheckResult.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubConfigEditor.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubLocalNetwork.swift",
-        "macos/TesatlasHubApp/TesatlasHubApp/HubOwedRestart.swift"
+        "macos/TesatlasHubApp/TesatlasHubApp/HubOwedRestart.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubProcessRunner.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubLifecycleAuthority.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubServiceController.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubFleetOnboarding.swift"
       ],
       "globs": [
         "macos/TesatlasHubApp/TesatlasHubAppTests/*.swift"

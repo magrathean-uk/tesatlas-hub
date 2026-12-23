@@ -38,7 +38,8 @@ binaries and tests use them. New code should use domain paths such as
 2. Add the module to that domain's `mod.rs`.
 3. Keep tests beside their implementation in a `tests.rs` file or a named
    `tests/` fragment when a suite has several concerns.
-4. Split a source unit before it exceeds 3,000 lines.
+4. Split a source unit before it exceeds 3,000 lines. The layout check applies
+   this to `src/` and to the Mac app's Swift files.
 5. Run the checks relevant to the changed behaviour. See
    [Contributing](../../.github/CONTRIBUTING.md) for the validation and provenance
    requirements, and [Build from source](../guides/build-from-source.md) for

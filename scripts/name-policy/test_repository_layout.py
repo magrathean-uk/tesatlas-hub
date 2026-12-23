@@ -71,6 +71,13 @@ class LayoutTests(unittest.TestCase):
         self.put('AGENTS.md', '# Instructions\n')
         self.assertIn('1 root Markdown', self.check(True).stdout)
 
+    def test_mac_app_source_line_limit(self):
+        path = 'macos/TesatlasHubApp/TesatlasHubApp/Example.swift'
+        self.put(path, '//\n' * 3_000)
+        self.check(True)
+        self.put(path, '//\n' * 3_001)
+        self.assertIn('Swift source exceeds 3000 lines', self.check(False).stderr)
+
     def test_every_gate_file_is_required(self):
         for name in REQUIRED:
             path = self.root / name
