@@ -52,7 +52,7 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 - **No vehicle command is sent.** The public documentation promises it.
 - **No source code of the recorder project is opened, copied, translated or adapted, in any language.** The Hub is the owner's own work, and one look cannot be undone. Use the database catalogue of a running copy, measured behaviour, public documentation and release notes. `verify-own-code.py` finds attribution markers only.
 - **Tests, examples and logs use synthetic data.** No real car, place, person, address, credential or private path goes into this repository, and logs carry no vehicle identifier, position or token.
-- **A Rust source file has at most 3,000 lines.** The layout check fails above that. Its one exception is `src/api/server/tests.rs`, with a limit of 3,200. The same limit holds for the Mac app's own Swift files; `HubController.swift` and `OnboardingWindowController.swift` are still larger, and the check holds each to a limit of its own that only goes down. Split by responsibility instead of raising a limit or adding an exception.
+- **A Rust source file has at most 3,000 lines.** The layout check fails above that. Its one exception is `src/api/server/tests.rs`, with a limit of 3,200. The same limit holds for the Mac app's own Swift files. Split by responsibility instead of raising a limit or adding an exception.
 - **Every Rust source file starts with its SPDX line**, and `verify-provenance.py` fails on a tracked file without a class. `docs/legal/provenance.md` explains the classes. After you add, move or remove a file, update `provenance-manifest.json`, stage the paths and run the check.
 
 ## What needs the owner's approval

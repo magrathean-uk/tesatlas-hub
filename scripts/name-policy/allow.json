@@ -569,7 +569,7 @@
       "reason": "Deferred credential-envelope, artefact or handover-marker range; naming changes establish no clean-room clearance.",
       "authority": "2026-10-12 Independence: folds into G2-4; C10, G2-4-M2",
       "paths": [
-        "macos/TesatlasHubApp/TesatlasHubApp/HubController.swift"
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Migration.swift"
       ],
       "review_by": "2027-01-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",

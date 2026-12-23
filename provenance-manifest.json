@@ -469,7 +469,20 @@
         "macos/TesatlasHubApp/TesatlasHubApp/HubProcessRunner.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubLifecycleAuthority.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubServiceController.swift",
-        "macos/TesatlasHubApp/TesatlasHubApp/HubFleetOnboarding.swift"
+        "macos/TesatlasHubApp/TesatlasHubApp/HubFleetOnboarding.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Configuration.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Diagnostics.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+FleetSignIn.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Import.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Migration.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+OwnerSignIn.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Pairing.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+SourceTakeover.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubController+Status.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubControllerTypes.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubOnboardingTypes.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/OnboardingWindowController+Fleet.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/OnboardingWindowController+Migration.swift"
       ],
       "globs": [
         "macos/TesatlasHubApp/TesatlasHubAppTests/*.swift"

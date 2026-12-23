@@ -79,11 +79,6 @@ LEGACY_RUST_MODULE_LIMITS = {
 RUST_INCLUDE_RE = re.compile(r'^\s*include!\("([^"]+\.rs)"\);', re.MULTILINE)
 MAC_APP_SOURCES = "macos/TesatlasHubApp/TesatlasHubApp/"
 MAX_SWIFT_SOURCE_LINES = 3_000
-# Two files are larger. Lower their limits as they are split; do not raise them.
-LEGACY_SWIFT_LINE_LIMITS = {
-    MAC_APP_SOURCES + "HubController.swift": 6_700,
-    MAC_APP_SOURCES + "OnboardingWindowController.swift": 4_600,
-}
 DOC_NAME_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$")
 RUST_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.rs$")
 # A name says what the file holds; a task code belongs in its header comment.
@@ -324,7 +319,7 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
         except (OSError, UnicodeError):
             errors.append(f"Swift source is missing or not UTF-8: {relative}")
             continue
-        line_limit = LEGACY_SWIFT_LINE_LIMITS.get(relative, MAX_SWIFT_SOURCE_LINES)
+        line_limit = MAX_SWIFT_SOURCE_LINES
         if line_count > line_limit:
             errors.append(
                 f"Swift source exceeds {line_limit} lines: {relative} ({line_count})"

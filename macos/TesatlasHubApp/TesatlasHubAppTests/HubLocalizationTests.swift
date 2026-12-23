@@ -58,7 +58,7 @@ final class HubLocalizationTests: XCTestCase {
         }
         // A key that is not one whole literal at the call is found by a pattern in textKeys(in:).
         XCTAssertEqual(builtCalls.sorted(), Array(repeating: "HistoryRepairsView.swift", count: 7)
-                       + ["HubController.swift", "HubLaunchAgent.swift"]
+                       + ["HubControllerTypes.swift", "HubLaunchAgent.swift"]
                        + Array(repeating: "HubSourceCheckResult.swift", count: 2),
                        "a call with a built key needs its pattern in textKeys(in:)")
 
