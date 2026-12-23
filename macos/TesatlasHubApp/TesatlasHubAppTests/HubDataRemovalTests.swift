@@ -1237,7 +1237,9 @@ final class HubDataRemovalTests: XCTestCase {
         // the app's log (the test host's own log file here), not a discarded closure.
         let fixture = try makeFixture()
         try fixture.populate()
-        let remover = HubDataRemover.production(home: fixture.home)
+        // The test host may carry another bundle identifier, which the remover refuses.
+        let remover = HubDataRemover.production(home: fixture.home,
+                                                bundleIdentifier: HubDataRemovalTargets.bundleIdentifier)
         let plan = try remover.check()
         XCTAssertFalse(plan.entries.isEmpty)
         try FileManager.default.moveItem(at: fixture.library, to: fixture.home.appendingPathComponent("Library.moved"))
