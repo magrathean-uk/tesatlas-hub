@@ -26,7 +26,7 @@ use crate::{
     credentials::{LegacyAuthManager, OwnerTokens},
     db::{SourceDescriptor, StoreReadFault, SyncMutation, SyncMutationClaim, VehicleDescriptor},
     lifecycle::OpenSessionState,
-    owner_api::{Vehicle, VehicleData},
+    owner_api::{ProviderSecrets, Vehicle, VehicleData},
 };
 
 // Paused worker clocks must not expire while another runtime owns the pass lock.
@@ -58,8 +58,6 @@ macro_rules! terrain_test_timing {
 }
 
 include!("tests/runtime_and_setup.rs");
-#[path = "tests/receiver_corrections.rs"]
-mod receiver_corrections;
 include!("tests/legacy_auth.rs");
 include!("tests/projection_and_outbox.rs");
 include!("tests/close_count.rs");

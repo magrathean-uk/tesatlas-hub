@@ -2272,50 +2272,6 @@ impl HubStore {
             .map_err(StoreError::StreamSessionReceipt)
     }
 
-    /// Return bounded, redacted receipt metadata for one correlation after a
-    /// captured watermark. This is intentionally the only public receipt read
-    /// API; it cannot return a request URL, headers, bodies, or error text
-    /// because none are persisted.
-    pub fn outbound_request_receipts_after(
-        &self,
-        after_receipt_id: i64,
-        correlation_id: Uuid,
-        limit: u32,
-    ) -> Result<Vec<OutboundRequestReceipt>, StoreError> {
-        if after_receipt_id < 0 {
-            return Err(StoreError::InvalidOutboundRequestWatermark);
-        }
-        if limit == 0 || limit > MAX_OUTBOUND_REQUEST_QUERY_LIMIT {
-            return Err(StoreError::InvalidOutboundRequestQueryLimit {
-                actual: limit,
-                maximum: MAX_OUTBOUND_REQUEST_QUERY_LIMIT,
-            });
-        }
-        let connection = self.open_read_only_connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT id, correlation_id, started_at_ms, completed_at_ms, duration_ms,
-                        vehicle_tesla_id, transport, operation, safety_class,
-                        precondition, outcome, http_status, retry_after_seconds
-                 FROM outbound_request_receipts
-                 WHERE id > ?1 AND correlation_id = ?2
-                 ORDER BY id ASC LIMIT ?3",
-            )
-            .map_err(StoreError::OutboundRequestReceipt)?;
-        let rows = statement
-            .query_map(
-                params![
-                    after_receipt_id,
-                    correlation_id.to_string(),
-                    i64::from(limit)
-                ],
-                receipt_from_row,
-            )
-            .map_err(StoreError::OutboundRequestReceipt)?;
-        rows.map(|row| row.map_err(StoreError::OutboundRequestReceipt))
-            .collect()
-    }
-
     /// Verify a bounded, correlation-scoped no-wake audit window. Empty audit
     /// windows are intentionally not proof: until network clients emit receipt
     /// rows, a verifier must fail closed rather than treating absence of data as

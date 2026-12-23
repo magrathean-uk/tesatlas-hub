@@ -4,9 +4,8 @@
 # (cargo_lock_checksums, normalize_spdx_expression, sbom_and_notices,
 # package_license_material, spdx_identifiers, regular_file and the witness helpers
 # capture_artifact and witness_bytes, including their symlink and hard-link
-# refusals), and the substituted-bridge-lock rejection of
-# scripts/fleet-telemetry-evidence.py. These were the unit and negative tests of the
-# retired release-evidence generator.
+# refusals). These were the unit and negative tests of the retired
+# release-evidence generator.
 set -eu
 
 ROOT=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
@@ -353,37 +352,5 @@ assert module.spdx_identifiers("(MIT OR Apache-2.0) AND Unicode-3.0") == [
     "MIT", "Apache-2.0", "Unicode-3.0"
 ]
 PY
-
-# A bridge lock that no longer matches the reviewed legal lock must be rejected
-# before any receiver binary, source archive or Go module cache is read.
-mkdir -p "$TMP/substituted-repo/packaging/fleet-telemetry-bridge" "$TMP/module-cache"
-cp "$ROOT/packaging/fleet-telemetry-bridge/fleet-telemetry-bridge-lock.json" \
-    "$TMP/substituted-repo/packaging/fleet-telemetry-bridge/"
-cp "$ROOT/packaging/fleet-telemetry-bridge/fleet-telemetry-legal-lock.json" \
-    "$TMP/substituted-repo/packaging/fleet-telemetry-bridge/"
-printf '%s\n' 'placeholder receiver' >"$TMP/fleet-telemetry"
-python3 - "$TMP/substituted-repo/packaging/fleet-telemetry-bridge/fleet-telemetry-bridge-lock.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-lock = json.loads(path.read_text())
-lock["upstream"]["commit"] = "0" * 40
-path.write_text(json.dumps(lock, indent=2) + "\n")
-PY
-if python3 "$ROOT/scripts/fleet-telemetry-evidence.py" --repo "$TMP/substituted-repo" \
-    --receiver-binary "$TMP/fleet-telemetry" \
-    --source-archive "$TMP/fleet-telemetry-source.tar.gz" \
-    --module-cache "$TMP/module-cache" \
-    --output-dir "$TMP/substituted-fleet-telemetry-evidence" \
-    >"$TMP/substituted-fleet-telemetry.out" 2>&1; then
-    echo 'release-evidence closure test: substituted Fleet Telemetry lock was accepted' >&2
-    exit 1
-fi
-grep -Fq 'legal lock does not bind the bridge lock' \
-    "$TMP/substituted-fleet-telemetry.out" \
-    || { cat "$TMP/substituted-fleet-telemetry.out" >&2; exit 1; }
-[ ! -e "$TMP/substituted-fleet-telemetry-evidence" ]
 
 printf '%s\n' 'release-evidence closure test passed'

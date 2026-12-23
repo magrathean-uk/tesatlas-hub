@@ -39,7 +39,7 @@ use crate::{
         MAX_TEXT_BYTES, ProjectionBinding, ProjectionCar, ProjectionCarSettings,
         ProjectionCarSettingsPatch, ProjectionDelta, ProjectionDeltaEntity, ProjectionDrive,
         ProjectionPackError, ProjectionPackRequest, ProjectionPackWriter, ProjectionPosition,
-        ProjectionSnapshot, ProjectionTombstone, cleanup_stale_pack_staging,
+        ProjectionTombstone, cleanup_stale_pack_staging,
     },
     import_projection_state::{
         MAX_PAGE_SIZE, PriorProjectionStateLookup, SourceDbProjectionState,
@@ -94,6 +94,7 @@ pub(crate) const EXPORT_OUTBOX_VEHICLE_PAGE: usize = 256;
 
 /// Record type of a receiver alert or error event kept as one raw observation
 /// (G2-6 6A S5). It has no current row and the processed-row prune keeps it.
+#[cfg(test)]
 pub(crate) const RECEIVER_EVENT_RECORD_TYPE: &str = "fleet_telemetry_event_v1";
 
 /// The read API is deliberately capped so callers cannot accidentally turn a
@@ -162,10 +163,6 @@ const PUBLIC_CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT sample_id, charge_id, sampl
        AND (CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER), sample_id) > (?5, ?6)
      ORDER BY CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER) ASC, sample_id ASC
      LIMIT ?7";
-/// Request-ledger reads are metadata-only and bounded independently from raw
-/// observation reads so proof commands cannot accidentally load an unbounded
-/// audit history into memory.
-pub const MAX_OUTBOUND_REQUEST_QUERY_LIMIT: u32 = 10_000;
 /// Completed request receipts are eligible for normal retention cleanup after
 /// this period. Unresolved `started` receipts are never deleted automatically.
 pub const OUTBOUND_REQUEST_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;

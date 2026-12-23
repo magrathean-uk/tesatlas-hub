@@ -271,7 +271,7 @@ pub(crate) fn lineage_publication_due(data_dir: &Path, now_ms: i64, bootstrap: b
     }
     v2_lineage_rebase_requests_in(&connection)
         .is_ok_and(|requests| requests.iter().any(|(_, request)| request.is_due(now_ms)))
-        || (bootstrap && recorder_bootstrap_due_in(&connection))
+        || (bootstrap && recorder_bootstrap_due_in(&connection, now_ms))
 }
 
 // The fresh base itself (issue #106, task b). Under the publication gate the

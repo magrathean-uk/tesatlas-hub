@@ -73,7 +73,7 @@ async fn a_busy_writer_does_not_stop_the_requests_that_only_read() {
 async fn a_claim_never_spends_its_invitation_without_an_answer() {
     let temp = crate::private_tempdir().expect("private test root");
     let store = HubStore::initialize(temp.path()).expect("store");
-    let state = AppState::new(store.clone(), false, true, true, None, None, None, None);
+    let state = AppState::new(store.clone(), false, true, true, None, None, None);
     let app = router_for_state(state.clone(), CorsPolicy::default());
     let now = current_epoch_ms().expect("clock");
     let invitation = store.create_pairing("phone", now - 1, i64::MAX).expect("invitation");
@@ -166,7 +166,6 @@ async fn repeated_changes_since_requests_share_one_loaded_head() {
         true,
         Some(signing),
         Some(head.key.clone()),
-        None,
         None,
     );
     let app = router_for_state(state.clone(), CorsPolicy::default());

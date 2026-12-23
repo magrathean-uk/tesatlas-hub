@@ -5,12 +5,14 @@ use std::{
     io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{ExitCode, Stdio},
+    process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(unix)]
 use std::future::Future;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 
 use rustix::fs::{FileType, Mode, OFlags, fcntl_getfl, fcntl_setfl, fstat, open};
 use rustix::process::getuid;
@@ -80,6 +82,7 @@ include!("main/history_refresh.rs");
 include!("main/control.rs");
 include!("main/source_check.rs");
 include!("main/dispatch.rs");
+include!("main/serve.rs");
 include!("main/collection_interval.rs");
 include!("main/pack_maintenance.rs");
 include!("main/migration.rs");

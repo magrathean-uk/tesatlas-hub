@@ -29,22 +29,6 @@ pub async fn read_selected_car(
     }
 }
 
-/// Read active source database sessions and their attached rows from one validated,
-/// read-only repeatable-read snapshot. Completed history is intentionally not
-/// returned here.
-pub async fn read_open_session(
-    source: &ReadOnlySource,
-    password: &SourceDbPassword,
-    selected_car_id: i64,
-    limits: SourceDbReadLimits,
-) -> Result<SourceDbOpenSession, SourceDbReaderError> {
-    Ok(
-        read_import_session(source, password, selected_car_id, limits, None)
-            .await?
-            .session,
-    )
-}
-
 /// The active session stays bounded. A larger detached history travels with
 /// the direct capture until either the whole publication commits or it drops.
 pub(crate) struct ImportSessionRead {

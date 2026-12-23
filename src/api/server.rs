@@ -15,7 +15,7 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, FromRequest, Path, Query, State, rejection::QueryRejection},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, HeaderValue, Request, StatusCode, Uri, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -115,7 +115,6 @@ use crate::{
         validate_paired_device_name,
     },
     discovery_source_url,
-    fleet_telemetry::MAX_FLEET_TELEMETRY_INPUT_BYTES,
     http_range::{parse_single_range, unsatisfied_content_range},
     manifest_signing::ManifestSigning,
     protocol::{
@@ -505,66 +504,6 @@ pub struct AppState {
     live_wait: Arc<live_wait::LiveWait>,
     /// The live overlay of this process (hub-sync-v1@1.5.0), when one is installed.
     live_overlay: Arc<crate::runtime::live_overlay::LiveOverlaySlot>,
-    fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
-}
-
-#[derive(Clone)]
-struct FleetTelemetryIngress {
-    token_digest: Sha256Digest,
-    /// The receiver's accumulators, identity cache, clock and test hooks (6A S5).
-    receiver: Arc<crate::collector::FleetReceiver>,
-}
-
-impl FleetTelemetryIngress {
-    fn from_token_file(path: &FsPath) -> std::io::Result<Self> {
-        const MAX_TOKEN_BYTES: usize = 256;
-        const MIN_TOKEN_BYTES: usize = 32;
-        let token = read_tls_identity_file(path, MAX_TOKEN_BYTES, true)
-            .map_err(|_| std::io::Error::other("Fleet Telemetry ingress token is unavailable"))?;
-        let token = token
-            .strip_suffix(b"\r\n")
-            .or_else(|| token.strip_suffix(b"\n"))
-            .unwrap_or(&token);
-        if token.len() < MIN_TOKEN_BYTES
-            || !token
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return Err(std::io::Error::other(
-                "Fleet Telemetry ingress token is invalid",
-            ));
-        }
-        Ok(Self {
-            token_digest: Sha256Digest::of_bytes(token),
-            receiver: Arc::new(crate::collector::FleetReceiver::new(
-                crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT,
-            )),
-        })
-    }
-
-    /// The configured `offline_drive_timeout_seconds` the receiver's lifecycle
-    /// intake uses, as the collector's own intake does (C-12). The lifecycle
-    /// refuses a zero gap, so a zero timeout would answer every vehicle and
-    /// connectivity POST with 503 for ever: startup refuses it instead (R4).
-    fn with_offline_drive_timeout(
-        mut self,
-        offline_drive_timeout: Duration,
-    ) -> std::io::Result<Self> {
-        if offline_drive_timeout.is_zero() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "collector.offline_drive_timeout_seconds must be greater than zero when \
-                 [collector.fleet_telemetry] is configured",
-            ));
-        }
-        self.receiver = Arc::new(crate::collector::FleetReceiver::new(offline_drive_timeout));
-        Ok(self)
-    }
-
-    fn authorizes(&self, headers: &HeaderMap) -> bool {
-        bearer_from_headers(headers)
-            .is_some_and(|bearer| self.token_digest.matches(bearer.as_bytes()))
-    }
 }
 
 impl AppState {
@@ -576,7 +515,6 @@ impl AppState {
         manifest_signing: Option<ManifestSigning>,
         cursor_key: Option<CursorKey>,
         native_config_digest: Option<Sha256Digest>,
-        fleet_telemetry: Option<FleetTelemetryIngress>,
     ) -> Self {
         Self {
             store: Arc::new(store),
@@ -611,7 +549,6 @@ impl AppState {
             pack_cache: Arc::new(PackServeCache::default()),
             live_wait: live_wait::process(),
             live_overlay: crate::runtime::live_overlay::process_slot(),
-            fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
     }
 
@@ -695,7 +632,7 @@ fn router_with_access(
     cursor_key: Option<CursorKey>,
     native_config_digest: Option<Sha256Digest>,
 ) -> Router {
-    router_with_access_and_telemetry(
+    router_with_access_and_http(
         store,
         supervised_collector_required,
         require_device_auth,
@@ -703,35 +640,11 @@ fn router_with_access(
         manifest_signing,
         cursor_key,
         native_config_digest,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn router_with_access_and_telemetry(
-    store: HubStore,
-    supervised_collector_required: bool,
-    require_device_auth: bool,
-    pairing_claim_enabled: bool,
-    manifest_signing: Option<ManifestSigning>,
-    cursor_key: Option<CursorKey>,
-    native_config_digest: Option<Sha256Digest>,
-    fleet_telemetry: Option<FleetTelemetryIngress>,
-) -> Router {
-    router_with_access_telemetry_and_http(
-        store,
-        supervised_collector_required,
-        require_device_auth,
-        pairing_claim_enabled,
-        manifest_signing,
-        cursor_key,
-        native_config_digest,
-        fleet_telemetry,
         CorsPolicy::default(),
     )
 }
 
-fn router_with_access_telemetry_and_http(
+fn router_with_access_and_http(
     store: HubStore,
     supervised_collector_required: bool,
     require_device_auth: bool,
@@ -739,7 +652,6 @@ fn router_with_access_telemetry_and_http(
     manifest_signing: Option<ManifestSigning>,
     cursor_key: Option<CursorKey>,
     native_config_digest: Option<Sha256Digest>,
-    fleet_telemetry: Option<FleetTelemetryIngress>,
     cors: CorsPolicy,
 ) -> Router {
     router_for_state(
@@ -751,7 +663,6 @@ fn router_with_access_telemetry_and_http(
             manifest_signing,
             cursor_key,
             native_config_digest,
-            fleet_telemetry,
         ),
         cors,
     )
@@ -778,7 +689,6 @@ fn tls_router_for_config(
             Some(ManifestSigning::from_cursor_key(cursor_key)),
             Some(cursor_key.clone()),
             Some(native_config_digest),
-            None,
         )
         .with_device_max_lifetime_ms(config.pairing.device_max_lifetime_ms())
         .with_offline_drive_timeout_ms(crate::current_state::offline_drive_timeout_ms(
@@ -870,14 +780,11 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
             "/v1/vehicles/{vehicle_id}/sync/wait",
             get(live_wait::wait),
         );
-    let telemetry = Router::new()
-        .route("/v1/internal/fleet-telemetry", post(ingest_fleet_telemetry))
-        .layer(DefaultBodyLimit::max(MAX_FLEET_TELEMETRY_INPUT_BYTES));
     let limited = |router: Router, maximum: usize| {
         apply_http_resource_limits_with_cors(router, maximum, HTTP_HANDLER_TIMEOUT, cors.clone())
     };
     limited(
-        finished(shared_layers(ordinary).merge(telemetry)),
+        finished(shared_layers(ordinary)),
         MAX_IN_FLIGHT_HTTP_REQUESTS,
     )
     .merge(limited(finished(shared_layers(public)), MAX_IN_FLIGHT_PUBLIC_REQUESTS))
@@ -886,35 +793,6 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
     // the bearer lost.
     .merge(log_development_requests(finished(shared_layers(claims))))
     .merge(live_wait::apply_limits(finished(shared_layers(live_wait_routes)), cors.clone()))
-}
-
-/// Private loopback-only Fleet receiver router. It deliberately contains no
-/// public health, pairing, query, or sync routes; the public TLS listener gets
-/// a separate ordinary router when this ingress is enabled.
-fn fleet_telemetry_router(
-    store: HubStore,
-    cursor_key: CursorKey,
-    native_config_digest: Sha256Digest,
-    fleet_telemetry: FleetTelemetryIngress,
-) -> Router {
-    let router = trace_router(
-        Router::new()
-            .route("/v1/internal/fleet-telemetry", post(ingest_fleet_telemetry))
-            .layer(DefaultBodyLimit::max(MAX_FLEET_TELEMETRY_INPUT_BYTES)),
-    )
-    .layer(PropagateRequestIdLayer::x_request_id())
-    .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-    .with_state(AppState::new(
-        store,
-        false,
-        false,
-        false,
-        None,
-        Some(cursor_key),
-        Some(native_config_digest),
-        Some(fleet_telemetry),
-    ));
-    apply_http_resource_limits(router, MAX_IN_FLIGHT_HTTP_REQUESTS, HTTP_HANDLER_TIMEOUT)
 }
 
 fn apply_http_resource_limits(router: Router, maximum: usize, timeout: Duration) -> Router {
@@ -947,48 +825,6 @@ fn apply_http_resource_limits_with_cors(
     apply_http_resource_limits(router, maximum, timeout).layer(
         axum::middleware::from_fn_with_state(cors, browser_cors::decorate_resource_limit_response),
     )
-}
-
-fn unexpected_listener_result(name: &str, result: std::io::Result<()>) -> std::io::Result<()> {
-    match result {
-        Ok(()) => Err(std::io::Error::other(format!(
-            "{name} listener stopped unexpectedly"
-        ))),
-        Err(error) => Err(error),
-    }
-}
-
-async fn serve_two_owned_servers<F>(
-    mut public_server: OwnedServer,
-    mut private_server: OwnedServer,
-    shutdown: F,
-) -> std::io::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    tokio::select! {
-        result = public_server.wait() => {
-            let public_result = unexpected_listener_result("public TLS", result);
-            if let Err(error) = private_server.graceful_shutdown_and_wait().await {
-                tracing::error!(%error, "private Fleet listener failed while stopping after public listener failure");
-            }
-            public_result
-        }
-        result = private_server.wait() => {
-            let private_result = unexpected_listener_result("private Fleet", result);
-            if let Err(error) = public_server.graceful_shutdown_and_wait().await {
-                tracing::error!(%error, "public TLS listener failed while stopping after private listener failure");
-            }
-            private_result
-        }
-        () = shutdown => {
-            let (public_result, private_result) = tokio::join!(
-                public_server.graceful_shutdown_and_wait(),
-                private_server.graceful_shutdown_and_wait(),
-            );
-            public_result.and(private_result)
-        }
-    }
 }
 
 /// Serve from the one admitted Hub process. Its durable cursor key is kept
@@ -1126,20 +962,6 @@ where
 {
     crate::crypto::install_default_provider();
     let supervised_collector_required = config.collector.interval_seconds > 0;
-    let fleet_telemetry = config
-        .collector
-        .fleet_telemetry
-        .as_ref()
-        .map(|telemetry| {
-            FleetTelemetryIngress::from_token_file(&telemetry.ingest_token_path).and_then(
-                |ingress| {
-                    ingress.with_offline_drive_timeout(Duration::from_secs(
-                        config.collector.offline_drive_timeout_seconds,
-                    ))
-                },
-            )
-        })
-        .transpose()?;
     if let Some(tls) = &config.tls {
         let cursor_key = cursor_key.ok_or_else(|| {
             std::io::Error::new(
@@ -1149,96 +971,34 @@ where
         })?;
         let tls_config = rustls_config_from_identity(tls).await?;
         revalidate_server_admission(admission.as_ref())?;
-        if let Some(fleet_telemetry) = fleet_telemetry {
-            let public_listener = std::net::TcpListener::bind(config.bind).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "failed to bind public TLS listener at {}: {error}",
-                        config.bind
-                    ),
-                )
-            })?;
-            public_listener.set_nonblocking(true)?;
-            let private_bind = crate::config::fleet_telemetry_ingress_bind();
-            let private_listener = std::net::TcpListener::bind(private_bind).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "failed to bind private Fleet Telemetry ingress at {private_bind}: {error}"
-                    ),
-                )
-            })?;
-            private_listener.set_nonblocking(true)?;
-
-            let public_handle = axum_server::Handle::new();
-            let public_server = configure_http_server(axum_server::from_tcp_rustls(public_listener, tls_config)?)
-                .handle(public_handle.clone());
-            let private_handle = axum_server::Handle::new();
-            let private_server =
-                configure_http_server(axum_server::from_tcp(private_listener)?).handle(private_handle.clone());
-            let public_task = OwnedServer::new(
-                public_handle,
-                tokio::spawn(
-                    public_server.serve(
-                        tls_router_for_config(
-                            store.clone(),
-                            supervised_collector_required,
-                            &cursor_key,
-                            native_config_digest,
-                            config,
-                            summary_now_ms,
-                        )
-                        .into_make_service(),
-                    ),
+        let listener = std::net::TcpListener::bind(config.bind)?;
+        listener.set_nonblocking(true)?;
+        let handle = axum_server::Handle::new();
+        let server = configure_http_server(axum_server::from_tcp_rustls(listener, tls_config)?).handle(handle.clone());
+        let mut server_task = OwnedServer::new(
+            handle,
+            tokio::spawn(
+                server.serve(
+                    tls_router_for_config(
+                        store,
+                        supervised_collector_required,
+                        &cursor_key,
+                        native_config_digest,
+                        config,
+                        summary_now_ms,
+                    )
+                    .into_make_service(),
                 ),
-            );
-            let private_task = OwnedServer::new(
-                private_handle,
-                tokio::spawn(
-                    private_server.serve(
-                        fleet_telemetry_router(
-                            store,
-                            cursor_key,
-                            native_config_digest,
-                            fleet_telemetry,
-                        )
-                        .into_make_service(),
-                    ),
-                ),
-            );
-            run_listening_hook(on_listening);
-            serve_two_owned_servers(public_task, private_task, shutdown).await
-        } else {
-            let listener = std::net::TcpListener::bind(config.bind)?;
-            listener.set_nonblocking(true)?;
-            let handle = axum_server::Handle::new();
-            let server = configure_http_server(axum_server::from_tcp_rustls(listener, tls_config)?).handle(handle.clone());
-            let mut server_task = OwnedServer::new(
-                handle,
-                tokio::spawn(
-                    server.serve(
-                        tls_router_for_config(
-                            store,
-                            supervised_collector_required,
-                            &cursor_key,
-                            native_config_digest,
-                            config,
-                            summary_now_ms,
-                        )
-                        .into_make_service(),
-                    ),
-                ),
-            );
-            run_listening_hook(on_listening);
-            let result = tokio::select! {
-                result = server_task.wait() => result,
-                () = shutdown => {
-                    server_task.graceful_shutdown_and_wait().await
-                }
-            };
-            result
-        }
+            ),
+        );
+        run_listening_hook(on_listening);
+        let result = tokio::select! {
+            result = server_task.wait() => result,
+            () = shutdown => {
+                server_task.graceful_shutdown_and_wait().await
+            }
+        };
+        result
     } else {
         revalidate_server_admission(admission.as_ref())?;
         let local_access = LocalLoopbackAccess::load_or_create(&config.data_dir, config.bind)?;
@@ -1261,7 +1021,6 @@ where
                             cursor_key.as_ref().map(ManifestSigning::from_cursor_key),
                             cursor_key,
                             Some(native_config_digest),
-                            fleet_telemetry,
                         )
                         .with_offline_drive_timeout_ms(
                             crate::current_state::offline_drive_timeout_ms(
@@ -1336,43 +1095,6 @@ async fn health() -> impl IntoResponse {
             version: BUILD_VERSION,
         }),
     )
-}
-
-async fn ingest_fleet_telemetry(
-    State(state): State<AppState>,
-    request: Request<Body>,
-) -> Response {
-    let Some(ingress) = state.fleet_telemetry.as_ref() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !ingress.authorizes(request.headers()) {
-        return unauthorized();
-    }
-    // Read only now: a caller without the bearer must not hold a request slot
-    // with a body that never ends.
-    let body = match Bytes::from_request(request, &state).await {
-        Ok(body) => body,
-        Err(rejection) => return rejection.into_response(),
-    };
-    let Some(cursor_key) = state.cursor_key.as_deref() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match ingress
-        .receiver
-        .ingest(&state.store, cursor_key, &body)
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(crate::collector::ReceiverRejection::Invalid) => {
-            StatusCode::BAD_REQUEST.into_response()
-        }
-        Err(crate::collector::ReceiverRejection::UnknownVehicle) => {
-            StatusCode::UNPROCESSABLE_ENTITY.into_response()
-        }
-        Err(crate::collector::ReceiverRejection::Unavailable) => {
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
 }
 
 async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Response {

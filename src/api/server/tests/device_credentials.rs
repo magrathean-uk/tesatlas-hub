@@ -21,7 +21,6 @@ fn credential_router(store: &HubStore, device_max_lifetime_ms: Option<i64>) -> R
         Some(ManifestSigning::from_cursor_key(&key)),
         Some(key),
         None,
-        None,
     );
     router_for_state(
         match device_max_lifetime_ms {
@@ -911,7 +910,6 @@ async fn an_admitted_origin_can_post_a_real_revoke_and_read_the_answers() {
             true,
             Some(ManifestSigning::from_cursor_key(&key)),
             Some(key),
-            None,
             None,
         ),
         cors,

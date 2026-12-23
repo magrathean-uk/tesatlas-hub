@@ -144,10 +144,10 @@ the project identity documented in `CITATION.cff`.
 Follow [Build from source](../guides/build-from-source.md#macos-app) using the
 reviewed source commit and an authorised build run. Record the one app path
 printed by the builder. Inspect that app's version and its embedded Hub CLI
-version against `Cargo.toml`; verify its signature, embedded Hub and sibling
-command proxy, dependency legal bundle and build evidence. Preserve the
-receiver disposition of the selected source tree. Require no package inside
-the app or distribution output. Retain source identity and app/Hub hashes.
+version against `Cargo.toml`; verify its signature, embedded Hub, dependency
+legal bundle and build evidence. Require no command proxy, telemetry receiver
+or package inside the app or distribution output. Retain source identity and
+app/Hub hashes.
 
 This describes the required verification; source checks alone do not establish
 that an app artifact has been built or inspected.

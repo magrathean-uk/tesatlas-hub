@@ -103,8 +103,18 @@ async fn recorded_cars_without_a_database_import_offer_a_physical_bootstrap() {
         bed.wall(),
         false
     ));
+    // It waits, because the publication packs the car's whole history again.
+    assert!(!crate::db::lineage_publication_due(
+        bed._dir.path(),
+        bed.wall(),
+        true
+    ));
     assert!(
-        crate::db::lineage_publication_due(bed._dir.path(), bed.wall(), true),
+        crate::db::lineage_publication_due(
+            bed._dir.path(),
+            bed.wall() + 6 * 60 * 60 * 1000,
+            true
+        ),
         "unpublished recorder sleep is invisible to the supervisor"
     );
     let changed = publish_physical_handback(&reopened, &bed.cursor_key, &run, &clock).unwrap();

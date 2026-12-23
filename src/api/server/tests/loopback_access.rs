@@ -165,7 +165,7 @@ async fn the_loopback_listener_answers_a_preflight_by_its_origin() {
     let mut config = local_plain_server_config(temporary.path().to_owned(), bind);
     config.http.allowed_origins = vec!["http://localhost:5173".to_owned()];
     let app = router_for_state(
-        AppState::new(store, false, false, false, None, None, None, None),
+        AppState::new(store, false, false, false, None, None, None),
         CorsPolicy::for_config(&config),
     )
     .layer(axum::middleware::from_fn_with_state(

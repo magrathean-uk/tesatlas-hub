@@ -1262,7 +1262,6 @@ fn paired_state(store: &HubStore, key: Option<CursorKey>) -> AppState {
         key.as_ref().map(ManifestSigning::from_cursor_key),
         key,
         None,
-        None,
     )
 }
 
