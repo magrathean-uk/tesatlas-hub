@@ -12,29 +12,12 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 from types import ModuleType
 
 
 SCHEMA = "tesatlas.dependency-legal-bundle/v1"
-BASE_FILES = (
-    "RUST_THIRD_PARTY_NOTICES.generated.md",
-    "rust-dependency-inventory.json",
-    "rust-sbom.spdx.json",
-)
-SIDECAR_FILES = (
-    "FLEET_TELEMETRY_THIRD_PARTY_NOTICES.generated.md",
-    "GO_THIRD_PARTY_NOTICES.generated.md",
-    "fleet-telemetry-bridge-lock.json",
-    "fleet-telemetry-dependency-inventory.json",
-    "fleet-telemetry-legal-lock.json",
-    "fleet-telemetry-license-material.tar.gz",
-    "fleet-telemetry-sbom.spdx.json",
-    "go-dependency-inventory.json",
-    "go-sbom.spdx.json",
-)
 MANIFEST = "legal-bundle-manifest.json"
 MAX_FILE_BYTES = 16 * 1024 * 1024
 
@@ -124,25 +107,6 @@ def load_release_module(repo: Path) -> ModuleType:
     return module
 
 
-def run_verifier(repo: Path, helper_name: str, directory: Path) -> None:
-    helper = repo / "scripts" / helper_name
-    regular_bytes(helper, f"{helper_name} verifier", 2 * 1024 * 1024)
-    try:
-        subprocess.run(
-            [sys.executable, str(helper), "--repo", str(repo), "--verify-dir", str(directory)],
-            cwd=repo,
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) else ""
-        raise GateError(
-            f"{helper_name} rejected its evidence" + (f": {detail}" if detail else "")
-        ) from exc
-
-
 def rust_components(repo: Path) -> dict[str, bytes]:
     release = load_release_module(repo)
     try:
@@ -157,48 +121,6 @@ def rust_components(repo: Path) -> dict[str, bytes]:
     }
 
 
-def sidecar_components(
-    repo: Path, go_evidence: Path | None, fleet_evidence: Path | None
-) -> dict[str, bytes]:
-    if (go_evidence is None) != (fleet_evidence is None):
-        raise GateError("Go and Fleet Telemetry evidence must be supplied together")
-    if go_evidence is None or fleet_evidence is None:
-        return {}
-    go = real_directory(go_evidence, "Go proxy evidence")
-    fleet = real_directory(fleet_evidence, "Fleet Telemetry evidence")
-    run_verifier(repo, "go-proxy-evidence.py", go)
-    run_verifier(repo, "fleet-telemetry-evidence.py", fleet)
-    go_names = (
-        "GO_THIRD_PARTY_NOTICES.generated.md",
-        "go-dependency-inventory.json",
-        "go-sbom.spdx.json",
-    )
-    values = {
-        name: regular_bytes(go / name, f"Go evidence {name}") for name in go_names
-    }
-    fleet_names = (
-        "FLEET_TELEMETRY_THIRD_PARTY_NOTICES.generated.md",
-        "fleet-telemetry-bridge-lock.json",
-        "fleet-telemetry-dependency-inventory.json",
-        "fleet-telemetry-legal-lock.json",
-        "fleet-telemetry-license-material.tar.gz",
-        "fleet-telemetry-sbom.spdx.json",
-    )
-    values.update(
-        {name: regular_bytes(fleet / name, f"Fleet Telemetry evidence {name}")
-         for name in fleet_names}
-    )
-    return values
-
-
-def expected_components(
-    repo: Path, go_evidence: Path | None, fleet_evidence: Path | None
-) -> dict[str, bytes]:
-    values = rust_components(repo)
-    values.update(sidecar_components(repo, go_evidence, fleet_evidence))
-    return values
-
-
 def manifest_bytes(repo: Path, components: dict[str, bytes]) -> bytes:
     lock = regular_bytes(repo / "Cargo.lock", "Cargo lockfile")
     records = [
@@ -208,20 +130,17 @@ def manifest_bytes(repo: Path, components: dict[str, bytes]) -> bytes:
     value = {
         "schema": SCHEMA,
         "cargo_lock_sha256": sha256_bytes(lock),
-        "contains_sidecar_material": bool(set(components) & set(SIDECAR_FILES)),
+        # Always false: no package carries a companion program. The field stays
+        # so that the manifest of an unchanged source keeps its bytes.
+        "contains_sidecar_material": False,
         "components": records,
     }
     return json_bytes(value)
 
 
-def validate_directory(
-    repo: Path,
-    directory: Path,
-    go_evidence: Path | None,
-    fleet_evidence: Path | None,
-) -> None:
+def validate_directory(repo: Path, directory: Path) -> None:
     directory = real_directory(directory, "dependency legal bundle")
-    expected = expected_components(repo, go_evidence, fleet_evidence)
+    expected = rust_components(repo)
     expected_set = set(expected) | {MANIFEST}
     try:
         actual_set = {entry.name for entry in directory.iterdir()}
@@ -253,23 +172,18 @@ def write_new(path: Path, data: bytes) -> None:
         os.close(descriptor)
 
 
-def generate(
-    repo: Path,
-    output: Path,
-    go_evidence: Path | None,
-    fleet_evidence: Path | None,
-) -> None:
+def generate(repo: Path, output: Path) -> None:
     if os.path.lexists(output):
         raise GateError(f"dependency legal bundle output already exists: {output}")
     parent = real_directory(output.parent, "dependency legal bundle output parent")
     output = parent / output.name
-    components = expected_components(repo, go_evidence, fleet_evidence)
+    components = rust_components(repo)
     stage = Path(tempfile.mkdtemp(prefix=".tesatlas-legal-bundle.", dir=parent))
     try:
         for name, data in sorted(components.items()):
             write_new(stage / name, data)
         write_new(stage / MANIFEST, manifest_bytes(repo, components))
-        validate_directory(repo, stage, go_evidence, fleet_evidence)
+        validate_directory(repo, stage)
         os.chmod(stage, 0o755)
         stage.rename(output)
     except BaseException:
@@ -283,8 +197,6 @@ def parse_args() -> argparse.Namespace:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output-dir", type=Path)
     mode.add_argument("--verify-dir", type=Path)
-    parser.add_argument("--go-proxy-evidence", type=Path)
-    parser.add_argument("--fleet-telemetry-evidence", type=Path)
     return parser.parse_args()
 
 
@@ -293,20 +205,10 @@ def main() -> int:
     args = parse_args()
     repo = real_directory(args.repo.resolve(), "repository")
     if args.output_dir is not None:
-        generate(
-            repo,
-            args.output_dir.resolve(),
-            args.go_proxy_evidence.resolve() if args.go_proxy_evidence else None,
-            args.fleet_telemetry_evidence.resolve() if args.fleet_telemetry_evidence else None,
-        )
+        generate(repo, args.output_dir.resolve())
         print(args.output_dir.resolve())
     else:
-        validate_directory(
-            repo,
-            args.verify_dir.resolve(),
-            args.go_proxy_evidence.resolve() if args.go_proxy_evidence else None,
-            args.fleet_telemetry_evidence.resolve() if args.fleet_telemetry_evidence else None,
-        )
+        validate_directory(repo, args.verify_dir.resolve())
     return 0
 
 

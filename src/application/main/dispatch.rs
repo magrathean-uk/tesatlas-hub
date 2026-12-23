@@ -1589,54 +1589,86 @@ async fn run_history_only_service(
     Ok(())
 }
 
+/// A command that works on the opened, writable store. Every other command is
+/// answered by [`run_without_store`], so that one cannot open or migrate the
+/// store by being forgotten.
+enum StoreCommand<'a> {
+    Init,
+    #[cfg(unix)]
+    Bootstrap,
+    Serve,
+    #[cfg(unix)]
+    Observe {
+        duration_seconds: u64,
+    },
+    Pair {
+        label: &'a str,
+        expires_in_seconds: u64,
+        json: bool,
+        qr: PairingQrFlags,
+        vehicles: &'a [uuid::Uuid],
+        all_vehicles: bool,
+    },
+    Repair,
+    StorageCensus {
+        reclaim: bool,
+    },
+    Backup {
+        destination: &'a Path,
+    },
+    BackupPlaintextDirectory {
+        destination: &'a Path,
+    },
+}
+
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let run_started = Instant::now();
-    if matches!(cli.command, Command::BackupConfigCheck) {
-        return run_backup_config_check(std::io::stdin().lock());
-    }
-    if matches!(cli.command, Command::GenerateBackupPassword) {
-        return run_generate_backup_password();
-    }
-    // The packager reads these directly from the binary. A machine's
-    // configuration must neither be required nor migrated to identify a build.
-    match &cli.command {
-        Command::Legal => {
-            println!("{}", tesatlas_hub::legal_notice());
-            return Ok(());
+    let Cli { config, command } = cli;
+    let config_path = config.unwrap_or_else(default_config_path);
+    match run_without_store(&config_path, &command).await? {
+        Some(store_command) => {
+            run_with_store(&config_path, &command, store_command, run_started).await
         }
-        Command::Source => {
-            let source = tesatlas_hub::corresponding_source_url()
-                .ok_or(tesatlas_hub::UNBOUND_SOURCE_ERROR)?;
-            println!("{source}");
-            return Ok(());
-        }
-        _ => {}
+        None => Ok(()),
     }
-    // The container probe is bound only to the explicit CA and server name.
-    if let Command::Healthcheck {
-        ca_file,
-        server_name,
-    } = &cli.command
-    {
-        return run_container_healthcheck(ca_file, server_name).await;
-    }
+}
 
-    let config_path = cli.config.unwrap_or_else(default_config_path);
+/// Answers a command that needs no writable store, or names the store command
+/// that is still to run.
+async fn run_without_store<'a>(
+    config_path: &Path,
+    command: &'a Command,
+) -> Result<Option<StoreCommand<'a>>, Box<dyn std::error::Error>> {
+    // The packager reads the notices directly from the binary, and the
+    // container probe is bound only to the explicit CA and server name. A
+    // machine's configuration must neither be required nor migrated for them.
+    let reads_configuration = !matches!(
+        command,
+        Command::BackupConfigCheck
+            | Command::GenerateBackupPassword
+            | Command::Legal
+            | Command::Source
+            | Command::Healthcheck { .. }
+    );
     // `setup-fleet figures` never reaches here: `main` answers it before the
     // development journal and logging (M09-T21).
     // Rename hand-over backstop (DEC-160). A `setup-fleet` verb refuses its
     // failure with the contract's one line (M09-T24); every other command
     // reports it as before.
     #[cfg(unix)]
-    if let Err(error) = tesatlas_hub::platform::name_migration::prepare_config_path(&config_path) {
-        if matches!(cli.command, Command::SetupFleet { .. }) {
+    if reads_configuration
+        && let Err(error) = tesatlas_hub::platform::name_migration::prepare_config_path(config_path)
+    {
+        if matches!(command, Command::SetupFleet { .. }) {
             return Err(tesatlas_hub::runtime::fleet_figures::config_rename_refusal().into());
         }
         return Err(error.into());
     }
+    #[cfg(not(unix))]
+    let _ = reads_configuration;
     // Admission (M02-T10, rulings R5 and R6): every command is routed before
     // it reads a secret path, standard input or the network.
-    let route = operator::admission::route(&cli.command);
+    let route = operator::admission::route(command);
     match route {
         Route::Refused(code) => {
             return Err(match code {
@@ -1645,70 +1677,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             .into());
         }
-        Route::Service => return run_forwarded(&config_path, &cli.command),
+        Route::Service => {
+            run_forwarded(config_path, command)?;
+            return Ok(None);
+        }
         Route::Issuer => {
-            if HubConfig::load(&config_path).is_ok_and(|config| config.is_history_only()) {
+            if HubConfig::load(config_path).is_ok_and(|config| config.is_history_only()) {
                 return Err(history_only_refusal().into());
             }
-            return run_issuer(&cli.command);
+            run_issuer(command)?;
+            return Ok(None);
         }
         Route::Import | Route::Local => {}
-    }
-
-    if let Command::LanTls { host, listen_ip, port, renew, identity_only } = &cli.command {
-        #[cfg(unix)]
-        {
-            let output = match lan_tls_form(host.as_deref(), *listen_ip, *port, *renew, *identity_only)? {
-                LanTlsForm::Host(host) => serde_json::to_string(&setup_lan_tls(&config_path, host, SystemTime::now())?)?,
-                LanTlsForm::History(request) => {
-                    #[cfg(target_os = "linux")]
-                    warn_privileged_history_port(request.port);
-                    serde_json::to_string(&setup_history_lan_tls(&config_path, request, SystemTime::now())?)?
-                }
-            };
-            println!("{output}");
-            return Ok(());
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (host, listen_ip, port, renew, identity_only);
-            return Err("LAN TLS setup needs a Unix host".into());
-        }
-    }
-
-    if let Command::ServingCheck { wait_seconds } = &cli.command {
-        #[cfg(target_os = "macos")]
-        {
-            let wait = Duration::from_secs((*wait_seconds).min(SERVING_MAX_WAIT_SECONDS));
-            let report = check_serving(&config_path, wait).await?;
-            println!("{}", serde_json::to_string(&report)?);
-            return Ok(());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = wait_seconds;
-            return Err("the serving check needs the macOS Hub service".into());
-        }
-    }
-
-    #[cfg(unix)]
-    if let Command::SourceCheck {
-        source,
-        car_id,
-        postgres_password_file,
-        accept_schema_evidence,
-    } = &cli.command
-    {
-        // Source checks never inspect source credentials (M02-T02).
-        return run_source_check(
-            source,
-            *car_id,
-            postgres_password_file,
-            true,
-            HubConfig::load(&config_path).is_ok_and(|config| config.is_history_only()),
-            *accept_schema_evidence,
-        )
-        .await;
     }
 
     #[cfg(unix)]
@@ -1716,7 +1696,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         accept_schema_evidence: false,
         history_only,
         ..
-    } = &cli.command
+    } = command
     {
         return Err(if *history_only {
             "history-only import requires --accept-schema-evidence; the database schema is reviewed but the source application version remains unknown"
@@ -1729,7 +1709,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if let Command::TakeOverSourceToken {
         accept_source_stopped: false,
         ..
-    } = &cli.command
+    } = command
     {
         return Err("take-over-source-token requires --accept-source-stopped: the source application stays stopped once the Hub holds its login".into());
     }
@@ -1737,182 +1717,204 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // Import and data restore are admitted only with the window Closed; the
     // admission is held until the command ends.
     let _import_admission = if route == Route::Import {
-        admit_import_command(&cli.command, &config_path)?
+        admit_import_command(command, config_path)?
     } else {
         None
     };
 
-    // The source-token take-over (DEC-172) runs under the import admission
-    // above and takes the data-directory lifetime lock itself, so it is
-    // refused while the Hub service runs.
-    #[cfg(unix)]
-    if let Command::TakeOverSourceToken { source, allow_plaintext_source, .. } = &cli.command {
-        let report = source_takeover::run_take_over(&config_path, source, *allow_plaintext_source).await?;
-        println!("{}", serde_json::to_string(&report)?);
-        return Ok(());
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Command::ServePreflight { mode, history_only } = &cli.command {
-        let config = HubConfig::load(&config_path)?;
-        if *history_only {
-            if *mode != DevelopmentServeModeArgument::Standalone {
-                return Err("history-only Serve preflight requires standalone mode".into());
+    match command {
+        Command::BackupConfigCheck => run_backup_config_check(std::io::stdin().lock())?,
+        Command::GenerateBackupPassword => run_generate_backup_password()?,
+        Command::Legal => println!("{}", tesatlas_hub::legal_notice()),
+        Command::Source => {
+            let source = tesatlas_hub::corresponding_source_url()
+                .ok_or(tesatlas_hub::UNBOUND_SOURCE_ERROR)?;
+            println!("{source}");
+        }
+        Command::Healthcheck {
+            ca_file,
+            server_name,
+        } => run_container_healthcheck(ca_file, server_name).await?,
+        // The route above has answered these. One that a later route lets
+        // through still ends in a refusal or at the service, never in this
+        // process.
+        #[cfg(unix)]
+        Command::ConfigureFleetTelemetry => return Err(OperatorRefusal::provider_parked().into()),
+        #[cfg(unix)]
+        Command::Setup { .. } | Command::SetupFleet { .. } => run_forwarded(config_path, command)?,
+        Command::ExportRecoveryCredentials { .. }
+        | Command::RestoreRecoveryCredentials { .. }
+        | Command::PurgeRefusedCredentials { .. }
+        | Command::BackupNow { .. }
+        | Command::BackupResult { .. }
+        | Command::BackupStatus
+        | Command::Repairs { .. }
+        | Command::Window { .. } => run_forwarded(config_path, command)?,
+        Command::LanTls { host, listen_ip, port, renew, identity_only } => {
+            #[cfg(unix)]
+            {
+                let output = match lan_tls_form(host.as_deref(), *listen_ip, *port, *renew, *identity_only)? {
+                    LanTlsForm::Host(host) => serde_json::to_string(&setup_lan_tls(config_path, host, SystemTime::now())?)?,
+                    LanTlsForm::History(request) => {
+                        #[cfg(target_os = "linux")]
+                        warn_privileged_history_port(request.port);
+                        serde_json::to_string(&setup_history_lan_tls(config_path, request, SystemTime::now())?)?
+                    }
+                };
+                println!("{output}");
             }
-            validate_history_only_config(&config)?;
-        }
-        tesatlas_hub::macos_launch_agent::preflight_hub_for_serve(
-            &config,
-            Some(mode.serve_mode()),
-        )?;
-        println!(
-            "{}",
-            serde_json::json!({
-                "status": "ready",
-                "mode": mode.as_str(),
-            })
-        );
-        return Ok(());
-    }
-
-    #[cfg(target_os = "linux")]
-    if let Command::Service { command } = &cli.command {
-        let status = match command {
-            ServiceCommand::Status => tesatlas_hub::linux_systemd::status()?,
-            ServiceCommand::Start => tesatlas_hub::linux_systemd::apply(
-                tesatlas_hub::linux_systemd::ServiceAction::Start,
-            )?,
-            ServiceCommand::Stop => tesatlas_hub::linux_systemd::apply(
-                tesatlas_hub::linux_systemd::ServiceAction::Stop,
-            )?,
-            ServiceCommand::Restart => tesatlas_hub::linux_systemd::apply(
-                tesatlas_hub::linux_systemd::ServiceAction::Restart,
-            )?,
-        };
-        println!(
-            "{}",
-            serde_json::json!({
-                "status": status.status(),
-                "unit": status.unit,
-                "loadState": status.load_state,
-                "activeState": status.active_state,
-                "subState": status.sub_state,
-            })
-        );
-        return Ok(());
-    }
-
-    if let Command::Control {
-        vehicle_id,
-        command,
-    } = &cli.command
-    {
-        return run_control(&config_path, *vehicle_id, command).await;
-    }
-
-    // Like `control` this takes one short SQLite transaction and no instance lock,
-    // so it works while the collector runs.
-    if let Command::Collector { command } = &cli.command {
-        return run_collector_command(&config_path, command);
-    }
-
-    #[cfg(not(unix))]
-    if matches!(&cli.command, Command::Serve) {
-        return Err("serve requires a Unix platform".into());
-    }
-
-    // Long-lived service, import, credential, and recovery commands take the
-    // local instance lock. `control` uses short SQLite transactions so it can
-    // intentionally operate while the collector is running.
-    let mut serve_start = matches!(&cli.command, Command::Serve).then(|| StartPhases::new(run_started));
-    #[cfg(unix)]
-    let directory_flushes_before = tesatlas_hub::hub_user_process::directory_creation_flushes();
-    #[cfg(unix)]
-    let admitted_user_hub = if operator::admission::requires_user_hub_admission(&cli.command)
-        || matches!(&cli.command, Command::BackupPlaintextDirectory { .. })
-    {
-        let config = HubConfig::load(&config_path)?;
-        if config.is_history_only() && matches!(&cli.command, Command::Observe { .. }) {
-            return Err(history_only_refusal().into());
-        }
-        if matches!(
-            &cli.command,
-            Command::Migrate {
-                history_only: true,
-                ..
+            #[cfg(not(unix))]
+            {
+                let _ = (host, listen_ip, port, renew, identity_only);
+                return Err("LAN TLS setup needs a Unix host".into());
             }
-        ) {
-            validate_history_only_config(&config)?;
         }
-        let admitted = AdmittedUserHub::admit(&config.data_dir)?;
-        if let Some(phases) = serve_start.as_mut() {
-            phases.lifetime_lock(
-                tesatlas_hub::hub_user_process::directory_creation_flushes()
-                    .saturating_sub(directory_flushes_before),
-            );
+        Command::ServingCheck { wait_seconds } => {
+            #[cfg(target_os = "macos")]
+            {
+                let wait = Duration::from_secs((*wait_seconds).min(SERVING_MAX_WAIT_SECONDS));
+                let report = check_serving(config_path, wait).await?;
+                println!("{}", serde_json::to_string(&report)?);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = wait_seconds;
+                return Err("the serving check needs the macOS Hub service".into());
+            }
         }
-        Some(admitted)
-    } else {
-        None
-    };
-
-    #[cfg(unix)]
-    if let Command::Migrate {
-        source,
-        car_id,
-        source_key,
-        new_import_source,
-        postgres_password_file,
-        history_only,
-        online_snapshot,
-        accept_schema_evidence: _,
-    } = &cli.command
-    {
-        let start_hub = run_macos_migration_prepared(
-            admitted_user_hub
-                .as_ref()
-                .ok_or("migration reached runtime without user admission")?,
-            MacMigrationInput {
-                config_path: &config_path,
-                source_url: source,
-                car_id: *car_id,
-                source_key: source_key.as_deref(),
-                new_import_source: *new_import_source,
+        #[cfg(unix)]
+        Command::SourceCheck {
+            source,
+            car_id,
+            postgres_password_file,
+            accept_schema_evidence,
+        } => {
+            // Source checks never inspect source credentials (M02-T02).
+            run_source_check(
+                source,
+                *car_id,
                 postgres_password_file,
-                history_only: *history_only,
-                // Source credentials are disabled: no key or token input exists.
-                encryption_key_file: None,
-                access_token_file: None,
-                refresh_token_file: None,
-                online_snapshot: *online_snapshot,
-                preserve_existing_credentials: false,
-            },
-            None,
-            false,
-        )
-        .await?;
-        drop(admitted_user_hub);
-        #[cfg(target_os = "macos")]
-        if start_hub {
-            println!("{}", macos_migration_start_request());
+                true,
+                HubConfig::load(config_path).is_ok_and(|config| config.is_history_only()),
+                *accept_schema_evidence,
+            )
+            .await?;
         }
-        #[cfg(target_os = "linux")]
-        if start_hub {
+        // The source-token take-over (DEC-172) runs under the import admission
+        // above and takes the data-directory lifetime lock itself, so it is
+        // refused while the Hub service runs.
+        #[cfg(unix)]
+        Command::TakeOverSourceToken { source, allow_plaintext_source, .. } => {
+            let report = source_takeover::run_take_over(config_path, source, *allow_plaintext_source).await?;
+            println!("{}", serde_json::to_string(&report)?);
+        }
+        #[cfg(unix)]
+        Command::Migrate {
+            source,
+            car_id,
+            source_key,
+            new_import_source,
+            postgres_password_file,
+            history_only,
+            online_snapshot,
+            accept_schema_evidence: _,
+        } => {
+            let admitted_user_hub = admit_user_hub(command, config_path, None)?;
+            let start_hub = run_macos_migration_prepared(
+                admitted_user_hub
+                    .as_ref()
+                    .ok_or("migration reached runtime without user admission")?,
+                MacMigrationInput {
+                    config_path,
+                    source_url: source,
+                    car_id: *car_id,
+                    source_key: source_key.as_deref(),
+                    new_import_source: *new_import_source,
+                    postgres_password_file,
+                    history_only: *history_only,
+                    // Source credentials are disabled: no key or token input exists.
+                    encryption_key_file: None,
+                    access_token_file: None,
+                    refresh_token_file: None,
+                    online_snapshot: *online_snapshot,
+                    preserve_existing_credentials: false,
+                },
+                None,
+                false,
+            )
+            .await?;
+            drop(admitted_user_hub);
+            #[cfg(target_os = "macos")]
+            if start_hub {
+                println!("{}", macos_migration_start_request());
+            }
+            #[cfg(target_os = "linux")]
+            if start_hub {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "serviceStartRequested": true,
+                        "next": "sudo systemctl start tesatlas-hub.service",
+                    })
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Command::ServePreflight { mode, history_only } => {
+            let config = HubConfig::load(config_path)?;
+            if *history_only {
+                if *mode != DevelopmentServeModeArgument::Standalone {
+                    return Err("history-only Serve preflight requires standalone mode".into());
+                }
+                validate_history_only_config(&config)?;
+            }
+            tesatlas_hub::macos_launch_agent::preflight_hub_for_serve(
+                &config,
+                Some(mode.serve_mode()),
+            )?;
             println!(
                 "{}",
                 serde_json::json!({
-                    "serviceStartRequested": true,
-                    "next": "sudo systemctl start tesatlas-hub.service",
+                    "status": "ready",
+                    "mode": mode.as_str(),
                 })
             );
         }
-        return Ok(());
-    }
-
-    // The recovery flow takes the encrypted bundle by default; an older
-    // plaintext directory is refused before the password is read unless the
-    // operator names that format (M06-T08).
-    match &cli.command {
+        #[cfg(target_os = "linux")]
+        Command::Service { command } => {
+            let status = match command {
+                ServiceCommand::Status => tesatlas_hub::linux_systemd::status()?,
+                ServiceCommand::Start => tesatlas_hub::linux_systemd::apply(
+                    tesatlas_hub::linux_systemd::ServiceAction::Start,
+                )?,
+                ServiceCommand::Stop => tesatlas_hub::linux_systemd::apply(
+                    tesatlas_hub::linux_systemd::ServiceAction::Stop,
+                )?,
+                ServiceCommand::Restart => tesatlas_hub::linux_systemd::apply(
+                    tesatlas_hub::linux_systemd::ServiceAction::Restart,
+                )?,
+            };
+            println!(
+                "{}",
+                serde_json::json!({
+                    "status": status.status(),
+                    "unit": status.unit,
+                    "loadState": status.load_state,
+                    "activeState": status.active_state,
+                    "subState": status.sub_state,
+                })
+            );
+        }
+        Command::Control {
+            vehicle_id,
+            command,
+        } => run_control(config_path, *vehicle_id, command).await?,
+        // Like `control` this takes one short SQLite transaction and no instance lock,
+        // so it works while the collector runs.
+        Command::Collector { command } => run_collector_command(config_path, command)?,
+        // The recovery flow takes the encrypted bundle by default; an older
+        // plaintext directory is refused before the password is read unless the
+        // operator names that format (M06-T08).
         Command::VerifyBackup {
             source,
             plaintext_directory,
@@ -1925,7 +1927,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             println!("{}", serde_json::to_string(&report)?);
-            return Ok(());
         }
         Command::RestoreData {
             source,
@@ -1944,15 +1945,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             println!("{}", serde_json::to_string(&report)?);
-            return Ok(());
         }
-        Command::BackupPassword { action, account } => return run_backup_password(*action, account),
-        _ => {}
-    }
-
-    match &cli.command {
+        Command::BackupPassword { action, account } => run_backup_password(*action, account)?,
         Command::Doctor => {
-            let config = HubConfig::load(&config_path)?;
+            let config = HubConfig::load(config_path)?;
             let (report, purge_hint) = run_immutable_diagnostic(&config.data_dir, |store| {
                 Ok((inspect_hub(store, &config)?, operator::purge::hint(store)?))
             })?;
@@ -1967,10 +1963,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if !report.is_ok() {
                 return Err(std::io::Error::other("doctor found failures; see JSON report").into());
             }
-            return Ok(());
         }
         Command::Status => {
-            let config = HubConfig::load(&config_path)?;
+            let config = HubConfig::load(config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
             #[allow(unused_mut)]
             let mut report = build_status_report(&store, &config, current_epoch_ms()?)?;
@@ -1984,16 +1979,14 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 report["effectiveAddressLookupEnabled"] = serde_json::json!(enabled);
             }
             println!("{report}");
-            return Ok(());
         }
         Command::ConfigDataDirectory => {
-            let config = HubConfig::load(&config_path)?;
+            let config = HubConfig::load(config_path)?;
             println!("{}", serde_json::json!({ "dataDirectory": config.data_dir }));
-            return Ok(());
         }
         #[cfg(unix)]
         Command::Preflight { history_only } => {
-            let config = HubConfig::load(&config_path)?;
+            let config = HubConfig::load(config_path)?;
             if config.is_history_only() {
                 let published = tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
                 println!("{}", serde_json::json!({
@@ -2003,7 +1996,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "sourceCommit": tesatlas_hub::source_commit(),
                     "buildProfile": if cfg!(debug_assertions) { "debug" } else { "release" },
                 }));
-                return Ok(());
+                return Ok(None);
             }
             // The Mac app's Start: the whole check, with its set-up marker
             // check and its reader, is the library's (M08-T25), compiled on
@@ -2011,7 +2004,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if !*history_only {
                 let answer = tesatlas_hub::platform::start_preflight::start_preflight(&config)?;
                 println!("{answer}");
-                return Ok(());
+                return Ok(None);
             }
             // A Hub that was set up and lost its catalogue is refused, never
             // idle and never new (M02-T21, DEC-116).
@@ -2039,10 +2032,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "buildProfile": if cfg!(debug_assertions) { "debug" } else { "release" },
                 })
             );
-            return Ok(());
         }
         Command::ObservationWatermark { car_id } => {
-            let config = HubConfig::load(&config_path)?;
+            let config = HubConfig::load(config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
             let watermark = match store.observation_watermark(*car_id) {
                 Ok(watermark) => watermark,
@@ -2067,10 +2059,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "receivedAtMs": watermark.received_at_ms,
                 })
             );
-            return Ok(());
         }
         Command::VerifyObservation { car_id, watermark } => {
-            let config = HubConfig::load(&config_path)?;
+            let config = HubConfig::load(config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
             let verification = match store.verify_observation_after(*car_id, *watermark) {
                 Ok(verification) => verification,
@@ -2101,16 +2092,112 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if !verified {
                 return Err("no strictly newer durable observation".into());
             }
-            return Ok(());
         }
-        _ => {}
+        Command::Init => return Ok(Some(StoreCommand::Init)),
+        #[cfg(unix)]
+        Command::Bootstrap => return Ok(Some(StoreCommand::Bootstrap)),
+        Command::Serve => return Ok(Some(StoreCommand::Serve)),
+        #[cfg(unix)]
+        Command::Observe { duration_seconds } => {
+            return Ok(Some(StoreCommand::Observe {
+                duration_seconds: *duration_seconds,
+            }));
+        }
+        Command::Pair {
+            label,
+            expires_in_seconds,
+            json,
+            qr,
+            vehicles,
+            all_vehicles,
+        } => {
+            return Ok(Some(StoreCommand::Pair {
+                label,
+                expires_in_seconds: *expires_in_seconds,
+                json: *json,
+                qr: *qr,
+                vehicles,
+                all_vehicles: *all_vehicles,
+            }));
+        }
+        Command::Repair => return Ok(Some(StoreCommand::Repair)),
+        Command::StorageCensus { reclaim } => {
+            return Ok(Some(StoreCommand::StorageCensus { reclaim: *reclaim }));
+        }
+        Command::Backup { destination } => {
+            return Ok(Some(StoreCommand::Backup { destination }));
+        }
+        Command::BackupPlaintextDirectory { destination } => {
+            return Ok(Some(StoreCommand::BackupPlaintextDirectory { destination }));
+        }
     }
+    Ok(None)
+}
+
+/// Takes the local instance lock for a command that needs it. Long-lived
+/// service, import, credential, and recovery commands do; `control` uses short
+/// SQLite transactions so it can intentionally operate while the collector is
+/// running.
+#[cfg(unix)]
+fn admit_user_hub(
+    command: &Command,
+    config_path: &Path,
+    serve_start: Option<&mut StartPhases>,
+) -> Result<Option<std::sync::Arc<AdmittedUserHub>>, Box<dyn std::error::Error>> {
+    let directory_flushes_before = tesatlas_hub::hub_user_process::directory_creation_flushes();
+    if operator::admission::requires_user_hub_admission(command)
+        || matches!(command, Command::BackupPlaintextDirectory { .. })
+    {
+        let config = HubConfig::load(config_path)?;
+        if config.is_history_only() && matches!(command, Command::Observe { .. }) {
+            return Err(history_only_refusal().into());
+        }
+        if matches!(
+            command,
+            Command::Migrate {
+                history_only: true,
+                ..
+            }
+        ) {
+            validate_history_only_config(&config)?;
+        }
+        let admitted = AdmittedUserHub::admit(&config.data_dir)?;
+        if let Some(phases) = serve_start {
+            phases.lifetime_lock(
+                tesatlas_hub::hub_user_process::directory_creation_flushes()
+                    .saturating_sub(directory_flushes_before),
+            );
+        }
+        Ok(Some(admitted))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Opens the writable store under the local instance lock and runs one store
+/// command on it.
+async fn run_with_store(
+    config_path: &Path,
+    command: &Command,
+    store_command: StoreCommand<'_>,
+    run_started: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(unix))]
+    if matches!(store_command, StoreCommand::Serve) {
+        return Err("serve requires a Unix platform".into());
+    }
+    let mut serve_start =
+        matches!(store_command, StoreCommand::Serve).then(|| StartPhases::new(run_started));
+    #[cfg(unix)]
+    let admitted_user_hub = admit_user_hub(command, config_path, serve_start.as_mut())?;
+    #[cfg(not(unix))]
+    let _ = command;
 
     #[cfg(unix)]
     if let Some(admission) = admitted_user_hub.as_ref() {
         admission.assert_sensitive_access()?;
     }
-    let (config, config_sha256) = HubConfig::load_with_digest(&config_path)?;
+    let (config, config_sha256) = HubConfig::load_with_digest(config_path)?;
     #[cfg(unix)]
     if let Some(admission) = admitted_user_hub.as_ref() {
         admission.assert_store_path(&config.data_dir)?;
@@ -2121,7 +2208,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // `serve` holds the lifetime lock already, so it moves an orphan keyring
     // aside itself (NOW-2) and a start by launchd recovers without the app.
     #[cfg(unix)]
-    if let (Command::Serve, Some(admission)) = (&cli.command, admitted_user_hub.as_ref()) {
+    if let (StoreCommand::Serve, Some(admission)) = (&store_command, admitted_user_hub.as_ref()) {
         if config.is_history_only() {
             tesatlas_hub::platform::start_preflight::admit_history_only_serve(&config, admission)?;
         } else {
@@ -2140,12 +2227,12 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => HubStore::initialize(&config.data_dir)?,
     };
     let mut catalogue_checkpoint = CatalogueCheckpointGuard::new(store.clone());
-    match cli.command {
-        Command::Init => {
+    match store_command {
+        StoreCommand::Init => {
             println!("initialized {}", store.database_path().display());
         }
         #[cfg(unix)]
-        Command::Bootstrap => {
+        StoreCommand::Bootstrap => {
             let admission = admitted_user_hub.as_ref().cloned().ok_or("Bootstrap reached runtime without user admission")?;
             let profile = if config.is_history_only() {
                 // A history-only Hub holds its catalogue identity and the
@@ -2170,421 +2257,24 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 })
             );
         }
-        #[cfg(unix)]
-        Command::Setup { .. } | Command::SetupFleet { .. } | Command::ConfigureFleetTelemetry => {
-            unreachable!("setup and setup-fleet are forwarded to the service and configure-fleet-telemetry is refused before Hub state opens")
-        }
-        Command::Legal
-        | Command::Source
-        | Command::Healthcheck { .. }
-        | Command::LanTls { .. }
-        | Command::ServingCheck { .. }
-        | Command::Doctor
-        | Command::Status
-        | Command::ConfigDataDirectory
-        | Command::SourceCheck { .. }
-        | Command::Control { .. }
-        | Command::Collector { .. }
-        | Command::ObservationWatermark { .. }
-        | Command::VerifyObservation { .. }
-        | Command::Window { .. } => {
-            unreachable!("read-only commands return before opening writable Hub state")
-        }
-        #[cfg(target_os = "linux")]
-        Command::Service { .. } => {
-            unreachable!("service control returns before opening writable Hub state")
-        }
-        #[cfg(unix)]
-        Command::Preflight { .. } => {
-            unreachable!("preflight returns before opening writable Hub state")
-        }
-        #[cfg(target_os = "macos")]
-        Command::ServePreflight { .. } => {
-            unreachable!("serve preflight returns before opening writable Hub state")
-        }
-        Command::Serve => {
+        StoreCommand::Serve => {
             tesatlas_hub::runtime::telemetry::spawn_heartbeat();
             #[cfg(unix)]
             {
-                let mut phases =
-                    serve_start.take().ok_or("Serve reached runtime without its start phases")?;
-                // One idle connection keeps the catalogue's shared memory
-                // mapped for the start and the life of Serve, so every later
-                // open of this process reuses it rather than truncating and
-                // rebuilding it (M08-T32, guest run P6j).
-                let catalogue_hold = store.hold_catalogue()?;
-                // The owner's hand-back: a start that does not collect
-                // always-on ends the store's recording, a history-only
-                // Hub's too (it starts no window controller), so its
-                // history refresh imports the source again.
-                operator::authority::require_recorder_handback_at_start(&config)?;
-                if config.is_history_only() {
-                    let admission = admitted_user_hub.ok_or("Serve reached runtime without user admission")?;
-                    let budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();
-                    let outcome = run_history_only_service(
-                        store, &config, config_sha256, admission, std::sync::Arc::clone(&budget),
-                    ).await;
-                    drop(catalogue_hold);
-                    let checkpointed = catalogue_checkpoint.finish_within(&budget);
-                    outcome?;
-                    if !checkpointed? {
-                        return Err("history-only Hub final checkpoint did not finish".into());
-                    }
-                    return Ok(());
-                }
-                #[cfg(target_os = "macos")]
-                let (summary_now_ms, admitted_idle) = {
-                    store.checkpoint_catalogue_for_immutable_read()?;
-                    phases.phase("wal_checkpoint");
-                    let development_mode =
-                        tesatlas_hub::macos_launch_agent::development_serve_mode(
-                            tesatlas_hub::platform::name_migration::env::var_os(
-                                tesatlas_hub::macos_launch_agent::DEVELOPMENT_SERVE_ENV,
-                            )
-                            .as_deref(),
-                            tesatlas_hub::platform::name_migration::env::var_os(
-                                tesatlas_hub::macos_launch_agent::DEVELOPMENT_SERVE_MODE_ENV,
-                            )
-                            .as_deref(),
-                        )?;
-                    // M02-T21: whether the production admission starts this
-                    // Hub idle (never configured).
-                    let admitted_idle = development_mode.is_none()
-                        && tesatlas_hub::macos_launch_agent::hub_is_never_configured(&config)?;
-                    tesatlas_hub::macos_launch_agent::preflight_hub_for_serve(
-                        &config,
-                        development_mode,
-                    )?;
-                    // A Hub the full production admission passed is set up:
-                    // recorded outside its catalogue (DEC-116, finding 2).
-                    if development_mode.is_none() && !admitted_idle {
-                        tesatlas_hub::storage::setup_marker::record(
-                            &config.data_dir,
-                            store.installation_id()?,
-                        )?;
-                    }
-                    // The Fixture mode serves the fixture's own measurement
-                    // time (C6 R28 (c)); every other mode keeps the system clock.
-                    let summary_now_ms = tesatlas_hub::macos_launch_agent::fixture_summary_now_ms(
-                        development_mode,
-                        &config.data_dir,
-                    )?;
-                    phases.phase("admission");
-                    (summary_now_ms, admitted_idle)
-                };
-                #[cfg(not(target_os = "macos"))]
-                let (summary_now_ms, admitted_idle): (Option<i64>, bool) = (None, false);
-                // A test build's journey doubles put the stream double in the
-                // served configuration (test builds only).
-                #[cfg(feature = "journey-doubles")]
-                let config = {
-                    let mut config = config;
-                    if let Some(doubles) = journey_doubles::active()? {
-                        doubles.apply(&mut config);
-                    }
-                    config
-                };
-                let admission =
-                    admitted_user_hub.ok_or("Serve reached runtime without user admission")?;
-                admission.assert_sensitive_access()?;
-                use tokio::signal::unix::{SignalKind, signal};
-                let mut sigterm = signal(SignalKind::terminate())?;
-
-                // The service holds the window authority: one controller on
-                // the process-wide egress gate. The collector runs only inside
-                // an Open window, under the supervisor; the API is served
-                // whatever the collector does (design 2.8, ruling R5). Its
-                // credential status is read once the listener is bound, and
-                // the collector is held until then (M08-T32).
-                // Issue #51: after the listener is bound, one tracked worker
-                // logs the inventory and then reconciles the pack store in
-                // the background (orphan final names, missing or damaged
-                // objects). It then stays to free the packs of expired heads.
-                // Starting it never waits for it, and the service stop
-                // cancels and joins it within the shutdown budget.
-                let diagnostics_worker = std::sync::Arc::new(
-                    tesatlas_hub::runtime::shutdown::TrackedWorker::new("pack reconciliation"),
-                );
-                // A data-only restore leaves signed data without its cursor
-                // key: the service then waits in its recovery state, before
-                // the API could create a new key, until the operator's
-                // restore-recovery-credentials restores it (review finding 2).
-                let recovery = operator::authority::RecoveryGate::new(
-                    operator::authority::credential_recovery_pending(&config.data_dir),
-                );
-                let (authority, resumed) = if config.collector.mode
-                    == tesatlas_hub::config::CollectionMode::AlwaysOn
-                {
-                    // Always-on collection (non-macOS builds; the
-                    // configuration refuses it on macOS): no window authority
-                    // is needed, the collector runs from service start.
-                    (
-                        operator::authority::start_always_on_authority(&config.data_dir)?,
-                        None,
-                    )
-                } else {
-                    let (authority, resumed) =
-                        start_window_authority(&config.data_dir, &operator_home()?)?;
-                    (authority, Some(resumed))
-                };
-                tracing::info!(
-                    collection_mode = config.collector.mode.code(),
-                    window = ?authority.status().phase,
-                    resumed = ?resumed,
-                    provider = ?config.collector.provider,
-                    interval_seconds = config.collector.interval_seconds,
-                    bind = %config.bind,
-                    source_db_current_enabled = config.import_source.current.is_some(),
-                    "Hub serve starting"
-                );
-                // Repair passes and backups take turns (REV-CX-T28).
-                let maintenance =
-                    tesatlas_hub::runtime::broken_drive_repair::MaintenanceExclusion::default();
-                let backup_schedule =
-                    start_backup_schedule(&config, &store, &recovery, &maintenance)?;
-                let repair_schedule = start_repair_schedule(
-                    &config,
-                    &store,
-                    &authority,
-                    &maintenance,
-                    &recovery,
-                )?;
-                let collector_slot = ServiceCollectorSlot::new(
-                    tokio::runtime::Handle::current(),
-                    store.clone(),
-                    config.clone(),
-                    std::sync::Arc::clone(&admission),
-                    std::sync::Arc::clone(&recovery),
+                run_serve(
+                    store,
+                    config,
+                    config_sha256,
+                    config_path,
+                    admitted_user_hub,
+                    serve_start.take(),
+                    &mut catalogue_checkpoint,
                 )
-                .held_until_status_known();
-                let supervisor = operator::authority::SupervisorThread::spawn(
-                    std::sync::Arc::clone(&authority),
-                    collector_slot.clone(),
-                )?;
-                let held_collector = collector_slot.clone();
-                let collector_status_kick = supervisor.reload_kicker();
-                // One shutdown budget for the whole stop (issue #38): it
-                // starts on the first accepted stop, during the recovery
-                // wait too, and every stage below takes from it. Accepting
-                // the stop closes operator admission at once.
-                let shutdown_budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();
-                let stop_supervisor = supervisor.stopper();
-                let channel = operator::channel::ChannelServer::bind(
-                    &config.data_dir,
-                    std::sync::Arc::new(operator::authority::OperatorService::new(
-                        std::sync::Arc::clone(&authority),
-                        std::sync::Arc::new(HubServiceBackend {
-                            store: store.clone(),
-                            data_dir: config.data_dir.clone(),
-                            config: config.clone(),
-                            admission: std::sync::Arc::clone(&admission),
-                            backup: std::sync::Arc::clone(&backup_schedule),
-                            repair: operator::authority::RepairControl::new(
-                                store.clone(),
-                                config.data_dir.clone(),
-                                std::sync::Arc::clone(&repair_schedule),
-                            ),
-                            custody: tesatlas_hub::collection::window::CredentialCustody::process_wide().clone(),
-                            kick: supervisor.kicker(),
-                            reload_kick: supervisor.reload_kicker(),
-                            config_path: config_path.clone(),
-                            admitted_idle,
-                            collector: collector_slot,
-                            fleet_sign_in: Default::default(),
-                        }),
-                        supervisor.kicker(),
-                        window_trust_authority(authority.host_id())?,
-                        &config.data_dir,
-                    )
-                    .with_recovery(std::sync::Arc::clone(&recovery))
-                    .with_shutdown(std::sync::Arc::clone(&shutdown_budget))),
-                )?;
-                phases.phase("operator_channel");
-                // Once the listener is bound and accepting, on a blocking
-                // task, never delaying serving: the collector's credential
-                // status, which then releases the held collector, and the
-                // runtime inventory, which counts every observation and pack
-                // reference, so its cost grows with the store (M08-T22).
-                let on_listening: server::ListeningHook = {
-                    let store = store.clone();
-                    let config = config.clone();
-                    let worker = std::sync::Arc::clone(&diagnostics_worker);
-                    let repair_ready = std::sync::Arc::clone(&repair_schedule);
-                    Box::new(move || {
-                        phases.phase("bind");
-                        // Repairs start only once the API is served.
-                        repair_ready.mark_ready();
-                        drop(tokio::task::spawn_blocking(move || {
-                            match collector_can_start(&store, &config) {
-                                Ok(collector_ready) => {
-                                    phases.phase("credential_status");
-                                    tracing::info!(collector_ready, "collector credential status read");
-                                    if collector_ready {
-                                        // Once per start: a clamped stream
-                                        // timeout or an ignored key (C3 R21).
-                                        config.collector.log_start_notices();
-                                    }
-                                }
-                                Err(error) => {
-                                    phases.phase("credential_status");
-                                    tracing::warn!(%error, "collector credential status unavailable; each collector start reads it again");
-                                }
-                            }
-                            // Each collector start reads the status again
-                            // itself; the hold only kept that read behind the
-                            // listener.
-                            held_collector.status_known();
-                            collector_status_kick();
-                            let started = worker.start(move |cancelled| {
-                                log_runtime_inventory(&store, &config);
-                                if !cancelled() {
-                                    log_pack_reconciliation(&store, cancelled);
-                                }
-                                run_storage_reclaim(
-                                    &store, STORAGE_RECLAIM_POLL, STORAGE_RECLAIM_SWEEP, cancelled,
-                                );
-                            });
-                            if let Err(error) = started {
-                                tracing::warn!(%error, "pack reconciliation did not start");
-                            }
-                        }));
-                    })
-                };
-                let quiesce_backup = std::sync::Arc::clone(&backup_schedule);
-                let quiesce_repair = std::sync::Arc::clone(&repair_schedule);
-                let recovery_stop = if recovery.pending() {
-                    tracing::warn!(
-                        "this Hub's signed data has no cursor key; the API starts after restore-recovery-credentials"
-                    );
-                    tokio::select! {
-                        () = recovery.restored() => None,
-                        error = admission.wait_until_invalid() => {
-                            Some(Err(std::io::Error::other(error)))
-                        }
-                        _ = tokio::signal::ctrl_c() => Some(Ok(())),
-                        _ = sigterm.recv() => Some(Ok(())),
-                    }
-                } else {
-                    None
-                };
-                if recovery_stop.is_some() {
-                    shutdown_budget.begin();
-                    quiesce_backup.request_stop();
-                    quiesce_repair.request_stop();
-                    stop_supervisor(&shutdown_budget);
-                }
-                let control_budget = std::sync::Arc::clone(&shutdown_budget);
-                let server_config = config;
-                let server_admission = std::sync::Arc::clone(&admission);
-                let control_admission = std::sync::Arc::clone(&admission);
-                #[cfg(target_os = "macos")]
-                let command_proxy = mac_command_proxy_spec(&server_config)?;
-                #[cfg(not(target_os = "macos"))]
-                let command_proxy = None;
-                let serve_result = if let Some(stopped) = recovery_stop {
-                    stopped
-                } else {
-                    run_macos_serve_with_optional_proxy(
-                        std::sync::Arc::clone(&shutdown_budget),
-                        command_proxy,
-                        false,
-                        |_ready, _shutdown| async { Ok(()) },
-                        move |cursor_key, shutdown| async move {
-                            server::serve_for_admitted_user_at(
-                                store,
-                                &server_config,
-                                config_sha256,
-                                server_admission,
-                                cursor_key,
-                                summary_now_ms,
-                                Some(on_listening),
-                                async move {
-                                    let _ = shutdown.await;
-                                },
-                            )
-                            .await
-                        },
-                        async move {
-                            let control = tokio::select! {
-                                error = control_admission.wait_until_invalid() => {
-                                    MacServeControl::AdmissionInvalidated(std::io::Error::other(error))
-                                }
-                                _ = tokio::signal::ctrl_c() => MacServeControl::Shutdown,
-                                _ = sigterm.recv() => MacServeControl::Shutdown,
-                            };
-                            // Accept the stop: operator admission closes
-                            // (the budget is stopping), new backups are
-                            // refused and the window supervisor stops its
-                            // collector, all before the listener drains.
-                            control_budget.begin();
-                            quiesce_backup.request_stop();
-                            quiesce_repair.request_stop();
-                            stop_supervisor(&control_budget);
-                            control
-                        },
-                    )
-                    .await
-                };
-                // The operator channel, the backup schedule and the window
-                // supervisor (with its collector and handback publications)
-                // stop together, each within what is left of the budget.
-                shutdown_budget.begin();
-                backup_schedule.request_stop();
-                repair_schedule.request_stop();
-                diagnostics_worker.request_stop();
-                let backup_budget = std::sync::Arc::clone(&shutdown_budget);
-                let supervisor_budget = std::sync::Arc::clone(&shutdown_budget);
-                let diagnostics_budget = std::sync::Arc::clone(&shutdown_budget);
-                let repair_budget = std::sync::Arc::clone(&shutdown_budget);
-                let (channel_stop, backup_stop, supervisor_stop, diagnostics_stop, repair_stop) = tokio::join!(
-                    tokio::task::spawn_blocking(move || drop(channel)),
-                    tokio::task::spawn_blocking(move || backup_schedule.stop_within(&backup_budget)),
-                    tokio::task::spawn_blocking(move || supervisor.stop_within(&supervisor_budget)),
-                    tokio::task::spawn_blocking(move || diagnostics_worker.stop_within(&diagnostics_budget)),
-                    tokio::task::spawn_blocking(move || repair_schedule.stop_within(&repair_budget)),
-                );
-                drop(authority);
-                drop(catalogue_hold);
-                let mut cleanup_errors = Vec::new();
-                if let Err(error) = channel_stop {
-                    cleanup_errors.push(format!("operator channel stop failed: {error}"));
-                }
-                for stop in [backup_stop, supervisor_stop, diagnostics_stop, repair_stop] {
-                    match stop {
-                        Ok(Ok(())) => {}
-                        Ok(Err(timeout)) => cleanup_errors.push(timeout.to_string()),
-                        Err(error) => cleanup_errors.push(format!("a shutdown stage failed: {error}")),
-                    }
-                }
-                for error in &cleanup_errors {
-                    tracing::warn!(%error, "Hub serve shutdown stage");
-                }
-                // The final checkpoint runs only with budget left; the stop
-                // is reported clean only after it succeeded.
-                let checkpointed = catalogue_checkpoint.finish_within(&shutdown_budget);
-                match (&serve_result, cleanup_errors.is_empty(), &checkpointed) {
-                    (Ok(()), true, Ok(true)) => tracing::info!("Hub serve stopped cleanly"),
-                    (Err(error), _, _) => tracing::error!(%error, "Hub serve stopped unexpectedly"),
-                    (Ok(()), _, Err(error)) => {
-                        tracing::error!(%error, "Hub serve stopped; the final checkpoint failed")
-                    }
-                    (Ok(()), _, _) => tracing::warn!(
-                        "Hub serve stopped within its shutdown budget, not cleanly; the store recovers at its next open"
-                    ),
-                }
-                serve_result?;
-                checkpointed?;
-                if !cleanup_errors.is_empty() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        cleanup_errors.join("; "),
-                    )
-                    .into());
-                }
+                .await?;
             }
         }
         #[cfg(unix)]
-        Command::Observe { duration_seconds } => {
+        StoreCommand::Observe { duration_seconds } => {
             let admission =
                 admitted_user_hub.ok_or("Observe reached runtime without user admission")?;
             admission.assert_sensitive_access()?;
@@ -2644,11 +2334,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             drop(authority);
             observation_outcome(observe_result, handback)?;
         }
-        #[cfg(unix)]
-        Command::Migrate { .. } | Command::TakeOverSourceToken { .. } => {
-            unreachable!("migration and the source-token take-over return before opening common Hub state")
-        }
-        Command::Pair {
+        StoreCommand::Pair {
             label,
             expires_in_seconds,
             json,
@@ -2662,21 +2348,21 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &store,
                 config.tls.as_ref(),
                 PairingRequest {
-                    label: &label,
+                    label,
                     expires_in_seconds,
                     format: PairingFormat::new(json, show_qr),
                     qr_columns: pairing_terminal_columns(&stdout),
-                    scope: pairing_scope_from_flags(vehicles, all_vehicles),
+                    scope: pairing_scope_from_flags(vehicles.to_vec(), all_vehicles),
                 },
                 &mut stdout,
             )
             .await?;
         }
-        Command::Repair => {
+        StoreCommand::Repair => {
             let report = store.repair()?;
             println!("{}", serde_json::to_string(&report)?);
         }
-        Command::StorageCensus { reclaim } => {
+        StoreCommand::StorageCensus { reclaim } => {
             if reclaim {
                 println!("{}", serde_json::to_string(&store.reclaim_storage()?)?);
             } else {
@@ -2685,10 +2371,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         // Encrypted by default (M06-T08): one authenticated bundle in the
         // destination folder, keeping every earlier generation.
-        Command::Backup { destination } => {
+        StoreCommand::Backup { destination } => {
             let password = recovery_password(true)?;
             let mut request =
-                tesatlas_hub::data_recovery::EncryptedBackupRequest::new(&destination, &password);
+                tesatlas_hub::data_recovery::EncryptedBackupRequest::new(destination, &password);
             // The command's existing private folder: owner-only, by mode and
             // by ACL, where the volume enforces ownership (M06-T14).
             request.private_destination = true;
@@ -2703,22 +2389,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|error| backup_refusal(&store, error))?;
             println!("{}", serde_json::to_string(&report)?);
         }
-        Command::BackupPlaintextDirectory { destination } => {
-            let report = create_data_backup(&store, &destination)
+        StoreCommand::BackupPlaintextDirectory { destination } => {
+            let report = create_data_backup(&store, destination)
                 .map_err(|error| backup_refusal(&store, error))?;
             println!("{}", serde_json::to_string(&report)?);
-        }
-        Command::ExportRecoveryCredentials { .. }
-        | Command::RestoreRecoveryCredentials { .. }
-        | Command::PurgeRefusedCredentials { .. }
-        | Command::BackupNow { .. }
-        | Command::BackupResult { .. }
-        | Command::BackupStatus
-        | Command::Repairs { .. } => {
-            unreachable!("credential recovery, the purge, the backup and the repair verbs are forwarded to the running service")
-        }
-        Command::VerifyBackup { .. } | Command::RestoreData { .. } | Command::BackupPassword { .. } | Command::BackupConfigCheck | Command::GenerateBackupPassword => {
-            unreachable!("immutable data-recovery commands return before writable Hub state")
         }
     }
     catalogue_checkpoint.finish()?;

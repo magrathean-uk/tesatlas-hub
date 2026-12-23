@@ -34,10 +34,10 @@ use super::{
 };
 #[cfg(target_os = "macos")]
 use super::{
-    DevelopmentServeModeArgument, HubConfig, MAC_COMMAND_PROXY_RETRY_DELAY,
+    DevelopmentServeModeArgument, HubConfig,
     MAX_MIGRATION_ENCRYPTION_KEY_BYTES, MAX_MIGRATION_POSTGRES_PASSWORD_BYTES,
     MAX_MIGRATION_POSTGRES_PASSWORD_FILE_BYTES, MAX_MIGRATION_TOKEN_BYTES,
-    MAX_MIGRATION_TOKEN_FILE_BYTES, MacCommandProxySpec, MacServeControl,
+    MAX_MIGRATION_TOKEN_FILE_BYTES, MacServeControl,
     MacServeWorkerStopTimeout, MigrationSecretReadError, clear_provider_credentials,
     migration_start_requested,
     migration_stop_confirmed,
@@ -269,46 +269,6 @@ fn supervisor_cursor_proof(cursor_key: &CursorKey) -> String {
     .expect("test cursor")
     .as_str()
     .to_owned()
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_command_proxy_arguments_use_private_data_paths() {
-    let spec = MacCommandProxySpec {
-        executable: PathBuf::from(
-            "/Library/Application Support/Tesatlas Hub/bin/tesla-http-proxy",
-        ),
-        host: "127.0.0.1".to_owned(),
-        port: 4443,
-        command_key: PathBuf::from("/private/data/secrets/fleet-command-key.pem"),
-        certificate: PathBuf::from("/private/data/fleet-proxy-tls-cert.pem"),
-        tls_key: PathBuf::from("/private/data/secrets/fleet-proxy-tls-key.pem"),
-        session_cache: PathBuf::from("/private/data/fleet-command-session-cache.json"),
-    };
-    assert_eq!(
-        spec.arguments(),
-        vec![
-            "-host",
-            "127.0.0.1",
-            "-port",
-            "4443",
-            "-key-file",
-            "/private/data/secrets/fleet-command-key.pem",
-            "-cert",
-            "/private/data/fleet-proxy-tls-cert.pem",
-            "-tls-key",
-            "/private/data/secrets/fleet-proxy-tls-key.pem",
-            "-session-cache",
-            "/private/data/fleet-command-session-cache.json",
-        ]
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_command_proxy_readiness_retry_is_cpu_bounded() {
-    assert!(MAC_COMMAND_PROXY_RETRY_DELAY >= Duration::from_millis(10));
-    assert!(MAC_COMMAND_PROXY_RETRY_DELAY <= Duration::from_millis(250));
 }
 
 #[cfg(target_os = "macos")]
