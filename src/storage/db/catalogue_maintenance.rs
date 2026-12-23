@@ -1018,6 +1018,46 @@ impl HubStore {
         self.reclaim_storage_at(retired_lineage_clock_ms()?)
     }
 
+    /// [`Self::reclaim_storage`] for the running service: it reclaims when a
+    /// replaced head has outlived its retention and delete grace, or when the
+    /// caller's periodic `sweep` is due. `None` means that nothing ran, either
+    /// because nothing is due or because a publication, import or backup holds
+    /// the gate; the caller asks again later. Only a due run takes the gate.
+    pub fn reclaim_storage_if_due(
+        &self,
+        sweep: bool,
+    ) -> Result<Option<StorageReclaimReport>, StoreError> {
+        self.reclaim_storage_if_due_at(sweep, retired_lineage_clock_ms()?)
+    }
+
+    fn reclaim_storage_if_due_at(
+        &self,
+        sweep: bool,
+        now_ms: i64,
+    ) -> Result<Option<StorageReclaimReport>, StoreError> {
+        if !sweep && !self.replaced_head_outlived_retention_at(now_ms)? {
+            return Ok(None);
+        }
+        match self.reclaim_storage_at(now_ms) {
+            Err(StoreError::PublicationGateBusy) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    /// Whether a reclaim at `now_ms` would delete a retention row, by the
+    /// cutoff [`delete_expired_pack_retention_rows`] uses.
+    fn replaced_head_outlived_retention_at(&self, now_ms: i64) -> Result<bool, StoreError> {
+        self.open_read_only_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM retained_physical_v3_admissions
+                                WHERE expires_at_ms <= ?1)
+                     OR EXISTS(SELECT 1 FROM sync_retired_lineages WHERE expires_at_ms <= ?1)",
+                [now_ms.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS)],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)
+    }
+
     fn reclaim_storage_at(&self, now_ms: i64) -> Result<StorageReclaimReport, StoreError> {
         let _publication_gate = self.try_acquire_publication_gate()?;
         let mut connection = self.open()?;
