@@ -1196,18 +1196,12 @@ fn an_owner_action_state_sends_nothing_but_a_probe() {
 fn the_loop_wait_has_a_floor_after_an_idle_iteration_and_caps() {
     let mut core = Core::owner();
     core.scheduler.accept_discovery(Vec::new(), core.t0);
-    // Settings refresh every 5 s without streams, 100 ms drain cap with them.
-    assert_eq!(collection_sleep_cap(false), CONTROL_SETTINGS_REFRESH);
-    assert_eq!(collection_sleep_cap(true), K_STREAM_DRAIN_CAP);
+    // The settings refresh, every 5 s, bounds the wait.
     assert_eq!(CONTROL_SETTINGS_REFRESH, Duration::from_secs(5));
     assert_eq!(K_STREAM_DRAIN_CAP, Duration::from_millis(100));
     assert_eq!(
-        core.scheduler.next_wait(core.t0, false, false),
+        core.scheduler.next_wait(core.t0, false),
         Duration::from_secs(5)
-    );
-    assert_eq!(
-        core.scheduler.next_wait(core.t0, true, false),
-        K_STREAM_DRAIN_CAP
     );
     // A due time forced into the past: after work the loop may go round at once,
     // after an idle iteration it waits at least K_LOOP_FLOOR.
@@ -1227,10 +1221,10 @@ fn the_loop_wait_has_a_floor_after_an_idle_iteration_and_caps() {
         Duration::ZERO
     );
     assert_eq!(
-        core.scheduler.next_wait(later, false, false),
+        core.scheduler.next_wait(later, false),
         Duration::ZERO
     );
-    assert_eq!(core.scheduler.next_wait(later, false, true), K_LOOP_FLOOR);
+    assert_eq!(core.scheduler.next_wait(later, true), K_LOOP_FLOOR);
     assert_eq!(K_LOOP_FLOOR, Duration::from_millis(100));
 }
 
@@ -1275,7 +1269,7 @@ fn all_asleep_for_an_hour(core: &mut Core) -> (u32, u32) {
             }
             last_idle_at = Some(now);
         }
-        let wait = core.scheduler.next_wait(now, false, !worked);
+        let wait = core.scheduler.next_wait(now, !worked);
         assert!(wait <= CONTROL_SETTINGS_REFRESH);
         core.clock.advance(wait.max(Duration::from_millis(1)));
     }
@@ -1975,4 +1969,49 @@ async fn astra_p06_discarded_poll_does_not_change_durable_scheduler_phase() {
             assert_eq!(phase(&bed), "online", "the discarded reply moved no phase");
         })
         .await;
+}
+
+/// A discarded reply decides nothing for a car with no read cadence either: the car is
+/// asked again later, not at the same instant.
+#[test]
+fn a_discarded_reply_spaces_the_next_read_of_a_car_without_a_read_cadence() {
+    for reported in [None, Some("asleep"), Some("offline")] {
+        let mut core = Core::owner();
+        let id = core_id(1);
+        if let Some(state) = reported {
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, state)], core.t0);
+        }
+        let first = core.at(60);
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "online")], first);
+        assert_eq!(core.scheduler.due_vehicles(first), vec![id], "{reported:?}");
+        // `read_reply_phase` gives an older reply the car's own phase and no use.
+        let phase = core.scheduler.vehicles[&id].phase;
+        assert!(!phase.is_read_phase(), "{reported:?}: {phase:?}");
+        core.scheduler.vehicle_succeeded(id, phase, true, first);
+        assert!(core.scheduler.due_vehicles(first).is_empty(), "{reported:?}");
+        assert!(
+            !core.scheduler.delay_until_next_action(first).is_zero(),
+            "{reported:?}"
+        );
+        let record = &core.scheduler.vehicles[&id];
+        assert_eq!(record.phase, phase, "{reported:?}");
+        assert_eq!(record.suspend_at, None, "{reported:?}: no idle window yet");
+        let second = record.next_read_due.expect("the read is asked again");
+        assert!(second >= first + core.scheduler.timing.online, "{reported:?}");
+        // The reply that counts is judged as the read that was due.
+        assert_eq!(core.scheduler.due_vehicles(second), vec![id], "{reported:?}");
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, second);
+        let record = &core.scheduler.vehicles[&id];
+        assert_eq!(record.phase, PollPhase::Online, "{reported:?}");
+        if reported.is_some() {
+            assert_eq!(
+                record.suspend_at,
+                Some(second + K_WAKE_WATCH),
+                "{reported:?}: still the wake read"
+            );
+        }
+    }
 }

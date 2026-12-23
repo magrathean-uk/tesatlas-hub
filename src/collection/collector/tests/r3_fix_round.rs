@@ -90,7 +90,7 @@ async fn r3_one_probe_period(bed: &mut FleetBed, answer: R3ProbeAnswer, first: b
     // The iteration that sent must not spin: the next action is not due now.
     let wait = bed
         .scheduler
-        .next_wait(probed_at, false, !outcome.requests_sent);
+        .next_wait(probed_at, !outcome.requests_sent);
     assert!(
         !wait.is_zero(),
         "{answer:?}: the loop would send the probe again at once"
@@ -99,7 +99,7 @@ async fn r3_one_probe_period(bed: &mut FleetBed, answer: R3ProbeAnswer, first: b
     let after_probe = bed.lists();
     for iteration in 0..30 {
         let now = bed.clock.mono_now();
-        let wait = bed.scheduler.next_wait(now, false, true);
+        let wait = bed.scheduler.next_wait(now, true);
         assert!(wait >= K_LOOP_FLOOR, "{answer:?} iteration {iteration}");
         bed.advance(wait);
         let idle = bed.tick().await;

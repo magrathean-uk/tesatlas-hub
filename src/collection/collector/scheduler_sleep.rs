@@ -402,7 +402,8 @@ impl VehicleScheduler {
     ///   climate keeper, the owner's app), so the read costs no sleep; and a REST-only
     ///   Hub must look at least once per suspension, or a drive by a car that never
     ///   slept would be missed entirely. A car not reported online starts a new
-    ///   period instead (nothing is read on a state that is not `online`, R38).
+    ///   period instead (nothing is read on a state that is not `online`, R38), and so
+    ///   does a car left with neither timer nor due read, which no list would move.
     /// - Updating with no successful read for `K_UPDATE_STALE`: Offline
     ///   (`update_stale`, R41): reads stop and the state checks continue.
     ///
@@ -467,6 +468,21 @@ impl VehicleScheduler {
                             );
                             revoke.push(*id);
                         }
+                    } else if vehicle.suspended_until.is_none()
+                        && vehicle.next_read_due.is_none()
+                        && !vehicle.in_flight
+                    {
+                        let until = deadline_after(now, vehicle.settings.suspend);
+                        begin_suspension(
+                            &timing,
+                            vehicle,
+                            now,
+                            wall_ms,
+                            until,
+                            "suspended_idle",
+                            false,
+                        );
+                        revoke.push(*id);
                     }
                 }
                 PollPhase::Updating

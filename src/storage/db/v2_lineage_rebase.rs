@@ -52,8 +52,12 @@ pub(crate) struct V2LineageRebaseRequest {
 }
 
 impl V2LineageRebaseRequest {
+    /// Due at its time. A time further ahead than the longest delay was written while
+    /// the clock was wrong, so the request does not wait for it.
     fn is_due(&self, now_ms: i64) -> bool {
-        self.state == V2LineageRebaseState::Requested && self.next_attempt_ms <= now_ms
+        let latest = now_ms.saturating_add(V2_LINEAGE_REBASE_LONGEST_DELAY_MS);
+        self.state == V2LineageRebaseState::Requested
+            && (self.next_attempt_ms <= now_ms || self.next_attempt_ms > latest)
     }
 
     /// Moves the next attempt out by the next doubled delay.

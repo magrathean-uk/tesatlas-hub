@@ -65,6 +65,11 @@ async fn run_address_enrichment_once_guarded(
     if lookup_gate(&config.geocoder, store, now_ms) != LookupGate::Open {
         return Ok(false);
     }
+    // The queue is usually empty. Look at it read-only first, so a pass with nothing
+    // to do does not take the catalogue's only write lock.
+    if !store.address_enrichment_job_due(now_ms)? {
+        return Ok(false);
+    }
     let Some(job) = store.claim_address_enrichment_job(now_ms)? else {
         return Ok(false);
     };
@@ -126,6 +131,59 @@ async fn run_address_enrichment_once_guarded(
             check_optional_write(write_guard, "enrichment-retry")?;
             store.retry_address_enrichment(&job, &error.to_string(), now_ms)?;
             Ok(false)
+        }
+    }
+}
+
+/// How long a supervised run leaves the address lookup alone after it failed. The
+/// claim may have waited out SQLite's busy timeout, and a full volume stays full for
+/// a while, so an attempt at every pass would only hold up the collection.
+const ADDRESS_ENRICHMENT_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The address lookup of a supervised run. An address is an optional addition to a
+/// drive that is already stored, so a store fault ends neither the run nor its
+/// streams: the job stays queued (a claimed one until its lease ends) and the lookup
+/// waits for `not_before`. The loss of the admission and the end of the collection
+/// window still end the run.
+#[allow(clippy::too_many_arguments)]
+async fn run_address_enrichment_supervised(
+    store: &HubStore,
+    config: &HubConfig,
+    cursor_key: &CursorKey,
+    vehicles: &[Vehicle],
+    now_ms: i64,
+    runtime_admission: Option<&Arc<crate::hub_user_process::AdmittedUserHub>>,
+    write_guard: &RunWriteGuard,
+    not_before: &mut Option<Instant>,
+) -> Result<(), CollectorError> {
+    if not_before.is_some_and(|at| loop_now() < at) {
+        return Ok(());
+    }
+    match run_address_enrichment_once_guarded(
+        store,
+        config,
+        cursor_key,
+        vehicles,
+        now_ms,
+        runtime_admission,
+        Some(write_guard),
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if ends_the_run(&error) => Err(error),
+        Err(_) => {
+            *not_before = Some(deadline_after(
+                loop_now(),
+                ADDRESS_ENRICHMENT_RETRY_INTERVAL,
+            ));
+            tracing::warn!(
+                target: "collector.enrichment",
+                reason = "address_lookup_failed",
+                retry_seconds = ADDRESS_ENRICHMENT_RETRY_INTERVAL.as_secs(),
+                "the address lookup failed; collection goes on and the job stays queued"
+            );
+            Ok(())
         }
     }
 }
@@ -336,15 +394,27 @@ impl VehicleStreamRuntime {
                 .is_some_and(|held| !held.read_ahead.is_empty())
     }
 
-    /// Keep a dequeued frame whose intake the window refused (issue #85).
-    /// A busy direct recorder holds its frame separately before retrying.
+    /// Whether nothing of this stream waits for the loop: no event is queued or held,
+    /// its run goes on and it has not lost its credential access.
+    fn is_quiet(&self) -> bool {
+        self.held_frame.is_none()
+            && self.events.is_empty()
+            && !self.task.as_ref().is_some_and(JoinHandle::is_finished)
+            && !self.sensitive_access_failure.load(Ordering::Acquire)
+    }
+
+    /// Keep a dequeued frame whose intake the window refused (issue #85), and in a
+    /// direct recorder one whose write a busy catalogue writer did not let begin: the
+    /// caller retries it, or a later stop stores it.
     fn hold_refused_frame(
         &mut self,
+        scheduler: &VehicleScheduler,
         error: &CollectorError,
         update: Box<crate::tesla_stream::StreamUpdate>,
         queued_at: Instant,
     ) {
-        if matches!(error, CollectorError::CollectionWindowClosed(_)) {
+        let waits_for_writer = scheduler.is_direct_recorder() && busy_capture_begin(error);
+        if waits_for_writer || matches!(error, CollectorError::CollectionWindowClosed(_)) {
             self.hold_front(update, queued_at);
         }
     }
@@ -580,6 +650,10 @@ fn remove_stopped_streams(streams: &mut Vec<VehicleStreamRuntime>, selected: &[V
 /// among them (healthy, outage, offline, rejection) describe a run that is over
 /// and change nothing.
 ///
+/// In a direct recorder a frame that meets a busy catalogue writer is retried like one
+/// of a running stream ([`retry_busy_stream_frame`]). The orderly stop has no time for
+/// that and sets it aside with the rest.
+///
 /// Every frame is its own transaction, so a run's write guard (`write_fence`, set by the
 /// final stop's budget) is looked at immediately before each one: the first frame that
 /// finds it refuse is not written, nor is any later one, and the stop is the sensitive
@@ -590,7 +664,7 @@ fn remove_stopped_streams(streams: &mut Vec<VehicleStreamRuntime>, selected: &[V
 /// found at or after its end of frame writes is not written, nor is any frame behind it; they are
 /// noted in `unwritten`, and the stop records them as a gap from the first unwritten
 /// frame of all its streams in one write ([`record_stream_stop_gap`]).
-fn store_queued_stream_frames(
+async fn store_queued_stream_frames(
     store: &HubStore,
     scheduler: &mut VehicleScheduler,
     stream: &mut VehicleStreamRuntime,
@@ -620,10 +694,18 @@ fn store_queued_stream_frames(
                 if stop_time.is_some() && matches!(&error, CollectorError::Store(_)) {
                     set_aside_unwritten_stream_frames(stream, &update, unwritten);
                     unwritten.store_failed = true;
-                } else {
-                    stream.hold_refused_frame(&error, update, queued_at);
+                    return Err(error);
                 }
-                return Err(error);
+                stream.hold_refused_frame(scheduler, &error, update, queued_at);
+                retry_busy_stream_frame(
+                    store,
+                    scheduler,
+                    stream,
+                    projection_car_ids,
+                    Some(error),
+                    false,
+                )
+                .await?;
             }
         }
     }
@@ -926,7 +1008,8 @@ async fn stop_vehicle_stream(
             None,
             None,
             &mut UnwrittenFrames::default(),
-        );
+        )
+        .await;
         if result.is_ok() {
             result = stored;
         }
@@ -1140,7 +1223,8 @@ async fn stop_vehicle_streams(
             budget.write_fence.as_ref(),
             budget.stop_time.as_ref(),
             &mut budget.stop_gap.unwritten,
-        );
+        )
+        .await;
         if result.is_ok() {
             result = stored;
         }
@@ -1263,6 +1347,14 @@ struct StreamDrainResult {
 }
 
 impl StreamDrainResult {
+    /// Whether the drains left nothing for the loop to act on.
+    fn is_settled(&self) -> bool {
+        self.transition == StreamAuthenticationTransition::NoChange
+            && !self.backlog
+            && self.terminal_error.is_none()
+            && self.ended.is_empty()
+    }
+
     /// Folds the result of a later drain into this one: a rejection outranks an
     /// authentication, the ended runs add up, the first terminal error stays, and
     /// the backlog is the later drain's.
@@ -1471,6 +1563,14 @@ impl StreamPump<'_> {
         self.budget.backlog
     }
 
+    /// Whether the loop has nothing to do for its streams: every queue is empty and
+    /// every run goes on, and no earlier drain left anything for the loop's next pass.
+    fn is_quiet(&self) -> bool {
+        !self.backlog()
+            && self.pending.is_settled()
+            && self.streams.iter().all(VehicleStreamRuntime::is_quiet)
+    }
+
     /// One drain, with the gate revocations it asks for applied at once. The
     /// budget records the instant first, and what the drain left decides when the
     /// next one is due: at once while a backlog remains, else at the cap.
@@ -1527,50 +1627,62 @@ impl StreamPump<'_> {
 }
 
 /// The sleep that ends an iteration (C3 R2, R11, B2 clarification 3): the planned
-/// wait, ended by the shared drain deadline while streams run, so what the tail of the
-/// iteration took does not stretch the interval between two drains; and, after an
-/// iteration that did nothing, the rest of the loop floor, waited with the queues
-/// drained at their deadline. Earlier draining therefore never lets an empty
-/// iteration start closer than `K_LOOP_FLOOR` to the previous one.
+/// wait, ended by the shared drain deadline while a stream has something for the loop,
+/// so what the tail of the iteration took does not stretch the interval between two
+/// drains; and, after an iteration that did nothing, the rest of the loop floor, waited
+/// with the queues drained at their deadline. Earlier draining therefore never lets an
+/// empty iteration start closer than `K_LOOP_FLOOR` to the previous one.
+///
+/// While every stream is quiet the planned wait goes on past the drain deadlines: a
+/// look at the empty queues in memory stands for the drain. A parked, silent car would
+/// otherwise cost a whole iteration, with its store reads, every `K_STREAM_DRAIN_CAP`.
 async fn end_iteration_sleep(
     mut pump: StreamPump<'_>,
     scheduler: &mut VehicleScheduler,
-    planned: Duration,
+    mut planned: Duration,
     started: Instant,
     idle: bool,
 ) -> Result<(), CollectorError> {
-    let began = loop_now();
-    let sleep_for = drain_bounded_sleep(planned, pump.budget.remaining(began), pump.armed());
-    #[cfg(test)]
-    let drain_mark = pump.budget.last;
-    if !sleep_for.is_zero() {
-        // Keep the scheduled wake and the idle floor. A stream frame can
-        // commit during this wait without starting a new provider poll.
-        let sleep = cadence_sleep(sleep_for);
-        tokio::pin!(sleep);
-        loop {
-            tokio::select! {
-                biased;
-                () = &mut sleep => break,
-                () = pump.budget.telemetry_queued.notified(), if pump.armed() => {
-                    pump.drain(scheduler).await?;
+    loop {
+        let began = loop_now();
+        let sleep_for = drain_bounded_sleep(planned, pump.budget.remaining(began), pump.armed());
+        #[cfg(test)]
+        let drain_mark = pump.budget.last;
+        if !sleep_for.is_zero() {
+            // Keep the scheduled wake and the idle floor. A stream frame can
+            // commit during this wait without starting a new provider poll.
+            let sleep = cadence_sleep(sleep_for);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut sleep => break,
+                    () = pump.budget.telemetry_queued.notified(), if pump.armed() => {
+                        pump.drain(scheduler).await?;
+                    }
                 }
             }
         }
-    }
-    #[cfg(test)]
-    {
         let ended = loop_now();
-        supervised_test_iteration_slept(IterationSleep {
-            planned,
-            armed: pump.armed(),
-            drain_mark,
-            began,
-            slept_for: sleep_for,
-            ended,
-            queued: pump.streams.iter().map(|stream| stream.events.len()).sum(),
-        });
-        supervised_test_log(LoopEvent::SleepEnded(ended));
+        #[cfg(test)]
+        {
+            supervised_test_iteration_slept(IterationSleep {
+                planned,
+                armed: pump.armed(),
+                drain_mark,
+                began,
+                slept_for: sleep_for,
+                ended,
+                queued: pump.streams.iter().map(|stream| stream.events.len()).sum(),
+            });
+            supervised_test_log(LoopEvent::SleepEnded(ended));
+        }
+        planned = planned.saturating_sub(ended.saturating_duration_since(began));
+        if planned.is_zero() || !pump.armed() || !pump.is_quiet() {
+            break;
+        }
+        // The queues are empty now, so the next look is due one interval from here.
+        pump.budget.mark();
     }
     let floor_left = idle_floor_remaining(started, loop_now(), idle);
     if !floor_left.is_zero() {
@@ -1763,11 +1875,7 @@ fn process_stream_event(
                 queued_at,
                 projection_car_ids,
             ) {
-                if scheduler.is_direct_recorder() && busy_capture_begin(&error) {
-                    stream.hold_front(update, queued_at);
-                } else {
-                    stream.hold_refused_frame(&error, update, queued_at);
-                }
+                stream.hold_refused_frame(scheduler, &error, update, queued_at);
                 return Err(error);
             }
         }
@@ -2016,8 +2124,19 @@ async fn drain_stream_events_while_stopping(
                         false,
                     )
                 {
-                    stream.hold_refused_frame(&error, update, queued_at);
-                    return Err(error);
+                    stream.hold_refused_frame(scheduler, &error, update, queued_at);
+                    if stop_time.is_some() {
+                        return Err(error);
+                    }
+                    retry_busy_stream_frame(
+                        store,
+                        scheduler,
+                        stream,
+                        projection_car_ids,
+                        Some(error),
+                        false,
+                    )
+                    .await?;
                 }
                 continue;
             }

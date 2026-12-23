@@ -567,6 +567,8 @@ const RESIDENT_CONTROL_REQUEST_BYTES: u64 = 8 * 1024;
 const RESIDENT_CONTROL_RESPONSE_BYTES: u64 = 16 * 1024;
 const RESIDENT_CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RESIDENT_CONTROL_SOCKET_NAME: &str = ".vehicle-control.sock";
+/// The wait after a failed `accept`: long enough that a lasting fault does not spin.
+const RESIDENT_CONTROL_ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -786,15 +788,30 @@ impl ResidentControlSocket {
         })
     }
 
+    /// [`Self::bind`] for a supervised run. The socket only tells a client that
+    /// commands are not offered, so a run whose path is taken records without it.
+    fn bind_for_run(data_dir: &Path) -> Option<Self> {
+        match Self::bind(data_dir) {
+            Ok(socket) => Some(socket),
+            Err(_) => {
+                tracing::warn!(
+                    "the vehicle-control socket could not be opened; collection runs without it"
+                );
+                None
+            }
+        }
+    }
+
     /// Keep the historic Unix protocol available for explicit refusals. The
-    /// socket has no access to a provider client, credentials or catalogue.
+    /// socket has no access to a provider client, credentials or catalogue. It never
+    /// ends by itself: a failed `accept` (a shortage of file descriptors) must not
+    /// stop the collection that runs beside it.
     async fn serve_refusals(self) -> Result<(), CollectorError> {
         loop {
-            let (mut socket, _) = self
-                .listener
-                .accept()
-                .await
-                .map_err(|_| CollectorError::ResidentControlSocket)?;
+            let Ok((mut socket, _)) = self.listener.accept().await else {
+                sleep(RESIDENT_CONTROL_ACCEPT_RETRY).await;
+                continue;
+            };
             let code = match tokio::time::timeout(
                 RESIDENT_CONTROL_IO_TIMEOUT,
                 read_resident_vehicle_action_request(&mut socket),
@@ -807,8 +824,10 @@ impl ResidentControlSocket {
                 }
                 _ => ResidentVehicleActionFailure::InvalidRequest,
             };
-            let response = serde_json::to_vec(&ResidentVehicleActionResponse::refusal(code))
-                .map_err(|_| CollectorError::ResidentControlSocket)?;
+            let Ok(response) = serde_json::to_vec(&ResidentVehicleActionResponse::refusal(code))
+            else {
+                continue;
+            };
             let _ = socket.write_all(&response).await;
             let _ = socket.shutdown().await;
         }

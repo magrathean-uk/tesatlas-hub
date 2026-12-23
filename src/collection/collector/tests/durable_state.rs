@@ -883,7 +883,7 @@ impl TickBed {
     /// Advance to the loop's next iteration: the earliest due action, never less
     /// than the idle floor after an iteration without work (C3 R11).
     fn wait_for_next(&mut self, idle: bool) {
-        let wait = self.scheduler.next_wait(self.now(), false, idle);
+        let wait = self.scheduler.next_wait(self.now(), idle);
         self.advance(wait);
     }
 }

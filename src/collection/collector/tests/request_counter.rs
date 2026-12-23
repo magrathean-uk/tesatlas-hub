@@ -2371,7 +2371,7 @@ async fn r50_a_billing_suspension_probes_with_one_counted_list_and_resumes_witho
     assert_eq!(bed.scheduler.account.state, AccountState::BillingSuspended);
     let now = bed.clock.mono_now();
     assert_eq!(
-        bed.scheduler.next_wait(now, false, true),
+        bed.scheduler.next_wait(now, true),
         CONTROL_SETTINGS_REFRESH,
         "no idle pass faster than the settings refresh while suspended"
     );
@@ -2409,7 +2409,7 @@ async fn r50_a_probe_the_cap_forbids_is_asked_again_at_the_next_probe_time() {
     assert_eq!(bed.lists(), lists, "the cap withholds the probe");
     let now = bed.clock.mono_now();
     assert_eq!(
-        bed.scheduler.next_wait(now, false, true),
+        bed.scheduler.next_wait(now, true),
         CONTROL_SETTINGS_REFRESH,
         "and the loop does not spin on a probe it cannot send"
     );

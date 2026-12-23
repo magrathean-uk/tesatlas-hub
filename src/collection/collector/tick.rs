@@ -2575,6 +2575,7 @@ struct RunWriteGuard {
     /// The grant sequence of the window the run holds, once it holds it; shared by
     /// every clone, the shutdown guard's included.
     intake_window: Arc<std::sync::OnceLock<u64>>,
+    replay_job: ReplayJob,
     /// Test only: which boundaries consulted the guard and what they were told.
     #[cfg(test)]
     audit: Arc<WriteGuardAudit>,
@@ -2604,6 +2605,7 @@ impl RunWriteGuard {
             progress: RUN_LOOP_PROGRESS.try_with(Arc::clone).ok(),
             intake: run_intake_recorder(),
             intake_window: Arc::default(),
+            replay_job: ReplayJob::default(),
             #[cfg(test)]
             audit: Arc::default(),
         }

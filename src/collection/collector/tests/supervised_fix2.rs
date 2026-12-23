@@ -49,6 +49,7 @@ async fn b2_denial_during_the_heartbeat_join_retains_the_lease() {
                 StopRecord::Recorded,
                 AdmissionLoss::default(),
                 Some(&*finish_admission),
+                &ReplayJob::default(),
             )
             .await
         });

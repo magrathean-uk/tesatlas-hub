@@ -1390,3 +1390,69 @@ fn transient_pack_failure(fault: &'static std::thread::LocalKey<std::cell::Cell<
         "{outcomes:?}"
     );
 }
+
+#[test]
+fn a_request_written_by_a_clock_that_ran_ahead_does_not_wait_for_that_time() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (vehicle, _, _) = rebase_test_imported_base(&store);
+    let head = store
+        .v2_head(vehicle.vehicle_id)
+        .expect("head")
+        .expect("served head");
+    let due = |now_ms: i64| crate::db::v2_lineage_rebase_due(temporary.path(), now_ms);
+    let now = 10_000;
+    let ahead = now + 24 * 60 * 60 * 1_000;
+    store
+        .request_v2_lineage_rebase(vehicle.vehicle_id, head.2, "no_compaction_plan", ahead)
+        .expect("request");
+    assert_eq!(store.defer_due_v2_lineage_rebases(ahead).expect("defer"), 1);
+    assert!(due(now), "the corrected clock does not wait a day");
+    // The next deferral stores a time of the corrected clock.
+    assert_eq!(store.defer_due_v2_lineage_rebases(now).expect("defer"), 1);
+    assert!(!due(now));
+    assert!(due(now + 2_000));
+}
+
+#[test]
+fn a_car_waiting_for_compaction_does_not_keep_another_out_of_the_replay() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
+    let waiting = vehicle.vehicle_id;
+    let trigger = ProtocolLimits::default().max_chunks - 8;
+    rebase_test_grow_to(&store, waiting, &binding, &mut lineage, trigger);
+    rebase_test_queue_mutation(&store, waiting, &binding, true);
+    // The second car sorts after the first in the outbox.
+    let vin = "5YJ3E1EA7KF000009";
+    let at_ms = rebase_test_now_ms() - 3_720_000;
+    let other = v2_base_with_pending_work(
+        &store,
+        &rebase_test_cursor_key(),
+        9,
+        vin,
+        Some(Uuid::from_u128(0xffff_ffff_ffff_4fff_bfff_ffff_ffff_ffff)),
+        at_ms,
+    );
+    add_pending_observation(&store, 9, vin, at_ms + 60_000, "P", 0);
+    assert!(store.has_unpublished_sync_mutations(other).expect("pending work"));
+    let now = rebase_test_now_ms();
+    let publication_gate = store.try_acquire_publication_gate().expect("gate");
+    let replayed = replay_export_outbox_blocking(
+        &store,
+        &publication_gate,
+        &rebase_test_cursor_key(),
+        &[],
+        now,
+        true,
+        None,
+    );
+    assert!(matches!(replayed, Ok(1)), "{replayed:?}");
+    assert!(!store.has_unpublished_sync_mutations(other).expect("the other car"));
+    assert!(store.has_unpublished_sync_mutations(waiting).expect("the waiting car"));
+    let claim = store
+        .claim_export_outbox(now)
+        .expect("claim")
+        .expect("the waiting car's row is free again");
+    assert_eq!(claim.vehicle_id, waiting);
+}

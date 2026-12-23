@@ -1018,11 +1018,12 @@ async fn r11_the_iteration_sleep_ends_at_the_drain_deadline_and_the_next_drain_t
             );
 
             // The same production sleep in the other cases of the helper: an expired
-            // deadline sleeps nothing, a shorter planned wait is kept, and with no
-            // stream the planned wait is unchanged.
+            // deadline with an event queued sleeps nothing, a shorter planned wait is
+            // kept, and with no stream the planned wait is unchanged.
             let began = Instant::now();
             budget.mark();
             tokio::time::advance(Duration::from_millis(150)).await;
+            events.send(StreamEvent::Healthy).await.expect("another queued event");
             let mut expired = Box::pin(end_iteration_sleep(
                 StreamPump {
                     store: &store,
@@ -1087,7 +1088,9 @@ async fn r11_the_iteration_sleep_ends_at_the_drain_deadline_and_the_next_drain_t
 #[tokio::test(start_paused = true)]
 async fn r11_the_shared_drain_deadline_preserves_the_empty_iteration_floor() {
     let mut bed = PumpBed::new();
-    let (mut streams, _events) = idle_stream();
+    let (mut streams, events) = idle_stream();
+    // An event waits for the loop, so the drain deadline ends the sleep.
+    events.send(StreamEvent::Healthy).await.expect("a queued event");
     let mut projection = HashMap::new();
     let mut pending = StreamDrainResult::default();
     let store = bed.store.clone();

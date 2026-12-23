@@ -1583,8 +1583,6 @@ async fn production_stream_queue_backpressures_and_drains_without_event_loss() {
 
 #[test]
 fn active_streams_bound_collection_sleep_below_queue_capacity() {
-    assert_eq!(collection_sleep_cap(false), CONTROL_SETTINGS_REFRESH);
-    assert_eq!(collection_sleep_cap(true), K_STREAM_DRAIN_CAP);
     assert!(K_STREAM_DRAIN_CAP < Duration::from_secs(1));
     const {
         assert!(STREAM_EVENT_CHANNEL_CAPACITY > MAX_STREAM_EVENTS_PER_DRAIN);

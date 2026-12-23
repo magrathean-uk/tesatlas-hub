@@ -236,13 +236,7 @@ where
     let resident_control_socket = if startup_result.is_ok()
         && matches!(&auth, CollectionAuth::Legacy { allow_refresh: true, .. })
     {
-        match ResidentControlSocket::bind(&config.data_dir) {
-            Ok(socket) => Some(socket),
-            Err(error) => {
-                startup_result = Err(error);
-                None
-            }
-        }
+        ResidentControlSocket::bind_for_run(&config.data_dir)
     } else {
         None
     };
@@ -289,6 +283,7 @@ where
     let mut logical_legacy_sign_out = false;
     let mut stream_projection_car_ids = HashMap::new();
     let mut next_stream_export_replay = Instant::now();
+    let mut next_enrichment = None;
 
     // The time the supervisor grants the stop (STREAM-STOP-ALLOWANCE): the grant the
     // shutdown signal carries, followed from the moment the signal is read, whichever
@@ -308,6 +303,8 @@ where
         tokio::pin!(resident_control_loop);
         let collection_loop = async {
             startup_result?;
+            let mut configured_vehicles = Vec::new();
+            let mut next_settings_read = loop_now();
             'collection: loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -381,7 +378,12 @@ where
                     sleep(wait).await;
                     continue;
                 }
-                let configured_vehicles = store.configured_tesla_vehicles()?;
+                // A stream can bring the loop round ten times a second. The owner's
+                // settings do not change at that rate.
+                if streams.is_empty() || loop_now() >= next_settings_read {
+                    configured_vehicles = store.configured_tesla_vehicles()?;
+                    next_settings_read = loop_now() + CONTROL_SETTINGS_REFRESH;
+                }
                 apply_settings_and_stop_streams(
                     store,
                     &mut scheduler,
@@ -980,11 +982,7 @@ where
                 // C3 R11: wait for the earliest due action, never less than
                 // `K_LOOP_FLOOR` after an iteration that sent nothing and wrote
                 // nothing.
-                let wait = scheduler.next_wait(
-                    clock.mono_now(),
-                    !streams.is_empty(),
-                    !(requests_sent || tick_wrote),
-                );
+                let wait = scheduler.next_wait(clock.mono_now(), !(requests_sent || tick_wrote));
                 let vehicles = scheduler.vehicles();
                 assert_run_may_write("before-enrichment", &write_guard).await?;
                 // Enrichment, export replay and the sleep are all waits the stream
@@ -1001,14 +999,15 @@ where
                 }
                 .while_waiting(
                     &mut scheduler,
-                    run_address_enrichment_once_guarded(
+                    run_address_enrichment_supervised(
                         store,
                         config,
                         &cursor_key,
                         &vehicles,
                         enrichment_now,
                         runtime_admission.as_ref(),
-                        Some(&write_guard),
+                        &write_guard,
+                        &mut next_enrichment,
                     ),
                 )
                 .await??;
@@ -1343,6 +1342,7 @@ where
         stop,
         loss,
         runtime_admission.as_deref(),
+        &write_guard.replay_job,
     )
     .await
 }
@@ -1506,7 +1506,7 @@ async fn run_credential_stop_iteration(
     if wrote {
         publish_collector_status(scheduler.status(now));
     }
-    Ok(scheduler.next_wait(now, false, !wrote))
+    Ok(scheduler.next_wait(now, !wrote))
 }
 
 /// The settings refresh's reads (C3 R11, R65): at most once per
@@ -1534,8 +1534,27 @@ fn refresh_status_inputs(
     supervised_settings_refresh_completed();
 }
 
-/// The last step of a supervised run: stop the renewal, drain the publications
-/// already started, and release the lease (C3 R8, B2 clarification 3).
+/// The export replay job of a run, while one is on its blocking thread. The job
+/// outlives the loop that started it, so the run's last step waits for it here. The
+/// publication gate cannot tell the job from another holder, such as a hand-back
+/// publication that keeps the gate for a long time.
+#[derive(Clone, Debug, Default)]
+struct ReplayJob(Arc<tokio::sync::Mutex<()>>);
+
+impl ReplayJob {
+    /// Mark the job as running until the returned mark is dropped.
+    async fn begin(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.0).lock_owned().await
+    }
+
+    /// Resolves once no job is running.
+    async fn finished(&self) {
+        drop(self.0.lock().await);
+    }
+}
+
+/// The last step of a supervised run: stop the renewal, drain the publication the run
+/// itself started, and release the lease (C3 R8, B2 clarification 3).
 ///
 /// The lease is released only after a recorded ordinary stop and only if no loss of
 /// the retained admission was observed at any point, including after a successful
@@ -1545,7 +1564,7 @@ fn refresh_status_inputs(
 /// reads the retained heartbeat before it replaces the expired authority.
 ///
 /// Renewal stops differently by case. After an ordinary recorded stop with the
-/// admission intact it keeps renewing while the already-started publications drain,
+/// admission intact it keeps renewing while the already-started publication drains,
 /// so a long drain cannot let the lease lapse under a process that is still writing.
 /// After an unrecorded stop or an observed loss it is fenced and joined at once,
 /// before the drain is waited for. A loss that arises during the drain fences and
@@ -1562,6 +1581,7 @@ async fn finish_supervised_collector(
     stop: StopRecord,
     mut loss: AdmissionLoss,
     admission: Option<&crate::hub_user_process::AdmittedUserHub>,
+    replay_job: &ReplayJob,
 ) -> Result<(), CollectorError> {
     loss.note_result(&collection_result);
     let mut heartbeat_shutdown = heartbeat_shutdown;
@@ -1578,15 +1598,14 @@ async fn finish_supervised_collector(
         stop == StopRecord::Unrecorded,
     )
     .await;
-    // Each blocking replay owns this gate before it is spawned. Reacquiring it
-    // drains those jobs after collection stops; hold it through lease release so
-    // removal cannot precede commit. The retained admission is watched while the
-    // drain is waited for, whatever the renewal or the stop record came to: a denial
-    // is noted the moment it is seen, ahead of a gate that is ready at the same time,
-    // and the drain goes on.
-    let acquire = store.acquire_publication_gate();
-    tokio::pin!(acquire);
-    let publication_gate = match admission {
+    // The loop starts at most one blocking replay at a time, and none after it has
+    // stopped, so the lease's removal cannot precede that job's commit. The retained
+    // admission is watched while the drain is waited for, whatever the renewal or the
+    // stop record came to: a denial is noted the moment it is seen, ahead of a job
+    // that ends at the same time, and the drain goes on.
+    let drained = replay_job.finished();
+    tokio::pin!(drained);
+    match admission {
         Some(admission) => {
             let lost = admission.wait_until_invalid();
             tokio::pin!(lost);
@@ -1605,14 +1624,14 @@ async fn finish_supervised_collector(
                         false,
                     )
                     .await;
-                    acquire.await
+                    drained.await;
                 }
-                gate = &mut acquire => gate,
+                () = &mut drained => {}
             }
         }
-        None => acquire.await,
-    };
-    // After the gate is held: the admission is revalidated, the renewal that kept the
+        None => drained.await,
+    }
+    // After the drain: the admission is revalidated, the renewal that kept the
     // lease alive while the drain lasted is stopped (its shutdown arm does not look
     // at the admission), and the admission is revalidated again after the join, with
     // nothing awaited between that check and the release: a denial during the join
@@ -1629,12 +1648,12 @@ async fn finish_supervised_collector(
     .await;
     let lost_after_join = loss.check(admission);
     let releasable = stop == StopRecord::Recorded && !lost_after_join;
-    let release_result = match publication_gate {
-        Ok(_publication_gate) if releasable => store
+    let release_result = if releasable {
+        store
             .release_supervised_collector_lease(collector_lease)
-            .map_err(CollectorError::from),
-        Ok(_publication_gate) => Ok(()),
-        Err(error) => Err(CollectorError::from(error)),
+            .map_err(CollectorError::from)
+    } else {
+        Ok(())
     };
     if collection_result.is_ok() {
         collection_result = release_result;
@@ -1904,8 +1923,8 @@ async fn replay_export_outbox_with_compaction_deferral(
 /// needs no gate, and when another holder (a hand-back publication) has it the
 /// replay is put off and `None` is returned, so the loop's next poll is not held
 /// behind that holder. The caller tries again on a later iteration. Otherwise the
-/// gate is taken before the job is spawned, as before, so the stop's reacquisition
-/// still drains the job.
+/// gate and the run's [`ReplayJob`] are taken before the job is spawned, so the stop
+/// waits for the job.
 async fn replay_export_outbox_guarded(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -1926,6 +1945,10 @@ async fn replay_export_outbox_guarded(
         if store.export_outbox_vehicle_page(None, 1)?.is_empty() {
             return Ok(Some(0));
         }
+        let running = match guard {
+            Some(guard) => Some(guard.replay_job.begin().await),
+            None => None,
+        };
         let publication_gate = match store.try_acquire_publication_gate() {
             Ok(gate) => gate,
             Err(crate::db::StoreError::PublicationGateBusy) => {
@@ -1944,6 +1967,7 @@ async fn replay_export_outbox_guarded(
         #[cfg(test)]
         let job_seam = replay_seam.clone();
         tokio::task::spawn_blocking(move || {
+            let _running = running;
             #[cfg(test)]
             REPLAY_TEST_SEAM.with(|cell| *cell.borrow_mut() = job_seam);
             replay_export_outbox_blocking(
@@ -1991,26 +2015,39 @@ fn replay_export_outbox_blocking(
     defer_live_compaction: bool,
     guard: Option<&RunWriteGuard>,
 ) -> Result<usize, CollectorError> {
-    check_optional_write(guard, "export-claim")?;
-    let Some(claim) = store.claim_export_outbox(now_ms)? else {
+    // A vehicle whose compaction waits for the streams to stop keeps its place at the
+    // head of the outbox. Its claim is held until the pass has found a vehicle it can
+    // publish, so it does not keep the others waiting.
+    let mut deferred = Vec::new();
+    let claim = loop {
+        check_optional_write(guard, "export-claim")?;
+        let Some(claim) = store.claim_export_outbox(now_ms)? else {
+            break None;
+        };
+        #[cfg(test)]
+        supervised_test_replay_claimed();
+        if defer_live_compaction && store.vehicle_has_v2_base(claim.vehicle_id)? {
+            let pack_count = store.v2_lineage_pack_count(claim.vehicle_id)?;
+            if live_delta_compaction_required(pack_count, ProtocolLimits::default()) {
+                tracing::info!(
+                    vehicle_id = %claim.vehicle_id,
+                    pack_count,
+                    "deferred derived lineage compaction until active streams stop"
+                );
+                deferred.push(claim);
+                continue;
+            }
+        }
+        break Some(claim);
+    };
+    for waiting in &deferred {
+        check_optional_write(guard, "export-release")?;
+        store.release_export_outbox(waiting)?;
+    }
+    let Some(claim) = claim else {
         return Ok(0);
     };
-    #[cfg(test)]
-    supervised_test_replay_claimed();
     if store.vehicle_has_v2_base(claim.vehicle_id)? {
-        let pack_count = store.v2_lineage_pack_count(claim.vehicle_id)?;
-        if defer_live_compaction
-            && live_delta_compaction_required(pack_count, ProtocolLimits::default())
-        {
-            check_optional_write(guard, "export-release")?;
-            store.release_export_outbox(&claim)?;
-            tracing::info!(
-                vehicle_id = %claim.vehicle_id,
-                pack_count,
-                "deferred derived lineage compaction until active streams stop"
-            );
-            return Ok(0);
-        }
         check_optional_write(guard, "export-sync-claim")?;
         let pending = match store.claim_sync_mutations(claim.vehicle_id, now_ms, 10_000) {
             Ok(pending) => pending,

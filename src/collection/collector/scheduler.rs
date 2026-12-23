@@ -32,14 +32,14 @@
 // ---------------------------------------------------------------------------
 
 /// How often the supervised loop re-reads the owner's edits and actions
-/// (C3 R11, R62, R65; `CONTROL_SETTINGS_REFRESH` = `collection_sleep_cap(false)`
-/// in section 6). An owner edit or action must apply within seconds, and the
-/// read is a small one, so five seconds costs almost nothing.
+/// (C3 R11, R62, R65), and so the loop's longest sleep. An owner edit or action must
+/// apply within seconds, and the read is a small one, so five seconds costs almost
+/// nothing.
 const CONTROL_SETTINGS_REFRESH: Duration = Duration::from_secs(5);
 
-/// The longest the loop sleeps while streams are active, so queued stream
+/// The longest the loop leaves its stream queues unattended, so queued stream
 /// frames are drained well inside the plan's 250 ms intake target (C3 R11,
-/// `K_STREAM_DRAIN_CAP` = `collection_sleep_cap(true)` in section 6).
+/// `K_STREAM_DRAIN_CAP`).
 const K_STREAM_DRAIN_CAP: Duration = Duration::from_millis(100);
 
 /// The loop's longest sleep (C3 R11, `K_MAX_IDLE_WAIT`): it re-evaluates at
@@ -122,15 +122,6 @@ const SETTING_MIN_MINUTES: i64 = 1;
 /// day is a generous upper bound that keeps millisecond arithmetic far from
 /// overflow.
 const SETTING_MAX_MINUTES: i64 = 1440;
-
-/// The longest sleep of the supervised loop for a given stream state (C3 R11).
-const fn collection_sleep_cap(has_active_streams: bool) -> Duration {
-    if has_active_streams {
-        K_STREAM_DRAIN_CAP
-    } else {
-        CONTROL_SETTINGS_REFRESH
-    }
-}
 
 /// The scheduler's horizon: 100 years, far beyond any process lifetime and any
 /// deadline the spec allows (the longest is `K_RETRY_AFTER_MAX`, one hour).
@@ -2185,6 +2176,13 @@ impl VehicleScheduler {
     ///   running, except after a wake read, where the car goes to sleep at once
     ///   when a stream is healthy (its frames reveal use without reads) and after
     ///   `K_WAKE_WATCH` otherwise.
+    ///
+    /// `phase` is the car's own when the reply was older than its stored read
+    /// (`read_reply_phase`). For an Unknown, Asleep or Offline car such a reply
+    /// decides nothing: the read that was due is still unanswered. Those phases have
+    /// no read interval, so it is asked again after a state check or an Online
+    /// interval, whichever is longer, and never at once: a clock behind the stored
+    /// read, or a provider that repeats an old reply, gives the same answer each time.
     fn vehicle_succeeded(
         &mut self,
         id: VehicleId,
@@ -2248,6 +2246,8 @@ impl VehicleScheduler {
             vehicle.suspend_at = None;
         } else if previous == PollPhase::Suspended {
             suspend_again = true;
+        } else if !phase.is_read_phase() {
+            vehicle.wake_read_pending = wake_read;
         } else {
             let reason = if wake_read {
                 "wake_read"
@@ -2271,6 +2271,9 @@ impl VehicleScheduler {
         if let Some(interval) =
             timing.read_interval(vehicle.phase, vehicle.stream_healthy_for_cadence(now))
         {
+            vehicle.next_read_due = Some(deadline_after(now, interval));
+        } else if !suspend_again {
+            let interval = timing.online.max(timing.state_interval(vehicle.phase));
             vehicle.next_read_due = Some(deadline_after(now, interval));
         }
         if suspend_again {
@@ -2757,21 +2760,16 @@ impl VehicleScheduler {
     }
 
     /// How long the supervised loop sleeps before its next iteration (C3 R11):
-    /// the earlier of `delay_until_next_action` and the loop's own cap
-    /// (`collection_sleep_cap`: the stream drain cap while streams are active,
-    /// else the settings refresh). After an iteration that performed no request
+    /// the earlier of `delay_until_next_action` and the settings refresh. A stream
+    /// with something for the loop ends the sleep earlier (`end_iteration_sleep`).
+    /// After an iteration that performed no request
     /// and no write the sleep is at least `K_LOOP_FLOOR`, so a due time forced
     /// into the past cannot make the loop spin; after work it may be zero, so
     /// the next tick of a many-car backlog starts at once (R12).
-    fn next_wait(
-        &self,
-        now: Instant,
-        has_active_streams: bool,
-        previous_iteration_idle: bool,
-    ) -> Duration {
+    fn next_wait(&self, now: Instant, previous_iteration_idle: bool) -> Duration {
         let wait = self
             .delay_until_next_action(now)
-            .min(collection_sleep_cap(has_active_streams));
+            .min(CONTROL_SETTINGS_REFRESH);
         if previous_iteration_idle {
             wait.max(K_LOOP_FLOOR)
         } else {

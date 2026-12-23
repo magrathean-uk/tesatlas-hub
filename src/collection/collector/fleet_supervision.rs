@@ -110,13 +110,7 @@ where
         startup_result = Err(CollectorError::SupervisedHeartbeatTask);
     }
     let resident_socket = if startup_result.is_ok() && allow_refresh {
-        match ResidentControlSocket::bind(&config.data_dir) {
-            Ok(socket) => Some(socket),
-            Err(error) => {
-                startup_result = Err(error);
-                None
-            }
-        }
+        ResidentControlSocket::bind_for_run(&config.data_dir)
     } else {
         None
     };
@@ -148,6 +142,7 @@ where
     // The owner's unapplied actions, read at each settings refresh and applied in
     // the next tick (C3 R65).
     let mut owner_actions: Vec<OwnerActionRow> = Vec::new();
+    let mut next_enrichment = None;
     let (mut collection_result, heartbeat_finished, terrain_finished) = {
         let resident_control_loop = async {
             match resident_socket {
@@ -230,18 +225,18 @@ where
                 // C3 R11: wait for the earliest due action, never less than
                 // `K_LOOP_FLOOR` after an iteration that sent nothing and wrote
                 // nothing.
-                let wait =
-                    scheduler.next_wait(clock.mono_now(), false, !(requests_sent || tick_wrote));
+                let wait = scheduler.next_wait(clock.mono_now(), !(requests_sent || tick_wrote));
                 let vehicles = scheduler.vehicles();
                 assert_run_may_write("before-enrichment", &write_guard).await?;
-                run_address_enrichment_once_guarded(
+                run_address_enrichment_supervised(
                     store,
                     config,
                     &cursor_key,
                     &vehicles,
                     clock.wall_now_ms()?,
                     Some(&admission),
-                    Some(&write_guard),
+                    &write_guard,
+                    &mut next_enrichment,
                 )
                 .await?;
                 assert_run_may_write("before-export-replay", &write_guard).await?;
@@ -391,6 +386,7 @@ where
         stop,
         loss,
         Some(&*admission),
+        &write_guard.replay_job,
     )
     .await
 }
@@ -899,6 +895,7 @@ async fn run_fleet_telemetry_maintenance_loop(
     // The identified unresolved refresh is reported once per episode (as polling
     // mode's single attention transition is), and again only after it has cleared.
     let mut unknown_outcome_reported = false;
+    let mut next_enrichment = None;
     loop {
         write_guard.check("telemetry-iteration")?;
         let vehicles = configured_fleet_telemetry_vehicles(store)?;
@@ -989,14 +986,15 @@ async fn run_fleet_telemetry_maintenance_loop(
             continue;
         }
         let now_ms = current_epoch_millis()?;
-        run_address_enrichment_once_guarded(
+        run_address_enrichment_supervised(
             store,
             config,
             cursor_key,
             &vehicles,
             now_ms,
             Some(admission),
-            Some(write_guard),
+            write_guard,
+            &mut next_enrichment,
         )
         .await?;
         replay_export_outbox_guarded(store, cursor_key, &vehicles, now_ms, false, Some(write_guard))

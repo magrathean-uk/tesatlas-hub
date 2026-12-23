@@ -184,6 +184,23 @@ impl HubStore {
         transaction.commit().map_err(StoreError::AddressCacheWrite)
     }
 
+    /// Whether [`Self::claim_address_enrichment_job`] would find a job at `now_ms`.
+    /// It only reads, so it waits for no writer and holds up none.
+    pub(crate) fn address_enrichment_job_due(&self, now_ms: i64) -> Result<bool, StoreError> {
+        validate_timestamp("address job now_ms", now_ms)?;
+        self.open_read_only_connection()?
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM address_enrichment_jobs
+                    WHERE (status IN ('pending', 'retry') AND next_attempt_ms <= ?1)
+                       OR (status = 'running' AND lease_until_ms <= ?1)
+                )",
+                params![now_ms],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)
+    }
+
     pub fn claim_address_enrichment_job(
         &self,
         now_ms: i64,
