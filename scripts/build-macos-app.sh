@@ -30,7 +30,7 @@ die() {
 # BEGIN TESTABLE RUST TOOLCHAIN HELPER
 maintained_rust_toolchain() {
     case "$1" in
-        1.98|1.98.0|1.98.1) printf '%s\n' 1.98.1 ;;
+        1.98|1.98.0|1.98.1) printf '%s\n' 1.100.1 ;;
         *) return 1 ;;
     esac
 }
@@ -221,7 +221,7 @@ CARGO_RUST_VERSION=$(
         "$ROOT/Cargo.toml"
 )
 RUST_TOOLCHAIN=$(maintained_rust_toolchain "$CARGO_RUST_VERSION") \
-    || die "Cargo rust-version is incompatible with maintained Rust 1.98.1"
+    || die "Cargo rust-version is incompatible with maintained Rust 1.100.1"
 RUST_CARGO=$(rustup which --toolchain "$RUST_TOOLCHAIN" cargo) \
     || die "cannot find Rust $RUST_TOOLCHAIN cargo"
 RUST_COMPILER=$(rustup which --toolchain "$RUST_TOOLCHAIN" rustc) \

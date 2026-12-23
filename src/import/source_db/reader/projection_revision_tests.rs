@@ -785,6 +785,13 @@ const LEDGER: &[Pin] = &[
             "The positions and charge samples of a car that was never imported are read in pages instead of all at once, in the same order from one read transaction; test files and modules got new names; a refresh also counts the rows it leaves out. The same source rows give the same fragments, packs and served bytes.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "76d7157570df4cda9167ab619c4ea75655ef1dd2d4a5629641c0bd5f3628b141",
+        decision: Decision::NoOutputChange(
+            "Rust 1.100 renamed the atomic fetch_update to try_update. Two counters of injected test faults in db.rs call it by the new name; the operation is the same and no history is read, projected or written through them",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -881,6 +888,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "2d597bc4e8476428884316e3fd5d609969ce0fcb25d57a0a9297628af370de45",
     "118d60786a65ef0c8968c2d6f73d0614d36a3d1d6ead3f74c1e68bc738cde035",
     "1b0e49942153f60fb35ad8824481ab58650bc41a6cfa2c5be57689f340fbb2ea",
+    "55fbd13994830b4792e22d11aec092116764e40d8bb804a66ea204f063b55aa3",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

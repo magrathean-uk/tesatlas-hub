@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "resolved_at": "2026-12-23T09:20:51Z",
+  "resolved_at": "2026-12-23T17:33:14Z",
   "registry": "registry-1.docker.io",
   "claim_scope": "linux/arm64 only; index digests retain ordinary multi-platform source-build selection",
   "images": {
     "builder": {
       "official_repository": "library/rust",
-      "tag": "1.98-bookworm",
-      "index_digest": "sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e",
-      "linux_arm64_manifest_digest": "sha256:5b993f23fb69746405496e76f91e511d96c82b5b23304fd5d20b4a80a8b223ea",
-      "linux_arm64_config_digest": "sha256:c1999f81da8e1f787006d58cbaece8ac4837d7ae04ad16784d829470f4bebc8d",
-      "linux_arm64_config_created": "2026-09-19T03:43:19.755652153Z"
+      "tag": "1.100-bookworm",
+      "index_digest": "sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d",
+      "linux_arm64_manifest_digest": "sha256:473256b9578fb4bfcd7fd1b6b9d1793e0eb1349dcf168f3c7d1217fb85644aa2",
+      "linux_arm64_config_digest": "sha256:50d0d86a4cf7966dc2684578e070b1e7301160314c4ae3b45d0882d110d763a7",
+      "linux_arm64_config_created": "2026-12-19T05:41:51.853652377Z"
     },
     "roots": {
       "official_repository": "library/buildpack-deps",

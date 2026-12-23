@@ -505,7 +505,7 @@ impl StoreInstrumentation {
     /// Consume one armed publication fault, if any.
     pub(crate) fn take_publication_fault(&self) -> bool {
         self.publication_faults
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
                 |left| left.checked_sub(1),
@@ -539,7 +539,7 @@ impl StoreInstrumentation {
     /// Consume one armed page-read fault, if any.
     pub(crate) fn take_outbox_page_fault(&self) -> bool {
         self.outbox_page_faults
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
                 |left| left.checked_sub(1),

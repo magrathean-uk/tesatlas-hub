@@ -3,7 +3,7 @@
 # It pins the Rust toolchain and limits build parallelism, and needs only a rustup installation.
 # Cargo writes to the checkout's git-ignored target/, since nothing here sets CARGO_TARGET_DIR.
 # The caller's values win. The gate sources this file from a plain sh, so keep it POSIX.
-export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.100.1}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 # The Mac stays usable while the Hub builds and tests: few compile jobs, few test threads, and
 # (in run.sh) a low scheduling priority.

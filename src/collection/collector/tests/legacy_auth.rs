@@ -254,7 +254,7 @@ async fn legacy_products(
     let was_unauthorized =
         state
             .unauthorized
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 count.checked_sub(1)
             });
     if was_unauthorized.is_ok() {

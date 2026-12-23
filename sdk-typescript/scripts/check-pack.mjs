@@ -49,10 +49,10 @@ if (missing.length > 0 || forbidden.length > 0) {
 }
 
 if (
-  packageManifest?.packageManager !== "npm@12.1.0" ||
+  packageManifest?.packageManager !== "npm@12.2.3" ||
   packageManifest?.tesatlasSupport?.policy !== "evidence-only" ||
-  packageManifest?.tesatlasSupport?.reproducibilityToolchain?.node !== "26.10.0" ||
-  packageManifest?.tesatlasSupport?.reproducibilityToolchain?.npm !== "12.1.0" ||
+  packageManifest?.tesatlasSupport?.reproducibilityToolchain?.node !== "26.15.1" ||
+  packageManifest?.tesatlasSupport?.reproducibilityToolchain?.npm !== "12.2.3" ||
   Object.values(packageManifest?.tesatlasSupport?.declaredFloors ?? {}).some(
     (value) => value !== null,
   )

@@ -6,7 +6,7 @@ ARG SOURCE_DATE_EPOCH
 # newer Rust is out, so the public CA roots come from their own, newer image.
 FROM buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c AS roots
 
-FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 ARG TESATLAS_HUB_SOURCE_COMMIT
 ARG SOURCE_DATE_EPOCH
 WORKDIR /build

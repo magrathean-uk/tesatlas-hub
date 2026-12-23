@@ -97,7 +97,7 @@ that error and cannot publish a partial result.
 
 ## Determinism limits
 
-Golden tests lock this crate's exact bytes on Rust 1.98.1 for representative
+Golden tests lock this crate's exact bytes on Rust 1.100.1 for representative
 fixtures and are not an external App oracle. The
 kernel uses standard-library `f64` trigonometric and logarithmic functions for
 Web Mercator and distance calculations. Cross-platform libm differences may
@@ -110,7 +110,7 @@ shipping architecture must therefore be checked before product adoption.
 
 ## Development
 
-From the Hub repository root, whose `rust-toolchain.toml` selects Rust 1.98.1:
+From the Hub repository root, whose `rust-toolchain.toml` selects Rust 1.100.1:
 
 ```sh
 cargo test --locked -p tesatlas-compute --all-targets
