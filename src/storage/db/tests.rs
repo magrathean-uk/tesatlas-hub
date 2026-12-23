@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::*;
+use crate::hub_pack::ProjectionSnapshot;
 use crate::protocol::{
     CursorClaims, CursorKey, HUB_PROJECTION_SCHEMA_V3, LINEAGE_PROTOCOL_V2, LineageBase,
     LineageCapability, LineageDelta, LineageManifestV2, MirrorTable, OpaqueCursor, PackCompression,
@@ -101,8 +102,8 @@ mod catalogue_maintenance;
 
 #[path = "tests/pack_offers.rs"]
 mod pack_offers;
-#[path = "tests/frozen_base.rs"]
-mod frozen_base;
+#[path = "tests/pack_offer_seam_head.rs"]
+mod pack_offer_seam_head;
 
 #[path = "tests/drive_repair.rs"]
 mod drive_repair;

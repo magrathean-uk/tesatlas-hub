@@ -208,12 +208,8 @@ pub enum StoreError {
     VehicleIdentityConflict,
     #[error("invalid stored source identity")]
     InvalidSourceId,
-    #[error("terrain materialised car is missing for {0}")]
-    TerrainCarMissing(Uuid),
     #[error("the caller's write guard refused the store write at {0}")]
     WriteRefused(&'static str),
-    #[error("cannot publish terrain projection pack: {0}")]
-    TerrainPack(ProjectionPackError),
     #[error("cannot repair projection pack staging: {0}")]
     PackStartupRepair(ProjectionPackError),
     #[error("cannot register source: {0}")]
@@ -273,12 +269,6 @@ pub enum StoreError {
     PhysicalV3SecondHeadUnsupported(Uuid),
     #[error("physical schema 2.2 admission catalogue is inconsistent")]
     PhysicalV3AdmissionConflict,
-    #[error(
-        "the frozen physical base record {key:?} is damaged, ambiguous or not canonical; nothing \
-         it could name is deleted or copied. There is no in-place repair: restore the Hub's data \
-         from a backup"
-    )]
-    FrozenPhysicalBaseInvalid { key: String },
     #[error("physical schema 2.2 retention window is invalid")]
     PhysicalV3RetentionInvalid,
     #[error("cannot access import generation: {0}")]
@@ -555,12 +545,8 @@ pub enum StoreError {
     InvalidOutboundRequestHttpStatus,
     #[error("outbound request Retry-After does not fit a signed epoch-safe integer")]
     InvalidOutboundRequestRetryAfter,
-    #[error("outbound request watermark must be non-negative")]
-    InvalidOutboundRequestWatermark,
     #[error("stream audit diagnostic window must be non-negative")]
     InvalidStreamAuditWindow,
-    #[error("outbound request query limit {actual} must be between 1 and {maximum}")]
-    InvalidOutboundRequestQueryLimit { actual: u32, maximum: u32 },
     #[error("outbound request audit has no room without deleting an unresolved receipt")]
     OutboundRequestAuditCapacityExhausted,
     #[error("cannot access stream session receipt: {0}")]
@@ -722,9 +708,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::InvalidVehicleIdentity => (),
                 StoreError::VehicleIdentityConflict => (),
                 StoreError::InvalidSourceId => (),
-                StoreError::TerrainCarMissing(..) => (),
                 StoreError::WriteRefused(..) => (),
-                StoreError::TerrainPack(..) => (),
                 StoreError::PackStartupRepair(..) => (),
                 StoreError::RegisterSource(..) => (),
                 StoreError::RegisterVehicle(..) => (),
@@ -751,7 +735,6 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::PhysicalV3AdmissionInvalid => (),
                 StoreError::PhysicalV3Pack(..) => (),
                 StoreError::PhysicalV3SecondHeadUnsupported(..) => (),
-                StoreError::FrozenPhysicalBaseInvalid { .. } => (),
                 StoreError::PhysicalV3AdmissionConflict => (),
                 StoreError::PhysicalV3RetentionInvalid => (),
                 StoreError::ImportGeneration(..) => (),
@@ -870,9 +853,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::OutboundRequestClockOverflow => (),
                 StoreError::InvalidOutboundRequestHttpStatus => (),
                 StoreError::InvalidOutboundRequestRetryAfter => (),
-                StoreError::InvalidOutboundRequestWatermark => (),
                 StoreError::InvalidStreamAuditWindow => (),
-                StoreError::InvalidOutboundRequestQueryLimit { .. } => (),
                 StoreError::OutboundRequestAuditCapacityExhausted => (),
                 StoreError::StreamSessionReceipt(..) => (),
                 StoreError::InvalidStreamSessionReceiptId => (),
@@ -990,9 +971,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::InvalidVehicleIdentity);
         check_store_error(StoreError::VehicleIdentityConflict);
         check_store_error(StoreError::InvalidSourceId);
-        check_store_error(StoreError::TerrainCarMissing(example()));
         check_store_error(StoreError::WriteRefused(example()));
-        check_store_error(StoreError::TerrainPack(example()));
         check_store_error(StoreError::PackStartupRepair(example()));
         check_store_error(StoreError::RegisterSource(example()));
         check_store_error(StoreError::RegisterVehicle(example()));
@@ -1022,7 +1001,6 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::PhysicalV3AdmissionInvalid);
         check_store_error(StoreError::PhysicalV3Pack(example()));
         check_store_error(StoreError::PhysicalV3SecondHeadUnsupported(example()));
-        check_store_error(StoreError::FrozenPhysicalBaseInvalid { key: String::new() });
         check_store_error(StoreError::PhysicalV3AdmissionConflict);
         check_store_error(StoreError::PhysicalV3RetentionInvalid);
         check_store_error(StoreError::ImportGeneration(example()));
@@ -1180,12 +1158,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::OutboundRequestClockOverflow);
         check_store_error(StoreError::InvalidOutboundRequestHttpStatus);
         check_store_error(StoreError::InvalidOutboundRequestRetryAfter);
-        check_store_error(StoreError::InvalidOutboundRequestWatermark);
         check_store_error(StoreError::InvalidStreamAuditWindow);
-        check_store_error(StoreError::InvalidOutboundRequestQueryLimit {
-            actual: example(),
-            maximum: example(),
-        });
         check_store_error(StoreError::OutboundRequestAuditCapacityExhausted);
         check_store_error(StoreError::StreamSessionReceipt(example()));
         check_store_error(StoreError::InvalidStreamSessionReceiptId);

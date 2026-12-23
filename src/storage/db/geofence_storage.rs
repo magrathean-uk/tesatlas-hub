@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Fence save, delete and import reconciliation (C8 R1 to C8 R3, C8 R9, C8 R10,
+// Fence read, save, delete and import reconciliation (C8 R1 to C8 R3, C8 R9, C8 R10,
 // C8 R16, C8 R16a, C8 R17, C8 R28, C8 R47 and C8 R51). This file is `include!`d into
 // `db.rs`, so every item is visible to the import finalisation and the tests.
 
@@ -88,6 +88,42 @@ fn next_hub_geofence_id(
 }
 
 impl HubStore {
+    pub fn geofences(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<Vec<crate::source_db_projection::SourceDbGeofence>, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
+        let connection = self.open_read_only_connection()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT source_geofence_id, name, latitude, longitude, radius_m,
+                        billing_type, cost_per_unit, session_fee
+                 FROM geofences WHERE vehicle_id = ?1 ORDER BY source_geofence_id",
+            )
+            .map_err(StoreError::Query)?;
+        statement
+            .query_map(params![vehicle_id.to_string()], |row| {
+                let billing_type = row
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|value| value.parse().ok());
+                Ok(crate::source_db_projection::SourceDbGeofence {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    latitude: Some(row.get(2)?),
+                    longitude: Some(row.get(3)?),
+                    radius_m: Some(row.get(4)?),
+                    billing_type,
+                    cost_per_unit: row.get(6)?,
+                    session_fee: row.get(7)?,
+                })
+            })
+            .map_err(StoreError::Query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::Query)
+    }
+
     /// Save one fence from the Hub (C8 R1 to C8 R10, C8 table 5.1). Inside one
     /// IMMEDIATE transaction it reads the target row (`Some(id)` must exist, C8
     /// R2) and the vehicle's other fences, validates the record against that

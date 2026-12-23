@@ -527,23 +527,6 @@ impl HubStore {
             .collect()
     }
 
-    /// Every gap, oldest first, for status and tests (C3 R13, R66). Bounded by
-    /// `limit`.
-    #[allow(dead_code)] // Consumer: the gaps resource of the next `hub-http-v1` minor (C3 R66, section 8 item 15), written by the protocol owner; tested here.
-    pub(crate) fn collection_gaps(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<CollectionGapRecord>, StoreError> {
-        let connection = self.open_read_only_connection()?;
-        Self::read_gaps(
-            &connection,
-            "SELECT gap_id, vehicle_id, kind, started_at_ms, ended_at_ms, alert,
-                    notified_at_ms, created_at_ms
-               FROM collection_gaps ORDER BY gap_id LIMIT ?1",
-            params![limit],
-        )
-    }
-
     /// Run the collector's tick transaction (C3 R5). `work` runs inside one
     /// immediate write transaction and returns its result and whether it wrote
     /// anything. A transaction that wrote nothing is rolled back, not committed,

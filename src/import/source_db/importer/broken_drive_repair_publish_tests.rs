@@ -350,6 +350,11 @@ fn layer_records(fixture: &Fixture) -> BTreeMap<String, PhysicalV3RepairLayer> {
         .unwrap_or_default()
 }
 
+/// The repair layer the head `snapshot` is recorded with, if any.
+fn head_layer(fixture: &Fixture, snapshot: Uuid) -> Option<PhysicalV3RepairLayer> {
+    layer_records(fixture).remove(&snapshot.to_string())
+}
+
 type StageRows = (
     BTreeMap<i32, SourceDbDrivePhysicalV2_2>,
     BTreeMap<i32, SourceDbPositionPhysicalV2_2>,
@@ -422,7 +427,7 @@ fn broken_drive_repair_publish_layers_the_raw_stage_head_and_records_its_pre_row
     let publication = publish(&fixture, "published").expect("layered head");
     let snapshot = publication.admission.snapshot_id;
     assert_eq!(snapshot, crate::physical_publication::physical_v3_snapshot_id(digest, &fixture.binding));
-    assert_eq!(fixture.store.physical_v3_repair_layer(vehicle, snapshot).expect("record"), Some(applied));
+    assert_eq!(head_layer(&fixture, snapshot), Some(applied));
     assert_eq!(served(&fixture), Some(snapshot));
 }
 
@@ -434,7 +439,7 @@ fn broken_drive_repair_publish_served_check_binds_each_head_to_its_layer() {
     let fixture = fixture();
     let vehicle = fixture.binding.vehicle_id;
     let plain = publish(&fixture, "plain").expect("plain head").admission.snapshot_id;
-    assert_eq!(fixture.store.physical_v3_repair_layer(vehicle, plain).expect("record"), None);
+    assert_eq!(head_layer(&fixture, plain), None);
     assert_eq!(served(&fixture), Some(plain), "no record, empty ledger: served");
 
     activate(&fixture);
@@ -524,56 +529,34 @@ fn broken_drive_repair_publish_changed_pre_rows_supersede_the_component() {
     assert_eq!(served(&fixture), Some(head));
 }
 
-/// The frozen head's entry survives the pruning of expired heads' entries.
+/// A head the store no longer holds loses its entry at the next plan; the
+/// entries of the held heads stay.
 #[test]
-fn broken_drive_repair_publish_frozen_entry_survives_pruning_of_expired_heads() {
+fn broken_drive_repair_publish_prunes_the_entries_of_expired_heads() {
     let fixture = fixture();
     let vehicle = fixture.binding.vehicle_id;
     let layer = activate(&fixture);
-    let frozen = publish(&fixture, "frozen").expect("layered head").admission.snapshot_id;
-    let base = fixture
-        .store
-        .freeze_physical_v3_base(&fixture.gate, vehicle, T)
-        .expect("freeze the served layered head");
-    assert_eq!(base.snapshot_id, frozen);
+    let expired = publish(&fixture, "expired").expect("layered head").admission.snapshot_id;
     let next = publish_with(&fixture, "next", |drives, _| drives[3].speed_max = Some(60))
         .expect("next head")
         .admission
         .snapshot_id;
+    assert!(head_layer(&fixture, expired).is_some(), "a retained head keeps its entry");
 
-    // The frozen head and a stale entry are no longer held.
-    let connection = raw(&fixture);
-    connection
+    raw(&fixture)
         .execute(
             "DELETE FROM retained_physical_v3_admissions WHERE vehicle_id = ?1 AND snapshot_id = ?2",
-            rusqlite::params![vehicle.to_string(), frozen.to_string()],
+            rusqlite::params![vehicle.to_string(), expired.to_string()],
         )
-        .expect("expire the frozen head");
-    let stale = Uuid::from_u128(0x57a1e);
-    let mut records = layer_records(&fixture);
-    records.insert(stale.to_string(), records[&next.to_string()].clone());
-    connection
-        .execute(
-            "UPDATE hub_metadata SET value = ?2 WHERE key = ?1",
-            rusqlite::params![
-                format!("physical_v3_repair_layer:{vehicle}"),
-                serde_json::to_string(&records).expect("records json")
-            ],
-        )
-        .expect("stale entry");
-
+        .expect("expire the first head");
     let last = publish_with(&fixture, "last", |drives, _| drives[3].speed_max = Some(70))
         .expect("last head")
         .admission
         .snapshot_id;
-    let records = layer_records(&fixture);
-    assert!(records.contains_key(&frozen.to_string()), "the frozen head's entry survives");
-    assert!(!records.contains_key(&stale.to_string()), "an expired head's entry is pruned");
-    assert!(records.contains_key(&next.to_string()) && records.contains_key(&last.to_string()));
-    assert_eq!(
-        fixture.store.physical_v3_repair_layer(vehicle, frozen).expect("record").map(|record| record.layer),
-        Some(layer)
-    );
+    assert_eq!(head_layer(&fixture, expired), None, "an expired head's entry is pruned");
+    for held in [next, last] {
+        assert_eq!(head_layer(&fixture, held).map(|record| record.layer).as_ref(), Some(&layer));
+    }
 }
 
 /// An empty ledger leaves the stage, the head, the inputs digest and the
@@ -606,8 +589,8 @@ fn broken_drive_repair_publish_empty_ledger_keeps_heads_and_inputs_byte_identica
 
 /// REV-CX-T27 P2: with the ledger empty again, a source that now supplies
 /// exactly a held repaired head's rows gives that very snapshot. The held
-/// head (current and frozen) keeps its recorded layer as its provenance and
-/// is served under the empty ledger.
+/// head keeps its recorded layer as its provenance and is served under the
+/// empty ledger.
 #[test]
 fn broken_drive_repair_publish_p2_byte_identical_reimport_keeps_the_held_head_record() {
     let fixture = fixture();
@@ -619,8 +602,6 @@ fn broken_drive_repair_publish_p2_byte_identical_reimport_keeps_the_held_head_re
         .expect("layer applied")
         .expect("an active layer");
     let (effective_drives, effective_positions) = rows(&mut probe);
-    let base = fixture.store.freeze_physical_v3_base(&fixture.gate, vehicle, T).expect("freeze");
-    assert_eq!(base.snapshot_id, held);
 
     // The component leaves the ledger; the source corrected the rows itself.
     assert_eq!(fixture.store.set_drive_repair_state_for_test(vehicle, &KEY, "superseded").expect("superseded"), None);
@@ -637,7 +618,7 @@ fn broken_drive_repair_publish_p2_byte_identical_reimport_keeps_the_held_head_re
     );
     let _ = publish_with(&fixture, "corrected", corrected);
     assert_eq!(
-        fixture.store.physical_v3_repair_layer(vehicle, held).expect("record").map(|record| record.layer),
+        head_layer(&fixture, held).map(|record| record.layer),
         Some(layer),
         "the held head keeps its recorded layer"
     );

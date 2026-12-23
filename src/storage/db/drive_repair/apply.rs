@@ -802,7 +802,7 @@ impl HubStore {
     /// the batch is cancelled. Otherwise its still-active components are
     /// compensated and planned again and the batch fails, in one transaction
     /// that rewrites `L`, so the head served before the activation is served
-    /// again. Recorded pre-rows stay: a retained or frozen head that carried
+    /// again. Recorded pre-rows stay: a retained head that carried
     /// a component still names them.
     pub(crate) fn settle_drive_repair_batch(
         &self,

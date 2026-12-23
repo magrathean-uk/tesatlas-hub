@@ -39,7 +39,7 @@ use crate::{
         MAX_TEXT_BYTES, ProjectionBinding, ProjectionCar, ProjectionCarSettings,
         ProjectionCarSettingsPatch, ProjectionDelta, ProjectionDeltaEntity, ProjectionDrive,
         ProjectionPackError, ProjectionPackRequest, ProjectionPackWriter, ProjectionPosition,
-        ProjectionSnapshot, ProjectionTombstone, cleanup_stale_pack_staging,
+        ProjectionTombstone, cleanup_stale_pack_staging,
     },
     import_projection_state::{
         MAX_PAGE_SIZE, PriorProjectionStateLookup, SourceDbProjectionState,
@@ -162,10 +162,6 @@ const PUBLIC_CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT sample_id, charge_id, sampl
        AND (CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER), sample_id) > (?5, ?6)
      ORDER BY CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER) ASC, sample_id ASC
      LIMIT ?7";
-/// Request-ledger reads are metadata-only and bounded independently from raw
-/// observation reads so proof commands cannot accidentally load an unbounded
-/// audit history into memory.
-pub const MAX_OUTBOUND_REQUEST_QUERY_LIMIT: u32 = 10_000;
 /// Completed request receipts are eligible for normal retention cleanup after
 /// this period. Unresolved `started` receipts are never deleted automatically.
 pub const OUTBOUND_REQUEST_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -1586,7 +1582,6 @@ include!("db/history_rebuild.rs");
 include!("db/pack_offers.rs");
 include!("db/served_head_check.rs");
 include!("db/stable_chunks.rs");
-include!("db/frozen_physical_base.rs");
 include!("db/live_sync.rs");
 #[cfg(target_os = "linux")]
 include!("db/recording_space.rs");
@@ -1604,7 +1599,10 @@ include!("db/recorder_progress.rs");
 include!("db/auth_state.rs");
 include!("db/owner_refresh.rs");
 include!("db/readiness.rs");
-include!("db/geofences_and_terrain.rs");
+include!("db/lifecycle_delta.rs");
+include!("db/charge_closing.rs");
+include!("db/charge_cost_fill.rs");
+include!("db/catalogue_repair.rs");
 include!("db/catalogue_models.rs");
 include!("db/domain_models.rs");
 include!("db/catalogue_helpers.rs");
@@ -1631,6 +1629,7 @@ include!("db/terrain_selection.rs");
 include!("db/terrain_commit.rs");
 include!("db/terrain_rewrite.rs");
 include!("db/terrain_tidy.rs");
+include!("db/terrain_tile_digests.rs");
 include!("db/geofence_models.rs");
 include!("db/geofence_storage.rs");
 include!("db/geofence_relabel.rs");

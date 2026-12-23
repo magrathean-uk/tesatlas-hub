@@ -210,6 +210,41 @@ fn layered_heads(fixture: &Fixture) -> BTreeMap<String, crate::db::PhysicalV3Rep
         .unwrap_or_default()
 }
 
+/// Every pre-rows record of one component: the current one, then those kept
+/// for recorded heads planned from earlier ones, oldest first.
+fn recorded_pre_rows(
+    fixture: &Fixture,
+    component: &[u8; 32],
+) -> Vec<crate::import::broken_drive_repair::layer::ComponentPreRows> {
+    let vehicle = fixture.binding.vehicle_id.to_string();
+    let connection = raw(fixture);
+    let current: Option<String> = connection
+        .query_row(
+            "SELECT before_json FROM drive_repair_changes WHERE vehicle_id = ?1 AND component_key = ?2",
+            params![vehicle, component.as_slice()],
+            |row| row.get(0),
+        )
+        .expect("component");
+    let held: Option<String> = connection
+        .query_row(
+            "SELECT value FROM hub_metadata WHERE key = ?1",
+            [format!("drive_repair_held_pre_rows:{vehicle}:{}", hex::encode(component))],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("held pre-rows");
+    let held: Vec<String> = held
+        .map(|value| serde_json::from_str(&value).expect("held records"))
+        .unwrap_or_default();
+    let mut records: Vec<String> = current.into_iter().collect();
+    for record in held {
+        if !records.contains(&record) {
+            records.push(record);
+        }
+    }
+    records.iter().map(|json| serde_json::from_str(json).expect("pre-rows")).collect()
+}
+
 /// A fresh client and the existing one (after `changes-since`) hold the
 /// same rows, and those are the Hub's own reads.
 fn assert_agree(setup: &mut Setup) {
@@ -777,7 +812,7 @@ fn t27_r2_p2_failed_retry_loses_the_pre_rows_of_a_held_head() {
     let repaired_head = current_head(&setup.fixture);
     let key = setup.keys[0];
     let store = &setup.fixture.store;
-    let held = store.drive_repair_recorded_pre_rows(vehicle, &key).expect("pre-rows");
+    let held = recorded_pre_rows(&setup.fixture, &key);
     assert_eq!(held.len(), 1);
     assert!(matches!(
         undo(&setup, DriveRepairTarget::Component(&key)),
@@ -811,7 +846,7 @@ fn t27_r2_p2_failed_retry_loses_the_pre_rows_of_a_held_head() {
     let DriveRepairApplyOutcome::Compensated { .. } = apply(&setup) else {
         panic!("a withheld retry was not compensated");
     };
-    let records = store.drive_repair_recorded_pre_rows(vehicle, &key).expect("pre-rows");
+    let records = recorded_pre_rows(&setup.fixture, &key);
     assert_eq!(records.len(), 2, "the retry's pre-rows and the held head's");
     assert_eq!(records[0].materialised_destination.speed_max, Some(70), "the retry's are current");
     assert!(records.contains(&held[0]), "the retained head's pre-rows stay");

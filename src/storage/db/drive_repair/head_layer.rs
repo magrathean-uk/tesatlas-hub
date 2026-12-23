@@ -222,7 +222,7 @@ fn held_pre_rows_prefix(vehicle: &str) -> String {
 /// Before an activation replaces a component's recorded pre-rows with other
 /// ones (a retry after an import changed a field its evidence does not
 /// cover), keeps the recorded ones while a head with a layer record names
-/// the component: a retained or frozen head was planned from them
+/// the component: a retained head was planned from them
 /// (REV-CX-RECHECK-T27 P2). Each distinct record is kept once.
 fn keep_held_pre_rows_in(
     transaction: &Transaction<'_>,
@@ -294,38 +294,6 @@ fn prune_held_pre_rows_in(
 }
 
 impl HubStore {
-    /// Every pre-rows record of one component: the current one, then those
-    /// kept for recorded heads planned from earlier ones, oldest first.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the takeover lane task adds the caller"))]
-    pub(crate) fn drive_repair_recorded_pre_rows(
-        &self,
-        vehicle_id: Uuid,
-        component_key: &[u8; 32],
-    ) -> Result<Vec<crate::import::broken_drive_repair::layer::ComponentPreRows>, StoreError> {
-        let connection = self.open_read_only_connection()?;
-        let vehicle = vehicle_id.to_string();
-        let current: Option<String> = connection
-            .query_row(
-                "SELECT before_json FROM drive_repair_changes WHERE vehicle_id = ?1 AND component_key = ?2",
-                params![vehicle, component_key.as_slice()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Query)?
-            .flatten();
-        let key = format!("{}{}", held_pre_rows_prefix(&vehicle), hex::encode(component_key));
-        let mut records = current.into_iter().collect::<Vec<_>>();
-        for held in held_pre_rows_in(&connection, &key)? {
-            if !records.contains(&held) {
-                records.push(held);
-            }
-        }
-        records
-            .iter()
-            .map(|json| serde_json::from_str(json).map_err(|_| StoreError::DriveRepairRecord("repair pre-rows")))
-            .collect()
-    }
-
     /// The vehicle's active repair layer and its components, or `None` while
     /// no component is active. Read in one transaction; the stored `L` must
     /// be the digest of the active keys.
@@ -472,9 +440,8 @@ impl HubStore {
     /// Records the repair layer `snapshot_id` was planned with, before it is
     /// published, so a crash leaves at most an unused entry. With `layer`
     /// none the head was planned with no layer and gets no entry. Entries of
-    /// heads the store no longer holds are pruned as the planned list is,
-    /// except the frozen base's, whose layer stays its recorded one. A plan
-    /// that gives a head the store still holds (current, retained or frozen)
+    /// heads the store no longer holds are pruned as the planned list is. A
+    /// plan that gives a head the store still holds (current or retained)
     /// keeps that head's recorded layer as its provenance and records the
     /// new plan's layer as the one it is served under. A store without any
     /// entry and a head without a layer write nothing.
@@ -510,18 +477,11 @@ impl HubStore {
         if layers.is_empty() && layer.is_none() {
             return Ok(());
         }
-        // A frozen record that does not read back keeps every entry.
-        let (prune, frozen) = match frozen_physical_base_in(connection, vehicle_id) {
-            Ok(base) => (true, base.map(|base| base.snapshot_id.to_string())),
-            Err(_) => (false, None),
-        };
         let new = snapshot_id.to_string();
         let mut kept = std::collections::BTreeMap::new();
         let mut provenance = None;
         for (id, entry) in layers {
-            let held = !prune
-                || frozen.as_deref() == Some(id.as_str())
-                || physical_v3_snapshot_held_in(connection, vehicle_id, &id)?;
+            let held = physical_v3_snapshot_held_in(connection, vehicle_id, &id)?;
             if id == new {
                 if held {
                     provenance = Some(entry);
@@ -563,18 +523,6 @@ impl HubStore {
         }
         .map_err(StoreError::Query)?;
         Ok(())
-    }
-
-    /// The repair layer the vehicle's head `snapshot_id` was planned with,
-    /// if it was planned with one: the frozen head's layer is its record.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the takeover lane task adds the caller"))]
-    pub(crate) fn physical_v3_repair_layer(
-        &self,
-        vehicle_id: Uuid,
-        snapshot_id: Uuid,
-    ) -> Result<Option<PhysicalV3RepairLayer>, StoreError> {
-        let connection = self.open_read_only_connection()?;
-        Ok(physical_v3_repair_layers_in(&connection, vehicle_id)?.remove(&snapshot_id.to_string()))
     }
 
     /// Stands in for M03-T27c's activation: records one active component

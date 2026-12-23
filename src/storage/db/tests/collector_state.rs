@@ -8,6 +8,24 @@ const CS_W0: i64 = 1_760_000_000_000;
 const CS_FP_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CS_FP_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+impl HubStore {
+    /// Every gap, oldest first and bounded by `limit`, for the tests of what the
+    /// collector records.
+    pub(crate) fn collection_gaps(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<CollectionGapRecord>, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        Self::read_gaps(
+            &connection,
+            "SELECT gap_id, vehicle_id, kind, started_at_ms, ended_at_ms, alert,
+                    notified_at_ms, created_at_ms
+               FROM collection_gaps ORDER BY gap_id LIMIT ?1",
+            params![limit],
+        )
+    }
+}
+
 fn cs_store() -> (tempfile::TempDir, HubStore) {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");

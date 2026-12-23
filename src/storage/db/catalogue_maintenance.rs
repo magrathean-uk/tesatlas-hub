@@ -17,17 +17,6 @@ fn referenced_pack_rows_at(
     connection: &Connection,
     retired_expiry_cutoff_ms: i64,
 ) -> Result<Vec<(String, String, i64)>, StoreError> {
-    referenced_pack_rows_with(connection, retired_expiry_cutoff_ms, true)
-}
-
-/// [`referenced_pack_rows_at`], optionally without the frozen bases. Only
-/// `doctor`'s read-only inventory leaves them out, and only to describe a
-/// store whose frozen record is damaged; no sweep or backup does.
-fn referenced_pack_rows_with(
-    connection: &Connection,
-    retired_expiry_cutoff_ms: i64,
-    with_frozen_bases: bool,
-) -> Result<Vec<(String, String, i64)>, StoreError> {
     let mut rows = {
         let mut statement = connection
             .prepare("SELECT sha256, relative_path, compressed_bytes FROM sync_packs")
@@ -39,11 +28,6 @@ fn referenced_pack_rows_with(
             .map_err(StoreError::Query)?
     };
     rows.extend(pending_physical_v3_pack_rows(connection)?);
-    // DEC-250: every pack a frozen physical base names, current or not; a
-    // record that does not read back refuses the whole set.
-    if with_frozen_bases {
-        rows.extend(frozen_physical_base_pack_rows(connection)?);
-    }
     rows.extend(retained_physical_v3_pack_rows(
         connection,
         retired_expiry_cutoff_ms,
@@ -261,8 +245,7 @@ impl StorageCensusClass {
 /// and `packs/sha256`, and the import stages kept under `packs/physical-kept`.
 /// A pack referenced by more than one class is counted once, in the first
 /// class of this order. The current heads are the served physical heads and
-/// the lineage head; the frozen bases are the packs each vehicle's frozen
-/// physical base names, kept after its head stops being current; the import bases are each vehicle's kept import stage
+/// the lineage head; the import bases are each vehicle's kept import stage
 /// and its source sessions, which every hand-back republishes from, decided by
 /// the validated kept records alone. A kept file no record names (a stage copy
 /// or archive generation left by an interrupted hand-back, keep or conversion,
@@ -271,12 +254,6 @@ impl StorageCensusClass {
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, PartialEq, Eq)]
 pub struct StorageCensus {
     pub current_heads: StorageCensusClass,
-    /// Packs of the vehicles' frozen physical bases that are not a current
-    /// head; always needed (DEC-250).
-    /// Absent (and left out of the JSON) while the store has no frozen
-    /// record, so a store that never froze keeps its earlier census shape.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub frozen_bases: Option<StorageCensusClass>,
     pub import_bases: StorageCensusClass,
     pub retained_prior_heads: StorageCensusClass,
     pub deltas: StorageCensusClass,
@@ -303,8 +280,6 @@ pub struct StorageReclaimReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PackStorageClass {
     CurrentHead,
-    /// A pack of a vehicle's frozen physical base (DEC-250).
-    FrozenBase,
     ImportBase,
     RetainedPriorHead,
     Delta,
@@ -394,12 +369,10 @@ fn pack_storage_classes(
 ) -> Result<HashMap<String, PackStorageClass>, StoreError> {
     let mut classes = HashMap::new();
     let leases = device_pack_offers_present(connection)?;
-    let frozen = frozen_physical_base_pack_rows(connection)?;
     for (class, sql) in [
         (PackStorageClass::CurrentHead, "SELECT sha256 FROM pending_physical_v3_packs"),
         (PackStorageClass::CurrentHead, "SELECT sha256 FROM sync_packs"),
         (PackStorageClass::CurrentHead, "SELECT sha256 FROM physical_v3_stable_chunks"),
-        (PackStorageClass::FrozenBase, ""),
         (PackStorageClass::RetainedPriorHead, "SELECT sha256 FROM retained_physical_v3_packs"),
         (PackStorageClass::RetainedPriorHead, "SELECT pack_digest FROM sync_retired_lineage_packs"),
         (PackStorageClass::Delta, "SELECT sha256 FROM physical_v3_delta_packs"),
@@ -409,12 +382,6 @@ fn pack_storage_classes(
         (PackStorageClass::Delta, "SELECT sha256 FROM device_pack_offers WHERE kind = 'delta'"),
         (PackStorageClass::PreparedMap, "SELECT sha256 FROM device_pack_offers WHERE kind = 'prepared'"),
     ] {
-        if class == PackStorageClass::FrozenBase {
-            for (digest, _, _) in &frozen {
-                classes.entry(digest.clone()).or_insert(class);
-            }
-            continue;
-        }
         if !leases && sql.contains("device_pack_offers") {
             continue;
         }
@@ -909,16 +876,12 @@ fn kept_stage_files(
     Ok(files)
 }
 
-fn storage_census_of(
-    connection: &Connection,
-    files: &[PackStorageFile],
-) -> Result<StorageCensus, StoreError> {
+fn storage_census_of(files: &[PackStorageFile]) -> StorageCensus {
     let mut census = StorageCensus::default();
     for file in files {
         let reclaimable = !file.needed;
         let class = match file.class {
             Some(PackStorageClass::CurrentHead) => &mut census.current_heads,
-            Some(PackStorageClass::FrozenBase) => census.frozen_bases.get_or_insert_default(),
             Some(PackStorageClass::ImportBase) => &mut census.import_bases,
             Some(PackStorageClass::RetainedPriorHead) => &mut census.retained_prior_heads,
             Some(PackStorageClass::Delta) => &mut census.deltas,
@@ -932,11 +895,7 @@ fn storage_census_of(
         class.add(file.bytes, reclaimable);
         census.total.add(file.bytes, reclaimable);
     }
-    // A frozen record whose packs are all current heads still has its class.
-    if !frozen_physical_bases_in(connection)?.is_empty() {
-        census.frozen_bases.get_or_insert_default();
-    }
-    Ok(census)
+    census
 }
 
 impl HubStore {
@@ -948,10 +907,9 @@ impl HubStore {
 
     fn storage_census_at(&self, now_ms: i64) -> Result<StorageCensus, StoreError> {
         let connection = self.open_read_only_connection()?;
-        storage_census_of(
-            &connection,
+        Ok(storage_census_of(
             &self.reclaim_inventory(&connection, now_ms)?,
-        )
+        ))
     }
 
     fn reclaim_inventory(
@@ -1150,7 +1108,7 @@ impl HubStore {
         let _publication_gate = self.try_acquire_publication_gate()?;
         let mut connection = self.open()?;
         let files = self.reclaim_inventory(&connection, now_ms)?;
-        let before = storage_census_of(&connection, &files)?;
+        let before = storage_census_of(&files);
         let (mut reclaimed_files, mut reclaimed_bytes) = (0_u64, 0_u64);
         for file in files.iter().filter(|file| !file.needed) {
             if cancelled() {
@@ -1173,8 +1131,7 @@ impl HubStore {
         if journal_rows > 0 {
             tracing::info!(journal_rows, "published sync journal rows removed");
         }
-        let after =
-            storage_census_of(&connection, &self.reclaim_inventory(&connection, now_ms)?)?;
+        let after = storage_census_of(&self.reclaim_inventory(&connection, now_ms)?);
         Ok((StorageReclaimReport { before, reclaimed_files, reclaimed_bytes, after }, true))
     }
 }
@@ -1677,62 +1634,6 @@ fn ensure_stream_session_capacity(transaction: &Transaction<'_>) -> Result<(), S
         return Err(StoreError::StreamSessionAuditCapacityExhausted);
     }
     Ok(())
-}
-
-fn invalid_outbound_request_receipt_value(index: usize) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
-        index,
-        rusqlite::types::Type::Text,
-        Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid outbound request receipt",
-        )),
-    )
-}
-
-fn receipt_from_row(row: &rusqlite::Row<'_>) -> Result<OutboundRequestReceipt, rusqlite::Error> {
-    let correlation: String = row.get(1)?;
-    let correlation_id =
-        Uuid::parse_str(&correlation).map_err(|_| invalid_outbound_request_receipt_value(1))?;
-    let transport: String = row.get(6)?;
-    let operation: String = row.get(7)?;
-    let safety_class: String = row.get(8)?;
-    let precondition: String = row.get(9)?;
-    let outcome: String = row.get(10)?;
-    let http_status = row
-        .get::<_, Option<i64>>(11)?
-        .map(|value| u16::try_from(value).map_err(|_| invalid_outbound_request_receipt_value(11)))
-        .transpose()?;
-    let retry_after_seconds = row
-        .get::<_, Option<i64>>(12)?
-        .map(|value| u64::try_from(value).map_err(|_| invalid_outbound_request_receipt_value(12)))
-        .transpose()?;
-    Ok(OutboundRequestReceipt {
-        id: OutboundRequestReceiptId(row.get(0)?),
-        correlation_id,
-        started_at_ms: row.get(2)?,
-        completed_at_ms: row.get(3)?,
-        duration_ms: row.get(4)?,
-        vehicle_tesla_id: row.get(5)?,
-        transport: OutboundRequestTransport::parse(&transport)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(6))?,
-        operation: OutboundRequestOperation::parse(&operation)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(7))?,
-        safety_class: OutboundRequestSafetyClass::parse(&safety_class)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(8))?,
-        precondition: OutboundRequestPrecondition::parse(&precondition)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(9))?,
-        outcome: if outcome == "started" {
-            None
-        } else {
-            Some(
-                OutboundRequestOutcome::parse(&outcome)
-                    .ok_or_else(|| invalid_outbound_request_receipt_value(10))?,
-            )
-        },
-        http_status,
-        retry_after_seconds,
-    })
 }
 
 fn cleanup_abandoned_import_generations(connection: &Connection) -> Result<(), StoreError> {

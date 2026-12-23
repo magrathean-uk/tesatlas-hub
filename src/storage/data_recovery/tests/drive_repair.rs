@@ -240,6 +240,14 @@ fn metadata(data: &Path, key: &str) -> Option<String> {
         .expect("metadata read")
 }
 
+/// The repair layer the head `snapshot` is recorded with, if any.
+fn head_layer(data: &Path, vehicle: Uuid, snapshot: Uuid) -> Option<PhysicalV3RepairLayer> {
+    let records = metadata(data, &format!("physical_v3_repair_layer:{vehicle}"))?;
+    serde_json::from_str::<BTreeMap<String, PhysicalV3RepairLayer>>(&records)
+        .expect("layer records")
+        .remove(&snapshot.to_string())
+}
+
 /// Every drive repair ledger table, its rows as strings, in a stable order.
 fn ledger(data: &Path) -> BTreeMap<String, Vec<String>> {
     let connection = raw(data);
@@ -415,7 +423,7 @@ impl Hub {
         assert_eq!(layer.components[0].before.as_ref(), Some(&self.pre), "the pre-rows");
         for head in &self.heads {
             assert_eq!(
-                store.physical_v3_repair_layer(self.vehicle, *head).expect("record"),
+                head_layer(restored, self.vehicle, *head),
                 Some(self.layer.clone())
             );
         }
@@ -500,7 +508,7 @@ async fn broken_drive_repair_recovery_reclaim_repair_and_census_keep_what_a_held
     assert_eq!(layer.components[0].before.as_ref(), Some(&hub.pre), "the pre-rows");
     for head in &hub.heads {
         assert_eq!(
-            hub.store.physical_v3_repair_layer(hub.vehicle, *head).unwrap(),
+            head_layer(&hub.data, hub.vehicle, *head),
             Some(hub.layer.clone())
         );
     }
@@ -520,7 +528,7 @@ async fn broken_drive_repair_recovery_maintenance_after_restore_keeps_the_restor
     store.repair().expect("repair");
     assert_eq!(ledger(&restored), ledger(&hub.data));
     assert_eq!(
-        store.physical_v3_repair_layer(hub.vehicle, hub.current()).unwrap(),
+        head_layer(&restored, hub.vehicle, hub.current()),
         Some(hub.layer.clone())
     );
 }
@@ -560,7 +568,7 @@ async fn broken_drive_repair_recovery_backup_tolerates_a_transient_import_captur
         hub.store.drive_repair_active_layer(hub.vehicle).unwrap()
     );
     assert_eq!(
-        store.physical_v3_repair_layer(hub.vehicle, hub.current()).unwrap(),
+        head_layer(&restored, hub.vehicle, hub.current()),
         Some(hub.layer.clone())
     );
 }

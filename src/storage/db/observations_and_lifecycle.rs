@@ -1837,6 +1837,79 @@ impl HubStore {
         ))
     }
 
+    /// Load completed history used when publishing a phone snapshot.
+    pub fn materialised_history(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<MaterialisedHistory, StoreError> {
+        self.materialised_history_with(vehicle_id, || {})
+    }
+
+    fn materialised_history_with(
+        &self,
+        vehicle_id: Uuid,
+        after_drives: impl FnOnce(),
+    ) -> Result<MaterialisedHistory, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
+        let connection = self.open_read_only_connection()?;
+        let connection = connection.unchecked_transaction().map_err(StoreError::Begin)?;
+        let vehicle_key = vehicle_id.to_string();
+
+        let drives = load_json_rows(
+            &connection,
+            "SELECT drive_json FROM materialised_drives WHERE vehicle_id = ?1 ORDER BY drive_id ASC",
+            &vehicle_key,
+        )?;
+        after_drives();
+        let positions = load_json_rows(
+            &connection,
+            "SELECT position_json FROM materialised_positions WHERE vehicle_id = ?1 ORDER BY position_id ASC",
+            &vehicle_key,
+        )?;
+        let charges = load_json_rows(
+            &connection,
+            "SELECT charge_json FROM materialised_charges WHERE vehicle_id = ?1 ORDER BY charge_id ASC",
+            &vehicle_key,
+        )?;
+        let charge_samples = load_json_rows(
+            &connection,
+            "SELECT sample_json FROM materialised_charge_samples WHERE vehicle_id = ?1 ORDER BY sample_id ASC",
+            &vehicle_key,
+        )?;
+        let states = load_json_rows(
+            &connection,
+            "SELECT state_json FROM materialised_states WHERE vehicle_id = ?1 ORDER BY state_id ASC",
+            &vehicle_key,
+        )?;
+        let updates = load_json_rows(
+            &connection,
+            "SELECT update_json FROM materialised_updates WHERE vehicle_id = ?1 ORDER BY update_id ASC",
+            &vehicle_key,
+        )?;
+        let car = connection
+            .query_row(
+                "SELECT car_json FROM materialised_cars WHERE vehicle_id = ?1",
+                params![vehicle_key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map_err(StoreError::DeserializeLifecycleRow)?;
+        Ok(MaterialisedHistory {
+            car,
+            drives,
+            positions,
+            charges,
+            charge_samples,
+            states,
+            updates,
+        })
+    }
+
     /// Load durable open-session state for crash-safe lifecycle recovery.
     pub fn load_lifecycle_state(
         &self,
@@ -1930,98 +2003,6 @@ impl HubStore {
             samples.push(serde_json::from_str(&json).map_err(StoreError::DeserializeLifecycleRow)?);
         }
         Ok(samples)
-    }
-
-    pub fn restore_lifecycle_open_children(
-        &self,
-        vehicle_id: Uuid,
-        state: &mut crate::lifecycle::OpenSessionState,
-    ) -> Result<(), StoreError> {
-        let connection = self.open()?;
-        let vehicle = vehicle_id.to_string();
-        let mut statement = connection
-            .prepare(
-                "SELECT domain, parent_source_row_id, row_json
-                 FROM lifecycle_open_rows WHERE vehicle_id = ?1
-                 ORDER BY source_row_id",
-            )
-            .map_err(StoreError::Query)?;
-        if let Some(open) = state.open_drive.as_mut() {
-            open.positions.clear();
-        }
-        if let Some(open) = state.open_charge.as_mut() {
-            open.samples.clear();
-        }
-        let rows = statement
-            .query_map(params![vehicle], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(StoreError::Query)?;
-        for row in rows {
-            let (domain, parent_id, json) = row.map_err(StoreError::Query)?;
-            match domain.as_str() {
-                "position" => {
-                    let position: crate::hub_pack::ProjectionPosition =
-                        serde_json::from_str(&json).map_err(StoreError::DeserializeLifecycleRow)?;
-                    if state
-                        .open_drive
-                        .as_ref()
-                        .is_some_and(|open| Some(open.id) == parent_id)
-                    {
-                        state
-                            .open_drive
-                            .as_mut()
-                            .expect("open drive")
-                            .positions
-                            .push(position);
-                    }
-                }
-                "charge_sample" => {
-                    let sample: crate::hub_pack::ProjectionChargeSample =
-                        serde_json::from_str(&json).map_err(StoreError::DeserializeLifecycleRow)?;
-                    if state
-                        .open_charge
-                        .as_ref()
-                        .is_some_and(|open| Some(open.id) == parent_id)
-                    {
-                        state
-                            .open_charge
-                            .as_mut()
-                            .expect("open charge")
-                            .samples
-                            .push(sample);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(open) = state.open_drive.as_mut() {
-            if let Some(first) = open.positions.first() {
-                open.start_latitude = Some(first.latitude);
-                open.start_longitude = Some(first.longitude);
-                open.start_soc = first.battery_level;
-                open.start_rated_range_km = first.rated_battery_range_km;
-            }
-            open.outside_temp_sum = 0.0;
-            open.outside_temp_count = 0;
-            open.speed_max = None;
-            for position in &open.positions {
-                if let Some(value) = position.outside_temp {
-                    open.outside_temp_sum += value;
-                    open.outside_temp_count = open.outside_temp_count.saturating_add(1);
-                }
-                open.speed_max = match (open.speed_max, position.speed) {
-                    (Some(current), Some(next)) => Some(current.max(next)),
-                    (None, value) => value,
-                    (current, None) => current,
-                };
-            }
-        }
-        Ok(())
     }
 
     /// The vehicle's import watermarks as id floors (C1 R84): per id space the
