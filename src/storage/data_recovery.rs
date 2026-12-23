@@ -2,11 +2,10 @@
 
 //! Bounded Hub data-backup generation, immutable verification, and restore.
 //!
-//! A backup generation contains the Hub catalogue (including encrypted token
-//! rows, but excluding pairing challenges and paired-device bearer authority),
-//! every immutable pack referenced by that catalogue, and each current
-//! schema-2.2 manifest's signed no-op body. Decryption and signing keys are
-//! deliberately excluded. TLS/configuration/service state is also omitted, so
+//! A backup generation contains the Hub catalogue (without credential rows,
+//! pairing challenges or paired-device bearer authority), every immutable pack
+//! referenced by that catalogue, and each current schema-2.2 manifest's signed
+//! no-op body. Decryption and signing keys are deliberately excluded. TLS/configuration/service state is also omitted, so
 //! restore leaves the service stopped and collector authority absent. Restore
 //! generates a fresh cursor key and re-signs the restored sync state under it
 //! (M06-T09), so no key from the old host is needed and no old cursor verifies.
@@ -75,7 +74,7 @@ const FLEET_REQUEST_COUNTS_NOTICE: &str = "Fleet request counts and reservations
 /// Carried by a successful restore report only: the restored data holds the
 /// history and the saved history source (its URL, car and password-file path,
 /// never the password), and nothing of the host.
-const HOST_INPUTS_NOTICE: &str = "The restored data holds the history, the saved history source (URL, car and the path of its password file, not the password) and the refresh state. It does not hold the Hub configuration, the source password file, the source's CA certificate, the TLS identity, the signing keys or any pairing. Provide them as docs/operations/backup-and-recovery.md (Restore onto a clean host) says, then pair each phone again.";
+const HOST_INPUTS_NOTICE: &str = "The restored data holds the history, the saved history source (URL, car and the path of its password file, not the password) and the refresh state. It does not hold the Hub configuration, the source password file, the source's CA certificate, the TLS identity, the signing keys, the Tesla sign-in or any pairing. Provide them as docs/operations/backup-and-recovery.md (Restore onto a clean host) says, sign in with Tesla again if this Hub collects from the car, then pair each phone again.";
 const DATA_DIRECTORY: &str = "data";
 const CATALOGUE_MEMBER: &str = "data/hub.sqlite";
 const PACK_DIRECTORY: &str = "data/packs/sha256";

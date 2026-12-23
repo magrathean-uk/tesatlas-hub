@@ -580,6 +580,6 @@ fn b2_same_month_restore_reports_rewound_counts_without_forcing_a_cap() {
         assert_eq!(json["fleetRequestCountsNotice"], NOTICE);
         assert_eq!(report.fleet_request_counts_notice, Some(NOTICE));
         let host = json["hostInputsNotice"].as_str().expect("host inputs notice");
-        assert!(host.contains("password file") && host.contains("TLS identity"), "{host}");
+        assert!(["password file", "TLS identity", "Tesla sign-in"].iter().all(|part| host.contains(part)), "{host}");
     }
 }

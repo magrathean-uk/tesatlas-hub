@@ -48,9 +48,9 @@ Mac with no Hub service yet, the app starts the service itself:
    loopback listener, its collector stays off, and nothing is sent to Tesla.
    No account is created and the App cannot pair with it.
 3. With no open window the page says "Hub is set up and running on this
-   Mac": Tesla sign-in opens only during a collection window and you are told
-   when one opens. It is a notice, not an error. Both sign-in actions are
-   unavailable, and the bottom button becomes **Done**, which closes set-up.
+   Mac": Tesla sign-in opens only during a collection window. It is a notice,
+   not an error. Both sign-in actions are unavailable, and the bottom button
+   becomes **Done**, which closes set-up.
    The page checks the window again when it shows and when you return to it,
    so it changes by itself once a window opens. A faulted window (it needs a
    new trust document) or an answer the app cannot read is never shown as this
@@ -95,12 +95,14 @@ password will not fix a schema rejection. See [Troubleshooting](troubleshooting.
 
 ## Everyday use
 
-| Control | What it does |
+| Page or window | What it does |
 |---|---|
-| Dashboard | Shows service, account, database, selected vehicle and recent activity |
-| Vehicles | Shows connected vehicles and their status |
+| Overview (**Command-1**) | Shows service, account, database, selected vehicle and the latest three events |
+| Vehicles (**Command-2**) | Shows connected vehicles and their status |
+| Activity (**Command-3**) | Lists the events since the app opened, with a search |
+| Settings (**Command-4**) | Tesla account, history import, address lookup, background service, diagnostics and appearance |
 | Diagnostics | Opens checks and a **Run Again** action |
-| Logs | Opens a separate, resizable window with scrolling, Copy and Save |
+| Logs (**Command-L**) | Opens a separate, resizable window with scrolling, search, Copy and Save |
 | Service Details | Shows service information and uninstall controls |
 | Manage Tesla | Offers connection changes and migration actions |
 

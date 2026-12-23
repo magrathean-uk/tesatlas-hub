@@ -166,9 +166,8 @@ fn source_run_preflight_admits_matching_ipv6_loopback_https() {
     fs::write(&config.tls.as_ref().unwrap().private_key_path, signing_key.serialize_pem()).unwrap();
     config.bind = "[::1]:21444".parse().expect("IPv6 loopback bind");
     config.tls.as_mut().unwrap().public_url = "https://[::1]:21444/".to_owned();
-    for mode in [DevelopmentServeMode::Standalone] {
-        preflight_hub_for_serve(&config, Some(mode)).expect("IPv6 loopback matches");
-    }
+    preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Standalone))
+        .expect("IPv6 loopback matches");
     config.tls.as_mut().unwrap().public_url = "https://[::1]:21445/".to_owned();
     assert!(preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Standalone)).is_err());
     config.tls.as_mut().unwrap().public_url = "https://[2001:db8::1]:21444/".to_owned();
