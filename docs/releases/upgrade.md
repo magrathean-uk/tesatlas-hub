@@ -3,7 +3,9 @@
 ## Mac history-only bundle
 
 Keep the previous bundle and verify an encrypted generation before replacing it.
-Check the new download's version and checksum against the Mac release page.
+No Mac download is published: build the new app yourself
+([Build from source](../guides/build-from-source.md)) and note its version and
+source commit.
 Stop the Hub from the app and quit it. Keep the old app, its verified backup
 and a private copy of its `config.toml` while you open the new app. The default
 configuration is in `~/Library/Application Support/Tesatlas Hub/`. Check the
@@ -102,7 +104,10 @@ history, with the rebuild's progress.
 
 ### Data from before schema 78
 
-This build reads schemas 78 to 85. Every tagged version holds older data:
+This build reads schemas 78 to 85. `verify-backup` and `restore-data` accept
+backups of the same range and refuse any other, naming the backup's schema (see
+[Which backups this build restores](../operations/backup-and-recovery.md#which-backups-this-build-restores)).
+Every tagged version holds older data:
 `v1.0.0-alpha.1` schema 49, `v1.0.0-beta.1` schema 56, `v1.0.0` and `v2026.36.1`
 schema 57. If the recorder still has the history,
 [import it](../guides/install-debian.md#import-the-first-history) into a new Hub:
@@ -133,8 +138,9 @@ Source builds made before 16 November 2026 were called `teslatlas-hub`, with
 the service `teslatlas-hub.service` and the data in `/var/lib/teslatlas-hub`.
 The present package is separate from it: it starts empty beside the old one, on
 the same default address, and prints a warning when it finds the old folder.
-Nothing is moved or deleted for you. (A Compose installation of that time kept
-its data in the volume `teslatlas-hub-data`.)
+Nothing is moved or deleted for you. A Compose installation of that time kept
+its data in the volume `teslatlas-hub-data`; see
+[Data from the project's earlier name](../guides/install-docker.md#data-from-the-projects-earlier-name).
 
 The present build reads data of schema 78 or later. Older data, including that
 of the tagged `2026.36.1`, cannot be moved as it is: leave it and

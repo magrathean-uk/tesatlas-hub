@@ -66,6 +66,20 @@ impl tesatlas_hub::runtime::backup_schedule::BackupRunner for TurnBackupRunner {
     }
 }
 
+/// Why the offline `backup` command failed, naming the unfinished files in the
+/// destination that no later run may remove, as a service run does.
+fn offline_backup_refusal(
+    store: &HubStore,
+    request: &tesatlas_hub::data_recovery::EncryptedBackupRequest<'_>,
+    error: tesatlas_hub::data_recovery::DataRecoveryError,
+) -> Box<dyn std::error::Error> {
+    let refusal = backup_refusal(store, error);
+    match request.unfinished_note(store) {
+        Some(note) => format!("{refusal}; {note}").into(),
+        None => refusal,
+    }
+}
+
 /// The app submits the original and proposed TOML as a JSON pair. Return a
 /// generic refusal so malformed input never includes configuration in output.
 fn run_backup_config_check(input: impl std::io::Read) -> Result<(), Box<dyn std::error::Error>> {

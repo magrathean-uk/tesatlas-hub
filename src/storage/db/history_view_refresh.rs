@@ -162,6 +162,29 @@ fn history_refresh_basis_in(
     }))
 }
 
+#[cfg(unix)]
+fn history_rows_left_out_key(vehicle_id: Uuid) -> String {
+    format!("history_rows_left_out:{vehicle_id}")
+}
+
+/// The Hub's own charge samples that lack a value the App's packs require. The
+/// recorder's always have them, so only the Hub's ID range is read.
+#[cfg(unix)]
+fn history_samples_without_figures_in(connection: &Connection, vehicle_id: Uuid) -> Result<u64, StoreError> {
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM materialised_charge_samples
+              WHERE vehicle_id = ?1 AND sample_id BETWEEN ?2 AND ?3
+                AND (json_extract(sample_json, '$.charger_power_kw') IS NULL
+                     OR json_extract(sample_json, '$.charge_energy_added_kwh') IS NULL
+                     OR json_extract(sample_json, '$.ideal_range_km') IS NULL)",
+            params![vehicle_id.to_string(), hub_ids::HUB_ID_BASE, hub_ids::HUB_ID_MAX],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)?;
+    Ok(u64::try_from(count).unwrap_or_default())
+}
+
 /// A repair layer reshapes the drives. Closed collection windows, on the
 /// other hand, need only exclude changes that touch the import seam.
 fn history_view_refresh_refusal_in(connection: &Connection, vehicle_id: Uuid) -> Result<Option<&'static str>, StoreError> {
@@ -464,6 +487,35 @@ impl HubStore {
         put_metadata_in(&transaction, &key, &value.map_err(StoreError::SerializeLifecycleRow)?)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(true)
+    }
+
+    /// See [`history_samples_without_figures_in`].
+    #[cfg(unix)]
+    pub(crate) fn history_samples_without_figures(&self, vehicle_id: Uuid) -> Result<u64, StoreError> {
+        history_samples_without_figures_in(&self.open_read_only_connection()?, vehicle_id)
+    }
+
+    /// Keeps, for `status`, what the last whole read of the source left out.
+    #[cfg(unix)]
+    pub(crate) fn record_history_rows_left_out(
+        &self,
+        vehicle_id: Uuid,
+        left_out: crate::runtime::history_refresh::HistoryRowsLeftOut,
+    ) -> Result<(), StoreError> {
+        let value = serde_json::to_string(&left_out).map_err(StoreError::SerializeLifecycleRow)?;
+        put_metadata_in(&self.open()?, &history_rows_left_out_key(vehicle_id), &value)
+    }
+
+    /// What the last whole read of the source left out of the history for a
+    /// missing figure; `None` before the first one or when it does not read back.
+    #[cfg(unix)]
+    pub fn history_rows_left_out(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<Option<crate::runtime::history_refresh::HistoryRowsLeftOut>, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        Ok(metadata_value_in(&connection, &history_rows_left_out_key(vehicle_id))?
+            .and_then(|value| serde_json::from_str(&value).ok()))
     }
 
     /// See [`history_view_refresh_refusal_in`].
@@ -1411,6 +1463,38 @@ mod view_revision_tests {
     fn publish(connection: &Connection, vehicle: Uuid, run_id: Uuid) {
         let revision = PhysicalV3ImportRevision { run_id, kept: None, head: None, completed_dates: None };
         put_physical_v3_import_revision_in(connection, vehicle, &revision).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_hubs_samples_without_a_required_figure_are_counted() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE materialised_charge_samples (
+                     vehicle_id TEXT NOT NULL, sample_id INTEGER NOT NULL,
+                     charge_id INTEGER NOT NULL, sample_json TEXT NOT NULL,
+                     PRIMARY KEY (vehicle_id, sample_id))",
+            )
+            .unwrap();
+        let whole = r#"{"charger_power_kw":7.0,"charge_energy_added_kwh":1.0,"ideal_range_km":300.0}"#;
+        let without_power = r#"{"charger_power_kw":null,"charge_energy_added_kwh":1.0,"ideal_range_km":300.0}"#;
+        let without_range = r#"{"charger_power_kw":7.0,"charge_energy_added_kwh":1.0}"#;
+        for (vehicle, sample, json) in [
+            (run(5), hub_ids::HUB_ID_BASE, whole),
+            (run(5), hub_ids::HUB_ID_BASE + 1, without_power),
+            (run(5), hub_ids::HUB_ID_BASE + 2, without_range),
+            (run(5), 7, without_power),
+            (run(6), hub_ids::HUB_ID_BASE, without_power),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO materialised_charge_samples VALUES (?1, ?2, 1, ?3)",
+                    params![vehicle.to_string(), sample, json],
+                )
+                .unwrap();
+        }
+        assert_eq!(history_samples_without_figures_in(&connection, run(5)).unwrap(), 2);
     }
 
     /// R3-5: a full import that published after the view (an older build's, which

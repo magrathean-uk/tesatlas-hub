@@ -599,6 +599,40 @@ sign-in. When the restored Hub is right, the earlier volume can go:
 `tesatlas-hub-history-data`) deletes it for good. Removing containers deletes no
 data.
 
+### Data from the project's earlier name
+
+Source builds made before 16 November 2026 were called `teslatlas-hub`, and
+their Compose project kept its data in the volume `teslatlas-hub-data`. The
+present project does not look for that volume: it starts empty, on the same
+default address. Nothing is moved or deleted for you, and
+`docker volume ls` shows whether the earlier volume is still there.
+
+This build reads data of schema 78 or later. For older data, import from the
+recorder, or see
+[Data from before schema 78](../releases/upgrade.md#data-from-before-schema-78).
+
+To carry newer data over, stop the earlier containers and the present Hub, and
+copy the data into a new volume. Use the core Hub's definitions from the start
+of this section. Never run both Hubs with one vehicle sign-in.
+
+```sh
+docker ps -q --filter label=com.docker.compose.project=teslatlas-hub |
+  xargs -r docker stop
+dc stop hub
+moved_volume=tesatlas-hub-core-moved-$(date +%Y%m%d)
+printf 'TESATLAS_HUB_DATA_VOLUME=%s\n' "$moved_volume" >> .env
+./packaging/docker/prepare-volumes.sh core
+docker run --rm --network none --user 10001:10001 \
+  -v teslatlas-hub-data:/old:ro -v "$moved_volume:/new" \
+  --entrypoint /bin/cp tesatlas-hub:local -a /old/. /new/
+dc run --rm --no-deps hub --config /etc/tesatlas-hub/config.toml bootstrap
+```
+
+`bootstrap` migrates the copy, or refuses data that is too old. Remove the added
+line from `.env` to return to the present Hub's own volume. If it succeeds, run
+`dc up -d hub` and check the car, the latest drive and the latest charge. Keep
+the earlier volume until they are right.
+
 ## Create a reproducibility-candidate local image archive
 
 Run the artifact builder from a tracked-clean checkout whose exact `HEAD` is
