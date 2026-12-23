@@ -6675,7 +6675,7 @@
         "docs/guides/getting-started.md"
       ],
       "match_b64": "dGVzbGFtYXRl",
-      "max_count": 6,
+      "max_count": 5,
       "expires": "G2-5",
       "review_by": "2027-01-31",
       "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",

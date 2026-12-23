@@ -13,6 +13,10 @@
 
 - A **Rust** service with a native **macOS** control app; also installable on Debian or in Docker.
 - Reads your existing recorder's PostgreSQL database through a read-only role; the recorder keeps collecting.
+- Needs the database schema of recorder release 4.5.0. Check the
+  [compatibility page](../docs/releases/source-schema-compatibility.md#current-contract-schema-20261102130000)
+  before you update the recorder: Hub keeps the history it has but reads nothing new until it
+  supports the new schema.
 - History is stored locally in **SQLite**, with encrypted backup and recovery.
 - Distributed as source only; the signed Mac download, once released, comes from the Magrathean product site.
 
@@ -37,18 +41,11 @@ completed drive and charge.
 - Encrypted backup and recovery.
 - An HTTP and sync API, a command-line interface and TypeScript client.
 
-## Screenshots
-
-<p>
-  <img src="../docs/assets/hub-dashboard.png" width="420" alt="Hub dashboard">
-  <img src="../docs/assets/hub-migration.png" width="260" alt="Hub migration">
-</p>
-
 ## Security
 
 Vehicle history can contain precise locations and other sensitive information. Keep
-plaintext HTTP on loopback, use TLS and paired-device authentication for remote clients,
-and never expose the internal telemetry ingestion route. Read the
+plaintext HTTP on loopback, and use TLS and paired-device authentication for remote
+clients. Read the
 [privacy guidance](../docs/legal/privacy.md) and [security policy](SECURITY.md); report
 vulnerabilities as described there.
 

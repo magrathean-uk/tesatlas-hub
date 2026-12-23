@@ -19,7 +19,7 @@ installation, follow [Upgrade and rollback](../releases/upgrade.md).
    `~/Applications`. Keep it on the Mac's local disk; an external volume or
    an App Translocation location cannot host the per-user agent.
 2. Open the app from that location.
-3. Choose Fleet API, legacy login, or history import.
+3. Choose **New installation** for the owner sign-in, or **Import History…**.
 4. Complete account setup and diagnostics, then choose **Start Hub**. The app
    writes and loads its per-user LaunchAgent after configuration preflight.
 5. Confirm the dashboard reports **Hub is running**, diagnostics pass, and
@@ -28,10 +28,10 @@ installation, follow [Upgrade and rollback](../releases/upgrade.md).
 
 ## Connect or migrate
 
-For a new installation, choose **New installation** in setup. Fleet requires
-your Tesla Developer application and the configuration described in
-[Fleet setup](fleet-setup.md). Legacy requires an existing Owner API token
-pair. Do not leave another service refreshing the same Legacy credentials.
+For a new installation, choose **New installation** in setup and sign in as
+described below. The Mac app does not offer the Fleet API yet; see
+[Fleet setup](fleet-setup.md). Do not leave another service refreshing the same
+Legacy credentials.
 
 ### Fresh Mac: owner sign-in
 
@@ -89,10 +89,6 @@ server account needs that access. Read the compatibility confirmation before
 importing. Keep the source application and its backup until you have verified the imported
 history and completed the explicit cutover step.
 
-![Mac migration form with server, port, SSH user and Choose Key control](../assets/hub-migration.png)
-
-*Actual AppKit interface with fictional demonstration data.*
-
 If a step fails, read its message and open logs before retrying. Authentication,
 Docker access and schema compatibility are different failures; changing a
 password will not fix a schema rejection. See [Troubleshooting](troubleshooting.md).
@@ -102,14 +98,14 @@ password will not fix a schema rejection. See [Troubleshooting](troubleshooting.
 | Control | What it does |
 |---|---|
 | Dashboard | Shows service, account, database, selected vehicle and recent activity |
-| Vehicles | Shows connected vehicles and available command controls |
+| Vehicles | Shows connected vehicles and their status |
 | Diagnostics | Opens checks and a **Run Again** action |
 | Logs | Opens a separate, resizable window with scrolling, Copy and Save |
 | Service Details | Shows service information and uninstall controls |
 | Manage Tesla | Offers connection changes and migration actions |
 
-Vehicle commands affect the real vehicle. Use only the intended action and
-review any confirmation; do not send commands merely to test the interface.
+Hub sends no vehicle command and takes no telemetry push, on any platform; see
+[Not offered](fleet-setup.md#not-offered).
 
 ### Close, quit or stop collection
 
@@ -146,8 +142,8 @@ across logins and reboots until **Start Hub** enables the agent again. There
 are no macOS CLI `install` or `service` verbs. For data commands, use the
 [app-embedded CLI](cli.md#platform-invocation) as the signed-in user.
 
-Stopping Hub pauses collection and closes streaming, HTTP, command-proxy, and
-supervised companion connections. Stored history remains intact.
+Stopping Hub pauses collection and closes streaming and HTTP connections.
+Stored history remains intact.
 
 ## Logs and diagnostics
 

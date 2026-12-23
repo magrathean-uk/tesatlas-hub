@@ -1,7 +1,15 @@
 # Fleet API setup
 
+The Mac app does not offer Fleet yet: its setup shows only the owner sign-in.
+On Linux, use the `setup-fleet` command. Its steps are `public-key`, `register`,
+`figures`, `begin`, then `setup-fleet` without a step to exchange the code from
+the Tesla page, then `discover` and `activate`; see
+`tesatlas-hub setup-fleet --help`. Check that you can run it before you create an
+application or prepare a domain. Where the steps below name pages and buttons,
+they describe the app's Fleet pages, which are switched off in this release.
+
 This guide covers direct Fleet polling with your own Tesla developer
-application. The Hub app walks you through it: prerequisites, public key file,
+application. The app's pages follow this order: prerequisites, public key file,
 registration, consent, sign-in and a final page that shows your car and starts
 collection. Fleet is a second choice beside the Owner sign-in, which stays the
 default. The [collection paths guide](collection-paths.md) compares all paths.
