@@ -31,6 +31,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -142,7 +143,7 @@ pub enum DataRecoveryError {
     WrongPassword,
     #[error("the backup archive is damaged: {0}")]
     CorruptArchive(String),
-    #[error("the backup was cancelled")]
+    #[error("the backup or restore was cancelled")]
     Cancelled,
     #[error("cannot read the recovery password: {0}")]
     PasswordInput(&'static str),
@@ -167,6 +168,15 @@ pub enum DataRecoveryError {
         path: PathBuf,
         required: u64,
         available: u64,
+    },
+    /// A restore that ran out of room beside the staging of killed ones.
+    #[error(
+        "{source}; unfinished restores still take room in that folder: {names}. When no restore is running, delete them and try again"
+    )]
+    RoomTakenByUnfinishedRestores {
+        #[source]
+        source: Box<DataRecoveryError>,
+        names: String,
     },
     /// An encrypted backup whose scratch need exceeds the configured budget
     /// (M06-T21), refused before any scratch is attached or anything copied.
@@ -336,6 +346,11 @@ pub struct DataRecoveryReport {
     /// restored Hub refreshes from, as saved in its catalogue.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_history_source: Option<SavedHistorySource>,
+    /// Present on an encrypted restore that found the staging of killed
+    /// restores in the destination's folder: decrypted history under these
+    /// names, for the owner to delete.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unfinished_restores: Vec<String>,
 }
 
 /// The history source a restored Hub refreshes from: the recorder's
@@ -619,7 +634,7 @@ pub fn restore_data_backup(
         Some(streamed) => RestoredMembers::Streamed(streamed),
         None => RestoredMembers::Listed(&manifest.members),
     };
-    validate_restored_data_tree(root, members, false)?;
+    validate_restored_data_tree(root, members, TreeCheck::AsWritten, None)?;
     validate_backup_tree(&source, &manifest, &manifest_bytes, &marker)?;
     if immutable_database_identity_at_schema(&source_data, manifest.hub_schema)?
         != manifest.installation_id
@@ -629,24 +644,40 @@ pub fn restore_data_backup(
         ));
     }
 
-    finalize_restore(staging, &destination, &manifest, members)
+    finalize_restore(staging, &destination, &manifest, members, None)
+}
+
+/// How much of a restored tree a check reads. A restore of many gigabytes
+/// reads each member back once: the catalogue before it is migrated and
+/// sealed, everything else last, in the state that is published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeCheck {
+    /// Straight after the members were written, each checked against its
+    /// digest on the way to disk: names, sizes, modes and counts, and the
+    /// catalogue's content.
+    AsWritten,
+    /// On the sealed tree before it is published: names, modes and counts, and
+    /// the content of every member but the catalogue, which has changed.
+    BeforePublication,
 }
 
 /// The shared tail of every restore: migrate when the catalogue is older, seal
 /// out host authority, re-verify the staged tree and publish it without
-/// replacement. The staged tree already holds every verified member.
+/// replacement. The staged tree already holds every verified member. `cancel`
+/// is read between the steps; a cancelled restore discards its staging.
 fn finalize_restore(
     staging: HeldStaging,
     destination: &Path,
     manifest: &BackupManifest,
     members: RestoredMembers<'_>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<DataRecoveryReport, DataRecoveryError> {
     let root = staging.root().to_path_buf();
     staging.check_bound()?;
     let migrated = manifest.hub_schema != SCHEMA_VERSION;
     if migrated {
         let migrated_store = HubStore::initialize(&root)?;
-        migrated_store.catalogue_check()?;
+        migrated_store.catalogue_check_without_pack_digests(manifest.created_at_ms)?;
         if migrated_store.installation_id()? != manifest.installation_id {
             return Err(invalid(
                 "migrated catalogue installation ID does not match the backup manifest",
@@ -655,22 +686,25 @@ fn finalize_restore(
         drop(migrated_store);
         remove_migration_host_state(&root, members.has_noops())?;
     }
+    cancelled(cancel)?;
     // Legacy v3 generations can contain live pairing challenges and bearer
     // digests. Sanitize every restored catalogue after its exact source copy
     // has been verified and before the staging directory can be published.
     seal_restored_payload(&root)?;
+    cancelled(cancel)?;
     // Sealed and, if need be, migrated: the staged catalogue is current.
     validate_pairing_tables(&root, SCHEMA_VERSION, true)?;
 
     let restored_store = HubStore::open_immutable_read_only(&root)?;
-    restored_store.catalogue_check()?;
+    // Every referenced pack is there by name; the walk below reads them all.
+    restored_store.catalogue_check_without_pack_digests(manifest.created_at_ms)?;
     if immutable_database_identity(&root)? != manifest.installation_id {
         return Err(invalid(
             "restored catalogue installation ID does not match the backup manifest",
         ));
     }
     restored_store.verify_immutable_snapshot_unchanged()?;
-    validate_restored_data_tree(&root, members, true)?;
+    validate_restored_data_tree(&root, members, TreeCheck::BeforePublication, cancel)?;
     // The saved history source rides in the catalogue (its URL and the path of
     // its password file; the password never does). The report names it so the
     // operator knows where the restored Hub looks for the password.
@@ -683,6 +717,7 @@ fn finalize_restore(
     // the re-signed data together or not at all.
     cursor_reissue::regenerate_cursor_key(&root)?;
     sync_restored_data(&root, members)?;
+    cancelled(cancel)?;
     staging.check_bound()?;
 
     let mut report = report(STATUS_DATA_RESTORED, destination, manifest)?;
@@ -741,6 +776,7 @@ fn report(
             .then_some(FLEET_REQUEST_COUNTS_NOTICE),
         host_inputs_notice: (status == STATUS_DATA_RESTORED).then_some(HOST_INPUTS_NOTICE),
         saved_history_source: None,
+        unfinished_restores: Vec::new(),
     })
 }
 
@@ -1179,7 +1215,18 @@ fn seal_host_authority(
 /// seal (an old refresh-token envelope, a bearer digest, a sealed successor).
 /// The backup API and a file copy carry free pages verbatim; `VACUUM` writes
 /// every page afresh and leaves no freelist.
+///
+/// For the in-memory copy only. `VACUUM` builds a second image and copies it
+/// back over the first, and SQLite would keep every page it overwrites in the
+/// rollback journal, which for this database is in memory too: a third image.
+/// Nothing rolls this private copy back, so it goes without a journal.
 fn vacuum_sealed_catalogue(connection: &Connection) -> Result<(), DataRecoveryError> {
+    let journal_mode: String = connection
+        .query_row("PRAGMA journal_mode = OFF", [], |row| row.get(0))
+        .map_err(DataRecoveryError::CatalogueIdentity)?;
+    if journal_mode != "off" {
+        return Err(invalid("the in-memory catalogue copy kept its rollback journal"));
+    }
     connection
         .execute_batch("VACUUM;")
         .map_err(DataRecoveryError::CatalogueIdentity)?;
@@ -1640,7 +1687,7 @@ fn validate_backup_tree(
         !expected_kept.is_empty(),
         "data-backup packs directory",
     )?;
-    validate_listed_kept_members(&data, &manifest.members, &expected_kept)?;
+    validate_listed_kept_members(&data, &manifest.members, &expected_kept, true)?;
 
     let expected_packs: BTreeSet<String> = manifest
         .members
@@ -1697,8 +1744,10 @@ fn validate_backup_tree(
 fn validate_restored_data_tree(
     root: &Path,
     members: RestoredMembers<'_>,
-    catalogue_migrated: bool,
+    check: TreeCheck,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), DataRecoveryError> {
+    let read_back = check == TreeCheck::BeforePublication;
     require_directory_entries(root, ["hub.sqlite", "packs"], "restored data root")?;
     let expected_noops = current_schema_22_noop_pairs(root)?;
     let expected_kept = expected_kept_files(root)?;
@@ -1716,16 +1765,11 @@ fn validate_restored_data_tree(
                     "restored kept archive members do not match the catalogue",
                 ));
             }
-            validate_kept_directory(root, &expected_kept)?;
-            return validate_streamed_data_tree(
-                root,
-                streamed,
-                &expected_noops,
-                catalogue_migrated,
-            );
+            check_kept_directory(root, &expected_kept, read_back)?;
+            return validate_streamed_data_tree(root, streamed, &expected_noops, check, cancel);
         }
     };
-    validate_listed_kept_members(root, members, &expected_kept)?;
+    validate_listed_kept_members(root, members, &expected_kept, read_back)?;
     let expected_packs: BTreeSet<String> = members
         .iter()
         .filter_map(|member| {
@@ -1752,16 +1796,19 @@ fn validate_restored_data_tree(
     }
     validate_schema_22_noop_directory(root, &expected_noops)?;
     for member in members {
+        cancelled(cancel)?;
         let relative = member
             .path
             .strip_prefix("data/")
             .ok_or_else(|| invalid("restored member is outside the data scope"))?;
         let path = root.join(relative);
         let metadata = require_regular_file(&path, "restored data member")?;
-        let content_changed = member.path == CATALOGUE_MEMBER && catalogue_migrated;
+        let is_catalogue = member.path == CATALOGUE_MEMBER;
+        // The catalogue is read as it was written, every other member last.
+        let read = is_catalogue != read_back;
         if permission_mode(&metadata) != member.mode
-            || (!content_changed
-                && (metadata.len() != member.size || sha256_file_hex(&path)? != member.sha256))
+            || (!(is_catalogue && read_back) && metadata.len() != member.size)
+            || (read && sha256_file_hex(&path)? != member.sha256)
         {
             return Err(invalid(format!(
                 "restored data member differs from its manifest: {}",
@@ -1774,15 +1821,17 @@ fn validate_restored_data_tree(
 
 /// The staged tree of a streamed bundle, checked without its member list
 /// (M06-T10): the pack directory is read one entry at a time, each pack must
-/// be a private regular file whose content digest is its name, and their
-/// number must be the streamed one; the no-ops must be exactly the current
-/// catalogue's, as many as streamed; the catalogue must match its streamed
-/// size and digest unless the restore has since changed it.
+/// be a private regular file with a canonical name and, before publication,
+/// that name as its content digest, and their number must be the streamed one;
+/// the no-ops must be exactly the current catalogue's, as many as streamed;
+/// the catalogue must match its streamed size and digest until the restore
+/// changes it.
 fn validate_streamed_data_tree(
     root: &Path,
     streamed: &StreamedMembers,
     expected_noops: &BTreeMap<String, Uuid>,
-    catalogue_migrated: bool,
+    check: TreeCheck,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), DataRecoveryError> {
     if expected_noops.len() as u64 != streamed.noops {
         return Err(invalid(
@@ -1801,6 +1850,7 @@ fn validate_streamed_data_tree(
         .map_err(|source| io_error("reading restored pack directory", &packs, source))?;
     let mut count = 0_u64;
     for entry in entries {
+        cancelled(cancel)?;
         let entry =
             entry.map_err(|source| io_error("reading restored pack entry", &packs, source))?;
         let name = entry
@@ -1816,7 +1866,9 @@ fn validate_streamed_data_tree(
             .ok_or_else(|| invalid(format!("unexpected restored pack: {name}")))?;
         let path = entry.path();
         let metadata = require_regular_file(&path, "restored pack")?;
-        if permission_mode(&metadata) != PRIVATE_FILE_MODE || sha256_file_hex(&path)? != digest {
+        if permission_mode(&metadata) != PRIVATE_FILE_MODE
+            || (check == TreeCheck::BeforePublication && sha256_file_hex(&path)? != digest)
+        {
             return Err(invalid(format!(
                 "restored data member differs from its bundle: {PACK_DIRECTORY}/{name}"
             )));
@@ -1832,7 +1884,7 @@ fn validate_streamed_data_tree(
     let catalogue = root.join("hub.sqlite");
     let metadata = require_regular_file(&catalogue, "restored data member")?;
     if permission_mode(&metadata) != PRIVATE_FILE_MODE
-        || (!catalogue_migrated
+        || (check == TreeCheck::AsWritten
             && (metadata.len() != streamed.catalogue.size
                 || sha256_file_hex(&catalogue)? != streamed.catalogue.sha256))
     {
@@ -2569,9 +2621,13 @@ mod encrypted_backup;
 mod encrypted_scratch;
 mod kept_archive;
 mod recovery_password;
+mod stopped_run;
 mod streamed_directory;
 
-use encrypted_backup::restore_staging::{HeldStaging, StagingDirectory};
+use encrypted_backup::{
+    cancelled,
+    restore_staging::{HeldStaging, StagingDirectory},
+};
 
 use directory_entries::{
     create_private_directory, is_ignorable_finder_file, permission_mode, read_directory,
@@ -2580,7 +2636,7 @@ use directory_entries::{
 };
 
 use kept_archive::{
-    expected_kept_files, inventory_kept_members, kept_member_filename, protect_kept_directory,
+    check_kept_directory, expected_kept_files, inventory_kept_members, kept_member_filename, protect_kept_directory,
     require_packs_entries, sync_kept_directory, validate_kept_directory,
     validate_listed_kept_members,
 };
@@ -2597,7 +2653,7 @@ pub(crate) use archive_crypto::KdfParams as TestKdfParams;
 pub(crate) use encrypted_backup::test_hooks::{Action as TestHookAction, clear_hook as clear_test_hook, set_hook as set_test_hook};
 pub use encrypted_backup::{
     EncryptedBackupReport, EncryptedBackupRequest, EncryptedBackupSpaceNeeds,
-    create_encrypted_backup, encrypted_backup_space_needs, restore_encrypted_backup,
+    RETENTION_INCOMPLETE, RETENTION_UNPROTECTED, create_encrypted_backup, encrypted_backup_space_needs, restore_encrypted_backup,
     sweep_backup_scratch, verify_encrypted_backup,
 };
 

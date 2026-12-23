@@ -55,6 +55,11 @@ pub struct ScheduleState {
     /// The generation the latest success wrote.
     #[serde(default)]
     pub last_generation: Option<String>,
+    /// Why that success did not leave the destination as the keep count says:
+    /// the operation's retention code. Left out of the file unless there is
+    /// one, as `last_failure_finished_ms` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_retention_code: Option<String>,
 }
 
 /// Loads the state; a missing or damaged file is no state, so a

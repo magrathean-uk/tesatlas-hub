@@ -188,6 +188,7 @@ fn data_recovery_m06_t11_a_substituted_publication_on_an_encryption_only_destina
     let clean = hub.backup(Some(1)).expect("clean run");
     assert_eq!(clean.rotated_generations, 0);
     assert!(clean.rotation_error.is_some(), "the kept generations are reported");
+    assert_eq!(clean.retention_code, Some("backup_retention_unprotected"));
     verify_encrypted_backup(&clean.path, PASSWORD).expect("newest verifies");
     verify_encrypted_backup(&first.path, PASSWORD).expect("older generation kept");
 }
@@ -410,7 +411,17 @@ fn data_recovery_m06_t11_an_interrupted_restore_is_retained_on_the_next_start() 
         })
         .collect();
 
-    restore_encrypted_backup(&good.path, PASSWORD, &parent.join("second")).expect("next restore");
+    // Too little room: the error names the staging that takes some of it.
+    crate::data_recovery::space_seam::set(|_| Some(1024));
+    let refused = restore_encrypted_backup(&good.path, PASSWORD, &parent.join("second"));
+    crate::data_recovery::space_seam::clear();
+    let error = refused.expect_err("no room").to_string();
+    assert!(error.contains("insufficient free space"), "{error}");
+    assert!(error.contains(&original[0]), "{error}");
+
+    let report = restore_encrypted_backup(&good.path, PASSWORD, &parent.join("second"))
+        .expect("next restore");
+    assert_eq!(report.unfinished_restores, original, "the owner is told what is left");
     let mut expected = original;
     expected.push("second".to_owned());
     expected.sort();

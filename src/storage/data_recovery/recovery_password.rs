@@ -12,7 +12,10 @@
 //! editing keys work (Delete or Backspace, Ctrl-W, Ctrl-U); Ctrl-C, Ctrl-\,
 //! Ctrl-Z, Ctrl-Y and Ctrl-D cancel the prompt. The saved terminal settings
 //! are restored on every return, and on SIGINT, SIGTERM, SIGHUP or SIGQUIT
-//! before the process exits; a restoration that fails is reported.
+//! before the process exits; a restoration that fails is reported. A signal
+//! that arrives later, while the backup or restore runs, cancels the run
+//! instead ([`super::stopped_run`]), and so do SIGINT and SIGTERM when the
+//! password came from standard input.
 //!
 //! Otherwise the password is read from standard input, unbuffered, in one of
 //! three modes:
@@ -39,11 +42,12 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     sync::{Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
+    time::{Duration, Instant},
 };
 
 use zeroize::{Zeroize, Zeroizing};
 
-use super::DataRecoveryError;
+use super::{DataRecoveryError, stopped_run};
 
 /// Longest recovery password read, in bytes (the backup password file's cap).
 pub const RECOVERY_PASSWORD_MAX_BYTES: usize = 1024;
@@ -72,6 +76,9 @@ const WORD_ERASE: u8 = 0x17;
 const KILL: u8 = 0x15;
 /// Ctrl-R would reprint the line; with echo off there is nothing to show.
 const REPRINT: u8 = 0x12;
+/// One stop can arrive twice (a terminal and a wrapper both send it), so only
+/// a signal this long after the first ends a run that is still cleaning up.
+const INSIST_AFTER: Duration = Duration::from_secs(10);
 /// Ctrl-C, Ctrl-\, Ctrl-Z, Ctrl-Y and Ctrl-D cancel the prompt.
 const CANCEL: [u8; 5] = [0x03, 0x1c, 0x1a, 0x19, 0x04];
 
@@ -98,6 +105,9 @@ pub fn read_recovery_password(confirm: bool) -> Result<Zeroizing<String>, DataRe
     if io::stdin().is_terminal() {
         prompt_on_terminal(confirm)
     } else {
+        // No terminal setting is at stake here. Without the thread a signal
+        // ends the process at once, as it would have anyway.
+        let _ = watch_stopping_signals(StoppingSignals::OfARun);
         // Unbuffered: the standard library's buffered standard input would
         // keep a copy of the password that is never wiped.
         let input = io::stdin()
@@ -336,7 +346,7 @@ struct PromptMode<'a> {
 
 impl<'a> PromptMode<'a> {
     fn engage(terminal: &'a File) -> Result<Self, DataRecoveryError> {
-        watch_stopping_signals()?;
+        watch_stopping_signals(StoppingSignals::OfAPrompt)?;
         let saved = stty(terminal, &["-g"])
             .ok()
             .and_then(|output| String::from_utf8(output).ok())
@@ -432,18 +442,28 @@ fn stty(terminal: &File, arguments: &[&str]) -> Result<Vec<u8>, ()> {
     if output.status.success() { Ok(output.stdout) } else { Err(()) }
 }
 
-/// Starts, once per process, the thread that restores an active prompt's
-/// terminal settings on SIGINT, SIGTERM, SIGHUP or SIGQUIT and then ends the
-/// process with the shell's status for that signal (128 + its number). The
-/// handlers are installed before the first prompt turns echo off, and they
-/// stay for the life of the process (the runtime cannot remove them), so the
-/// thread keeps ending the process on those signals after the prompt too.
-fn watch_stopping_signals() -> Result<(), DataRecoveryError> {
+/// Which signals the thread takes over. A command that was started with SIGHUP
+/// ignored (`nohup`) and has no prompt keeps it ignored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoppingSignals {
+    /// SIGINT and SIGTERM.
+    OfARun,
+    /// Those, SIGHUP and SIGQUIT.
+    OfAPrompt,
+}
+
+/// Starts, once per process, the thread that answers the stopping signals.
+/// While a backup or restore runs it cancels the run, which cleans up and ends
+/// the command. Otherwise it restores an active prompt's terminal settings and
+/// ends the process with the shell's status for that signal (128 + its
+/// number). The handlers are installed before the first prompt turns echo off,
+/// and they stay for the life of the process (the runtime cannot remove them).
+fn watch_stopping_signals(signals: StoppingSignals) -> Result<(), DataRecoveryError> {
     let ready = *SIGNAL_WATCHER.get_or_init(|| {
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("recovery-password-signals".to_owned())
-            .spawn(move || watch(&sender))
+            .spawn(move || watch(&sender, signals))
             .is_ok()
             && receiver.recv().unwrap_or(false)
     });
@@ -456,31 +476,59 @@ fn watch_stopping_signals() -> Result<(), DataRecoveryError> {
     }
 }
 
-fn watch(ready: &mpsc::Sender<bool>) {
-    use tokio::signal::unix::{SignalKind, signal};
+fn watch(ready: &mpsc::Sender<bool>, signals: StoppingSignals) {
+    use tokio::signal::unix::{Signal, SignalKind, signal};
+
+    /// The next `signal`, or never when it is not watched.
+    async fn next(signal: &mut Option<Signal>) {
+        match signal {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
 
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_io().build() else {
         let _ = ready.send(false);
         return;
     };
     runtime.block_on(async {
+        let of_a_prompt = |kind| match signals {
+            StoppingSignals::OfAPrompt => signal(kind).map(Some),
+            StoppingSignals::OfARun => Ok(None),
+        };
         let (Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup), Ok(mut quit)) = (
             signal(SignalKind::interrupt()),
             signal(SignalKind::terminate()),
-            signal(SignalKind::hangup()),
-            signal(SignalKind::quit()),
+            of_a_prompt(SignalKind::hangup()),
+            of_a_prompt(SignalKind::quit()),
         ) else {
             let _ = ready.send(false);
             return;
         };
         let _ = ready.send(true);
-        let status = tokio::select! {
-            _ = interrupt.recv() => 130,
-            _ = terminate.recv() => 143,
-            _ = hangup.recv() => 129,
-            _ = quit.recv() => 131,
-        };
-        restore_and_exit(status)
+        let mut asked: Option<Instant> = None;
+        loop {
+            let status = tokio::select! {
+                _ = interrupt.recv() => 130,
+                _ = terminate.recv() => 143,
+                () = next(&mut hangup) => 129,
+                () = next(&mut quit) => 131,
+            };
+            if asked.is_some_and(|first| first.elapsed() >= INSIST_AFTER) {
+                restore_and_exit(status);
+            }
+            // The run count stays held until the process has ended.
+            let _none_active = match stopped_run::stop_active_runs() {
+                Ok(()) => {
+                    asked.get_or_insert_with(Instant::now);
+                    continue;
+                }
+                Err(held) => held,
+            };
+            restore_and_exit(status);
+        }
     });
 }
 

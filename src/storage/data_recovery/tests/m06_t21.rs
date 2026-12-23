@@ -223,6 +223,72 @@ fn backup_catalogue_growing_past_the_budget_under_the_gate_refuses_before_copyin
     assert_eq!(hub.pin_rows(), 0);
 }
 
+/// Runs a backup on the scratch path against volumes that have `room` left,
+/// and expects it refused for want of `required` bytes in `place`, with
+/// nothing attached, copied, pinned or written.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn assert_refused_for_room(
+    hub: &Hub,
+    room: impl Fn(&Path) -> Option<u64> + 'static,
+    place: &Path,
+    required: u64,
+) {
+    let stages = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = stages.clone();
+    set_hook(move |stage, _| {
+        seen.borrow_mut().push(stage.to_owned());
+        HookAction::Continue
+    });
+    space_seam::set(room);
+    let result = create_encrypted_backup(&hub.store, &hub.request());
+    space_seam::clear();
+    clear_hook();
+    match result {
+        Err(DataRecoveryError::InsufficientFreeSpace { path, required: asked, .. }) => {
+            assert_eq!((path.as_path(), asked), (place, required));
+        }
+        other => panic!("expected a refusal for want of room: {other:?}"),
+    }
+    assert_eq!(stages.borrow().as_slice(), ["space_measured"], "nothing attached or copied");
+    assert_eq!(hub.scratch_entries(), 0, "no scratch folder");
+    assert!(hub.destination_entries().is_empty(), "no partial");
+    assert_eq!(hub.pin_rows(), 0);
+}
+
+/// A scratch volume one byte short refuses the run before anything is copied.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn backup_scratch_that_does_not_fit_is_refused_before_copying() {
+    let hub = hub();
+    force_scratch_above(Some(0));
+    let needs = hub.needs();
+    let scratch = needs.scratch_directory.clone();
+    let short = needs.scratch_bytes - 1;
+    assert_refused_for_room(
+        &hub,
+        move |path| (path == scratch).then_some(short),
+        &needs.scratch_directory,
+        needs.scratch_bytes,
+    );
+}
+
+/// Scratch and destination on one volume, with room for either but not for
+/// both: the run is refused, because both are there at once.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn backup_scratch_and_archive_on_one_volume_must_fit_together() {
+    let hub = hub();
+    assert_eq!(
+        fs::metadata(&hub.scratch).unwrap().dev(),
+        fs::metadata(&hub.destination).unwrap().dev(),
+        "precondition: one volume"
+    );
+    force_scratch_above(Some(0));
+    let needs = hub.needs();
+    let both = needs.scratch_bytes + needs.destination_bytes;
+    assert_refused_for_room(&hub, move |_| Some(both - 1), &needs.destination, both);
+}
+
 /// The default scratch location (the temporary folder) passes the same
 /// admission as a configured one: inside the live data or the destination,
 /// or reached through a link into either, it is refused before any scratch

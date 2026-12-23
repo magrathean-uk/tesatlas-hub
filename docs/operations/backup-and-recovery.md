@@ -114,7 +114,13 @@ then stop Hub for the offline data backup. Keep the service running for
 `export-recovery-credentials` and `restore-recovery-credentials`.
 
 Backups are encrypted by default with a recovery password you keep (at least
-12 characters, at most 1 KiB). The password is never a command argument or an
+12 characters, at most 1 KiB). Only the length is checked. Whoever copies an
+archive can try passwords on it at leisure, so use a generated one:
+`tesatlas-hub generate-backup-password` prints a new random password and saves
+it nowhere. A long password from a password manager is as good. Keep it outside
+this computer: without it no backup opens.
+
+The password is never a command argument or an
 environment variable. On a terminal, `backup` asks for it twice with echo off,
 and `verify-backup` and `restore-data` ask once. Delete or Backspace, Ctrl-W
 and Ctrl-U edit the line; Ctrl-C (also Ctrl-\, Ctrl-Z, Ctrl-Y or Ctrl-D)
@@ -122,6 +128,15 @@ cancels the prompt. A line longer than 1 KiB is refused whole, never shortened.
 The terminal settings are restored when the prompt ends, is cancelled or the
 command is stopped by SIGINT, SIGTERM, SIGHUP or SIGQUIT; if they cannot be
 restored the command says so, and `stty sane` restores them.
+
+Ctrl-C or SIGTERM during `backup` or an encrypted `restore-data` cancels the
+run. The command removes its working copy, its unfinished file and its
+decrypted staging, then ends with `the backup or restore was cancelled`. This
+can take a moment, so wait for it. A second signal is ignored for ten seconds
+and then ends the command at once. `kill -9`, a power loss or a second signal
+after that time can leave these files behind;
+[Scratch space](#scratch-space-for-a-large-catalogue) and [Restore](#restore)
+say where they are.
 
 When standard input is not a terminal, the commands read the password from it
 instead, for example from a protected password file:
@@ -200,8 +215,14 @@ the new one is published and read back. A folder that rotates therefore needs
 room for `keep` + 1 complete archives: eight with the default of 7, or about
 40 GB when one archive is 5 GB. The need that a run checks, and
 `spaceNeeds` reports, is for one archive. On a network share or a volume that
-ignores ownership nothing is removed, so the need keeps growing until you
-delete old backups yourself.
+ignores ownership (exFAT, for example) nothing is removed, whatever `keep`
+says, so the need keeps growing until you delete old backups yourself.
+
+`backup-status` shows this beside the last good backup as `retentionCode`:
+`backup_retention_unprotected` on such a volume, and
+`backup_retention_incomplete` when a removal failed or a file was set aside.
+It is empty when the folder holds what `keep` says. The `backup-now` report
+carries the same code, with the details in `rotationError`.
 
 Rotation keeps some files outside the keep count and names them in
 `rotationError`: files that do not open with the current recovery password
@@ -212,6 +233,11 @@ again in full, so use `verify-backup` to check a copy you rely on.
 
 The data backup contains the catalogue and all referenced immutable packs,
 including active or retained PhysicalV3, changed-set, and prepared-map packs.
+A missing or damaged one of these stops the backup. A file in the pack folder
+that nothing references is not history: it is left out, damaged or not, and
+the report counts it in `unreferencedPacks`. `repair` removes such files.
+Packs of an expired older version that the service has yet to remove by itself
+are left out too, and not counted.
 It holds no vehicle account sign-in: the credential rows, with their encrypted
 tokens, are removed from the copy before it is written. Pairing invitations and
 active device authority are removed too.
@@ -264,11 +290,17 @@ Where the scratch goes:
   need no setting.
 - On the Mac, the user's temporary folder.
 
-On the Mac the copy lives in an encrypted disk image whose key exists only
-while the run does. On Linux an unprivileged service has no such volume, so
-the copy is plain SQLite, kept the way the live catalogue itself is kept: in a
-folder with mode 0700 owned by the service account, its files 0600, on the
-same filesystem as the data directory. A scratch folder on any other
+On the Mac the copy lives in an encrypted disk image. The run detaches it as
+soon as the catalogue is in the archive, and also when it fails or is stopped.
+A killed run cannot detach it. The image file stays unreadable without its key,
+which nobody has, but the volume stays attached: until the Hub next starts, the
+next backup runs or the Mac restarts, your own programs can read the copy under
+`/Volumes`. Other accounts cannot.
+
+On Linux an unprivileged service has no such volume, so the copy is plain
+SQLite, kept the way the live catalogue itself is kept: in a folder with mode
+0700 owned by the service account, its files 0600, on the same filesystem as
+the data directory. A scratch folder on any other
 filesystem (a separate disk, a `tmpfs`) is refused for a large catalogue. The
 unsealed copy is removed as soon as the rebuilt copy exists, and the rebuilt
 copy is unlinked as soon as the run has opened it, so during the long
@@ -622,6 +654,12 @@ from its own rows, and is available as soon as a device has paired again; a
 prepared month of an older snapshot is dropped, as it is never served. This
 happens in the private staging directory before the restored directory
 appears, so an interrupted restore leaves no destination behind: run it again.
+The manifests are re-signed one at a time, so a long history needs no more
+memory than a short one.
+
+A restore reads every pack back from disk once, just before the restored
+directory appears. With several gigabytes on a small machine this takes a
+while, and the command prints nothing until it ends.
 
 The folder that will hold the restored directory must belong to the Hub's user,
 be on a volume that enforces ownership and permit writes only by that user.
@@ -637,16 +675,21 @@ file record. The Hub includes it in the budget before writing that file.
 Encrypted restore also checks before each file that the rest will fit with
 a reserve to spare. Both restore formats recheck space just before rebuilding
 the catalogue. If the volume fills, the restore reports an error.
-A refused restore leaves pre-existing output intact and discards its own
-staging where possible. A crash can leave private staging behind.
+A refused or stopped restore leaves pre-existing output intact and discards its
+own staging where possible. A crash, a power loss or `kill -9` can leave the
+staging behind: a folder named `.teslatlas-encrypted-restore-<id>.staging`
+beside the destination, mode 0700, with some or all of the decrypted history.
+The next encrypted restore into the same folder leaves it alone, because it
+cannot prove whose it is, but names it: in `unfinishedRestores` of its report,
+and in the error when space is short. Check that no restore is running, then
+delete it.
 
 For a plaintext directory restore, retry with the same source and destination.
 After verifying the generation, the Hub checks for its own interrupted copy
 before measuring free space. It requires an exclusive lock and a matching
 record of the source path, manifest, destination and staging directories.
 Active copies, older unmarked staging, changed trees and completed outputs
-stay in place. Encrypted restores and directory backups keep their existing
-staging rules. If space is still short, inspect the remaining entries and
+stay in place. If space is still short, inspect the remaining entries and
 confirm the original operation has stopped before intervening.
 
 A backup without any signed sync state gets its key

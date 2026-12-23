@@ -1576,6 +1576,7 @@ include!("db/credential_migration.rs");
 
 
 include!("db/maintenance.rs");
+include!("db/backup_pack_references.rs");
 include!("db/publication.rs");
 include!("db/physical_v3_admission.rs");
 include!("db/import_publication.rs");

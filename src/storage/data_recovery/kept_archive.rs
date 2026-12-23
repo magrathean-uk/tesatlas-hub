@@ -109,6 +109,15 @@ pub(super) fn validate_kept_directory(
     data: &Path,
     expected: &KeptFiles,
 ) -> Result<u64, DataRecoveryError> {
+    check_kept_directory(data, expected, true)
+}
+
+/// [`validate_kept_directory`], reading the files only with `digests`.
+pub(super) fn check_kept_directory(
+    data: &Path,
+    expected: &KeptFiles,
+    digests: bool,
+) -> Result<u64, DataRecoveryError> {
     let directory = kept_directory(data);
     if expected.is_empty() {
         return match fs::symlink_metadata(&directory) {
@@ -128,7 +137,7 @@ pub(super) fn validate_kept_directory(
         if metadata.nlink() != 1
             || permission_mode(&metadata) != PRIVATE_FILE_MODE
             || file.bytes.is_some_and(|size| size != metadata.len())
-            || sha256_file_hex(&path)? != file.sha256
+            || (digests && sha256_file_hex(&path)? != file.sha256)
         {
             return Err(invalid(format!(
                 "kept archive member differs from its catalogue record: {KEPT_ARCHIVE_DIRECTORY}/{name}"
@@ -168,11 +177,13 @@ pub(super) fn inventory_kept_members(payload: &Path) -> Result<Vec<BackupMember>
 }
 
 /// A listed format's kept members must be exactly the files the tree's
-/// catalogue names, and the tree's kept directory exactly those files.
+/// catalogue names, and the tree's kept directory exactly those files
+/// (`digests` as in [`check_kept_directory`]).
 pub(super) fn validate_listed_kept_members(
     data: &Path,
     members: &[BackupMember],
     expected: &KeptFiles,
+    digests: bool,
 ) -> Result<(), DataRecoveryError> {
     let declared = members
         .iter()
@@ -183,7 +194,7 @@ pub(super) fn validate_listed_kept_members(
             "data-backup kept archive members do not match the catalogue",
         ));
     }
-    validate_kept_directory(data, expected)?;
+    check_kept_directory(data, expected, digests)?;
     Ok(())
 }
 

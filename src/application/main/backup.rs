@@ -167,3 +167,13 @@ fn run_backup_password(
         .into())
     }
 }
+
+/// `generate-backup-password`: prints one new recovery password (160 random
+/// bits) as the only line of standard output, for the owner or the Mac app to
+/// keep. The Hub saves it nowhere, and no configuration is read.
+fn run_generate_backup_password() -> Result<(), Box<dyn std::error::Error>> {
+    let password =
+        zeroize::Zeroizing::new(tesatlas_hub::data_recovery::generate_recovery_password()?);
+    println!("{}", password.as_str());
+    Ok(())
+}

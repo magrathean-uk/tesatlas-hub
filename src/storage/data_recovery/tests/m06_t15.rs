@@ -464,16 +464,12 @@ fn data_recovery_m06_t15_restore_admission_counts_member_overhead() {
     assert!(entries(&parent).is_empty(), "the staging went: {:?}", entries(&parent));
 }
 
-/// Write `count` small unreferenced packs into the live store.
+/// Write `count` small packs into the live store, each referenced.
 fn write_live_packs(store: &HubStore, count: usize) {
-    let directory = store.packs_dir().join("sha256");
-    fs::create_dir_all(&directory).expect("pack directory");
-    for index in 0..count {
-        let bytes = format!("m06-t15 live pack {index}").into_bytes();
-        let path = directory.join(format!("{}.sqlite.zst", sha256_bytes_hex(&bytes)));
-        fs::write(&path, &bytes).expect("pack");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("pack mode");
-    }
+    reference_packs(
+        store,
+        (0..count).map(|index| format!("m06-t15 live pack {index}").into_bytes()),
+    );
 }
 
 fn pin_rows(store: &HubStore) -> i64 {

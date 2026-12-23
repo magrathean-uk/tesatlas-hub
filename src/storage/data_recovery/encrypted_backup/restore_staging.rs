@@ -54,6 +54,31 @@ pub(in crate::storage::data_recovery) fn is_reserved_name(name: &str) -> bool {
         || uuid_between(name, ".teslatlas-restore-sweep-", "")
 }
 
+/// The staging that killed encrypted or directory restores of this user left
+/// in `parent`: every one whose lock nobody holds, by name. They are only
+/// named. Nothing proves here whose attempt a tree was, so its owner deletes
+/// it.
+pub(in crate::storage::data_recovery) fn unfinished_restores(parent: &AdmittedDirectory) -> Vec<String> {
+    let Ok(entries) = Dir::read_from(&parent.fd) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map_while(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str().ok()?;
+            if !uuid_between(name, RESTORE_STAGING_PREFIX, STAGING_SUFFIX) {
+                return None;
+            }
+            let stage = open_directory_at(&parent.fd, name).ok()?;
+            let ours = fstat(&stage).ok()?.st_uid == getuid().as_raw();
+            (ours && flock(&stage, FlockOperation::NonBlockingLockExclusive).is_ok())
+                .then(|| name.to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 fn open_directory_at(directory: &impl AsFd, name: &str) -> Result<OwnedFd, Errno> {
     openat(
         directory,

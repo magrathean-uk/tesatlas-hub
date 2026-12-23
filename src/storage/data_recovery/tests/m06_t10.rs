@@ -44,17 +44,12 @@ fn request(destination: &Path) -> EncryptedBackupRequest<'_> {
     request
 }
 
-/// Write `count` small content-addressed packs into the live store.
+/// Write `count` small packs into the live store, each referenced.
 fn write_synthetic_packs(store: &HubStore, count: usize) {
-    let directory = store.packs_dir().join("sha256");
-    fs::create_dir_all(&directory).expect("pack directory");
-    for index in 0..count {
-        let bytes = format!("m06-t10 synthetic pack {index}").into_bytes();
-        let name = format!("{}.sqlite.zst", sha256_bytes_hex(&bytes));
-        let path = directory.join(name);
-        fs::write(&path, &bytes).expect("synthetic pack");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("pack mode");
-    }
+    reference_packs(
+        store,
+        (0..count).map(|index| format!("m06-t10 synthetic pack {index}").into_bytes()),
+    );
 }
 
 fn count_entries(path: &Path) -> usize {

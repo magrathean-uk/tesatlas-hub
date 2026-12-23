@@ -11,7 +11,7 @@
 //! 1. Derive the archive key (Argon2id), before any store lock.
 //! 2. Under the publication gate: copy the catalogue with SQLite's online
 //!    backup API into a private in-memory database, read the signed no-op
-//!    bodies, list the packs and pin every one of them with a pin row in the
+//!    bodies, and pin every pack the copy references with a pin row in the
 //!    live catalogue. Then release the gate.
 //! 3. Seal the in-memory copy (credential rows, pairing and collector
 //!    authority, pin rows) and stream one encrypted archive straight into a
@@ -37,8 +37,9 @@
 //! Memory. The Hub's peak is 1 GiB. The key derivation (at most
 //! [`super::archive_crypto::MAX_KDF_MEMORY_KIB`]) finishes and frees its memory before the copy
 //! starts; the in-memory catalogue copy is capped at
-//! [`MAX_CATALOGUE_IMAGE_BYTES`] and counted twice (the copy and its
-//! serialised image overlap briefly); the rest is fixed buffers. A larger
+//! [`MAX_CATALOGUE_IMAGE_BYTES`] and counted twice (the copy beside its
+//! rebuilt image while it is vacuumed, then beside its serialised one); the
+//! rest is fixed buffers. A larger
 //! catalogue takes the scratch path, where memory is the SQLite page caches
 //! ([`SCRATCH_CACHE_KIB`] each) and the stream buffers, whatever the
 //! catalogue's size. See `memory_budget_fits_the_hub_peak` and
@@ -64,10 +65,13 @@
 //! that enforces ownership, removable or not, the folder and the archives must
 //! also pass POSIX and ACL admission ([`super::backup_admission`]).
 //!
-//! Member count (M06-T10). A run has no member bound and holds nothing per
-//! member. Under the gate the pack directory is read one entry at a time
-//! straight into the run's pin rows, counting packs and bytes; the stream then
-//! pages through those rows in digest order. The manifest (the first record)
+//! Member count (M06-T10). A run has no member bound. Under the gate the
+//! packs the copied catalogue references go into the run's pin rows, each
+//! checked to be there at its recorded size, and the list is dropped; the
+//! stream then pages through those rows in digest order. A file in the pack
+//! directory that nothing references is left out and counted in the report,
+//! so a damaged leftover never stops a backup of whole data. The manifest (the
+//! first record)
 //! declares the member count and payload bytes instead of listing members, and
 //! each member record carries its own path, size and digest (format v5). The
 //! reader checks every record as it arrives, holding only the previous path,
@@ -97,6 +101,13 @@
 //! streaming. On the same filesystem as the destination, the scratch need and
 //! the archive must fit together. The archive format is the same on every
 //! platform.
+//!
+//! Stopping. Every long step reads the run's cancel flag: the check of the
+//! live packs per chunk, the catalogue copy per page batch, the seal's
+//! rebuild through SQLite's progress handler, the stream per chunk. A run
+//! whose caller sets no flag gets the one a stopping signal sets
+//! ([`super::stopped_run`]). A cancelled run removes its working copy, its
+//! pins and its partial on the way out.
 //!
 //! Secret exclusion (M06-T02). The seal removes credential rows, the
 //! credential unit's status row, pairing and collector authority, then
@@ -135,7 +146,7 @@ use super::{
         ArchiveReader, ArchiveWriter, DEFAULT_CHUNK_BYTES, DEFAULT_KDF, HEADER_BYTES, KdfParams,
         MAX_CHUNK_BYTES, MAX_KDF_MEMORY_KIB, SealingKey, TAG_BYTES, map_write_error,
     },
-    canonical_json, canonical_pack_filename, catalogue_identity, check_backup_admission,
+    TreeCheck, canonical_json, canonical_pack_filename, catalogue_identity, check_backup_admission,
     checked_capacity_add, current_epoch_ms, current_noop_manifest,
     current_schema_22_noop_pairs_in, excluded_host_state_strings, expected_protocol,
     finalize_restore, immutable_database_identity_at_schema, invalid, io_error,
@@ -145,6 +156,7 @@ use super::{
     validate_member, validate_restored_data_tree, validate_schema_22_noop_bytes, VolumeFile,
 };
 use crate::db::frozen_physical_bases_in;
+use super::stopped_run::StoppableRun;
 use super::kept_archive::{KeptBody, kept_member_filename, live_kept_totals, open_kept_bodies};
 use rusqlite::{
     Connection, MAIN_DB, OpenFlags, TransactionBehavior,
@@ -193,7 +205,8 @@ pub(super) const HUB_PEAK_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 pub(super) const SERVICE_RESERVE_BYTES: u64 = 384 * 1024 * 1024;
 /// The largest catalogue an encrypted backup copies. The copy and its
 /// serialised image coexist briefly, so the budget counts it twice; the vacuum
-/// of the sealed copy (its rebuilt image beside the copy) fits the same two.
+/// of the sealed copy (its rebuilt image beside the copy) fits the same two,
+/// because it runs without a rollback journal, which would be a third.
 pub(super) const MAX_CATALOGUE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 /// The signed no-op bodies a run holds: one per vehicle with a current
 /// schema 2.2 snapshot, so they follow the number of vehicles, not history.
@@ -229,6 +242,9 @@ const SCRATCH_COPY: &str = "catalogue.sqlite";
 const SCRATCH_SEALED: &str = "sealed.sqlite";
 const BACKUP_STEP_PAGES: i32 = 256;
 const BACKUP_BUSY_RETRIES: u32 = 2_000;
+/// How often SQLite asks whether the run was cancelled: every so many steps
+/// of a statement, or pages of an integrity check.
+const CANCEL_CHECK_STEPS: i32 = 1_000;
 const SQLITE_HEADER_BYTES: usize = 100;
 
 /// The pin rows of running encrypted backups. Backup-owned live state in a
@@ -365,7 +381,8 @@ pub struct EncryptedBackupRequest<'a> {
     pub password: &'a str,
     /// Generations to keep after a successful run; `None` keeps every one.
     pub keep: Option<NonZeroUsize>,
-    /// Set by the caller to stop the run; checked per chunk and per member.
+    /// Set by the caller to stop the run; every long step reads it. With
+    /// `None` a stopping signal to the process cancels the run.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Require a private destination where the volume enforces ownership:
     /// no access at all for other accounts, by mode or by ACL (M06-T14). The
@@ -426,9 +443,22 @@ pub struct EncryptedBackupReport {
     /// the new generation is still good (it was authenticated in full as the
     /// object the run wrote before rotation).
     pub rotation_error: Option<String>,
+    /// What `rotation_error` means for the keep count, as a code without a
+    /// path: [`RETENTION_UNPROTECTED`] or [`RETENTION_INCOMPLETE`].
+    pub retention_code: Option<&'static str>,
+    /// Files in the live pack directory that nothing references. They are not
+    /// in the archive; `repair` removes them. Packs the service itself is about
+    /// to remove are not in the archive either, and not counted.
+    pub unreferenced_packs: u64,
     /// The three space needs the run measured before it started (M06-T21).
     pub space_needs: EncryptedBackupSpaceNeeds,
 }
+
+/// The destination does not enforce ownership, so no older generation is ever
+/// removed there, whatever the keep count says.
+pub const RETENTION_UNPROTECTED: &str = "backup_retention_unprotected";
+/// This run's rotation failed or kept something beyond the keep count.
+pub const RETENTION_INCOMPLETE: &str = "backup_retention_incomplete";
 
 /// The three separate space needs of an encrypted backup (M06-T21), measured
 /// before it starts. `catalogue_bytes` is the live catalogue as it is now.
@@ -458,7 +488,7 @@ impl EncryptedBackupSpaceNeeds {
     }
 }
 
-fn cancelled(cancel: Option<&AtomicBool>) -> Result<(), DataRecoveryError> {
+pub(super) fn cancelled(cancel: Option<&AtomicBool>) -> Result<(), DataRecoveryError> {
     if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         Err(DataRecoveryError::Cancelled)
     } else {
@@ -466,11 +496,41 @@ fn cancelled(cancel: Option<&AtomicBool>) -> Result<(), DataRecoveryError> {
     }
 }
 
+/// Let `cancel` interrupt every statement on `connection`, a private copy of
+/// the catalogue that the run throws away when it fails.
+fn interrupt_on_cancel(
+    connection: &mut Connection,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), DataRecoveryError> {
+    let flag = Arc::clone(cancel);
+    connection
+        .progress_handler(
+            CANCEL_CHECK_STEPS,
+            Some(move || flag.load(Ordering::SeqCst)),
+        )
+        .map_err(DataRecoveryError::CatalogueIdentity)
+}
+
+/// `result`, with a failure that the cancellation caused (an interrupted
+/// statement) reported as the cancellation. Only for steps before publication.
+fn or_cancelled<T>(
+    result: Result<T, DataRecoveryError>,
+    cancel: &AtomicBool,
+) -> Result<T, DataRecoveryError> {
+    result.map_err(|error| {
+        if cancel.load(Ordering::SeqCst) {
+            DataRecoveryError::Cancelled
+        } else {
+            error
+        }
+    })
+}
+
 /// A test seam: stages are "space_measured" (the scratch folder, after the
 /// needs are measured and before any scratch exists), "publication_busy"
 /// (between attempts at the publication lock), "catalogue_step" (between
 /// successful page batches), "scratch_copied" (the
-/// encrypted image, under the gate), "catalogue_copied" (under the gate), "catalogue_sealed", "write", "record", "before_publish" and
+/// encrypted image, under the gate), "catalogue_copied" (under the gate), "catalogue_rebuild" (before the seal's `VACUUM INTO`), "catalogue_sealed", "write", "record", "before_publish" and
 /// "rotate_remove". Production builds compile this to nothing.
 #[cfg(test)]
 pub(super) fn hook(stage: &str, path: &Path) -> Result<(), DataRecoveryError> {
@@ -542,12 +602,14 @@ struct NoopBody {
     bytes: Vec<u8>,
 }
 
-/// The packs a run pinned: how many and their bytes. The pin rows themselves
-/// are the list; nothing per pack is held in memory.
+/// The packs a run pinned: how many and their bytes, and how many files in
+/// the pack directory it left out because nothing references them. The pin
+/// rows themselves are the list.
 #[derive(Debug, Clone, Copy)]
 struct PackPlan {
     count: u64,
     bytes: u64,
+    unreferenced: u64,
 }
 
 /// Pin rows that keep GC from removing the packs a run is streaming. They are
@@ -564,17 +626,20 @@ fn pin_error(error: rusqlite::Error) -> DataRecoveryError {
 }
 
 impl<'a> PackPins<'a> {
-    /// List the live packs and pin every one of them in one transaction; the
-    /// caller holds the publication gate. The directory is read one entry at a
-    /// time straight into the pin rows, counting packs and bytes, so the list
-    /// is never held in memory. Packs are immutable and content-addressed:
-    /// the file name is the digest, which the stream re-checks while it reads.
-    /// A pack only expired offer leases name (issue #98) is left out.
+    /// Pin `referenced`, the packs the copied catalogue references (digest and
+    /// size, in digest order, each found in the live store), in one
+    /// transaction; the caller holds the publication gate. Packs are immutable
+    /// and content-addressed: the file name is the digest, which the stream
+    /// re-checks while it reads.
     ///
     /// `admitted_rows` pin rows were admitted on the live data volume before
     /// the gate; every further [`PIN_ADMISSION_ROWS`] are admitted before
     /// they are written, so the pins never fill the volume.
-    fn take(store: &'a HubStore, admitted_rows: u64) -> Result<(Self, PackPlan), DataRecoveryError> {
+    fn take(
+        store: &'a HubStore,
+        referenced: &[(String, u64)],
+        admitted_rows: u64,
+    ) -> Result<(Self, PackPlan), DataRecoveryError> {
         let mut admitted_rows = admitted_rows;
         let now = current_epoch_ms()?;
         let expires_at_ms = now
@@ -591,15 +656,10 @@ impl<'a> PackPins<'a> {
                 params![now],
             )
             .map_err(pin_error)?;
-        let mut plan = PackPlan { count: 0, bytes: 0 };
-        let expired_leases_only = crate::db::expired_lease_only_pack_digests(&transaction, now)?;
-        let pack_directory = store.packs_dir().join("sha256");
-        let entries = match fs::read_dir(&pack_directory) {
-            Ok(entries) => Some(entries),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => None,
-            Err(source) => {
-                return Err(io_error("reading the live pack directory", &pack_directory, source));
-            }
+        let mut plan = PackPlan {
+            count: 0,
+            bytes: 0,
+            unreferenced: count_unreferenced_packs(store, &transaction, now)?,
         };
         let mut insert = transaction
             .prepare(
@@ -607,26 +667,7 @@ impl<'a> PackPins<'a> {
                  VALUES (?1, ?2, ?3)",
             )
             .map_err(pin_error)?;
-        for entry in entries.into_iter().flatten() {
-            let entry = entry.map_err(|source| {
-                io_error("reading the live pack directory", &pack_directory, source)
-            })?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if !canonical_pack_filename(&name) {
-                continue;
-            }
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)
-                .map_err(|source| io_error("inspecting live pack", &path, source))?;
-            if !metadata.file_type().is_file() {
-                return Err(invalid(format!("live pack is not a regular file: {name}")));
-            }
-            let digest = name.trim_end_matches(".sqlite.zst");
-            if expired_leases_only.contains(digest) {
-                continue;
-            }
+        for (digest, bytes) in referenced {
             if plan.count >= admitted_rows {
                 admit_pin_rows(store, PIN_ADMISSION_ROWS)?;
                 admitted_rows += PIN_ADMISSION_ROWS;
@@ -635,10 +676,7 @@ impl<'a> PackPins<'a> {
                 .execute(params![pin_id.to_string(), digest, expires_at_ms])
                 .map_err(pin_error)?;
             plan.count += 1;
-            plan.bytes = plan
-                .bytes
-                .checked_add(metadata.len())
-                .ok_or(DataRecoveryError::CapacityOverflow)?;
+            plan.bytes = checked_capacity_add(plan.bytes, *bytes)?;
         }
         drop(insert);
         transaction.commit().map_err(pin_error)?;
@@ -732,29 +770,43 @@ fn admit_pin_rows(store: &HubStore, rows: u64) -> Result<(), DataRecoveryError> 
     admit_known_capacity(live, required, available_bytes(live)?)
 }
 
-/// The live packs, counted one directory entry at a time: their number and
-/// bytes, before the gate, for admission.
-fn count_live_packs(store: &HubStore) -> Result<(u64, u64), DataRecoveryError> {
+/// The files in the live pack directory that nothing references: what an
+/// interrupted publication left, for `repair` to remove. Not counted is what
+/// `repair` keeps, such as the packs of a replaced head in their delete grace,
+/// and an object that only expired offer leases still name, because the
+/// service's own reclaim takes both.
+fn count_unreferenced_packs(
+    store: &HubStore,
+    live: &Connection,
+    now_ms: i64,
+) -> Result<u64, DataRecoveryError> {
     let directory = store.packs_dir().join("sha256");
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(source) => return Err(io_error("reading the live pack directory", &directory, source)),
     };
-    let (mut count, mut bytes) = (0_u64, 0_u64);
+    let Some(kept) = crate::db::pack_digests_repair_keeps(live, now_ms)? else {
+        return Ok(0);
+    };
+    let leased = crate::db::expired_lease_only_pack_digests(live, now_ms)?;
+    let mut count = 0_u64;
     for entry in entries {
         let entry =
             entry.map_err(|source| io_error("reading the live pack directory", &directory, source))?;
-        if !entry.file_name().to_str().is_some_and(canonical_pack_filename) {
-            continue;
-        }
-        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+        let name = entry.file_name();
+        let Some(digest) = name
+            .to_str()
+            .filter(|name| canonical_pack_filename(name))
+            .and_then(|name| name.strip_suffix(".sqlite.zst"))
+        else {
             continue;
         };
-        count += 1;
-        bytes = checked_capacity_add(bytes, metadata.len())?;
+        if !leased.contains(digest) && !kept.contains(digest) {
+            count += 1;
+        }
     }
-    Ok((count, bytes))
+    Ok(count)
 }
 
 /// An upper bound on an archive's bytes: the container header, the manifest
@@ -833,12 +885,14 @@ fn live_catalogue_bytes(store: &HubStore) -> Result<u64, DataRecoveryError> {
 }
 
 /// Copy `source` into `destination` with the online backup API, a few pages
-/// at a time; `too_large` stops a copy that grows past `limit_bytes`.
+/// at a time, reading `cancel` between them; `too_large` stops a copy that
+/// grows past `limit_bytes`.
 fn step_backup(
     source: &mut Connection,
     destination: &mut Connection,
     page_size: u64,
     limit_bytes: u64,
+    cancel: &AtomicBool,
     too_large: impl Fn() -> DataRecoveryError,
 ) -> Result<(), DataRecoveryError> {
     // Hold the read snapshot only while copying, never during scratch
@@ -848,6 +902,7 @@ fn step_backup(
         Backup::new(&snapshot, destination).map_err(DataRecoveryError::CatalogueIdentity)?;
     let mut busy = 0_u32;
     loop {
+        cancelled(Some(cancel))?;
         match backup
             .step(BACKUP_STEP_PAGES)
             .map_err(DataRecoveryError::CatalogueIdentity)?
@@ -883,9 +938,11 @@ fn step_backup(
 /// `:memory:` database. The copy has no file, so no journal, WAL or temporary
 /// side file can exist for it (temporary storage is in memory too). A source
 /// beyond [`MAX_CATALOGUE_IMAGE_BYTES`] is refused before anything is copied,
-/// and a source that grows past it during the copy stops the copy.
+/// and a source that grows past it during the copy stops the copy. `cancel`
+/// ends the copy, and every later statement on it.
 pub(super) fn copy_catalogue_into_memory(
     store: &HubStore,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Connection, DataRecoveryError> {
     let mut source = store.open()?;
     let (page_size, image_bytes) = catalogue_geometry(&source)?;
@@ -908,8 +965,10 @@ pub(super) fn copy_catalogue_into_memory(
         &mut memory,
         page_size,
         MAX_CATALOGUE_IMAGE_BYTES,
+        cancel,
         too_large,
     )?;
+    interrupt_on_cancel(&mut memory, cancel)?;
     Ok(memory)
 }
 
@@ -968,8 +1027,12 @@ struct PreparedScratch {
 
 /// Open a file database on the scratch volume with bounded memory: a fixed
 /// page cache and in-memory statement journals (small: the seal's deletes).
-fn open_scratch_database(path: &Path) -> Result<Connection, DataRecoveryError> {
-    let connection = Connection::open_with_flags(
+/// `cancel` interrupts its statements.
+fn open_scratch_database(
+    path: &Path,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Connection, DataRecoveryError> {
+    let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
@@ -981,6 +1044,7 @@ fn open_scratch_database(path: &Path) -> Result<Connection, DataRecoveryError> {
             "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{SCRATCH_CACHE_KIB};"
         ))
         .map_err(DataRecoveryError::CatalogueIdentity)?;
+    interrupt_on_cancel(&mut connection, cancel)?;
     Ok(connection)
 }
 
@@ -995,6 +1059,7 @@ fn open_scratch_database(path: &Path) -> Result<Connection, DataRecoveryError> {
 fn copy_catalogue_into_scratch(
     store: &HubStore,
     prepared: &PreparedScratch,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<(Connection, EncryptedScratch), DataRecoveryError> {
     let limit = prepared.limit;
     let mut source = store.open()?;
@@ -1017,8 +1082,8 @@ fn copy_catalogue_into_scratch(
     #[cfg(test)]
     hook("scratch_attached", &scratch.image())?;
     scratch.create_private_file(SCRATCH_COPY)?;
-    let mut copy = open_scratch_database(&scratch.path(SCRATCH_COPY))?;
-    step_backup(&mut source, &mut copy, page_size, room, too_large)?;
+    let mut copy = open_scratch_database(&scratch.path(SCRATCH_COPY), cancel)?;
+    step_backup(&mut source, &mut copy, page_size, room, cancel, too_large)?;
     Ok((copy, scratch))
 }
 
@@ -1063,6 +1128,7 @@ fn sealed_member(
     image: &[u8],
     rest: impl Read,
     size: u64,
+    cancel: &AtomicBool,
 ) -> Result<([u8; SQLITE_HEADER_BYTES], BackupMember), DataRecoveryError> {
     if size <= SQLITE_HEADER_BYTES as u64
         || image.len() < SQLITE_HEADER_BYTES
@@ -1082,6 +1148,7 @@ fn sealed_member(
     let mut buffer = vec![0_u8; STREAM_BUFFER_BYTES];
     let mut total = SQLITE_HEADER_BYTES as u64;
     loop {
+        cancelled(Some(cancel))?;
         let read = rest
             .read(&mut buffer)
             .map_err(|source| io_error("reading the sealed catalogue", Path::new(CATALOGUE_MEMBER), source))?;
@@ -1108,10 +1175,14 @@ fn sealed_member(
 /// from the live catalogue, written without a temporary database or a sort
 /// spill (indexes are created first and filled in order), so nothing of it
 /// leaves the encrypted volume and memory stays at the page caches.
+///
+/// The parameters are dropped last to first: a seal that fails closes the
+/// database before the volume under it goes.
 fn seal_scratch_catalogue(
-    mut connection: Connection,
     scratch: EncryptedScratch,
+    mut connection: Connection,
     installation_id: Uuid,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<SealedCatalogue, DataRecoveryError> {
     seal_backup_credentials_checked(&connection)?;
     seal_backup_credentials(&mut connection)?;
@@ -1123,13 +1194,14 @@ fn seal_scratch_catalogue(
     // `VACUUM INTO` accepts an empty file, so the rebuilt file is private
     // from its first byte.
     scratch.create_private_file(SCRATCH_SEALED)?;
+    hook("catalogue_rebuild", &sealed_path)?;
     connection
         .execute("VACUUM INTO ?1", [target])
         .map_err(DataRecoveryError::CatalogueIdentity)?;
     drop(connection);
     // The unsealed copy is no longer needed by name.
     scratch.discard(SCRATCH_COPY)?;
-    let sealed = open_scratch_database(&sealed_path)?;
+    let sealed = open_scratch_database(&sealed_path, cancel)?;
     let free_pages: i64 = sealed
         .query_row("PRAGMA freelist_count", [], |row| row.get(0))
         .map_err(DataRecoveryError::CatalogueIdentity)?;
@@ -1154,7 +1226,7 @@ fn seal_scratch_catalogue(
     let mut first = [0_u8; SQLITE_HEADER_BYTES];
     file.read_exact(&mut first)
         .map_err(|source| io_error("reading the sealed catalogue", &sealed_path, source))?;
-    let (header, member) = sealed_member(&first, &mut file, size)?;
+    let (header, member) = sealed_member(&first, &mut file, size, cancel)?;
     Ok(SealedCatalogue {
         image: SealedImage::Scratch {
             file,
@@ -1170,6 +1242,7 @@ fn seal_scratch_catalogue(
 fn seal_catalogue(
     mut connection: Connection,
     installation_id: Uuid,
+    cancel: &AtomicBool,
 ) -> Result<SealedCatalogue, DataRecoveryError> {
     seal_backup_credentials_checked(&connection)?;
     seal_backup_credentials(&mut connection)?;
@@ -1189,7 +1262,7 @@ fn seal_catalogue(
     };
     drop(connection);
     let rest = image.get(SQLITE_HEADER_BYTES..).unwrap_or_default();
-    let (header, member) = sealed_member(&image, rest, image.len() as u64)?;
+    let (header, member) = sealed_member(&image, rest, image.len() as u64, cancel)?;
     Ok(SealedCatalogue {
         image: SealedImage::Memory(image),
         header,
@@ -1214,7 +1287,7 @@ fn generation_stamp(created_at_ms: i64) -> Result<String, DataRecoveryError> {
 
 /// The file name a generation must have: the creation stamp and generation
 /// of its authenticated manifest.
-fn canonical_archive_name(manifest: &BackupManifest) -> Result<String, DataRecoveryError> {
+pub(super) fn canonical_archive_name(manifest: &BackupManifest) -> Result<String, DataRecoveryError> {
     Ok(format!(
         "{ARCHIVE_PREFIX}{}-{}{ARCHIVE_SUFFIX}",
         generation_stamp(manifest.created_at_ms)?,
@@ -1262,26 +1335,28 @@ fn take_snapshot<'s>(
     store: &'s HubStore,
     scratch: Option<PreparedScratch>,
     admitted_pin_rows: u64,
-    cancel: Option<&AtomicBool>,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Snapshot<'s>, DataRecoveryError> {
-    let gate = wait_for_backup_snapshot(store, cancel, Duration::from_secs(10))?;
-    cancelled(cancel)?;
+    let gate = wait_for_backup_snapshot(store, Some(cancel), Duration::from_secs(10))?;
+    cancelled(Some(cancel))?;
     check_backup_admission(&gate)?;
     let catalogue = match scratch {
         Some(prepared) => {
-            let (copy, scratch) = copy_catalogue_into_scratch(store, &prepared)?;
+            let (copy, scratch) = copy_catalogue_into_scratch(store, &prepared, cancel)?;
             #[cfg(test)]
             hook("scratch_copied", &scratch.image())?;
             CatalogueCopy::Scratch(copy, scratch)
         }
-        None => CatalogueCopy::Memory(copy_catalogue_into_memory(store)?),
+        None => CatalogueCopy::Memory(copy_catalogue_into_memory(store, cancel)?),
     };
     // Preflight read the live catalogue; the copy is what gets sealed, so a
     // frozen record changed in between must refuse here, not at restore.
     frozen_physical_bases_in(catalogue.connection())?;
     let noops = plan_noops(store, catalogue.connection())?;
     let kept = open_kept_bodies(store, catalogue.connection())?;
-    let (pins, packs) = PackPins::take(store, admitted_pin_rows)?;
+    let referenced = gate.referenced_packs(catalogue.connection())?;
+    let (pins, packs) = PackPins::take(store, &referenced, admitted_pin_rows)?;
+    drop(referenced);
     hook("catalogue_copied", store.database_path())?;
     // The gate goes as soon as the catalogue is copied and the packs pinned.
     drop(gate);
@@ -1401,10 +1476,9 @@ fn measure_space_needs(
     scratch_directory: PathBuf,
 ) -> Result<(EncryptedBackupSpaceNeeds, u64), DataRecoveryError> {
     let catalogue_bytes = live_catalogue_bytes(store)?;
-    // The live packs, counted one entry at a time, must fit the destination
-    // as an archive with the catalogue as it is now (REV-CX-M06-T10
-    // finding 2).
-    let (live_packs, live_pack_bytes) = count_live_packs(store)?;
+    // The referenced packs must fit the destination as an archive with the
+    // catalogue as it is now (REV-CX-M06-T10 finding 2).
+    let (live_packs, live_pack_bytes) = store.referenced_pack_totals()?;
     let (live_kept, live_kept_bytes) = live_kept_totals(store)?;
     let destination_bytes = staging_required_bytes(archive_bytes_bound(
         live_packs.saturating_add(live_kept).saturating_add(1),
@@ -1465,7 +1539,13 @@ pub fn create_encrypted_backup(
     store: &HubStore,
     request: &EncryptedBackupRequest<'_>,
 ) -> Result<EncryptedBackupReport, DataRecoveryError> {
-    let cancel = request.cancel.as_deref();
+    let signalled = request.cancel.is_none().then(StoppableRun::begin);
+    let stop = request
+        .cancel
+        .clone()
+        .or_else(|| signalled.as_ref().map(|run| Arc::clone(run.flag())))
+        .unwrap_or_default();
+    let cancel: Option<&AtomicBool> = Some(&stop);
     cancelled(cancel)?;
     let (admitted, live_data) = admit_run_destination(store, request)?;
     let destination = admitted.path.clone();
@@ -1492,7 +1572,9 @@ pub fn create_encrypted_backup(
         cancel,
     )?;
     cancelled(cancel)?;
-    store.catalogue_check()?;
+    if !store.catalogue_check_unless(&stop)? {
+        return Err(DataRecoveryError::Cancelled);
+    }
     // The three needs (M06-T21), measured before anything is attached or
     // copied: a scratch need above the budget stops the run here.
     let (space_needs, live_packs) =
@@ -1560,7 +1642,7 @@ pub fn create_encrypted_backup(
         kept,
         packs,
         mut pins,
-    } = take_snapshot(store, scratch, live_packs, cancel)?;
+    } = or_cancelled(take_snapshot(store, scratch, live_packs, &stop), &stop)?;
     let generation = Uuid::new_v4();
     let partial_name = format!("{PARTIAL_PREFIX}{generation}{PARTIAL_SUFFIX}");
     let partial = destination.join(&partial_name);
@@ -1570,14 +1652,15 @@ pub fn create_encrypted_backup(
     let mut incomplete: Option<File> = None;
     let run = (|| {
         cancelled(cancel)?;
-        let catalogue = match catalogue {
+        let sealed = match catalogue {
             CatalogueCopy::Memory(connection) => {
-                seal_catalogue(connection, source_installation_id)?
+                seal_catalogue(connection, source_installation_id, &stop)
             }
             CatalogueCopy::Scratch(connection, scratch) => {
-                seal_scratch_catalogue(connection, scratch, source_installation_id)?
+                seal_scratch_catalogue(scratch, connection, source_installation_id, &stop)
             }
         };
+        let catalogue = or_cancelled(sealed, &stop)?;
         hook("catalogue_sealed", &destination)?;
         let noop_count = u64::try_from(noops.len()).map_err(|_| DataRecoveryError::CapacityOverflow)?;
         let kept_count = u64::try_from(kept.len()).map_err(|_| DataRecoveryError::CapacityOverflow)?;
@@ -1632,7 +1715,6 @@ pub fn create_encrypted_backup(
         );
         retention::record_run(store, generation, &admitted, identity)?;
         let (archive_bytes, archive_sha256) = write_partial(
-            request,
             key,
             store,
             &partial,
@@ -1643,6 +1725,7 @@ pub fn create_encrypted_backup(
             &kept,
             (member_count, payload_bytes),
             &mut pins,
+            cancel,
         )?;
         // A complete archive is never emptied: the publication below can fail
         // after its rename, when the file already has its final name.
@@ -1714,6 +1797,13 @@ pub fn create_encrypted_backup(
         retention::join_notes(rotation_error, retention::unfinished_note(store, &admitted));
     retention::confirm_still_published(&admitted, &newest, rotated_generations)?;
     drop(newest);
+    let retention_code = if request.keep.is_some()
+        && admitted.trust != backup_admission::VolumeTrust::Posix
+    {
+        Some(RETENTION_UNPROTECTED)
+    } else {
+        rotation_error.is_some().then_some(RETENTION_INCOMPLETE)
+    };
     Ok(EncryptedBackupReport {
         status: "encrypted_backup_created",
         path: destination.join(&final_name),
@@ -1724,6 +1814,8 @@ pub fn create_encrypted_backup(
         archive_bytes,
         rotated_generations,
         rotation_error,
+        retention_code,
+        unreferenced_packs: packs.unreferenced,
         space_needs,
     })
 }
@@ -1783,7 +1875,6 @@ impl Streamed {
 /// bytes must equal the manifest's declared ones before the trailer goes.
 #[allow(clippy::too_many_arguments)]
 fn write_partial(
-    request: &EncryptedBackupRequest<'_>,
     key: SealingKey,
     store: &HubStore,
     partial: &Path,
@@ -1794,8 +1885,8 @@ fn write_partial(
     kept: &[KeptBody],
     (declared_count, declared_bytes): (u64, u64),
     pins: &mut PackPins<'_>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(u64, [u8; 32]), DataRecoveryError> {
-    let cancel = request.cancel.as_deref();
     let sink = Sink::new(file, partial.to_path_buf());
     let mut writer = ArchiveWriter::start(sink, partial.to_path_buf(), key)?;
 
@@ -2322,8 +2413,11 @@ pub fn verify_encrypted_backup(
 /// published (one no-replace rename onto the target) only after the whole
 /// stream has authenticated, every member digest, the declared totals, the
 /// trailer binding the manifest and the end of the stream, and after the tree
-/// and installation checks. Errors discard this run's own staging. A later
-/// restore leaves existing entries alone, including staging left by a crash.
+/// and installation checks. Errors discard this run's own staging, and so does
+/// a stopping signal, which cancels the restore at its next step
+/// ([`super::stopped_run`]). A later restore leaves existing entries alone,
+/// including staging left by a crash. It names that staging in its report,
+/// and in its error when the room is short.
 ///
 /// Binding and space (M06-T15): the parent is admitted and held, the staging
 /// is made and written through held descriptors and its path is checked
@@ -2336,8 +2430,53 @@ pub fn restore_encrypted_backup(
     password: &str,
     destination: &Path,
 ) -> Result<DataRecoveryReport, DataRecoveryError> {
+    let run = StoppableRun::begin();
+    restore_until_cancelled(archive, password, destination, run.flag())
+}
+
+/// [`restore_encrypted_backup`], cancelled by `cancel`.
+pub(super) fn restore_until_cancelled(
+    archive: &Path,
+    password: &str,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<DataRecoveryReport, DataRecoveryError> {
     let (destination, parent_path) = prepare_new_destination(destination)?;
     let parent = backup_admission::admit_plaintext_destination(&parent_path)?;
+    let unfinished = restore_staging::unfinished_restores(&parent);
+    match restore_into(archive, password, &destination, parent, Some(cancel)) {
+        Ok(mut report) => {
+            report.unfinished_restores = unfinished;
+            Ok(report)
+        }
+        Err(error) => Err(naming_unfinished_restores(error, &unfinished)),
+    }
+}
+
+/// `error`, naming the staging that earlier restores left when the room ran
+/// out: deleting it can be all that the retry needs.
+fn naming_unfinished_restores(error: DataRecoveryError, unfinished: &[String]) -> DataRecoveryError {
+    let out_of_room = match &error {
+        DataRecoveryError::InsufficientFreeSpace { .. } => true,
+        DataRecoveryError::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
+        _ => false,
+    };
+    if !out_of_room || unfinished.is_empty() {
+        return error;
+    }
+    DataRecoveryError::RoomTakenByUnfinishedRestores {
+        source: Box::new(error),
+        names: unfinished.join(", "),
+    }
+}
+
+fn restore_into(
+    archive: &Path,
+    password: &str,
+    destination: &Path,
+    parent: AdmittedDirectory,
+    cancel: Option<&AtomicBool>,
+) -> Result<DataRecoveryReport, DataRecoveryError> {
     let mut opened = open_archive(archive, password)?;
     let (member_count, payload_bytes) = manifest_totals(&opened.manifest)?;
     let (member_count, payload_bytes) = (member_count as u64, payload_bytes);
@@ -2363,7 +2502,7 @@ pub fn restore_encrypted_backup(
     let mut staging = restore_staging::HeldStaging::create(parent)?;
     let root = staging.root().to_path_buf();
     let (mut created, mut created_bytes) = (0_u64, 0_u64);
-    let streamed = stream_members(&mut opened, None, |member| {
+    let streamed = stream_members(&mut opened, cancel, |member| {
         hook("restore_member", &root)?;
         // The rest of the bundle, with its overhead, plus the reserve must
         // still fit before another file is made.
@@ -2403,7 +2542,7 @@ pub fn restore_encrypted_backup(
         BackupFormat::Streamed => RestoredMembers::Streamed(&streamed),
         _ => RestoredMembers::Listed(&opened.manifest.members),
     };
-    validate_restored_data_tree(&root, members, false)?;
+    validate_restored_data_tree(&root, members, TreeCheck::AsWritten, cancel)?;
     if immutable_database_identity_at_schema(&root, opened.manifest.hub_schema)?
         != opened.manifest.installation_id
     {
@@ -2411,7 +2550,7 @@ pub fn restore_encrypted_backup(
             "manifest installation ID does not match the restored catalogue",
         ));
     }
-    finalize_restore(staging, &destination, &opened.manifest, members)
+    finalize_restore(staging, destination, &opened.manifest, members, cancel)
 }
 
 /// A staging name that no backup or restore publishes under.
@@ -2443,6 +2582,20 @@ pub(super) fn write_test_archive(
     members: &[(&str, &[u8])],
     streamed: bool,
 ) -> Result<PathBuf, DataRecoveryError> {
+    write_test_archive_in_chunks(directory, password, kdf, 4096, manifest_bytes, members, streamed)
+}
+
+/// [`write_test_archive`] with full chunks of `chunk_bytes`.
+#[cfg(test)]
+pub(super) fn write_test_archive_in_chunks(
+    directory: &Path,
+    password: &str,
+    kdf: KdfParams,
+    chunk_bytes: usize,
+    manifest_bytes: &[u8],
+    members: &[(&str, &[u8])],
+    streamed: bool,
+) -> Result<PathBuf, DataRecoveryError> {
     let manifest: BackupManifest = parse_canonical_json(manifest_bytes)?;
     let path = directory.join(canonical_archive_name(&manifest)?);
     let file = OpenOptions::new()
@@ -2451,7 +2604,7 @@ pub(super) fn write_test_archive(
         .mode(PRIVATE_FILE_MODE)
         .open(&path)
         .map_err(|source| io_error("creating test archive", &path, source))?;
-    let key = SealingKey::derive(password, kdf, 4096)?;
+    let key = SealingKey::derive(password, kdf, chunk_bytes)?;
     let mut writer = ArchiveWriter::start(Sink::new(file, path.clone()), path.clone(), key)?;
     put_file_header(&mut writer, MANIFEST_RECORD, manifest_bytes.len() as u64)?;
     writer.write_plain(manifest_bytes)?;

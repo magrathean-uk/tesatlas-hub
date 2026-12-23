@@ -704,7 +704,7 @@ fn backup_large_catalogue_child_run() {
 }
 
 /// This process's peak resident set (Linux `VmHWM`), 0 where it is unknown.
-fn peak_resident_bytes() -> u64 {
+pub(super) fn peak_resident_bytes() -> u64 {
     fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {

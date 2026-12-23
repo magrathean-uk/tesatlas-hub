@@ -17,7 +17,9 @@
 //! block backups is refused with the refusal that names
 //! `purge-refused-credentials`. Rotation (keep count) is the operation's own:
 //! on a destination that does not enforce ownership it keeps every
-//! generation and says so in the report. A run counts as the last good
+//! generation and says so in the report. The report's code for a keep count
+//! that was not met stays in the state beside the last good backup, so
+//! `backup-status` can show it. A run counts as the last good
 //! backup only when the operation succeeds, which it does only once the
 //! complete published file has authenticated as the object it wrote (M06-T11);
 //! an invalid publication is refused with its own code and records no
@@ -42,8 +44,8 @@ use serde_json::Value;
 
 use crate::{
     data_recovery::{
-        DataRecoveryError, EncryptedBackupRequest, create_encrypted_backup,
-        refused_credential_backup_message,
+        DataRecoveryError, EncryptedBackupRequest, RETENTION_INCOMPLETE, RETENTION_UNPROTECTED,
+        create_encrypted_backup, refused_credential_backup_message,
     },
     db::HubStore,
     runtime::{
@@ -323,6 +325,15 @@ struct ScheduleProgress {
     due: Deadline,
 }
 
+/// The report's retention code: one of the operation's own, never text from
+/// the report, so that no path reaches the state file, the status or a log.
+fn retention_code(report: &Value) -> Option<&'static str> {
+    let code = report.get("retentionCode").and_then(Value::as_str)?;
+    [RETENTION_UNPROTECTED, RETENTION_INCOMPLETE]
+        .into_iter()
+        .find(|known| *known == code)
+}
+
 /// The outcome of one timer step.
 #[derive(Debug)]
 pub enum Tick {
@@ -484,6 +495,7 @@ impl Shared {
                     .get("generation")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                state.last_retention_code = retention_code(report).map(str::to_owned);
             }
             Err(refusal) => {
                 state.last_failure_code = Some(refusal.code.clone());
@@ -557,9 +569,9 @@ impl Shared {
             Ok(report) => {
                 // The archive was verified. A retention failure needs attention
                 // without retrying a successful run or logging paths in the error.
-                if report.get("rotationError").is_some_and(Value::is_string) {
+                if let Some(code) = retention_code(&report) {
                     tracing::warn!(
-                        code = "backup_retention_incomplete",
+                        code,
                         "scheduled backup saved, but retention was incomplete. Check destination space and permissions"
                     );
                 } else {
@@ -739,6 +751,8 @@ impl BackupScheduler {
     /// path and no password. `nextRunMs` is absent when the schedule is off or
     /// has no destination or password file; `blocked` is set while refused
     /// credentials block backups, with the service's message naming the purge.
+    /// `retentionCode` belongs to the last good backup: it did not leave the
+    /// destination as `keep` says.
     pub fn status(&self) -> Value {
         self.status_at(wall_ms())
     }
@@ -766,6 +780,7 @@ impl BackupScheduler {
             "lastAttemptMs": state.last_attempt_ms,
             "lastSuccessMs": state.last_success_ms,
             "lastGeneration": state.last_generation,
+            "retentionCode": state.last_retention_code,
             "lastFailureCode": state.last_failure_code,
             "lastFailureMessage": state.last_failure_code.as_ref().and(message),
             "consecutiveScheduledFailures": state.consecutive_scheduled_failures,
