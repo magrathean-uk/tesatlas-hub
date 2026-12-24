@@ -2074,7 +2074,7 @@ fn prepare_month_of_served_head(
     if clock.stopped() {
         return;
     }
-    let result = finish_prepared_month(store, cursor_key, clock, admission, now, month);
+    let result = finish_prepared_month(store, cursor_key, clock, admission, month);
     if let Err(reason) = result {
         tracing::warn!(%vehicle_id, %reason, "optional prepared month is unavailable; local map generation remains authoritative");
     }
@@ -2085,7 +2085,6 @@ fn finish_prepared_month(
     cursor_key: &CursorKey,
     clock: &HandbackGateClock<'_>,
     admission: &crate::db::PendingPhysicalV3Admission,
-    now: i64,
     month: Result<Option<crate::sync::prepared_map::PreparedMonth>, String>,
 ) -> Result<(), String> {
     let vehicle_id = admission.vehicle_id;
@@ -2100,7 +2099,7 @@ fn finish_prepared_month(
     {
         return Err("the served head changed during preparation".into());
     }
-    crate::sync::prepared_map::PreparedMonth::prune_stale_records(store, cursor_key, &gate, now)
+    crate::sync::prepared_map::PreparedMonth::prune_stale_records(store, cursor_key, &gate)
         .map_err(|error| error.to_string())?;
     if let Some(month) = month? {
         month

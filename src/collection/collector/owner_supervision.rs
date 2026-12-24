@@ -226,6 +226,7 @@ where
         VehicleScheduler::new_for_mode(cadence, collector_start.mode, Instant::now());
     scheduler.continuous_recording =
         config.collector.mode == crate::config::CollectionMode::AlwaysOn;
+    scheduler.fast_charge_default = config.collector.fast_charge_default;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);
@@ -278,6 +279,8 @@ where
         tokio::pin!(resident_control_loop);
         let collection_loop = async {
             startup_result?;
+            let mut vehicle_reader =
+                store.configured_vehicle_reader(scheduler.is_direct_recorder());
             'collection: loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -320,6 +323,7 @@ where
                     clock.mono_now(),
                 );
                 if credential_stopped && !logical_legacy_sign_out {
+                    vehicle_reader.release();
                     stop_all_streams_and_store(
                         store,
                         &mut scheduler,
@@ -353,7 +357,7 @@ where
                 }
                 // Read on every pass, before anything of it can write: the store refuses
                 // a row of a car the owner has just removed, which would end the run.
-                let configured_vehicles = store.configured_tesla_vehicles()?;
+                let configured_vehicles = vehicle_reader.read()?;
                 apply_settings_and_stop_streams(
                     store,
                     &mut scheduler,
@@ -744,7 +748,7 @@ where
                                                 vehicle.settings.req_not_unlocked
                                             });
                                         let received_at_ms = clock.wall_now_ms()?;
-                                        let (phase, eligible) = read_reply_phase(
+                                        let reply = read_reply_phase(
                                             run.commit.store,
                                             run.scheduler,
                                             run.commit.provider,
@@ -755,7 +759,7 @@ where
                                         );
                                         run.scheduler.probe_finished(
                                             vehicle_id,
-                                            ProbeOutcome::Read(phase, eligible),
+                                            ProbeOutcome::Read(reply),
                                             now,
                                         );
                                         revoke_requested_gates(run.scheduler, &gates);
@@ -785,7 +789,7 @@ where
                                                 vehicle.settings.req_not_unlocked
                                             });
                                         let received_at_ms = clock.wall_now_ms()?;
-                                        let (phase, eligible) = read_reply_phase(
+                                        let reply = read_reply_phase(
                                             run.commit.store,
                                             run.scheduler,
                                             run.commit.provider,
@@ -795,7 +799,7 @@ where
                                             req_not_unlocked,
                                         );
                                         run.scheduler
-                                            .vehicle_succeeded(vehicle_id, phase, eligible, now);
+                                            .vehicle_read_succeeded(vehicle_id, reply, now);
                                         // Entering Suspended revokes the car's gate (R36).
                                         revoke_requested_gates(run.scheduler, &gates);
                                         if let Some(vehicle) = vehicle {
@@ -883,6 +887,7 @@ where
                 }
                 supervised_tick_completed(scheduler.account.state.code()).await;
                 if signed_out {
+                    vehicle_reader.release();
                     // The process remains alive, but the blown legacy fuse
                     // authoritatively fences every later Owner/stream action.
                     logical_legacy_sign_out = true;

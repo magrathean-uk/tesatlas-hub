@@ -545,8 +545,8 @@ owner_api_base_url = "https://owner-api.teslamotors.com/"
 request_timeout_seconds = 15
 interval_seconds = 300             # vehicle list when no state check is due; 0 turns collection off
 driving_poll_milliseconds = 10000  # driving, no healthy stream
-driving_stream_poll_seconds = 60   # driving, stream healthy
-# charging_poll_seconds = 30       # direct always-on Owner default is 10
+# driving_stream_poll_seconds = 60 # direct always-on Owner default is 15
+# charging_poll_seconds = 30       # direct always-on Owner uses 10 or 5, see below
 updating_poll_seconds = 120        # software install
 # online_poll_seconds = 60         # direct always-on Owner default is 10
 suspended_poll_seconds = 30        # state check while the car is left to sleep
@@ -556,8 +556,16 @@ max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
 ```
 
-For direct Owner collection in `always_on` mode, the idle and charging
-intervals each default to 10 seconds when omitted. Explicit values take
+With a direct Owner login in `always_on` mode, Hub requests a full reading
+every 15 seconds while driving with a healthy stream. This refreshes fields
+such as temperature and tyre pressure that the stream omits. Allow up to
+four scheduled full reads per minute per moving car. Set
+`driving_stream_poll_seconds = 60` to keep one per minute. An explicit
+interval takes precedence. The default for windowed collection and custom
+Owner endpoints stays at 60 seconds. Fleet has its own settings.
+
+For direct Owner collection in `always_on` mode, idle and ordinary
+charging reads default to 10 seconds. Explicit values take
 precedence independently. To keep the older 60 and 30 seconds, uncomment
 both settings above. A parked stream can show zero power through an entire
 charge. In a two-car replay with two 14-second connections and a longer
@@ -565,7 +573,14 @@ charge per car, the older intervals missed three of six sessions. The
 shorter intervals captured all six, with 46 full reads in 222 seconds
 instead of 12. Budget up to six scheduled reads per minute per active
 car during these phases. A shorter connection or pause can still fall
-between reads. Sleep, service holds and backoff still take precedence.
+between reads.
+
+When a reading confirms a fast charger, active charging and positive
+power, the same recorder schedules the next read in five seconds. This
+allows up to twelve full reads per minute per fast-charging car. Each
+reading must confirm all three conditions again. Setting
+`charging_poll_seconds = 10` keeps a fixed ten-second interval for all
+chargers. Sleep, service holds, rate limits and backoff take precedence.
 
 An idle car normally enters a suspension (`suspend_min`) so it can fall
 asleep. If two successive stream connections fail, an always-on recorder

@@ -105,6 +105,28 @@ fn append_observation_in_transaction(
     input: &ObservationInput,
     received_at_ms: i64,
 ) -> Result<AppendObservation, StoreError> {
+    append_observation_for(
+        transaction,
+        input,
+        received_at_ms,
+        ObservationPurpose::Current,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationPurpose {
+    Current,
+    // Keep the raw insert and its lifecycle change atomic. A point filling
+    // an earlier interval must never become the current sample.
+    StreamPositionGap,
+}
+
+fn append_observation_for(
+    transaction: &Transaction<'_>,
+    input: &ObservationInput,
+    received_at_ms: i64,
+    purpose: ObservationPurpose,
+) -> Result<AppendObservation, StoreError> {
     input.validate()?;
     validate_timestamp("observation received_at_ms", received_at_ms)?;
     let payload_json =
@@ -138,7 +160,8 @@ fn append_observation_in_transaction(
     // nothing about order, and must not hide what the car reports now.
     let latest_ms = received_at_ms.saturating_add(crate::lifecycle::K_SKEW_MS);
     let mut replaces_future_discovery = false;
-    if let Some(record_type) = record_type
+    if purpose == ObservationPurpose::Current
+        && let Some(record_type) = record_type
         && let Some(current) =
             current_observation_for_type(transaction, input.vehicle_id, record_type)?
     {
@@ -190,7 +213,9 @@ fn append_observation_in_transaction(
         payload_sha256,
     )?
     .ok_or(StoreError::ObservationMissingAfterInsert)?;
-    if let Some(record_type) = record_type {
+    if purpose == ObservationPurpose::Current
+        && let Some(record_type) = record_type
+    {
         transaction
             .execute(
                 "INSERT INTO current_observations(
@@ -322,20 +347,18 @@ fn prune_processed_observations(
     Ok(())
 }
 
-fn stream_timestamp_is_newer(
+fn stream_timestamp_in_transaction(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
-    timestamp_ms: i64,
-) -> Result<bool, StoreError> {
-    let previous: Option<i64> = transaction
+) -> Result<Option<i64>, StoreError> {
+    transaction
         .query_row(
             "SELECT last_timestamp_ms FROM stream_watermarks WHERE vehicle_id = ?1",
             params![vehicle_id.to_string()],
             |row| row.get(0),
         )
         .optional()
-        .map_err(StoreError::Query)?;
-    Ok(previous.is_none_or(|value| timestamp_ms > value))
+        .map_err(StoreError::Query)
 }
 
 fn accept_stream_timestamp_in_transaction(
@@ -455,15 +478,13 @@ impl OpenChildKind {
     }
 }
 
-/// Read the stored children of one parent in keyset pages of at most
-/// `page_rows` rows (C1 R88) and hand each row to `visit` as it is read. Each
-/// page is released before the next is read, so no more than one page of row
-/// JSON is held at once, whatever the session's length. A page shorter than
-/// the limit ends the parent. The existing index
-/// `lifecycle_open_rows_vehicle_domain (vehicle_id, domain, source_row_id)`
-/// serves the range read.
-fn for_each_open_child_page(
-    connection: &rusqlite::Connection,
+/// Drain one closing parent's children in keyset pages (C1 R88). After
+/// copying a page to bounded memory, delete precisely that range before
+/// writing its materialised rows and sync mutations. SQLite can reuse those
+/// pages within this transaction. A failed visit rolls the entire close back.
+/// The vehicle, domain and parent stay in both predicates.
+fn drain_open_child_pages(
+    transaction: &Transaction<'_>,
     vehicle_key: &str,
     kind: OpenChildKind,
     parent_id: i64,
@@ -472,7 +493,7 @@ fn for_each_open_child_page(
     mut visit: impl FnMut(i64, &str) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     let limit = i64::try_from(page_rows.max(1)).unwrap_or(i64::MAX);
-    let mut statement = connection
+    let mut statement = transaction
         .prepare(
             "SELECT source_row_id, row_json FROM lifecycle_open_rows
              WHERE vehicle_id = ?1 AND domain = ?2
@@ -481,6 +502,13 @@ fn for_each_open_child_page(
              LIMIT ?5",
         )
         .map_err(StoreError::Query)?;
+    let mut drain = transaction
+        .prepare(
+            "DELETE FROM lifecycle_open_rows
+             WHERE vehicle_id = ?1 AND domain = ?2
+               AND parent_source_row_id = ?3 AND source_row_id > ?4 AND source_row_id <= ?5",
+        )
+        .map_err(StoreError::LifecycleWrite)?;
     let mut after = i64::MIN;
     loop {
         let page = statement
@@ -493,9 +521,23 @@ fn for_each_open_child_page(
             .map_err(StoreError::Query)?;
         stats.record(page.len());
         let full = page.len() as i64 >= limit;
+        if let Some((through, _)) = page.last() {
+            let removed = drain
+                .execute(params![
+                    vehicle_key,
+                    kind.domain(),
+                    parent_id,
+                    after,
+                    through
+                ])
+                .map_err(StoreError::LifecycleWrite)?;
+            if removed != page.len() {
+                return Err(StoreError::InvalidLifecycleSession);
+            }
+            after = *through;
+        }
         for (id, json) in &page {
             visit(*id, json)?;
-            after = *id;
         }
         if !full {
             return Ok(());
@@ -596,7 +638,7 @@ fn parse_open_charge_sample(
 
 // Full open-child rehydrate was removed from the hot observation path. A closing
 // commit and the collector's count read the stored children of a session in
-// bounded pages (`for_each_open_child_page`, C1 R88).
+// bounded pages (`drain_open_child_pages`, C1 R88).
 
 fn observation_vehicle_state(payload: &Value) -> String {
     payload

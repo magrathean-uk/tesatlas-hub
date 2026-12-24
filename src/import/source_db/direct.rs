@@ -363,14 +363,6 @@ where
         let state_limits = capture_projection_state
             .then(|| direct_projection_state_limits(source_counts, read_limits, capture_mode))
             .transpose()?;
-        let admission_reserve_bytes = state_limits
-            .map(|limits| {
-                direct_state_reserve_bytes(limits, capture_mode)?
-                    .checked_add(read_limits.minimum_free_bytes)
-                    .ok_or(SourceDbDirectError::TargetCapacityOverflow)
-            })
-            .transpose()?
-            .unwrap_or(read_limits.minimum_free_bytes);
         let capture_writer = writer
             .clone()
             .with_minimum_free_bytes(read_limits.minimum_free_bytes);
@@ -380,9 +372,12 @@ where
             | DirectCaptureMode::SuccessorDiff { .. } => direct_projected_output_estimate(source_counts)?,
             DirectCaptureMode::LegacyBridgeCapture => 0,
         };
-        capture_writer.ensure_incremental_capture_capacity_with_final_estimate(
+        let state_limits = admit_direct_spool(
+            &capture_writer,
+            state_limits,
+            capture_mode,
             estimated_final_bytes,
-            admission_reserve_bytes,
+            read_limits.minimum_free_bytes,
         )?;
         // The old physical fingerprint deliberately depended on the emitted
         // fragment layout. A compatibility bridge must therefore replay the
@@ -411,7 +406,7 @@ where
         // An archive staged under another projection revision or source schema
         // holds rows an earlier decoder produced: never reuse them, capture
         // every position from the source instead.
-        let (mut position_reuse, refusal) = match (&position_checkpoint, position_reuse) {
+        let (position_reuse, refusal) = match (&position_checkpoint, position_reuse) {
             (Some(current), Some(archive)) if current.reusable_change_count(&archive.checkpoint).is_some() => {
                 ((archive.open)(archive.checkpoint), HistoryRefreshLimit::NoStoredCheckpoint)
             }
@@ -428,7 +423,7 @@ where
         let mut physical_stage = match (
             physical_imports_dir,
             position_checkpoint.as_ref(),
-            position_reuse.as_mut(),
+            position_reuse,
         ) {
             (Some(imports_dir), Some(checkpoint), Some(prior)) => Some(
                 crate::source_db_reader::capture_physical_v3_from_lease(
@@ -439,7 +434,6 @@ where
             ),
             _ => None,
         };
-        drop(position_reuse);
         let mut capture = loop {
             let projection_state = match state_limits {
                 Some(limits) => capture_factory(limits)?,
@@ -809,87 +803,8 @@ fn ensure_direct_capture_capacity(
     Ok(())
 }
 
-/// Turn exact exported-snapshot row counts into the tight durable spool limit
-/// used by both SQLite and pack-writer admission. This avoids reserving the
-/// configured 4 GiB safety ceiling for a small source while still preventing
-/// the two writers from independently consuming the same free-space floor.
-fn direct_projection_state_limits(
-    counts: SourceDbCounts,
-    read_limits: SourceDbReadLimits,
-    capture_mode: DirectCaptureMode,
-) -> Result<SourceDbProjectionStateLimits, SourceDbDirectError> {
-    let state_rows = counts
-        .cars
-        .checked_add(counts.drives)
-        .and_then(|value| value.checked_add(counts.positions))
-        .and_then(|value| value.checked_add(counts.charging_processes))
-        .and_then(|value| value.checked_add(counts.charges))
-        .and_then(|value| value.checked_add(counts.states))
-        .and_then(|value| value.checked_add(counts.updates))
-        .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?;
-    let bytes_per_row = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } => DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW,
-        DirectCaptureMode::PublishPacks
-        | DirectCaptureMode::WindowRebind
-        | DirectCaptureMode::LegacyBridgeCapture => DIRECT_INITIAL_STATE_BYTES_PER_ROW,
-    };
-    let row_bytes = state_rows
-        .checked_mul(bytes_per_row)
-        .and_then(|value| value.checked_add(DIRECT_STATE_FIXED_BYTES))
-        .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?;
-    let minimum_state_bytes = 64 * 1024;
-    let base_state_bytes = row_bytes.max(minimum_state_bytes);
-    if base_state_bytes > read_limits.maximum_stage_bytes {
-        return Err(SourceDbDirectError::ProjectionStateCapacityExceeded {
-            required: base_state_bytes,
-            maximum: read_limits.maximum_stage_bytes,
-        });
-    }
-    // A rebind retains the source rows in or near the Hub's own windows, as a
-    // successor does, so it has the same room for payloads.
-    let changed_payload_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } | DirectCaptureMode::WindowRebind => read_limits
-            .maximum_stage_bytes
-            .saturating_sub(base_state_bytes)
-            .clamp(1, DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES),
-        DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => 1,
-    };
-    let max_state_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } | DirectCaptureMode::WindowRebind => base_state_bytes
-            .checked_add(changed_payload_bytes)
-            .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?,
-        DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => {
-            base_state_bytes
-        }
-    };
-    if max_state_bytes > read_limits.maximum_stage_bytes {
-        return Err(SourceDbDirectError::ProjectionStateCapacityExceeded {
-            required: max_state_bytes,
-            maximum: read_limits.maximum_stage_bytes,
-        });
-    }
-    Ok(SourceDbProjectionStateLimits {
-        max_rows: state_rows.max(1),
-        max_state_bytes,
-        max_changed_payload_bytes: changed_payload_bytes,
-        minimum_free_bytes: read_limits.minimum_free_bytes,
-    })
-}
-
-/// The scratch room one capture admits for its state: the spool and, for a
-/// rebind, the frozen copy of its digests that the seam is compared with.
-fn direct_state_reserve_bytes(
-    limits: SourceDbProjectionStateLimits,
-    capture_mode: DirectCaptureMode,
-) -> Result<u64, SourceDbDirectError> {
-    let frozen_bytes = match capture_mode {
-        DirectCaptureMode::WindowRebind => limits.max_rows.checked_mul(FROZEN_PRIOR_BYTES_PER_ROW),
-        _ => Some(0),
-    };
-    frozen_bytes
-        .and_then(|bytes| bytes.checked_add(limits.max_state_bytes))
-        .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)
-}
+// The temporary space of one capture's state spool.
+include!("direct/state_admission.rs");
 
 /// Selected-car output estimate for early operator feedback. It deliberately
 /// excludes unrelated cars, PostgreSQL indexes, bloat, and source-only tables.

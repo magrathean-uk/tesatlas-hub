@@ -70,6 +70,27 @@ pub(crate) struct PhysicalRootWitness {
     pub target_child_count: i64,
 }
 
+/// Let SQLite enforce the smaller of the configured ceiling and the
+/// scratch space left after reserving the free-space floor and one
+/// simultaneously decoded source pack. Round down to whole SQLite pages.
+fn comparison_page_limit(
+    available: u64,
+    max_scratch_bytes: u64,
+    decoded_pack_bytes: u64,
+    minimum_free_bytes: u64,
+) -> Result<i64, PhysicalCompareError> {
+    let room = available
+        .checked_sub(minimum_free_bytes)
+        .and_then(|n| n.checked_sub(decoded_pack_bytes))
+        .ok_or(PhysicalCompareError::Capacity)?;
+    let pages = room.min(max_scratch_bytes) / 4096;
+    if pages == 0 {
+        // PRAGMA max_page_count=0 reads the current limit without setting it.
+        return Err(PhysicalCompareError::Capacity);
+    }
+    i64::try_from(pages).map_err(|_| PhysicalCompareError::Capacity)
+}
+
 impl PhysicalDeltaComparison {
     pub(crate) fn prepare_wire_scope(&self) -> Result<(), PhysicalCompareError> {
         self.connection.execute_batch(
@@ -208,9 +229,8 @@ impl PhysicalDeltaComparison {
         }
         Ok(months.into_iter().collect())
     }
-    /// `max_scratch_bytes` is an enforced SQLite page ceiling, not an estimate.
-    /// Free-space admission also reserves one maximum decoded pack and the
-    /// caller's existing minimum-free floor before any old/new pack scan.
+    /// SQLite limits scratch to the smaller of `max_scratch_bytes` and
+    /// the space left after the decoded input and free-space floor.
     /// `check` says how much of each pack's verification is repeated.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compare(
@@ -243,13 +263,12 @@ impl PhysicalDeltaComparison {
         }
         let staging = packs_dir.join(".staging");
         ensure_private_staging_directory(&staging)?;
-        let required = max_scratch_bytes
-            .checked_add(limits.max_uncompressed_pack_bytes)
-            .and_then(|n| n.checked_add(minimum_free_bytes))
-            .ok_or(PhysicalCompareError::Capacity)?;
-        if available_bytes(&staging)? < required {
-            return Err(PhysicalCompareError::Capacity);
-        }
+        let page_limit = comparison_page_limit(
+            available_bytes(&staging)?,
+            max_scratch_bytes,
+            limits.max_uncompressed_pack_bytes,
+            minimum_free_bytes,
+        )?;
         let scratch = tempfile::Builder::new()
             .prefix("physical-compare-")
             .suffix(".sqlite")
@@ -266,8 +285,6 @@ impl PhysicalDeltaComparison {
              PRAGMA temp_store=MEMORY; PRAGMA automatic_index=OFF;
              PRAGMA cache_size=-32768; PRAGMA page_size=4096;",
         )?;
-        let page_limit =
-            i64::try_from(max_scratch_bytes / 4096).map_err(|_| PhysicalCompareError::Capacity)?;
         connection.pragma_update(None, "max_page_count", page_limit)?;
         connection.execute_batch(
             "CREATE TABLE row_versions (
@@ -320,6 +337,9 @@ impl PhysicalDeltaComparison {
             }
         }
         derive_changes(&connection, binding.selected_car_id)?;
+        if available_bytes(&staging)? < minimum_free_bytes {
+            return Err(PhysicalCompareError::Capacity);
+        }
         Ok(Self {
             connection,
             scratch,
@@ -669,6 +689,26 @@ mod statement_measurement_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_compare_reserves_the_decoded_input_and_floor_before_rounding() {
+        let mib = 1024 * 1024;
+        let maximum = 8192 * mib;
+        let pack = 256 * mib;
+        let floor = 512 * mib;
+        let limit = |bytes| comparison_page_limit(bytes, maximum, pack, floor);
+        let reserved = pack + floor;
+        assert_eq!(limit(reserved + maximum + 4096).unwrap(), 2_097_152);
+        assert_eq!(limit(reserved + 64 * mib + 4095).unwrap(), 16_384);
+        assert_eq!(limit(reserved + 4096).unwrap(), 1);
+        for bytes in [0, floor, reserved, reserved + 4095] {
+            assert!(matches!(limit(bytes), Err(PhysicalCompareError::Capacity)));
+        }
+        assert!(matches!(
+            comparison_page_limit(u64::MAX, maximum, 1, u64::MAX),
+            Err(PhysicalCompareError::Capacity)
+        ));
+    }
 
     #[test]
     fn physical_compare_repeated_root_is_deduplicated_and_conflict_fails_closed() {

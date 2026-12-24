@@ -284,6 +284,14 @@ struct SourceDbPositionRange {
 }
 
 impl SourceDbPositionRange {
+    fn contains_position(&self, id: i64, row: &SourceDbPositionPhysicalV2_2, car: i16) -> bool {
+        let first = i64::from(self.first_id);
+        id == i64::from(row.id)
+            && id > 0
+            && row.car_id == car
+            && (first..first + i64::from(POSITION_CHECKPOINT_WIDTH)).contains(&id)
+    }
+
     fn same_rows(&self, other: &Self) -> bool {
         self.first_id == other.first_id && self.count == other.count && self.digest == other.digest
     }
@@ -293,7 +301,77 @@ impl SourceDbPositionRange {
 pub(crate) struct HistoryPositionReuse {
     pub(crate) checkpoint: SourceDbPositionCheckpoint,
     pub(crate) stage: crate::source_db_stage::OwnedSourceDbStage,
-    pub(crate) _scratch: tempfile::TempDir,
+}
+
+impl HistoryPositionReuse {
+    /// The store binds the decoded, authenticated archive to this exact
+    /// checkpoint, run, vehicle and published generation. Only a complete
+    /// match against the fresh snapshot can replace the entire capture.
+    /// Range reuse alone says nothing about settings, sessions or charges.
+    fn matches_capture(
+        &self,
+        current: &SourceDbPositionCheckpoint,
+        selected_car_id: i16,
+        limits: SourceDbStageLimits,
+    ) -> Result<bool, SourceDbReaderError> {
+        if current != &self.checkpoint
+            || current.reusable_change_count(&self.checkpoint) != Some(0)
+            || current.basis.as_ref().is_none_or(|basis| {
+                basis.tables.len() != REFRESH_BASIS_TABLES.len()
+                    || basis.tables_by_value().is_none()
+            })
+        {
+            return Ok(false);
+        }
+        let stage = self.stage.stage();
+        if stage.stats()?.limits != limits
+            || stage.format()? != crate::source_db_stage::SourceDbStageFormat::PhysicalV3
+        {
+            return Ok(false);
+        }
+        stage.verify_integrity()?;
+        let cars = stage.page::<SourceDbCarPhysicalV2_2>(SourceDbStageTable::Cars, 0, 1)?;
+        if cars.next_after_id.is_some()
+            || !cars.rows.first().is_some_and(|row| {
+                row.source_id == i64::from(selected_car_id) && row.value.id == selected_car_id
+            })
+        {
+            return Err(SourceDbReaderError::NonProgressingPage { table: "cars" });
+        }
+
+        // Keep the per-row checks of the range-copy path. Walking one
+        // continuous cursor also rejects surplus positions between ranges.
+        let invalid = || SourceDbReaderError::NonProgressingPage { table: "positions" };
+        let mut after = 0;
+        if current.ranges.is_empty()
+            && !stage
+                .page::<SourceDbPositionPhysicalV2_2>(SourceDbStageTable::Positions, 0, 1)?
+                .rows
+                .is_empty()
+        {
+            return Err(invalid());
+        }
+        for (index, range) in current.ranges.iter().enumerate() {
+            crate::platform::build_stop::HandbackBuildStop::check()
+                .map_err(SourceDbStageError::Durability)?;
+            let page = stage.page::<SourceDbPositionPhysicalV2_2>(
+                SourceDbStageTable::Positions,
+                after,
+                u32::from(range.count),
+            )?;
+            if page.rows.len() != usize::from(range.count)
+                || page.next_after_id.is_some() != (index + 1 < current.ranges.len())
+                || page
+                    .rows
+                    .iter()
+                    .any(|row| !range.contains_position(row.source_id, &row.value, selected_car_id))
+            {
+                return Err(invalid());
+            }
+            after = page.rows.last().ok_or_else(invalid)?.source_id;
+        }
+        Ok(true)
+    }
 }
 
 /// Candidate predecessor metadata. Verify source admission before decoding the archive.
@@ -487,35 +565,94 @@ impl SourceDbPositionCheckpoint {
     }
 }
 
+/// On an edit with the same range sizes, retain unchanged rows in the
+/// authenticated working copy until all changed rows can be compared.
+/// The row counts are a hint. The stage still checks each key and width.
+struct CheckpointCapture<'a> {
+    current: &'a SourceDbPositionCheckpoint,
+    prior: &'a mut HistoryPositionReuse,
+    deferred: u64,
+}
+
+impl SourceDbPositionCheckpoint {
+    fn deferred_positions(&self, prior: &Self) -> u64 {
+        if self.reusable_change_count(prior).is_none()
+            || self.ranges.len() != prior.ranges.len()
+            || self.ranges.iter().zip(&prior.ranges).any(|(a, b)| {
+                a.first_id != b.first_id || a.count != b.count
+            })
+        {
+            return 0;
+        }
+        self.ranges.iter().filter(|range| prior.has_range(range))
+            .map(|range| u64::from(range.count)).sum()
+    }
+}
+
+impl HistoryPositionReuse {
+    fn archived_positions(
+        &self,
+        range: &SourceDbPositionRange,
+    ) -> Result<Vec<(i64, SourceDbPositionPhysicalV2_2)>, SourceDbReaderError> {
+        Ok(self.stage.stage()
+            .page::<SourceDbPositionPhysicalV2_2>(
+                SourceDbStageTable::Positions,
+                (i64::from(range.first_id) - 1).max(0),
+                u32::from(range.count),
+            )?
+            .rows.into_iter().map(|row| (row.source_id, row.value)).collect())
+    }
+
+    /// Finish an ordinary capture when the correction is ineligible. Only
+    /// read the deferred ranges locally. The fresh rows and the row budget
+    /// both belong to the original source snapshot.
+    fn copy_deferred_positions(
+        &self,
+        current: &SourceDbPositionCheckpoint,
+        selected_car_id: i16,
+        page_size: usize,
+        stage: &mut SourceDbStage,
+    ) -> Result<(), SourceDbReaderError> {
+        let mut pending = Vec::with_capacity(page_size);
+        for range in current.ranges.iter().filter(|range| self.checkpoint.has_range(range)) {
+            let rows = self.archived_positions(range)?;
+            if rows.len() != usize::from(range.count)
+                || rows.iter().any(|(id, row)| !range.contains_position(*id, row, selected_car_id))
+            {
+                return Err(SourceDbReaderError::NonProgressingPage { table: "positions" });
+            }
+            for row in rows {
+                pending.push(row);
+                if pending.len() == page_size {
+                    stage.insert_page_parallel(SourceDbStageTable::Positions, pending.drain(..))?;
+                }
+            }
+        }
+        stage.insert_page_parallel(SourceDbStageTable::Positions, pending)?;
+        Ok(())
+    }
+}
+
 async fn capture_checkpoint_positions(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     retained_rows: &mut usize,
     stage: &mut SourceDbStage,
-    current: &SourceDbPositionCheckpoint,
-    prior: &mut HistoryPositionReuse,
+    history: CheckpointCapture<'_>,
 ) -> Result<(), SourceDbReaderError> {
+    let CheckpointCapture { current, prior, deferred } = history;
     let Some(changed_ranges) = current.reusable_change_count(&prior.checkpoint) else {
         return capture_physical_position_pages(client, selected_car_id, limits, retained_rows, stage).await;
     };
-    let prior_stage = prior.stage.stage_mut();
     let page_size = usize::try_from(limits.page_size).expect("validated source page size");
     let mut pending = Vec::with_capacity(page_size);
     let mut raw_rows = 0;
     for range in &current.ranges {
         let last_id = range.first_id + (POSITION_CHECKPOINT_WIDTH - 1);
-        let positions = if prior.checkpoint.has_range(range) {
-            prior_stage
-                .page::<SourceDbPositionPhysicalV2_2>(
-                    SourceDbStageTable::Positions,
-                    (i64::from(range.first_id) - 1).max(0),
-                    u32::from(range.count),
-                )?
-                .rows
-                .into_iter()
-                .map(|row| (row.source_id, row.value))
-                .collect::<Vec<_>>()
+        let unchanged = prior.checkpoint.has_range(range);
+        let positions = if unchanged {
+            prior.archived_positions(range)?
         } else {
             let limit = i64::from(range.count) + 1;
             let rows = query_bounded(
@@ -536,15 +673,17 @@ async fn capture_checkpoint_positions(
                 .collect::<Result<Vec<_>, SourceDbReaderError>>()?
         };
         if positions.len() != usize::from(range.count)
-            || positions.iter().any(|(id, row)| {
-                *id != i64::from(row.id) || row.id <= 0 || row.car_id != selected_car_id
-                    || !(range.first_id..=last_id).contains(&row.id)
-            })
+            || positions
+                .iter()
+                .any(|(id, row)| !range.contains_position(*id, row, selected_car_id))
         {
             return Err(SourceDbReaderError::NonProgressingPage { table: "positions" });
         }
         for position in positions {
             retain_row(retained_rows, limits.maximum_rows)?;
+            if unchanged && deferred != 0 {
+                continue;
+            }
             pending.push(position);
             if pending.len() == page_size {
                 stage.insert_page_parallel(SourceDbStageTable::Positions, pending.drain(..))?;
@@ -1823,6 +1962,26 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
 /// deliberate revision would publish them again under the new revision.
 #[cfg(test)]
 #[test]
+fn deferred_positions_require_the_same_shape_and_projection() {
+    let prior = refresh_basis_checkpoint(3, 2);
+    let mut current = prior.clone();
+    current.ranges[1].digest = crate::protocol::Sha256Digest::of_bytes(b"corrected");
+    let expected = u64::from(prior.ranges[0].count) + u64::from(prior.ranges[2].count);
+    assert!(expected > 0);
+    assert_eq!(current.deferred_positions(&prior), expected);
+    current.ranges[1].count += 1;
+    assert_eq!(current.deferred_positions(&prior), 0);
+    current.ranges[1].count -= 1;
+    current.basis.as_mut().unwrap().projector = "changed".to_owned();
+    assert_eq!(current.deferred_positions(&prior), 0);
+    current = prior.clone();
+    current.ranges.pop();
+    assert_eq!(current.deferred_positions(&prior), 0);
+    assert_eq!(prior.deferred_positions(&current), 0);
+}
+
+#[cfg(test)]
+#[test]
 fn an_archive_of_another_projection_revision_is_never_reused() {
     let stored = refresh_basis_checkpoint(70, 2);
     let current = refresh_basis_checkpoint(70, 2);
@@ -1846,6 +2005,120 @@ fn an_archive_of_another_projection_revision_is_never_reused() {
     bare.basis = None;
     assert_eq!(current.reusable_change_count(&bare), None, "an archive without a basis proves nothing");
     assert_eq!(bare.reusable_change_count(&stored), None);
+}
+
+#[cfg(test)]
+fn repeat_capture_fixture(
+    root: &Path,
+    car: i16,
+    ids: &[i32],
+    checkpoint: SourceDbPositionCheckpoint,
+) -> HistoryPositionReuse {
+    let mut stage =
+        SourceDbStage::create_physical_v3(root, SourceDbStageLimits::default()).unwrap();
+    stage
+        .insert(
+            SourceDbStageTable::Cars,
+            101,
+            &serde_json::json!({
+                "id": 101, "eid": 2, "vid": 1, "settings_id": 1, "display_priority": 1,
+                "inserted_at_pg_us": 123, "updated_at_pg_us": 123
+            }),
+        )
+        .unwrap();
+    for id in ids {
+        stage
+            .insert(
+                SourceDbStageTable::Positions,
+                i64::from(*id),
+                &serde_json::json!({
+                    "id": id, "car_id": car, "date_pg_us": 123,
+                    "latitude_e6": {"Finite": -38012345}, "longitude_e6": {"Finite": 15003001}
+                }),
+            )
+            .unwrap();
+    }
+    stage.seal().unwrap();
+    HistoryPositionReuse {
+        checkpoint,
+        stage: crate::source_db_stage::OwnedSourceDbStage::new(stage),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn repeat_capture_requires_the_whole_current_basis_and_the_same_limits() {
+    let root = crate::private_tempdir().unwrap();
+    let current = refresh_basis_checkpoint(2, 1);
+    let prior = repeat_capture_fixture(
+        root.path(),
+        101,
+        &[1, 5, 17, 256, 350, 511],
+        current.clone(),
+    );
+    let limits = SourceDbStageLimits::default();
+    let matches = |snapshot: &SourceDbPositionCheckpoint| {
+        prior.matches_capture(snapshot, 101, limits).unwrap()
+    };
+    assert!(matches(&current));
+    for changed in [
+        SourceDbStageLimits {
+            max_rows: limits.max_rows - 1,
+            ..limits
+        },
+        SourceDbStageLimits {
+            max_stage_bytes: limits.max_stage_bytes / 2,
+            ..limits
+        },
+        SourceDbStageLimits {
+            minimum_free_bytes: limits.minimum_free_bytes + 1,
+            ..limits
+        },
+    ] {
+        assert!(!prior.matches_capture(&current, 101, changed).unwrap());
+    }
+    let changed = crate::protocol::Sha256Digest::from_bytes([42; 32]);
+    for edit in [
+        (|basis: &mut SourceDbRefreshBasis, digest| basis.charge_ranges[0].digest = digest)
+            as fn(&mut SourceDbRefreshBasis, crate::protocol::Sha256Digest),
+        |basis, digest| basis.drives[0].digest = digest,
+        |basis, digest| basis.charging_processes[0].digest = digest,
+        |basis, digest| basis.addresses[0].digest = digest,
+        |basis, digest| basis.tables[0].digest = digest,
+        |basis, _| basis.projector = "earlier".to_owned(),
+        |basis, _| basis.schema = "other".to_owned(),
+    ] {
+        let mut snapshot = current.clone();
+        edit(snapshot.basis.as_mut().unwrap(), changed);
+        assert!(!matches(&snapshot));
+    }
+    let mut edited = current.clone();
+    edited.ranges[0].digest = changed;
+    assert!(!matches(&edited));
+    let mut legacy = current;
+    legacy.basis = None;
+    let bare = repeat_capture_fixture(root.path(), 101, &[], legacy.clone());
+    assert!(!bare.matches_capture(&legacy, 101, limits).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn repeat_capture_rejects_wrong_cars_and_missing_misplaced_or_extra_positions() {
+    let root = crate::private_tempdir().unwrap();
+    let limits = SourceDbStageLimits::default();
+    let check = |car, selected, ranges, ids: &[i32]| {
+        let snapshot = refresh_basis_checkpoint(ranges, 0);
+        let prior = repeat_capture_fixture(root.path(), car, ids, snapshot.clone());
+        prior.matches_capture(&snapshot, selected, limits)
+    };
+    assert!(check(101, 101, 0, &[]).unwrap());
+    assert!(check(101, 102, 0, &[]).is_err());
+    assert!(check(101, 101, 0, &[1]).is_err());
+    assert!(check(102, 101, 1, &[1, 2, 3]).is_err());
+    assert!(check(101, 101, 1, &[1, 2]).is_err());
+    assert!(check(101, 101, 1, &[1, 2, 256]).is_err());
+    assert!(check(101, 101, 1, &[1, 2, 3, 4]).is_err());
+    assert!(check(101, 101, 2, &[1, 2, 3, 4, 260, 261]).is_err());
 }
 
 #[cfg(test)]

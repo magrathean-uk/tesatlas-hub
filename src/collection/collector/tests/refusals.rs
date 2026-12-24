@@ -2087,7 +2087,7 @@ fn ct56_the_decision_log_of_holds_and_refusals_names_the_hub_id_and_leaks_nothin
     core.scheduler
         .accept_discovery(vec![core_vehicle(1, "online")], probe_at);
     core.scheduler
-        .probe_finished(id, ProbeOutcome::Read(PollPhase::Online, true), probe_at);
+        .probe_finished(id, ProbeOutcome::Read(ReadReply::ordinary(PollPhase::Online, true)), probe_at);
     // CT47: the car is refused as in service, probed, and leaves service.
     let service_at = probe_at + Duration::from_secs(10);
     ep_sync_clock(&core, service_at);

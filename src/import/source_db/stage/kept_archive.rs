@@ -2,8 +2,8 @@
 
 //! The compact kept replay base of a vehicle's import (DEC-250): one
 //! versioned, immutable, zstd-compressed image of the sealed physical stage,
-//! made from a private `VACUUM INTO` candidate whose integrity and logical
-//! digest are checked before it is compressed. A handback that has to plan
+//! made from a freshly sealed image or a private `VACUUM INTO` candidate.
+//! Both receive integrity and logical checks. A handback that has to plan
 //! decodes it, bounded, straight into one owned writable sealed working
 //! stage and authenticates the decoded rows before any edit.
 //!
@@ -36,10 +36,12 @@ pub(crate) const KEPT_ARCHIVE_FORMAT: u32 = 1;
 const KEPT_ARCHIVE_MAGIC: [u8; 8] = *b"HUBKEPT\n";
 const HEADER_BYTES: usize = 8 + 4 + 16 + 32 + 32 + 8 * 4;
 const BLOCK_BYTES: usize = 1024 * 1024;
-const COMPRESSION_LEVEL: i32 = 9;
-/// zstd's window for the image: matches reach back 128 MiB, which the
-/// default decoder limit accepts.
-const WINDOW_LOG: u32 = 27;
+const ARCHIVE_MARGIN: u64 = 1024 * 1024;
+// SQLite rows repeat their field names locally. A one MiB window
+// bounds the encoder and the history needed by a streaming restore.
+// Leave the decoder's 128 MiB allowance intact for existing archives.
+const COMPRESSION_LEVEL: i32 = 11;
+const WINDOW_LOG: u32 = 20;
 
 #[cfg(test)]
 thread_local! {
@@ -88,7 +90,7 @@ pub(crate) struct KeptArchiveReceipt {
     pub(crate) logical: Sha256Digest,
     /// The sealed stage file's length the archive was made from.
     pub(crate) raw_bytes: u64,
-    /// The most scratch the build held at once: candidate plus archive.
+    /// Peak extra space for the archive and any separate vacuumed image.
     pub(crate) peak_scratch_bytes: u64,
 }
 
@@ -170,15 +172,28 @@ impl KeptArchiveHeader {
     }
 }
 
-/// Counts and hashes every byte written through it.
+#[derive(PartialEq, Eq)]
+struct ArchiveFrame {
+    digest: Sha256Digest,
+    bytes: u64,
+}
+
+/// Counts and hashes every byte. A measured frame cannot grow on the way
+/// to disk, even if a later check would have caught a different image.
 struct HashingWriter<W> {
     inner: W,
+    limit: u64,
     hash: Sha256,
     bytes: u64,
 }
 
 impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        if buffer.len() as u64 > self.limit - self.bytes {
+            return Err(std::io::Error::other(
+                "kept archive exceeds the measured length",
+            ));
+        }
         let written = self.inner.write(buffer)?;
         self.hash.update(&buffer[..written]);
         self.bytes += written as u64;
@@ -211,7 +226,7 @@ impl<R: Read> Read for HashingReader<R> {
 fn compressed_bound(bytes: u64) -> Option<u64> {
     bytes
         .checked_add(bytes / 128)?
-        .checked_add(1024 * 1024)?
+        .checked_add(ARCHIVE_MARGIN)?
         .checked_add(HEADER_BYTES as u64)
 }
 
@@ -227,7 +242,113 @@ fn io(error: std::io::Error) -> SourceDbStageError {
     SourceDbStageError::Durability(error)
 }
 
+/// Belongs only to a verified capture handle. An authenticated private
+/// predecessor can earn a new marker after checked equal-width corrections.
+/// Opening, restoring or applying a general seam edit never carries it over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CaptureImage {
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
 impl SourceDbStage {
+    pub(super) fn capture_image(&self) -> Result<CaptureImage, SourceDbStageError> {
+        use std::os::unix::fs::MetadataExt;
+        self.verify_path_identity()?;
+        let file = std::fs::File::from(
+            self.file_descriptor
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(io)?,
+        );
+        let metadata = file.metadata().map_err(io)?;
+        Ok(CaptureImage {
+            length: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    /// Before the first publication, a verified capture with no
+    /// free pages can supply the image itself. Reopen it independently and
+    /// check exactly the same accounting, integrity and rows as a vacuumed
+    /// candidate. The original stage remains owned by the caller.
+    pub(crate) fn write_import_archive(
+        &self,
+        kept_dir: impl AsRef<Path>,
+        file_name: &str,
+        identity: KeptArchiveIdentity,
+    ) -> Result<KeptArchiveReceipt, SourceDbStageError> {
+        let Some(image) = self.fresh_seal else {
+            return self.write_kept_archive(kept_dir, file_name, identity);
+        };
+        if self.capture_image()? != image {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the sealed capture changed",
+            ));
+        }
+        let stats = self.stats()?;
+        let (pages, size, free): (u32, u32, u32) = self.connection.query_row(
+            "SELECT page_count, page_size, freelist_count
+               FROM pragma_page_count, pragma_page_size, pragma_freelist_count",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        if free != 0 || u64::from(pages) * u64::from(size) != image.length {
+            return self.write_kept_archive(kept_dir, file_name, identity);
+        }
+        let kept = ensure_private_directory(kept_dir.as_ref())?;
+        let reserve = stats.limits.minimum_free_bytes;
+        let required = compressed_bound(image.length)
+            .and_then(|bound| bound.checked_add(reserve))
+            .ok_or(SourceDbStageError::StageCapacityOverflow)?;
+        // Even the smallest frame must leave room for the header, the
+        // allocation margin and the stage's full free-space floor.
+        super::ensure_stage_room(&kept.path, reserve + ARCHIVE_MARGIN + HEADER_BYTES as u64)?;
+        let logical = self.sealed_logical_digest()?;
+        let candidate = Self::open_sealed(&self.path)?;
+        if candidate.file_identity != self.file_identity
+            || candidate.stats()? != stats
+            || candidate.sealed_logical_digest()? != logical
+            || self.capture_image()? != image
+        {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the independently opened capture differs from the sealed stage",
+            ));
+        }
+        crash_point("candidate");
+        let header = KeptArchiveHeader {
+            format: KEPT_ARCHIVE_FORMAT,
+            identity,
+            logical: *logical.as_bytes(),
+            decoded_bytes: image.length,
+            limits: stats.limits,
+        };
+        // Plenty of space: keep the single pass. Otherwise measure this
+        // sealed image with the real encoder, without creating a file or
+        // retaining its output. Admit the exact frame plus the same margin,
+        // then enforce that length and digest before publication.
+        let measured = if super::stage_available_bytes(&kept.path)? < required {
+            let (_, frame) = self.encode_archive(&header, std::io::sink(), u64::MAX)?;
+            let exact = frame
+                .bytes
+                .checked_add(ARCHIVE_MARGIN)
+                .and_then(|bytes| bytes.checked_add(reserve))
+                .ok_or(SourceDbStageError::StageCapacityOverflow)?;
+            super::ensure_stage_room(&kept.path, exact)?;
+            Some(frame)
+        } else {
+            None
+        };
+        let receipt = self.compress_into(&kept, file_name, header, measured)?;
+        Ok(KeptArchiveReceipt {
+            raw_bytes: image.length,
+            peak_scratch_bytes: receipt.bytes,
+            ..receipt
+        })
+    }
+
     /// Writes this sealed physical stage's kept archive as `file_name` in
     /// the private directory `kept_dir`, durably (file and directory synced)
     /// and complete or not at all: it is written under a partial name and
@@ -308,6 +429,7 @@ impl SourceDbStage {
                     decoded_bytes,
                     limits: stats.limits,
                 },
+                None,
             )?;
             candidate.discard()?;
             Ok(KeptArchiveReceipt {
@@ -322,11 +444,73 @@ impl SourceDbStage {
         built
     }
 
+    fn encode_archive<W: Write>(
+        &self,
+        header: &KeptArchiveHeader,
+        inner: W,
+        limit: u64,
+    ) -> Result<(W, ArchiveFrame), SourceDbStageError> {
+        let mut writer = HashingWriter {
+            inner,
+            limit,
+            hash: Sha256::new(),
+            bytes: 0,
+        };
+        writer.write_all(&header.encode()).map_err(io)?;
+        let mut encoder =
+            zstd::stream::write::Encoder::new(writer, COMPRESSION_LEVEL).map_err(io)?;
+        encoder.include_checksum(true).map_err(io)?;
+        encoder.window_log(WINDOW_LOG).map_err(io)?;
+        encoder.long_distance_matching(false).map_err(io)?;
+        encoder
+            .set_pledged_src_size(Some(header.decoded_bytes))
+            .map_err(io)?;
+        #[cfg(test)]
+        if let Some(probe) = ON_KEPT_ARCHIVE_ENCODE.with(|hook| hook.borrow_mut().take()) {
+            probe();
+        }
+        let source = std::fs::File::from(
+            self.file_descriptor
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(io)?,
+        );
+        let mut buffer = vec![0_u8; BLOCK_BYTES];
+        let mut offset = 0_u64;
+        loop {
+            crate::platform::build_stop::HandbackBuildStop::check().map_err(io)?;
+            let read = source.read_at(&mut buffer, offset).map_err(io)?;
+            if read == 0 {
+                break;
+            }
+            encoder.write_all(&buffer[..read]).map_err(io)?;
+            offset += read as u64;
+        }
+        if let Some(image) = self.fresh_seal
+            && self.capture_image()? != image
+        {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the sealed capture changed during compression",
+            ));
+        }
+        if offset != header.decoded_bytes {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the compacted candidate changed while it was compressed",
+            ));
+        }
+        let mut writer = encoder.finish().map_err(io)?;
+        writer.flush().map_err(io)?;
+        let digest = Sha256Digest::from_bytes(writer.hash.finalize().into());
+        let bytes = writer.bytes;
+        Ok((writer.inner, ArchiveFrame { digest, bytes }))
+    }
+
     fn compress_into(
         &self,
         kept: &super::PrivateDirectory,
         file_name: &str,
         header: KeptArchiveHeader,
+        measured: Option<ArchiveFrame>,
     ) -> Result<KeptArchiveReceipt, SourceDbStageError> {
         if file_name.contains('/') || file_name.starts_with('.') {
             return Err(SourceDbStageError::InvalidStagePath);
@@ -336,53 +520,22 @@ impl SourceDbStage {
         let (descriptor, _) = create_private_stage_file(kept, &partial_name, &partial_path)?;
         let written = (|| -> Result<(Sha256Digest, u64), SourceDbStageError> {
             let file = std::fs::File::from(descriptor);
-            let mut writer = HashingWriter {
-                inner: std::io::BufWriter::with_capacity(BLOCK_BYTES, file),
-                hash: Sha256::new(),
-                bytes: 0,
-            };
-            writer.write_all(&header.encode()).map_err(io)?;
-            let mut encoder =
-                zstd::stream::write::Encoder::new(writer, COMPRESSION_LEVEL).map_err(io)?;
-            encoder.include_checksum(true).map_err(io)?;
-            encoder.window_log(WINDOW_LOG).map_err(io)?;
-            encoder.long_distance_matching(true).map_err(io)?;
-            encoder
-                .set_pledged_src_size(Some(header.decoded_bytes))
-                .map_err(io)?;
-            #[cfg(test)]
-            if let Some(probe) = ON_KEPT_ARCHIVE_ENCODE.with(|hook| hook.borrow_mut().take()) {
-                probe();
-            }
-            let source = std::fs::File::from(
-                self.file_descriptor
-                    .as_fd()
-                    .try_clone_to_owned()
-                    .map_err(io)?,
-            );
-            let mut buffer = vec![0_u8; BLOCK_BYTES];
-            let mut offset = 0_u64;
-            loop {
-                crate::platform::build_stop::HandbackBuildStop::check().map_err(io)?;
-                let read = source.read_at(&mut buffer, offset).map_err(io)?;
-                if read == 0 {
-                    break;
+            let output = std::io::BufWriter::with_capacity(BLOCK_BYTES, file);
+            let limit = measured.as_ref().map_or(u64::MAX, |frame| frame.bytes);
+            let (writer, frame) = self.encode_archive(&header, output, limit)?;
+            if let Some(expected) = measured {
+                if expected != frame {
+                    return Err(SourceDbStageError::KeptArchiveInvalid(
+                        "the encoded archive differs from its measurement",
+                    ));
                 }
-                encoder.write_all(&buffer[..read]).map_err(io)?;
-                offset += read as u64;
+                super::ensure_stage_room(&kept.path, header.limits.minimum_free_bytes)?;
             }
-            if offset != header.decoded_bytes {
-                return Err(SourceDbStageError::KeptArchiveInvalid(
-                    "the compacted candidate changed while it was compressed",
-                ));
-            }
-            let mut writer = encoder.finish().map_err(io)?;
-            writer.flush().map_err(io)?;
-            let digest = Sha256Digest::from_bytes(writer.hash.finalize().into());
-            let bytes = writer.bytes;
-            let file = writer.inner.into_inner().map_err(|error| io(error.into_error()))?;
+            let file = writer
+                .into_inner()
+                .map_err(|error| io(error.into_error()))?;
             file.sync_all().map_err(io)?;
-            Ok((digest, bytes))
+            Ok((frame.digest, frame.bytes))
         })();
         let (digest, bytes) = match written {
             Ok(written) => written,
@@ -427,6 +580,19 @@ impl SourceDbStage {
         file_name: &str,
         expected: KeptArchiveExpected<'_>,
     ) -> Result<Self, SourceDbStageError> {
+        Self::decode_kept_archive_into(kept_dir, file_name, expected, None)
+    }
+
+    /// Decode from the opened archive directly to a fresh private stage.
+    /// A separate working root is only for a gate-held direct import.
+    /// It lets the next import reclaim a crash-interrupted decode of the
+    /// image without touching the original archive or standalone stages.
+    pub(crate) fn decode_kept_archive_into(
+        kept_dir: impl AsRef<Path>,
+        file_name: &str,
+        expected: KeptArchiveExpected<'_>,
+        working_root: Option<&Path>,
+    ) -> Result<Self, SourceDbStageError> {
         if file_name.contains('/') || file_name.starts_with('.') {
             return Err(SourceDbStageError::InvalidStagePath);
         }
@@ -467,7 +633,9 @@ impl SourceDbStage {
                 maximum: header.limits.max_stage_bytes,
             });
         }
-        let staging = ensure_private_child_directory(&kept, STAGING_DIRECTORY)?;
+        let working = working_root.map(ensure_private_directory).transpose()?;
+        let staging =
+            ensure_private_child_directory(working.as_ref().unwrap_or(&kept), STAGING_DIRECTORY)?;
         let required = header
             .decoded_bytes
             .checked_add(header.limits.minimum_free_bytes)
@@ -481,7 +649,12 @@ impl SourceDbStage {
                 available,
             });
         }
-        let working_name = OsString::from(format!("{}.{}", Uuid::new_v4(), STAGE_FILE_EXTENSION));
+        let working_name = if working_root.is_some() {
+            super::StageFileKind::DirectCapture
+        } else {
+            super::StageFileKind::Standalone
+        }
+        .name();
         let working_path = staging.path.join(&working_name);
         let (working_descriptor, working_identity) =
             create_private_stage_file(&staging, &working_name, &working_path)?;
@@ -861,6 +1034,450 @@ mod tests {
     }
 
     #[test]
+    fn kept_archive_bounds_new_windows_and_still_restores_the_previous_encoder() {
+        let root = crate::private_tempdir().expect("root");
+        let (stage, _) = synthetic_stage(root.path(), 3_000);
+        let directory = kept_dir(root.path());
+        let path = directory.join("base.kept");
+        let receipt = stage
+            .write_import_archive(&directory, "base.kept", IDENTITY)
+            .expect("archive");
+        assert!(receipt.decoded_bytes > 2 * 1024 * 1024);
+        let bytes = std::fs::read(&path).unwrap();
+        let small_decoder = |frame: &[u8]| {
+            let mut decoder = zstd::stream::read::Decoder::new(frame).unwrap();
+            decoder.window_log_max(20).unwrap();
+            let mut image = Vec::new();
+            decoder.read_to_end(&mut image).map(|_| image)
+        };
+        let image = small_decoder(&bytes[HEADER_BYTES..]).expect("one MiB decoder window");
+        assert_eq!(image.len() as u64, receipt.decoded_bytes);
+
+        // Rebuild the very same archive with the previous writer. Decoding
+        // existing archives must retain the old window allowance.
+        let mut previous = zstd::stream::write::Encoder::new(bytes[..HEADER_BYTES].to_vec(), 9)
+            .expect("previous encoder");
+        previous.include_checksum(true).unwrap();
+        previous.window_log(27).unwrap();
+        previous.long_distance_matching(true).unwrap();
+        previous
+            .set_pledged_src_size(Some(receipt.decoded_bytes))
+            .unwrap();
+        previous.write_all(&image).unwrap();
+        let legacy = previous.finish().unwrap();
+        assert!(small_decoder(&legacy[HEADER_BYTES..]).is_err());
+        std::fs::write(&path, &legacy).unwrap();
+        let previous = KeptArchiveReceipt {
+            digest: Sha256Digest::of_bytes(&legacy),
+            bytes: legacy.len() as u64,
+            ..receipt
+        };
+        let restored = SourceDbStage::decode_kept_archive(
+            &directory,
+            "base.kept",
+            record(&previous, &expected(&previous)),
+        )
+        .expect("read the previous encoder's wider window");
+        assert_eq!(restored.sealed_content_digest().unwrap(), previous.logical);
+        assert_eq!(dump(&restored), dump(&stage));
+        restored.discard().unwrap();
+    }
+
+    #[test]
+    fn kept_archive_fresh_capture_fits_a_measured_frame_and_reserve() {
+        let root = crate::private_tempdir().expect("root");
+        let reserve = 2 * 1024 * 1024;
+        let (stage, _) = synthetic_stage_with_reserve(root.path(), 3_000, reserve);
+        let bound = compressed_bound(stage.file_bytes().unwrap()).unwrap() + reserve;
+        let directory = kept_dir(root.path());
+        let full = stage
+            .write_import_archive(&directory, "full.kept", IDENTITY)
+            .expect("unconstrained archive");
+        // Count the actual frame with the same one MiB allocation margin.
+        let required = full.bytes + 1024 * 1024 + reserve;
+        assert!(required < bound);
+        let write = || stage.write_import_archive(&directory, "fresh.kept", IDENTITY);
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(required - 1)));
+        let refused = write();
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        assert!(matches!(
+            refused,
+            Err(SourceDbStageError::InsufficientFreeSpace { required: bytes, available })
+                if bytes == required && available == required - 1
+        ));
+        assert!(!directory.join("fresh.kept").exists());
+        assert!(!directory.join("fresh.kept.partial").exists());
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(required)));
+        let saved = write();
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        let saved = saved.expect("fresh archive");
+        assert_eq!(saved.digest, full.digest);
+        assert_eq!(saved.bytes, full.bytes);
+        assert_eq!(saved.peak_scratch_bytes, saved.bytes);
+        assert_eq!(saved.decoded_bytes, stage.file_bytes().unwrap());
+        assert_eq!(saved.logical, stage.sealed_content_digest().unwrap());
+        assert!(staging_files(root.path()).is_empty());
+        let decoded = SourceDbStage::decode_kept_archive(
+            &directory,
+            "fresh.kept",
+            record(&saved, &expected(&saved)),
+        )
+        .expect("decode new archive using the existing format");
+        assert_eq!(decoded.sealed_content_digest().unwrap(), saved.logical);
+        assert_eq!(dump(&decoded), dump(&stage));
+        assert_eq!(decoded.stats().unwrap(), stage.stats().unwrap());
+        let copied = decoded
+            .write_import_archive(&directory, "copy.kept", IDENTITY)
+            .unwrap();
+        assert_eq!(
+            copied.peak_scratch_bytes,
+            copied.bytes + copied.decoded_bytes
+        );
+    }
+
+    #[test]
+    fn kept_archive_edited_capture_still_uses_a_private_compacted_candidate() {
+        let root = crate::private_tempdir().expect("root");
+        let (mut stage, _) = synthetic_stage(root.path(), 3_000);
+        stage
+            .edit_sealed::<SourceDbStageError>(|edit| edit.delete(SourceDbStageTable::Charges, 1))
+            .expect("remove a source row");
+        let saved = stage
+            .write_import_archive(kept_dir(root.path()), "edited.kept", IDENTITY)
+            .unwrap();
+        assert_eq!(saved.peak_scratch_bytes, saved.bytes + saved.decoded_bytes);
+        assert_eq!(saved.logical, stage.sealed_content_digest().unwrap());
+    }
+
+    #[test]
+    fn kept_archive_measures_against_the_free_space_left_after_the_probe() {
+        let root = crate::private_tempdir().unwrap();
+        let reserve = 2 * 1024 * 1024;
+        let (stage, _) = synthetic_stage_with_reserve(root.path(), 3_000, reserve);
+        let directory = kept_dir(root.path());
+        let bound = compressed_bound(stage.file_bytes().unwrap()).unwrap() + reserve;
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(bound - 1)));
+        ON_KEPT_ARCHIVE_ENCODE.with(|hook| {
+            hook.replace(Some(Box::new(move || {
+                super::super::STAGE_AVAILABLE.with(|space| space.set(Some(reserve)));
+            })));
+        });
+        let result = stage.write_import_archive(&directory, "full.kept", IDENTITY);
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        assert!(matches!(
+            result,
+            Err(SourceDbStageError::InsufficientFreeSpace { required, available })
+                if available == reserve && required > reserve && required < bound
+        ));
+        assert!(!directory.join("full.kept").exists());
+        assert!(!directory.join("full.kept.partial").exists());
+        stage
+            .write_import_archive(&directory, "full.kept", IDENTITY)
+            .unwrap();
+    }
+
+    #[test]
+    fn kept_archive_rejects_a_different_length_or_digest_before_rename() {
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 3_000);
+        let directory = ensure_private_directory(&kept_dir(root.path())).unwrap();
+        let make_header = || KeptArchiveHeader {
+            format: KEPT_ARCHIVE_FORMAT,
+            identity: IDENTITY,
+            logical: *stage.sealed_logical_digest().unwrap().as_bytes(),
+            decoded_bytes: stage.file_bytes().unwrap(),
+            limits: stage.stats().unwrap().limits,
+        };
+        let (_, frame) = stage
+            .encode_archive(&make_header(), std::io::sink(), u64::MAX)
+            .unwrap();
+        for (index, bytes) in [frame.bytes - 1, frame.bytes, frame.bytes + 1]
+            .into_iter()
+            .enumerate()
+        {
+            let measured = ArchiveFrame {
+                bytes,
+                digest: if bytes == frame.bytes {
+                    Sha256Digest::from_bytes([0; 32])
+                } else {
+                    frame.digest
+                },
+            };
+            let name = format!("mismatch-{index}.kept");
+            let result = stage.compress_into(&directory, &name, make_header(), Some(measured));
+            if bytes < frame.bytes {
+                assert!(matches!(result, Err(SourceDbStageError::Durability(error))
+                    if error.to_string().contains("exceeds the measured length")));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(SourceDbStageError::KeptArchiveInvalid(_))
+                ));
+            }
+            assert!(!directory.path.join(&name).exists());
+            assert!(!directory.path.join(format!("{name}.partial")).exists());
+        }
+    }
+
+    #[test]
+    fn kept_archive_rejects_an_image_changed_during_compression() {
+        let root = crate::private_tempdir().expect("root");
+        let (stage, _) = synthetic_stage(root.path(), 3_000);
+        let directory = kept_dir(root.path());
+        let path = stage.path().to_path_buf();
+        ON_KEPT_ARCHIVE_ENCODE.with(|hook| {
+            hook.replace(Some(Box::new(move || {
+                let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+                // Same length, different contents. A length check alone misses this.
+                file.write_all_at(b"damage", 0).unwrap();
+            })));
+        });
+        let result = stage.write_import_archive(&directory, "bad.kept", IDENTITY);
+        assert!(matches!(
+            result,
+            Err(SourceDbStageError::KeptArchiveInvalid(_))
+        ));
+        assert!(!directory.join("bad.kept").exists());
+        assert!(!directory.join("bad.kept.partial").exists());
+    }
+
+    // The incoming capture holds all non-position tables and one fresh
+    // range. Keep the rest as a full-capture oracle with the same source IDs.
+    fn correction_rows(
+        stage: &SourceDbStage,
+        imports: &Path,
+        replace: impl Fn(i64, &mut SourceDbPositionPhysicalV2_2) -> i64,
+    ) -> (SourceDbStage, SourceDbStage, u64) {
+        let create = || SourceDbStage::create_direct_capture(imports, stage.stats().unwrap().limits).unwrap();
+        let (mut partial, mut full) = (create(), create());
+        let mut reused = 0;
+        for (name, mut id, mut json) in dump(stage) {
+            let table = SourceDbStageTable::PHYSICAL_V3_ALL.into_iter()
+                .find(|table| name == table.as_str()).unwrap();
+            if table == SourceDbStageTable::Positions && id >= 256 {
+                reused += 1;
+            } else {
+                if table == SourceDbStageTable::Positions {
+                    let mut value = serde_json::from_str(&json).unwrap();
+                    id = replace(id, &mut value);
+                    json = serde_json::to_string(&value).unwrap();
+                }
+                partial.insert_encoded_json_page(table, [(id, json.clone())]).unwrap();
+            }
+            full.insert_encoded_json_page(table, [(id, json)]).unwrap();
+        }
+        full.seal().unwrap();
+        (partial, full, reused)
+    }
+
+    #[test]
+    fn kept_archive_correction_matches_a_fresh_capture_and_preserves_the_original() {
+        use crate::durability_fault::{DurabilityFaultPoint, inject};
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 280);
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("working");
+        let saved = stage.write_import_archive(&directory, "old.kept", IDENTITY).unwrap();
+        let decode = || SourceDbStage::decode_kept_archive_into(
+            &directory, "old.kept", record(&saved, &expected(&saved)), Some(&imports),
+        ).unwrap();
+        let mut working = decode();
+        let (partial, full, reused) = correction_rows(&stage, &imports, |id, row| {
+            if id == 2 {
+                row.latitude_e6 = Fixed::Finite(47_000_001);
+            }
+            id
+        });
+        assert_ne!(dump(&stage), dump(&full));
+        let image = working.file_bytes().unwrap();
+        assert!(!working.try_correct_capture(&partial, reused - 1).unwrap());
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(0)));
+        let refused = working.try_correct_capture(&partial, reused);
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        assert!(matches!(refused, Err(SourceDbStageError::InsufficientFreeSpace { .. })));
+        {
+            let _fault = inject(DurabilityFaultPoint::StagePageCommit);
+            assert!(matches!(working.try_correct_capture(&partial, reused),
+                Err(SourceDbStageError::Durability(_))));
+        }
+        assert_eq!(dump(&working), dump(&stage));
+        assert!(working.fresh_seal.is_none());
+        assert!(working.try_correct_capture(&partial, reused).unwrap());
+        assert_eq!(working.file_bytes().unwrap(), image);
+        assert_eq!(dump(&working), dump(&full));
+        assert_eq!(working.sealed_content_digest().unwrap(), full.sealed_content_digest().unwrap());
+        let revised = working.write_import_archive(&directory, "new.kept", IDENTITY).unwrap();
+        assert_eq!(revised.peak_scratch_bytes, revised.bytes);
+        let restored = SourceDbStage::decode_kept_archive(
+            &directory, "new.kept", record(&revised, &expected(&revised)),
+        ).unwrap();
+        assert_eq!(dump(&restored), dump(&full));
+        assert_eq!(dump(&decode()), dump(&stage));
+    }
+
+    #[test]
+    fn kept_archive_correction_declines_changed_keys_and_widths_without_writing() {
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 260);
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("working");
+        let saved = stage.write_import_archive(&directory, "old.kept", IDENTITY).unwrap();
+        let mut working = SourceDbStage::decode_kept_archive_into(
+            &directory, "old.kept", record(&saved, &expected(&saved)), Some(&imports),
+        ).unwrap();
+        for change_key in [false, true] {
+            let (partial, _, reused) = correction_rows(&stage, &imports, |id, row| {
+                if id == 1 {
+                    row.latitude_e6 = Fixed::Finite(47_000_000);
+                }
+                if id == 255 {
+                    if change_key {
+                        row.id = 900;
+                        return 900;
+                    }
+                    row.latitude_e6 = Fixed::Finite(0);
+                }
+                id
+            });
+            let before = working.capture_image().unwrap();
+            assert!(!working.try_correct_capture(&partial, reused).unwrap());
+            assert_eq!(before, working.capture_image().unwrap());
+            assert_eq!(dump(&working), dump(&stage));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the disposable two-car PostgreSQL fixture"]
+    async fn kept_archive_correction_and_fallback_both_match_the_full_source_snapshot() {
+        use crate::credentials::SourceDbPassword;
+        use crate::source_db_connection::ReadOnlySource;
+        use crate::source_db_reader::{
+            HistoryPositionReuse, SourceDbReadLimits, capture_physical_v3_from_lease,
+            open_exported_snapshot_lease, read_source_db_position_checkpoint,
+        };
+        use crate::source_db_stage::OwnedSourceDbStage;
+
+        let source = ReadOnlySource::parse(
+            &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+        ).unwrap().require_history_role();
+        assert_eq!(source.user(), Some("fixture_reader"));
+        assert_eq!(source.database_name(), "source_fixture");
+        let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+        let (owner, connection) = tokio_postgres::Config::new()
+            .host_path(std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").unwrap())
+            .port(source.port())
+            .dbname("source_fixture")
+            .user("fixture_owner")
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let connected = tokio::spawn(connection);
+        // Keep one unchanged range on each side of the edited range and
+        // an interior point whose ID is not referenced by a drive.
+        owner.batch_execute(
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+             VALUES (1001, 101, 1101, '2026-12-01 10:11:00', -38.013, -15.003, 103.0),
+                    (1304, 101, 1101, '2026-12-01 10:16:00', -38.014, -15.003, 107.0),
+                    (1701, 101, 1101, '2026-12-01 10:19:00', -38.014, -15.003, 110.0);",
+        ).await.unwrap();
+        let limits = SourceDbReadLimits {
+            maximum_rows: 64,
+            maximum_stage_bytes: 16 * 1024 * 1024,
+            minimum_free_bytes: 0,
+            ..SourceDbReadLimits::default()
+        };
+        let root = crate::private_tempdir().unwrap();
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("imports");
+        let open = || open_exported_snapshot_lease(&source, &password, 101, limits);
+        let (lease, car, _) = open().await.unwrap();
+        let checkpoint = read_source_db_position_checkpoint(
+            &lease, &source, &password, car, limits, "fixture",
+        ).await.unwrap();
+        let initial = capture_physical_v3_from_lease(
+            &lease, &source, &password, car, limits, &imports, None, None,
+        ).await.unwrap();
+        lease.finish().await.unwrap();
+        let saved = initial.stage().write_import_archive(&directory, "old.kept", IDENTITY).unwrap();
+        let decode = || SourceDbStage::decode_kept_archive_into(
+            &directory, "old.kept", record(&saved, &expected(&saved)), Some(&imports),
+        ).unwrap();
+        for (change, in_place) in [
+            ("UPDATE public.positions SET latitude = latitude + 0.000001 WHERE id = 1301;
+              UPDATE public.charges SET battery_level = 43 WHERE id = 1401", true),
+            ("UPDATE public.positions SET latitude = 0 WHERE id = 1301", false),
+            ("UPDATE public.positions SET latitude = -38.011999 WHERE id = 1301;
+              UPDATE public.positions SET id = 1305 WHERE id = 1304", false),
+        ] {
+            owner.batch_execute(change).await.unwrap();
+            let (lease, _, _) = open().await.unwrap();
+            let current = read_source_db_position_checkpoint(
+                &lease, &source, &password, car, limits, "fixture",
+            ).await.unwrap();
+            assert_eq!(current.reusable_change_count(&checkpoint), Some(1));
+            let working = decode();
+            let path = working.path().to_owned();
+            let prior = HistoryPositionReuse {
+                checkpoint: checkpoint.clone(),
+                stage: OwnedSourceDbStage::new(working),
+            };
+            let revised = capture_physical_v3_from_lease(
+                &lease, &source, &password, car, limits, &imports, Some(&current), Some(prior),
+            ).await.unwrap();
+            assert_eq!(revised.stage().path() == path, in_place, "{change}");
+            let full = capture_physical_v3_from_lease(
+                &lease, &source, &password, car, limits, &imports, None, None,
+            ).await.unwrap();
+            lease.finish().await.unwrap();
+            assert_eq!(dump(revised.stage()), dump(full.stage()));
+            assert_eq!(
+                revised.stage().sealed_content_digest().unwrap(),
+                full.stage().sealed_content_digest().unwrap(),
+            );
+            assert_eq!(dump(&decode()), dump(initial.stage()));
+        }
+        drop(owner);
+        connected.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn kept_archive_decodes_directly_into_the_import_staging_directory() {
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 500);
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("working");
+        let name = "source.kept";
+        let saved = stage
+            .write_import_archive(&directory, name, IDENTITY)
+            .unwrap();
+        let strings = expected(&saved);
+        let decode = |expected| {
+            SourceDbStage::decode_kept_archive_into(&directory, name, expected, Some(&imports))
+        };
+        let mut wrong = record(&saved, &strings);
+        wrong.digest = "different archive";
+        assert!(decode(wrong).is_err());
+        let staging = imports.join(STAGING_DIRECTORY);
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+        let decoded = decode(record(&saved, &strings)).unwrap();
+        assert_eq!(decoded.path.parent(), Some(staging.as_path()));
+        assert!(super::super::direct_capture_file(
+            decoded.path.file_name().unwrap().to_str().unwrap()
+        ));
+        assert_eq!(dump(&decoded), dump(&stage));
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&imports).unwrap().count(), 1);
+        assert!(staging_files(root.path()).is_empty());
+        drop(crate::source_db_stage::OwnedSourceDbStage::new(decoded));
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::metadata(directory.join(name)).unwrap().len(),
+            saved.bytes
+        );
+    }
+
+    #[test]
     fn kept_archive_round_trip_preserves_rows_digest_and_binding() {
         let root = crate::private_tempdir().expect("root");
         let (stage, _) = synthetic_stage(root.path(), 3_000);
@@ -1095,17 +1712,31 @@ mod tests {
 
     #[test]
     fn kept_archive_build_crash_points_never_name_a_partial_archive() {
-        for point in ["candidate", "partial"] {
+        for (point, direct) in [
+            ("candidate", false),
+            ("partial", false),
+            ("candidate", true),
+            ("partial", true),
+        ] {
             let root = crate::private_tempdir().expect("root");
             let (stage, _) = synthetic_stage(root.path(), 500);
+            let write = || {
+                if direct {
+                    stage.write_import_archive(kept_dir(root.path()), "base.kept", IDENTITY)
+                } else {
+                    stage.write_kept_archive(kept_dir(root.path()), "base.kept", IDENTITY)
+                }
+            };
             KEPT_ARCHIVE_CRASH_AT.with(|at| at.set(Some(point)));
-            let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = stage.write_kept_archive(kept_dir(root.path()), "base.kept", IDENTITY);
-            }));
+            let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
             KEPT_ARCHIVE_CRASH_AT.with(|at| at.set(None));
             assert!(crashed.is_err());
             assert!(!kept_dir(root.path()).join("base.kept").exists(), "{point}");
-            assert_eq!(staging_files(root.path()).len(), 1, "{point}: the candidate");
+            assert_eq!(
+                staging_files(root.path()).len(),
+                usize::from(!direct),
+                "{point}"
+            );
             assert_eq!(
                 kept_dir(root.path()).join("base.kept.partial").exists(),
                 point == "partial",
@@ -1113,9 +1744,7 @@ mod tests {
             );
             // The next build over the leftovers succeeds.
             std::fs::remove_file(kept_dir(root.path()).join("base.kept.partial")).ok();
-            stage
-                .write_kept_archive(kept_dir(root.path()), "base.kept", IDENTITY)
-                .expect("rebuilt");
+            write().expect("rebuilt");
         }
     }
 

@@ -673,17 +673,16 @@ impl WindowController {
     }
 
     /// Seals, per vehicle, the coverage of the drives and charges the
-    /// collector closed since that vehicle's coverage ends (H1 and H3 of the
-    /// always-on reviews), at most once per [`ALWAYS_ON_SEAL_CHECK_SECONDS`]:
-    /// the vehicle's closed coverage changes, so its 1.4 head is planned again
-    /// with the new sessions instead of staying current. A failure is logged
-    /// and retried at the next check.
-    fn seal_always_on(&self, inner: &mut Inner) {
+    /// collector closed since that vehicle's coverage ends (H1 and H3).
+    /// Check after a reported closure or on the periodic fallback. The
+    /// signal carries no authority to advance the coverage frontier.
+    fn seal_always_on(&self, inner: &mut Inner, session_closed: bool) {
         let mono = self.clock.mono();
-        if inner
-            .always_on
-            .checked_mono
-            .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
+        if !session_closed
+            && inner
+                .always_on
+                .checked_mono
+                .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
         {
             return;
         }
@@ -1336,6 +1335,10 @@ impl WindowController {
     /// start and Pending or Open to Closing at expiry or a bad clock. The
     /// gate checks the deadline itself, so a missed tick cannot extend a window.
     pub fn tick(&self) -> Result<Phase, Refusal> {
+        self.tick_after_collection(false)
+    }
+
+    pub(super) fn tick_after_collection(&self, session_closed: bool) -> Result<Phase, Refusal> {
         let mut inner = self.lock();
         if self.always_on {
             // No clock guard, time probe or deadline: the gate is kept open
@@ -1344,7 +1347,7 @@ impl WindowController {
             if !self.claim_always_on(&mut inner, false) {
                 return Ok(Phase::Closed);
             }
-            self.seal_always_on(&mut inner);
+            self.seal_always_on(&mut inner, session_closed);
             return Ok(Phase::Open);
         }
         if inner.fault {

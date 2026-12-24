@@ -961,6 +961,78 @@ fn incremental_capture_capacity_rejects_overflow_before_filesystem_access() {
 }
 
 #[test]
+fn successor_space_preserves_the_floor_base_output_and_initial_admission() {
+    const MIB: u64 = 1024 * 1024;
+    let tmp = tempfile::tempdir().unwrap();
+    let writer = ProjectionPackWriter::new(tmp.path());
+    let floor = 512 * MIB;
+    let output = 64 * MIB;
+    let limits = SourceDbProjectionStateLimits {
+        max_rows: 24,
+        max_state_bytes: 257 * MIB,
+        max_changed_payload_bytes: 256 * MIB,
+        minimum_free_bytes: floor,
+    };
+    let mode = DirectCaptureMode::SuccessorDiff {
+        require_checkpoint: true,
+    };
+    let admit = |mode| admit_direct_spool(&writer, Some(limits), mode, output, floor);
+    let needed = writer
+        .incremental_capture_required_bytes(output, floor + limits.max_state_bytes)
+        .unwrap();
+    std::thread_local! {
+        static FREE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| FREE.get()));
+    FREE.set(needed);
+    assert_eq!(admit(mode).unwrap(), Some(limits));
+    FREE.set(needed - 240 * MIB);
+    let fit = admit(mode).unwrap().unwrap();
+    assert_eq!(fit.max_state_bytes, 17 * MIB);
+    assert_eq!(fit.max_changed_payload_bytes, 16 * MIB);
+    assert_eq!(fit.minimum_free_bytes, floor);
+    assert_eq!(fit.max_rows, limits.max_rows);
+    assert_eq!(
+        writer
+            .incremental_capture_required_bytes(output, floor + fit.max_state_bytes)
+            .unwrap(),
+        FREE.get()
+    );
+    for other in [
+        DirectCaptureMode::PublishPacks,
+        DirectCaptureMode::LegacyBridgeCapture,
+    ] {
+        assert!(matches!(
+            admit(other),
+            Err(SourceDbDirectError::Pack(
+                ProjectionPackError::InsufficientFreeSpace { .. }
+            ))
+        ));
+    }
+    FREE.set(needed - limits.max_changed_payload_bytes);
+    assert!(matches!(
+        admit(mode),
+        Err(SourceDbDirectError::Pack(
+            ProjectionPackError::InsufficientFreeSpace { .. }
+        ))
+    ));
+    assert!(matches!(
+        admit_direct_spool(&writer, Some(limits), mode, output, u64::MAX),
+        Err(SourceDbDirectError::TargetCapacityOverflow)
+    ));
+    // A second pressure event between estimating and admitting must fail closed.
+    FREE.set(needed - MIB);
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| FREE.replace(0)));
+    assert!(matches!(
+        admit(mode),
+        Err(SourceDbDirectError::Pack(
+            ProjectionPackError::InsufficientFreeSpace { available: 0, .. }
+        ))
+    ));
+    crate::hub_pack::TEST_PACK_SPACE.set(None);
+}
+
+#[test]
 fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
     let counts = SourceDbCounts {
         cars: 1,

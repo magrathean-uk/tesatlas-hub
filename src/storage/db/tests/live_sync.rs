@@ -2562,3 +2562,150 @@ fn partial_unretained_pack_cleanup_reports_the_outcomes_before_the_error() {
     let again = store.remove_unretained_packs(&gate, [(stray_digest, stray.as_path())]);
     assert!(matches!(again, Err(StoreError::UnsafeUnpublishedPackPath(_))));
 }
+
+#[cfg(target_os = "linux")]
+fn direct_reader_store() -> (tempfile::TempDir, HubStore, Uuid, i64) {
+    let (root, store) = try_test_store().unwrap();
+    let (vehicle, binding, manifest) = v2_base_manifest(&store);
+    store
+        .finalize_import_snapshot_with_binding(
+            &manifest,
+            Sha256Digest::of_bytes(b"configured reader"),
+            &[],
+            &binding,
+        )
+        .unwrap();
+    store
+        .upsert_car_settings(
+            vehicle.vehicle_id,
+            binding.selected_car_id,
+            &ProjectionCarSettings {
+                enabled: true,
+                ..ProjectionCarSettings::default()
+            },
+        )
+        .unwrap();
+    (root, store, vehicle.vehicle_id, binding.selected_car_id)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_reader_reuses_one_handle_but_never_a_settings_snapshot_or_lock() {
+    let (_root, store, id, car) = direct_reader_store();
+    let _hold = store.hold_catalogue().unwrap();
+    let mut writer = store.open().unwrap();
+    let mut reader = store.configured_vehicle_reader(true);
+    let expected = store.configured_tesla_vehicles().unwrap();
+    assert_eq!(expected.len(), 1);
+    assert_eq!((expected[0].0, expected[0].1), (id, 70));
+    assert!(expected[0].2.enabled);
+    store.instrumentation().reset();
+    for _ in 0..64 {
+        assert_eq!(reader.read().unwrap(), expected);
+    }
+    let counts = store.instrumentation().snapshot();
+    assert_eq!(counts.read_only_opens, 1);
+    assert_eq!(counts.writable_opens, 0);
+    let cached = &reader.held.as_ref().unwrap().1;
+    assert!(cached.is_autocommit());
+    assert_eq!(
+        cached
+            .query_row("PRAGMA query_only", [], |row| row.get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
+
+    let tx = writer.transaction().unwrap();
+    tx.execute("UPDATE car_settings SET enabled = 0", [])
+        .unwrap();
+    assert_eq!(reader.read().unwrap(), expected);
+    tx.commit().unwrap();
+    assert!(!reader.read().unwrap()[0].2.enabled);
+    let busy = writer
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap();
+    assert_eq!(busy, 0, "reader must release its snapshot");
+    for step in 1..=5 {
+        let changed = ProjectionCarSettings {
+            enabled: step % 2 == 1,
+            use_streaming_api: step % 2 == 0,
+            ..ProjectionCarSettings::default()
+        };
+        store.upsert_car_settings(id, car, &changed).unwrap();
+        assert_eq!(reader.read().unwrap()[0].2, changed);
+        assert_eq!(
+            reader.read().unwrap(),
+            store.configured_tesla_vehicles().unwrap()
+        );
+    }
+    assert!(store.retire_vehicle(id, 10_000).unwrap());
+    assert!(reader.read().unwrap().is_empty());
+    assert!(store.reactivate_vehicle(id).unwrap());
+    assert_eq!(reader.read().unwrap()[0].0, id);
+    reader.release();
+    assert!(reader.held.is_none());
+    store.instrumentation().reset();
+    reader.read().unwrap();
+    assert_eq!(store.instrumentation().snapshot().read_only_opens, 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_reader_drops_ambiguous_inventory_and_uses_fresh_reads_elsewhere() {
+    let (_root, store, id, _) = direct_reader_store();
+    let _hold = store.hold_catalogue().unwrap();
+    let writer = store.open().unwrap();
+    let mut reader = store.configured_vehicle_reader(true);
+    let expected = reader.read().unwrap();
+    writer.execute(
+        "INSERT INTO vehicle_identity_aliases(alias_kind, alias_value, vehicle_id, source_id, source_vehicle_key)
+         SELECT 'tesla_eid', '99', vehicle_id, source_id, source_vehicle_key FROM vehicles WHERE vehicle_id = ?1",
+        [id.to_string()],
+    ).unwrap();
+    assert!(matches!(
+        reader.read(),
+        Err(StoreError::LineageCatalogConflict)
+    ));
+    assert!(reader.held.is_none());
+    writer.execute("DELETE FROM vehicle_identity_aliases WHERE alias_kind = 'tesla_eid' AND alias_value = '99'", []).unwrap();
+    assert_eq!(reader.read().unwrap(), expected);
+    let mut ordinary = store.configured_vehicle_reader(false);
+    store.instrumentation().reset();
+    for _ in 0..4 {
+        assert_eq!(ordinary.read().unwrap(), expected);
+        assert!(ordinary.held.is_none());
+    }
+    assert_eq!(store.instrumentation().snapshot().read_only_opens, 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_reader_rechecks_file_identity_and_sidecar_admission() {
+    let (root, store, _, _) = direct_reader_store();
+    let _hold = store.hold_catalogue().unwrap();
+    let mut reader = store.configured_vehicle_reader(true);
+    let original = reader.read().unwrap();
+    assert!(reader.held.is_some());
+    let wal = root.path().join("hub.sqlite-wal");
+    let mode = fs::metadata(&wal).unwrap().permissions();
+    fs::set_permissions(&wal, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        reader.read(),
+        Err(StoreError::UnsafeSharedSqlite(_))
+    ));
+    assert!(reader.held.is_none());
+    fs::set_permissions(&wal, mode).unwrap();
+    assert_eq!(reader.read().unwrap(), original);
+
+    let main = &store.database_path;
+    let old = root.path().join("original-catalogue");
+    fs::rename(main, &old).unwrap();
+    fs::copy(&old, main).unwrap();
+    let result = reader.read();
+    fs::rename(&old, main).unwrap();
+    assert!(matches!(result, Err(StoreError::UnsafeSharedSqlite(_))));
+    assert!(reader.held.is_none());
+    assert_eq!(reader.read().unwrap(), original);
+}

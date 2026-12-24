@@ -585,3 +585,271 @@ fn closing_sessions_reuses_child_and_sync_statements() {
         assert_eq!(observed, [1, 1, 1], "{entity}");
     }
 }
+
+/// Closing used to keep the whole open route until its last materialised
+/// row and mutation were written. The free pages then survived shutdown.
+#[test]
+fn closing_pages_reuse_space_and_roll_back_the_whole_route() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (_, vehicle) = test_registered_vehicle(&store);
+    let count = 3_001;
+    let end = R88_T0 + count * 1_000;
+    let children = (1..=count)
+        .map(|id| r88_position(id, Some(1), R88_T0 + id * 1_000))
+        .collect::<Vec<_>>();
+    let open = r88_open_drive_state();
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: vehicle.vehicle_id,
+            car_id: 1,
+            open_session_json: &open,
+            last_observation_id: 1,
+            quarantined: false,
+            updated_at_ms: 1_000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                open_drive_positions: children,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let closed = crate::lifecycle::OpenSessionState::new().encode().unwrap();
+    let commit = LifecycleCommit {
+        vehicle_id: vehicle.vehicle_id,
+        car_id: 1,
+        open_session_json: &closed,
+        last_observation_id: 2,
+        quarantined: false,
+        updated_at_ms: 2_000,
+        delta: &crate::lifecycle::LifecycleDelta {
+            drives: vec![r88_drive_row(1, R88_T0, end)],
+            ..Default::default()
+        },
+    };
+    let before = read_close_tables(&store, &vehicle);
+    let snapshot = || {
+        store
+            .open()
+            .unwrap()
+            .prepare(
+                "SELECT source_row_id,row_json FROM lifecycle_open_rows
+             WHERE vehicle_id=?1 AND domain='position' ORDER BY source_row_id",
+            )
+            .unwrap()
+            .query_map(params![vehicle.vehicle_id.to_string()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let original = snapshot();
+    assert_eq!(original.len(), count as usize);
+    // Fail midway through the second page, then retry without the trigger.
+    {
+        let mut db = store.open().unwrap();
+        db.execute_batch(
+            "CREATE TEMP TRIGGER reject_second_page BEFORE INSERT ON materialised_positions
+             WHEN NEW.position_id=1500 BEGIN SELECT RAISE(ABORT,'close interrupted'); END;",
+        )
+        .unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let failed = HubStore::commit_lifecycle_delta_in_transaction(&tx, &commit).unwrap_err();
+        assert!(
+            failed.to_string().contains("close interrupted"),
+            "{failed:?}"
+        );
+        tx.rollback().unwrap();
+    }
+    assert_eq!(snapshot(), original);
+    assert_eq!(read_close_tables(&store, &vehicle), before);
+    let (positions, samples, pages) = store
+        .commit_lifecycle_delta_with_page_rows(&commit, crate::lifecycle::K_CLOSE_PAGE_ROWS)
+        .unwrap();
+    assert_eq!((positions, samples, pages.pages), (count as usize, 0, 4));
+    assert_eq!(r88_open_rows_left(&store, &vehicle), 0);
+    let after = read_close_tables(&store, &vehicle);
+    assert_eq!(after.positions.len(), count as usize);
+    assert_eq!(
+        after
+            .mutations
+            .iter()
+            .filter(|(kind, _, _, _)| kind == "position")
+            .count(),
+        count as usize
+    );
+    let db = store.open().unwrap();
+    let (pages, free): (i64, i64) = db
+        .query_row(
+            "SELECT page_count,freelist_count FROM pragma_page_count,pragma_freelist_count",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    // Leave plenty of slack for B-tree rebalancing and schema evolution.
+    assert!(
+        free * 8 < pages,
+        "closed route left {free} of {pages} pages on the freelist"
+    );
+}
+
+#[test]
+fn explicit_position_writes_preserve_null_fields_in_the_catalogue_and_journal() {
+    let (_temp, store) = try_test_store().unwrap();
+    let (_, vehicle) = test_registered_vehicle(&store);
+    let id = vehicle.vehicle_id;
+    let points = [
+        r88_position(1, None, R88_T0),
+        r88_position(2, Some(1), R88_T0 + 500),
+        r88_position(3, Some(1), R88_T0 + 750),
+    ];
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: id,
+            car_id: 1,
+            open_session_json: &crate::lifecycle::OpenSessionState::new().encode().unwrap(),
+            last_observation_id: 1,
+            quarantined: false,
+            updated_at_ms: 2_000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                drives: vec![r88_drive_row(1, R88_T0, R88_T0 + 1_000)],
+                positions: points[..2].to_vec(),
+                open_drive_positions: points[2..].to_vec(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let db = store.open().unwrap();
+    for point in points {
+        let (stored, journal): (String, String) = db
+            .query_row(
+                "SELECT p.position_json, m.payload_json FROM materialised_positions p
+             JOIN sync_mutations m ON m.vehicle_id=p.vehicle_id AND m.entity='position'
+             AND m.entity_id=p.position_id WHERE p.vehicle_id=?1 AND p.position_id=?2",
+                params![id.to_string(), point.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, serde_json::to_string(&point).unwrap());
+        assert_eq!(journal, stored);
+    }
+}
+
+#[test]
+fn sparse_recorder_positions_keep_the_public_row_and_delta_through_a_mixed_close() {
+    let (_temp, store) = try_test_store().unwrap();
+    let (_, vehicle) = test_registered_vehicle(&store);
+    let id = vehicle.vehicle_id;
+    let mut first = r88_position(1, Some(1), R88_T0);
+    first.speed = Some(0);
+    first.power = Some(0.0);
+    first.is_climate_on = Some(false);
+    first.battery_heater = Some(true);
+    first.tpms_pressure_fl = Some(2.5);
+    first.est_battery_range_km = Some(152.125);
+    let mut second = r88_position(2, Some(1), R88_T0 + 500);
+    second.outside_temp = Some(-3.5);
+    second.odometer = Some(1234.5);
+    let expected = vec![first, second];
+    let expanded = serde_json::to_string(&expected[0]).unwrap();
+    assert!(expanded.contains("\"fan_status\":null"));
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: id,
+            car_id: 1,
+            open_session_json: &r88_open_drive_state(),
+            last_observation_id: 1,
+            quarantined: false,
+            updated_at_ms: 1000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                open_drive_positions: expected.clone(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    // Mix in a full row from a previous version while the session is open.
+    let open_bytes: i64 = {
+        let db = store.open().unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE lifecycle_open_rows SET row_json=?1
+                 WHERE vehicle_id=?2 AND domain='position' AND source_row_id=2",
+                params![serde_json::to_string(&expected[1]).unwrap(), id.to_string()]
+            )
+            .unwrap(),
+            1
+        );
+        db.query_row(
+            "SELECT length(row_json) FROM lifecycle_open_rows
+             WHERE vehicle_id=?1 AND domain='position' AND source_row_id=1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(store.open_drive_positions(id, 1).unwrap(), expected);
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: id,
+            car_id: 1,
+            open_session_json: &crate::lifecycle::OpenSessionState::new().encode().unwrap(),
+            last_observation_id: 2,
+            quarantined: false,
+            updated_at_ms: 2_000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                drives: vec![r88_drive_row(1, R88_T0, R88_T0 + 500)],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let rows = store.drive_positions_page(id, 1, None, 10).unwrap();
+    assert_eq!(rows, expected);
+    assert_eq!(serde_json::to_string(&rows[0]).unwrap(), expanded);
+    let claim = store.claim_sync_mutations(id, 3_000, 100).unwrap().unwrap();
+    let delta = store
+        .projection_delta_for_mutations(
+            &claim,
+            ProjectionBinding {
+                installation_id: store.installation_id().unwrap(),
+                account_id: Uuid::from_u128(0x46),
+                vehicle_id: id,
+                generation: 1,
+                selected_car_id: 1,
+            },
+            SequenceRange {
+                from_exclusive: 1,
+                to_inclusive: 1 + claim.mutations.len() as u64,
+            },
+            Sha256Digest::of_bytes(b"mixed full and sparse positions"),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&delta.positions).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    let (closed, mutation): (String, String) = store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT p.position_json,m.payload_json FROM materialised_positions p
+         JOIN sync_mutations m ON m.vehicle_id=p.vehicle_id AND m.entity='position'
+         AND m.entity_id=p.position_id WHERE p.vehicle_id=?1 AND p.position_id=1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(closed, mutation);
+    for n in [
+        usize::try_from(open_bytes).unwrap(),
+        closed.len(),
+        mutation.len(),
+    ] {
+        assert!(
+            n * 3 < expanded.len() * 2,
+            "stored {n}, expanded {}",
+            expanded.len()
+        );
+    }
+}

@@ -174,6 +174,7 @@ pub struct SlotLog {
     pub fail_starts: u32,
     pub deadline: Option<i64>,
     pub stalls: StallReport,
+    pub session_closed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -196,6 +197,10 @@ impl CollectorSlot for FakeSlot {
 
     fn is_running(&mut self) -> bool {
         self.log.lock().expect("slot log").running
+    }
+
+    fn take_session_closed(&self) -> bool {
+        std::mem::take(&mut self.log.lock().expect("slot log").session_closed)
     }
 
     fn stalls(&self) -> StallReport {

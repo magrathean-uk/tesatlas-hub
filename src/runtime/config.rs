@@ -508,6 +508,9 @@ pub struct CollectorConfig {
     pub driving_poll_milliseconds: u64,
     #[serde(default = "default_charging_poll_seconds")]
     pub charging_poll_seconds: u64,
+    /// True only for a direct recorder whose charging interval was omitted.
+    #[serde(skip)]
+    pub fast_charge_default: bool,
     #[serde(default = "default_online_poll_seconds")]
     pub online_poll_seconds: u64,
     #[serde(default = "default_sleeping_poll_seconds")]
@@ -877,6 +880,7 @@ impl Default for CollectorConfig {
             max_backoff_seconds: default_collector_max_backoff_seconds(),
             driving_poll_milliseconds: default_driving_poll_milliseconds(),
             charging_poll_seconds: default_charging_poll_seconds(),
+            fast_charge_default: false,
             online_poll_seconds: default_online_poll_seconds(),
             sleeping_poll_seconds: default_sleeping_poll_seconds(),
             offline_drive_timeout_seconds: default_offline_drive_timeout_seconds(),

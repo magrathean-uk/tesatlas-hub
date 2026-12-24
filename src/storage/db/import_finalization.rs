@@ -108,6 +108,7 @@ fn verify_unpublished_pack(
     name: &str,
     path: &Path,
     digest: &str,
+    expired: Option<&ExpiredDeliveryObject>,
 ) -> Result<Option<(File, rustix::fs::Stat)>, StoreError> {
     let failure = |source: Errno| StoreError::CleanupUnpublishedPack {
         path: path.to_path_buf(),
@@ -120,7 +121,11 @@ fn verify_unpublished_pack(
     };
     if !FileType::from_raw_mode(before.st_mode).is_file()
         || before.st_uid != rustix::process::geteuid().as_raw()
-        || stat_mode(before.st_mode) != 0o640
+        // Prepared months are persisted from private NamedTempFiles. Allow
+        // their original permissions only for a bound map in this receipt.
+        || !(stat_mode(before.st_mode) == 0o640
+            || (stat_mode(before.st_mode) == 0o600 && expired.is_some_and(|item| item.prepared_map)))
+        || expired.is_some_and(|item| item.bytes != before.st_size || item.digest.to_string() != digest)
         || !(1..=2).contains(&before.st_nlink)
     {
         return Err(StoreError::UnsafeUnpublishedPackPath(path.to_path_buf()));
@@ -1425,22 +1430,23 @@ impl HubStore {
     /// outcomes of the candidates already handled (some may be unlinked).
     pub(crate) fn remove_unretained_packs_reporting<'p>(
         &self,
-        _publication_gate: &PublicationGate,
+        publication_gate: &PublicationGate,
         candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
     ) -> PackCleanupReport {
         let mut outcomes = Vec::new();
         let error = self
-            .remove_unretained_packs_into(candidates, &mut outcomes)
+            .remove_unretained_packs_into(publication_gate, candidates, &mut outcomes, None)
             .err();
         PackCleanupReport { outcomes, error }
     }
 
     fn remove_unretained_packs_into<'p>(
         &self,
+        _gate: &PublicationGate,
         candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
         outcomes: &mut Vec<PackCleanupOutcome>,
+        expiry: Option<(&ExpiredPhysicalDelivery, &PendingPhysicalV3Admission, i64)>,
     ) -> Result<(), StoreError> {
-        const BATCH: usize = 32;
         let mut candidates = candidates.into_iter().peekable();
         if candidates.peek().is_none() {
             return Ok(());
@@ -1448,14 +1454,14 @@ impl HubStore {
         let directory = self.packs_dir.join("sha256");
         let mut connection = self.open()?;
         while candidates.peek().is_some() {
-            let mut prepared = Vec::with_capacity(BATCH);
+            let mut prepared = Vec::with_capacity(DELIVERY_CLEANUP_BATCH);
             let content = open_directory_path_nofollow(&directory).map_err(|source| {
                 StoreError::CleanupUnpublishedPack {
                     path: directory.clone(),
                     source,
                 }
             })?;
-            for (sha256, path) in candidates.by_ref().take(BATCH) {
+            for (sha256, path) in candidates.by_ref().take(DELIVERY_CLEANUP_BATCH) {
                 let digest = sha256.to_string();
                 let name = format!("{digest}.sqlite.zst");
                 if path != directory.join(&name) {
@@ -1464,14 +1470,25 @@ impl HubStore {
                 // A retained object is never ours to remove, even if opening
                 // or validating its body failed. Defer that result until the
                 // authoritative ownership check below.
-                let check = verify_unpublished_pack(&content, &name, path, &digest);
+                let expired = expiry.and_then(|(group, _, _)| group.objects.get(prepared.len()));
+                let check = verify_unpublished_pack(&content, &name, path, &digest, expired);
                 prepared.push((digest, name, path, check));
             }
 
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
-            let now = retired_lineage_clock_ms()?;
+            let wall = retired_lineage_clock_ms()?;
+            let now = expiry.map_or(wall, |(_, _, at)| wall.min(at));
+            if let Some((group, head, _)) = expiry {
+                // A whole expired head must fit one batch. Recheck the
+                // public head, deadline and exact members under the lock.
+                if candidates.peek().is_some()
+                    || !ExpiredPhysicalDelivery::due(&transaction, head, now)?.contains(group)
+                {
+                    return Ok(());
+                }
+            }
             let cutoff = now.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
             let mut retained: HashSet<_> = referenced_pack_rows_at(&transaction, cutoff)?
                 .into_iter()
@@ -1482,13 +1499,31 @@ impl HubStore {
                 now,
             )?);
             let reserved = handback_candidate_files_in(&transaction)?;
-            let mut removed = HashSet::new();
-            for (digest, name, path, check) in prepared {
-                if retained.contains(&digest)
+            let protected = |digest: &str, name: &str| {
+                retained.contains(digest)
                     || reserved
                         .as_ref()
-                        .is_none_or(|paths| paths.contains(&Path::new("sha256").join(&name)))
+                        .is_none_or(|paths| paths.contains(&Path::new("sha256").join(name)))
+            };
+            // Preserve the complete expired receipt while any of its
+            // objects has an owner, including a backup or slow reader.
+            if expiry.is_some() {
+                if prepared
+                    .iter()
+                    .any(|(digest, name, _, _)| protected(digest, name))
                 {
+                    return Ok(());
+                }
+                // Report any known error before unlinking even the first
+                // member. A later filesystem failure still leaves the
+                // receipt in place for retry.
+                if let Some(index) = prepared.iter().position(|(_, _, _, check)| check.is_err()) {
+                    return prepared.swap_remove(index).3.map(|_| ());
+                }
+            }
+            let mut removed = HashSet::new();
+            for (digest, name, path, check) in prepared {
+                if protected(&digest, &name) {
                     outcomes.push(PackCleanupOutcome::Retained);
                     continue;
                 }
@@ -1518,6 +1553,9 @@ impl HubStore {
                     })?;
                 removed.insert(digest);
                 outcomes.push(PackCleanupOutcome::Removed);
+            }
+            if let Some((group, head, _)) = expiry {
+                group.forget(&transaction, head.vehicle_id, cutoff)?;
             }
             transaction.commit().map_err(StoreError::LineageCatalog)?;
         }

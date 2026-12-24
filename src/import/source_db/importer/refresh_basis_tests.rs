@@ -578,3 +578,174 @@ async fn an_upgrade_records_the_value_digests_so_an_identical_restore_refreshes_
     drop(owner);
     owner_connection.await.expect("fixture task").expect("fixture owner closed");
 }
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edit() {
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .unwrap()
+    .require_history_role();
+    assert_eq!(source.database_name(), "source_fixture");
+    assert_eq!(source.user(), Some("fixture_reader"));
+    let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path().join("hub")).unwrap();
+    let cursor_key = CursorKey::from_bytes([153; 32]);
+    let request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: "repeat-at-fold-trigger".into(),
+        scope: SourceDbImportScope::Selected(101),
+        imported_at_ms: 1_800_000_000_000,
+    };
+    let limits = SourceDbReadLimits {
+        maximum_rows: 64,
+        maximum_stage_bytes: 16 * 1024 * 1024,
+        minimum_free_bytes: 0,
+        ..SourceDbReadLimits::default()
+    };
+    let capture = |ceiling| {
+        import_with_fold_ceiling(
+            &store,
+            &source,
+            &password,
+            &cursor_key,
+            &request,
+            limits,
+            true,
+            Default::default(),
+            CaptureCutoverPolicy::HistorySnapshot,
+            ceiling,
+        )
+    };
+    let finish =
+        |captured| finish_selected_schema_22_publication(&store, &cursor_key, captured).unwrap();
+    let first = finish(capture(512).await.unwrap());
+    let vehicle = first.import.vehicle_id;
+    let retired = || -> i64 {
+        store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sync_retired_lineages WHERE vehicle_id = ?1",
+                [vehicle.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let lineage = || {
+        store
+            .lineage_manifest_for_vehicle(vehicle)
+            .unwrap()
+            .unwrap()
+    };
+    let physical = || {
+        store
+            .pending_physical_v3_control_admission_for_vehicle(vehicle)
+            .unwrap()
+            .unwrap()
+            .snapshot_id
+    };
+    let socket = std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket");
+    let (owner, connection) = tokio_postgres::Config::new()
+        .host_path(socket)
+        .port(source.port())
+        .dbname("source_fixture")
+        .user("fixture_owner")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let owner_connection = tokio::spawn(connection);
+    assert_eq!(
+        owner
+            .execute(
+                "UPDATE public.positions SET latitude = latitude + 0.000001 WHERE id = 1301",
+                &[],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let edit = finish(capture(512).await.unwrap());
+    assert!(!edit.import.skipped);
+    let before = lineage();
+    let physical_before = physical();
+    let used = store.v2_lineage_pack_count(vehicle).unwrap();
+    assert!(used > 1);
+    let ceiling = used + 8;
+    assert_eq!(lineage_fold_trigger(ceiling), used);
+    assert_eq!(retired(), 0);
+    let same = finish(capture(ceiling).await.unwrap());
+    assert!(same.import.skipped);
+    assert_eq!(
+        retired(),
+        0,
+        "an unchanged full import must keep its served packs"
+    );
+    assert_eq!(lineage(), before);
+    assert_eq!(physical(), physical_before);
+
+    // The same pressure on a changed source still makes space. The
+    // previous base stays pinned, and an identical retry is a no-op.
+    assert_eq!(
+        owner
+            .execute(
+                "UPDATE public.charging_processes SET charge_energy_added = 6.5 WHERE id = 1201",
+                &[],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    // Stop at the retry boundary. The fingerprint probe wrote a full set
+    // of transport packs, but none of those new objects has a publisher.
+    let objects = || {
+        std::fs::read_dir(store.packs_dir().join("sha256"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), std::fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = objects();
+    assert!(!original.is_empty());
+    let probe = Box::pin(import_pass(
+        &store,
+        &source,
+        &password,
+        &cursor_key,
+        &request,
+        limits,
+        true,
+        Default::default(),
+        CaptureCutoverPolicy::HistorySnapshot,
+        store.acquire_publication_gate().await.unwrap(),
+        ceiling,
+        true,
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(probe, ImportPass::ChangeAtFoldTrigger));
+    let remaining = objects();
+    assert_eq!(remaining.len(), original.len(), "the aborted probe left packs");
+    assert!(remaining == original, "a published pack changed before the fold");
+    assert_eq!(retired(), 0);
+    assert_eq!(lineage(), before);
+    assert_eq!(physical(), physical_before);
+
+    let changed = finish(capture(ceiling).await.unwrap());
+    assert!(!changed.import.skipped);
+    assert_eq!(retired(), 1);
+    let after = lineage();
+    assert_ne!(before.base.snapshot_id, after.base.snapshot_id);
+    let physical_after = physical();
+    assert!(finish(capture(ceiling).await.unwrap()).import.skipped);
+    assert_eq!(retired(), 1);
+    assert_eq!(lineage(), after);
+    assert_eq!(physical(), physical_after);
+    store.quick_check().unwrap();
+    drop(owner);
+    owner_connection.await.unwrap().unwrap();
+}

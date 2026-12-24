@@ -189,14 +189,69 @@ fn stable_chunks_in(
     Ok((!chunks.is_empty()).then_some(chunks))
 }
 
+const DELIVERY_CLEANUP_BATCH: usize = 32;
+const DELIVERY_CLEANUP_BYTES: i64 = 16 * 1024 * 1024;
+
+/// A publishing writer only considers objects whose catalogue rows it
+/// replaces. Keep inline work to one cleanup batch and one pack's byte
+/// budget. The ordinary gated sweep can handle anything larger or pinned.
+fn displaced_delivery_packs(
+    mut rows: rusqlite::Rows<'_>,
+    installing: &HashSet<Sha256Digest>,
+) -> Result<Vec<Sha256Digest>, StoreError> {
+    let mut remaining = DELIVERY_CLEANUP_BYTES;
+    let mut displaced = Vec::new();
+    while let Some(row) = rows.next().map_err(StoreError::Query)? {
+        // Drain DELETE RETURNING even when the budget is exhausted.
+        if displaced.len() == DELIVERY_CLEANUP_BATCH || remaining == 0 {
+            continue;
+        }
+        let raw: String = row.get(0).map_err(StoreError::Query)?;
+        let bytes: i64 = row.get(1).map_err(StoreError::Query)?;
+        if let Ok(digest) = raw.parse::<Sha256Digest>()
+            && (1..=remaining).contains(&bytes)
+            && !installing.contains(&digest)
+            && !displaced.contains(&digest)
+        {
+            remaining -= bytes;
+            displaced.push(digest);
+        }
+    }
+    Ok(displaced)
+}
+
 impl HubStore {
+    /// The naming transaction has already committed. Recheck every owner,
+    /// offer, backup pin and pending handback before unlinking. Neither a
+    /// cleanup refusal nor a crash here can undo the publication.
+    fn reclaim_displaced_delivery_packs(
+        &self,
+        gate: &PublicationGate,
+        displaced: Vec<Sha256Digest>,
+    ) {
+        if displaced.is_empty() {
+            return;
+        }
+        let content = self.packs_dir.join("sha256");
+        let paths = displaced
+            .iter()
+            .map(|digest| content.join(format!("{digest}.sqlite.zst")))
+            .collect::<Vec<_>>();
+        if let Err(error) = self.remove_unretained_packs(
+            gate,
+            displaced.into_iter().zip(paths.iter().map(PathBuf::as_path)),
+        ) {
+            tracing::warn!(%error, "displaced delivery pack cleanup deferred to gated reclaim");
+        }
+    }
+
     /// Record the stable chunks of head `snapshot_id`, whose objects are in
     /// the shared pack tree, replacing any earlier set of that head. The
     /// vehicle's rows of heads that are no longer in the catalogue go in the
     /// same write. The caller holds the publication gate.
     pub(crate) fn record_physical_v3_stable_chunks(
         &self,
-        _publication_gate: &PublicationGate,
+        publication_gate: &PublicationGate,
         vehicle_id: Uuid,
         snapshot_id: Uuid,
         chunks: &[StableChunk],
@@ -229,16 +284,26 @@ impl HubStore {
         if !physical_v3_stable_chunks_present(&transaction)? {
             return Err(StoreError::LineageCatalogConflict);
         }
-        transaction
-            .execute(
-                "DELETE FROM physical_v3_stable_chunks
-                  WHERE vehicle_id = ?1
-                    AND (snapshot_id = ?2
-                         OR snapshot_id NOT IN (SELECT snapshot_id FROM pending_physical_v3_admissions
-                                                 WHERE vehicle_id = ?1))",
-                params![vehicle, snapshot],
-            )
-            .map_err(StoreError::Query)?;
+        let installing = chunks
+            .iter()
+            .map(|chunk| chunk.sha256)
+            .chain(bound.iter().map(|pack| pack.sha256))
+            .collect();
+        let displaced = displaced_delivery_packs(
+            transaction
+                .prepare(
+                    "DELETE FROM physical_v3_stable_chunks
+                      WHERE vehicle_id = ?1
+                        AND (snapshot_id = ?2
+                             OR snapshot_id NOT IN (SELECT snapshot_id FROM pending_physical_v3_admissions
+                                                     WHERE vehicle_id = ?1))
+                      RETURNING sha256, compressed_bytes",
+                )
+                .map_err(StoreError::Query)?
+                .query(params![vehicle, snapshot])
+                .map_err(StoreError::Query)?,
+            &installing,
+        )?;
         let witness_prefix = format!("physical_v3_stable_witness:{vehicle_id}:");
         transaction.execute(
             "DELETE FROM hub_metadata WHERE substr(key, 1, ?1) = ?2 AND substr(key, ?3) != ?4
@@ -264,7 +329,9 @@ impl HubStore {
             "INSERT INTO hub_metadata(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![stable_witness_key(vehicle_id, snapshot_id), stable_witness(bound, chunks)],
         ).map_err(StoreError::Query)?;
-        transaction.commit().map_err(StoreError::Query)
+        transaction.commit().map_err(StoreError::Query)?;
+        self.reclaim_displaced_delivery_packs(publication_gate, displaced);
+        Ok(())
     }
 
     /// Replace the vehicle's list of what its stable chunks were built from.

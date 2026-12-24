@@ -14,7 +14,10 @@ use crate::{
     sync::physical_fragments::tests::{
         physical_drive, physical_position, registered_admission_binding, seed_roots, seed_updates,
     },
-    sync::physical_publication::{TEST_STABLE_CHUNKS, publish_sealed_physical_v3_stage},
+    sync::physical_publication::{
+        PhysicalV3Publication, PhysicalV3PublicationKind, SourceDbPhysicalPublicationError,
+        TEST_STABLE_CHUNKS, publish_sealed_physical_v3_stage,
+    },
 };
 
 const AMBIGUOUS: &str = "hub-sync-v1@1.8.0";
@@ -941,4 +944,287 @@ async fn a_refused_1_8_request_hashes_no_stable_chunk() {
     // The 1.9 reader pays for the proof once, so the seam does record hashing.
     assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
     assert!(!hub.store.lineage_pack_hash_log().is_empty());
+}
+
+
+#[tokio::test]
+async fn rotation_discards_only_unowned_delivery_objects() {
+    let _stable = StableChunksOn::new();
+    for offered in [false, true] {
+        let hub = hub();
+        let chunks = |id| {
+            hub.store
+                .physical_v3_stable_chunks(hub.vehicle_id, id)
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .map(|chunk| chunk.sha256)
+                .collect::<Vec<_>>()
+        };
+        let object = |digest: Sha256Digest| {
+            hub.store
+                .packs_dir()
+                .join("sha256")
+                .join(format!("{digest}.sqlite.zst"))
+        };
+        let a = hub.publish("a", SMALL).await;
+        let stable_a = chunks(a.snapshot_id);
+        if offered {
+            assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+        }
+
+        let revised = History {
+            extra_day: true,
+            ..SMALL
+        };
+        let b = hub.publish("b", revised).await;
+        let stable_b = chunks(b.snapshot_id);
+        let old = stable_a
+            .iter()
+            .filter(|digest| !stable_b.contains(digest))
+            .copied()
+            .collect::<Vec<_>>();
+        assert!(old.len() >= 2);
+        let pinned = old[0];
+        let db = hub.store.open().unwrap();
+        db.execute(
+            "INSERT INTO backup_pack_pins (pin_id,sha256,expires_at_ms) VALUES (?1,?2,?3)",
+            rusqlite::params![Uuid::new_v4().to_string(), pinned.to_string(), i64::MAX],
+        )
+        .unwrap();
+        drop(db);
+        let delta = incoming_delta(&hub, &b, offered);
+        assert!(delta.iter().all(|digest| object(*digest).is_file()));
+        let c = hub
+            .publish(
+                "c",
+                History {
+                    revised_month: Some(0),
+                    ..revised
+                },
+            )
+            .await;
+        let stable_c = chunks(c.snapshot_id);
+        assert!(stable_c.iter().any(|digest| stable_a.contains(digest)));
+        assert!(stable_c.iter().all(|digest| object(*digest).is_file()));
+        for head in [&a, &b, &c] {
+            assert!(
+                head.manifest
+                    .chunks
+                    .iter()
+                    .all(|chunk| object(chunk.sha256).is_file())
+            );
+        }
+        assert!(object(pinned).is_file());
+        for digest in &old[1..] {
+            assert_eq!(
+                object(*digest).exists(),
+                offered,
+                "superseded stable object"
+            );
+            if offered {
+                assert_eq!(hub.get(&pack_path(*digest)).await.status(), StatusCode::OK);
+            }
+        }
+        for digest in delta {
+            assert_eq!(object(digest).exists(), offered, "superseded delta");
+            if offered {
+                assert_eq!(hub.get(&pack_path(digest)).await.status(), StatusCode::OK);
+            }
+        }
+        assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+        assert_eq!(
+            hub.store
+                .storage_census()
+                .unwrap()
+                .orphans
+                .reclaimable_files,
+            0
+        );
+    }
+}
+
+const REVISED: History = History {
+    extra_day: true,
+    ..SMALL
+};
+const NEXT: History = History {
+    revised_month: Some(0),
+    ..REVISED
+};
+
+fn incoming_delta(
+    hub: &Hub,
+    b: &crate::db::PendingPhysicalV3Admission,
+    offered: bool,
+) -> Vec<Sha256Digest> {
+    let db = hub.store.open().unwrap();
+    let delta = db
+        .prepare("SELECT sha256 FROM physical_v3_delta_packs WHERE target_receipt_id=?1")
+        .unwrap()
+        .query_map([&b.receipt_id], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|row| row.unwrap().parse::<Sha256Digest>().unwrap())
+        .collect::<Vec<_>>();
+    assert!(!delta.is_empty());
+    drop(db);
+
+    if offered {
+        let offers = delta
+            .iter()
+            .map(|&digest| crate::db::PackOffer {
+                digest,
+                kind: crate::db::PackOfferKind::Delta,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            hub.store
+                .record_pack_offers_at(
+                    hub.phone.device_id,
+                    hub.vehicle_id,
+                    &b.receipt_id,
+                    &offers,
+                    current_epoch_ms().unwrap(),
+                )
+                .unwrap(),
+            crate::db::PackOfferRecord::Recorded
+        );
+    }
+    delta
+}
+
+/// Heads `a` then `b` with `b`'s incoming delta offered to the phone.
+/// Returns `b`, its stable chunks and its delta objects.
+async fn offered_rotation(
+    hub: &Hub,
+) -> (
+    crate::db::PendingPhysicalV3Admission,
+    Vec<Sha256Digest>,
+    Vec<Sha256Digest>,
+) {
+    hub.publish("a", SMALL).await;
+    let b = hub.publish("b", REVISED).await;
+    let stable = hub
+        .store
+        .physical_v3_stable_chunks(hub.vehicle_id, b.snapshot_id)
+        .unwrap()
+        .unwrap();
+    let stable = stable
+        .into_iter()
+        .map(|chunk| chunk.sha256)
+        .collect::<Vec<_>>();
+    assert!(!stable.is_empty());
+    let delta = incoming_delta(hub, &b, true);
+    (b, stable, delta)
+}
+
+/// The current manifest names this head. Each downloaded object matches its digest.
+async fn assert_serving(
+    hub: &Hub,
+    head: &crate::db::PendingPhysicalV3Admission,
+    objects: &[Sha256Digest],
+) {
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes_of(response).await).unwrap();
+    assert_eq!(manifest["manifest_id"], head.snapshot_id.to_string());
+    assert_eq!(manifest["receipt_id"], head.receipt_id);
+    let current = hub
+        .store
+        .pending_physical_v3_admission_for_vehicle(hub.vehicle_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.receipt_id, head.receipt_id);
+    for digest in objects {
+        let response = hub.get(&pack_path(*digest)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{digest}");
+        assert_eq!(Sha256Digest::of_bytes(&bytes_of(response).await), *digest);
+    }
+}
+
+async fn rotate_to_next(
+    hub: &Hub,
+    name: &str,
+) -> Result<PhysicalV3Publication, SourceDbPhysicalPublicationError> {
+    let stage = history_stage(hub.temp.path(), name, NEXT);
+    publish_sealed_physical_v3_stage(&hub.store, &hub.key, hub.binding.clone(), stage).await
+}
+
+/// The phone can finish its earlier download after the new head goes public.
+async fn assert_rotated(
+    hub: &Hub,
+    c: &PhysicalV3Publication,
+    b: &crate::db::PendingPhysicalV3Admission,
+    delta: &[Sha256Digest],
+) {
+    assert_eq!(c.kind, PhysicalV3PublicationKind::Rotation);
+    assert_eq!(c.admission.head_sequence, b.head_sequence + 1);
+    let stable = hub
+        .store
+        .physical_v3_stable_chunks(hub.vehicle_id, c.admission.snapshot_id)
+        .unwrap()
+        .unwrap();
+    let served = stable
+        .iter()
+        .map(|chunk| chunk.sha256)
+        .chain(delta.iter().copied())
+        .collect::<Vec<_>>();
+    assert_serving(hub, &c.admission, &served).await;
+}
+
+#[tokio::test]
+async fn a_refused_rotation_keeps_the_current_head_and_a_retry_succeeds() {
+    use crate::durability_fault::{DurabilityFaultPoint, inject};
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let (b, stable, delta) = offered_rotation(&hub).await;
+    let served = [stable, delta.clone()].concat();
+    assert_serving(&hub, &b, &served).await;
+
+    // The refusal comes after the stable sidecar and delta were written.
+    let fault = inject(DurabilityFaultPoint::CatalogueBeforeCommit);
+    let refused = rotate_to_next(&hub, "refused").await;
+    drop(fault);
+    assert!(
+        matches!(
+            refused,
+            Err(SourceDbPhysicalPublicationError::Store(
+                crate::db::StoreError::CatalogueDurability(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_serving(&hub, &b, &served).await;
+    for chunk in &b.manifest.chunks {
+        let object = hub
+            .store
+            .packs_dir()
+            .join("sha256")
+            .join(format!("{}.sqlite.zst", chunk.sha256));
+        assert!(object.is_file(), "head-bound object of the retained head");
+    }
+
+    // Retrying the sealed source succeeds without advancing its clock.
+    let c = rotate_to_next(&hub, "retry")
+        .await
+        .expect("retry publishes");
+    assert_rotated(&hub, &c, &b, &delta).await;
+}
+
+#[tokio::test]
+async fn a_failure_after_the_rotation_commit_is_still_a_confirmed_publication() {
+    use crate::durability_fault::{DurabilityFaultPoint, inject};
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let (b, _, delta) = offered_rotation(&hub).await;
+    let fault = inject(DurabilityFaultPoint::CatalogueAfterCommit);
+    let published = rotate_to_next(&hub, "committed").await;
+    drop(fault);
+    let c = published.expect("a committed rotation must not report failure");
+    assert_rotated(&hub, &c, &b, &delta).await;
+    // Repeating the stage finds the public head instead of rotating again.
+    let again = rotate_to_next(&hub, "again")
+        .await
+        .expect("idempotent retry");
+    assert_eq!(again.admission.receipt_id, c.admission.receipt_id);
 }

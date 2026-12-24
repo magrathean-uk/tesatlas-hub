@@ -454,6 +454,9 @@ struct RunState {
     /// The stable-session timer fired in this attempt (R37), so its end is
     /// followed by one quiet reconnect.
     stable_end: bool,
+    // Only a reset after subscribe can continue a short moving recovery.
+    subscribed_reset: bool,
+    last_delivery_at: Option<Instant>,
     unknown_error_type: Option<String>,
     /// The last delivered frame, for duplicate suppression (R26); per run only.
     last_delivered: Option<StreamUpdate>,
@@ -991,6 +994,38 @@ fn unrecognised_error_type(text: &str, tag: &str, echo: &EchoGuard) -> Option<St
     Some(echo.loggable(Some(token)).to_owned())
 }
 
+#[test]
+fn only_abrupt_read_ends_count_as_a_moving_reset_over_tls() {
+    use std::io::{Error, ErrorKind};
+
+    for (kind, expected) in [
+        (ErrorKind::UnexpectedEof, "connection_reset"),
+        (ErrorKind::ConnectionReset, "connection_reset"),
+        (ErrorKind::ConnectionRefused, "unrecognised_error"),
+        (ErrorKind::TimedOut, "unrecognised_error"),
+        (ErrorKind::PermissionDenied, "unrecognised_error"),
+        (ErrorKind::InvalidData, "unrecognised_error"),
+        (ErrorKind::Other, "unrecognised_error"),
+    ] {
+        let error = WebSocketError::Io(Error::new(kind, "do not log this payload"));
+        assert_eq!(socket_end_reason(&Some(Err(error))), expected, "{kind:?}");
+    }
+}
+
+// A truncated TLS connection can surface as an I/O error before the
+// WebSocket decoder sees EOF. Classify only the two abrupt read ends.
+// Never inspect or report the provider's text.
+fn abrupt_read_end(error: &WebSocketError) -> bool {
+    match error {
+        WebSocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+        WebSocketError::Io(source) => matches!(
+            source.kind(),
+            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+        ),
+        _ => false,
+    }
+}
+
 fn socket_end_reason(message: &Option<Result<Message, WebSocketError>>) -> &'static str {
     match message {
         None | Some(Err(WebSocketError::ConnectionClosed | WebSocketError::AlreadyClosed)) => {
@@ -998,9 +1033,7 @@ fn socket_end_reason(message: &Option<Result<Message, WebSocketError>>) -> &'sta
         }
         Some(Err(WebSocketError::Capacity(_))) => "message_too_large",
         Some(Err(WebSocketError::Utf8(_))) => "invalid_utf8",
-        Some(Err(WebSocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
-            "connection_reset"
-        }
+        Some(Err(error)) if abrupt_read_end(error) => "connection_reset",
         Some(Err(WebSocketError::Protocol(
             ProtocolError::SendAfterClosing | ProtocolError::ReceivedAfterClosing,
         ))) => "connection_closing",
@@ -1133,10 +1166,13 @@ impl TeslaStreamSupervisor {
             end_reason: "credential_unavailable",
             retry: RetryState::default(),
             stable_end: false,
+            subscribed_reset: false,
+            last_delivery_at: None,
             unknown_error_type: None,
             last_delivered: None,
             moving: false,
         };
+        let mut moving_reset_since = None;
         let mut delay = start_delay(self.draw());
         // A two-second state check plus another full second of startup
         // jitter can hide all of a three-second drive. Keep a random
@@ -1161,8 +1197,26 @@ impl TeslaStreamSupervisor {
             }
             match self.attempt(&mut shutdown, &audit, &mut run).await {
                 Outcome::Stop(result) => return result,
-                Outcome::TerminalCredential => delay = terminal_credential_delay(self.draw()),
+                Outcome::TerminalCredential => {
+                    moving_reset_since = None;
+                    delay = terminal_credential_delay(self.draw());
+                }
                 Outcome::Failed(class) => {
+                    // Fresh moving data on a stable subscription followed by
+                    // a reset without a Close can lose hundreds of points.
+                    // Never accelerate connection failures, explicit closes,
+                    // server errors, refusals or weak evidence of motion.
+                    let now = Instant::now();
+                    if !run.subscribed_reset || !run.moving || class != FailureClass::Transport {
+                        moving_reset_since = None;
+                    } else if run.stable_end {
+                        moving_reset_since = run
+                            .last_delivery_at
+                            .filter(|last| {
+                                now.saturating_duration_since(*last) <= Duration::from_secs(3)
+                            })
+                            .map(|_| now);
+                    }
                     // R37: counters first, then the delay; the event follows the
                     // rows of the ended session (R47).
                     if run.stable_end {
@@ -1175,7 +1229,19 @@ impl TeslaStreamSupervisor {
                         };
                     } else {
                         run.retry.on_session_end(&class);
-                        delay = next_delay(&class, &run.retry, self.draw());
+                        let draw = self.draw();
+                        delay = next_delay(&class, &run.retry, draw);
+                        if moving_reset_since.is_some_and(|since| {
+                            now.saturating_duration_since(since) < Duration::from_secs(60)
+                        }) {
+                            // The first two waits still take at least a second
+                            // each. After that, 2 to 2.5 s permits at most 31
+                            // retries in the first minute even on instant resets.
+                            // Do not reset the normal outage clock or counters.
+                            let cap = Duration::from_millis(1_500)
+                                + super::policy::jittered(Duration::from_secs(1), draw);
+                            delay = delay.min(cap);
+                        }
                     }
                     // One payload-free reason for EVERY ended attempt, including
                     // changes of cause within an outage that C3 summarises once.
@@ -1511,6 +1577,7 @@ impl TeslaStreamSupervisor {
             }
         }
         run.stable_end = false;
+        run.subscribed_reset = false;
         run.unknown_error_type = None;
         run.end_reason = "credential_unavailable";
         // Step 2: credential before network. Any error here means no network use
@@ -2045,10 +2112,12 @@ impl TeslaStreamSupervisor {
                         Some(Err(WebSocketError::Capacity(_))) => {
                             return SessionEnd::protocol(true);
                         }
+                        Some(Err(error)) if abrupt_read_end(&error) => {
+                            run.subscribed_reset = true;
+                            return SessionEnd::socket_gone(FailureClass::Transport);
+                        }
                         Some(Err(WebSocketError::Protocol(
-                            ProtocolError::ResetWithoutClosingHandshake
-                            | ProtocolError::SendAfterClosing
-                            | ProtocolError::ReceivedAfterClosing,
+                            ProtocolError::SendAfterClosing | ProtocolError::ReceivedAfterClosing,
                         ))) => return SessionEnd::socket_gone(FailureClass::Transport),
                         Some(Err(WebSocketError::Protocol(_) | WebSocketError::Utf8(_))) => {
                             let mut end = SessionEnd::protocol(false);
@@ -2301,6 +2370,7 @@ impl TeslaStreamSupervisor {
                 return Step::End(end);
             }
             state.counts.accepted += 1;
+            run.last_delivery_at = Some(queued_at);
             run.last_delivered = Some(update);
         }
         Step::Continue
