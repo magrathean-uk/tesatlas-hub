@@ -1524,6 +1524,15 @@ pub(crate) struct PublicationGate {
     _file: File,
 }
 
+impl Drop for PublicationGate {
+    /// Releases the lock itself instead of only closing the file. A child that
+    /// another thread is starting holds a copy of the descriptor until it runs
+    /// its own program, and would keep the gate busy for that moment.
+    fn drop(&mut self) {
+        let _ = flock(&self._file, FlockOperation::Unlock);
+    }
+}
+
 /// One catalogue/pack backup point held under the publication gate from
 /// capacity admission through the final immutable copy.
 pub(crate) struct HubBackupSnapshot<'a> {

@@ -799,6 +799,13 @@ const LEDGER: &[Pin] = &[
             "The paused Linux recorder work joins main. Its thirty changes were each reviewed at revision 7 as giving the same output: private staging and archive compression, space admission, the order of removals, reuse of a verified capture for corrected rows, and which observations the live recorder stores. A stage holds raw source rows, so the reading rules of revision 8 apply after it as before, and an archive of revision 7 is captured again. An unchanged import or rebuild at the fold trigger keeps its served base instead of publishing a fresh one. The same source rows give the same projected rows and packs.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "eb364a7de4413d2ec3413b809ff5e7724a48722906f21033e2abd931973bd3b7",
+        decision: Decision::NoOutputChange(
+            "The publication gate unlocks itself when it is dropped, and the recording reserve reads the free space through the function that backups use. Neither reads or writes a history row.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -897,6 +904,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1b0e49942153f60fb35ad8824481ab58650bc41a6cfa2c5be57689f340fbb2ea",
     "55fbd13994830b4792e22d11aec092116764e40d8bb804a66ea204f063b55aa3",
     "6c595c7fbde74aa2a4e0bb291c2594c36d16dfa3c4464eaac2015ecca0d3b158",
+    "a5b37ef43a53ff99bf536692725a2a9e46214878082eace2e7f7ef779d000890",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

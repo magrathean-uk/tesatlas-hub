@@ -956,7 +956,7 @@ impl Write for VolumeFile {
     }
 }
 
-fn available_bytes(path: &Path) -> Result<u64, DataRecoveryError> {
+pub(crate) fn available_bytes(path: &Path) -> Result<u64, DataRecoveryError> {
     #[cfg(test)]
     if let Some(available) = space_seam::available(path) {
         return Ok(available);

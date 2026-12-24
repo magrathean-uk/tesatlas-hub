@@ -71,10 +71,9 @@ impl RecordingSpace {
         if !self.release_check_due(now) {
             return;
         }
-        let Ok(volume) = rustix::fs::statvfs(database) else {
+        let Ok(available) = crate::data_recovery::available_bytes(database) else {
             return;
         };
-        let available = volume.f_bavail.saturating_mul(volume.f_frsize);
         // Releasing is always allowed. Only the maintenance path may
         // replenish a partial reserve after the cooldown.
         if self.half_released && !may_allocate && available >= Self::RELEASE_BELOW {
@@ -169,6 +168,34 @@ impl HubStore {
 #[cfg(test)]
 mod recording_space_tests {
     use super::*;
+    use crate::data_recovery::space_seam;
+
+    /// Answers the free-space question itself, so that a full or a small test
+    /// volume does not decide the result.
+    struct Room;
+
+    impl Room {
+        fn of(mebibytes: u64) -> Self {
+            space_seam::set(move |_| Some(mebibytes * 1024 * 1024));
+            Self
+        }
+    }
+
+    impl Drop for Room {
+        fn drop(&mut self) {
+            space_seam::clear();
+        }
+    }
+
+    #[test]
+    fn a_small_volume_gets_no_recording_space() {
+        let dir = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(dir.path()).unwrap();
+        let _room = Room::of(64);
+        let run = store.for_recording_run(true);
+        let space = run.recording_space.as_ref().unwrap();
+        assert!(space.lock().unwrap().file.is_none());
+    }
 
     #[test]
     fn a_held_reserve_is_probed_at_most_once_a_second() {
@@ -193,6 +220,7 @@ mod recording_space_tests {
                 .collect::<HashSet<_>>()
         };
         let before = names();
+        let _room = Room::of(256);
         let windowed = store.for_recording_run(false);
         assert!(store.recording_space.is_none());
         assert!(windowed.recording_space.is_none());
@@ -240,6 +268,7 @@ mod recording_space_tests {
         let dir = crate::private_tempdir().unwrap();
         let db = dir.path().join("db");
         File::create(&db).unwrap();
+        let _room = Room::of(256);
         let mut space = RecordingSpace::default();
         let now = Instant::now();
         let held = |s: &RecordingSpace| {
