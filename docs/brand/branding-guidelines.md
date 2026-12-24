@@ -44,8 +44,9 @@ A modified distribution should state substantially:
 ## Third-party marks
 
 Use other names only to identify what Hub works with, in the fewest words
-needed. Hub does not name the software it imports from: write "source
-application" and "source database". Where a name's owner publishes a trade-mark
+needed. Name the software Hub imports from only where a guide or a compatibility
+statement needs it. Elsewhere, write "source application" and "source database".
+Where a name's owner publishes a trade-mark
 policy, use that name only as the policy permits or as its owner has agreed in
 writing. Do not copy third-party logos, trade dress or product artwork without
 a documented right to do so.

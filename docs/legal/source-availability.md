@@ -58,23 +58,14 @@ The build helpers generate exact dependency inventories and source evidence
 from the locked inputs:
 
 ```sh
-python3 scripts/go-proxy-evidence.py --repo . \
-  --verify-dir dist/go-proxy-evidence
-python3 scripts/fleet-telemetry-evidence.py --repo . \
-  --verify-dir dist/fleet-telemetry-evidence
-python3 scripts/legal-bundle.py --repo . \
-  --go-proxy-evidence dist/go-proxy-evidence \
-  --fleet-telemetry-evidence dist/fleet-telemetry-evidence \
-  --verify-dir dist/dependency-legal
+python3 scripts/legal-bundle.py --repo . --verify-dir dist/dependency-legal
 ```
 
-Fleet evidence includes the pinned upstream source and the source ZIP plus
-`go.mod` for each locked runtime module. Go command-proxy evidence includes the
-locked upstream module sources and tracked overlay. Rust dependency evidence is
-generated with `scripts/rust-source-evidence.py` from `Cargo.lock`. It holds
-every locked crate archive and, for a Git dependency such as Tesatlas Compute,
-the locked commit object and the source tree of that commit. Verification checks
-the tree against the commit without network access.
+Rust dependency evidence is generated with
+`scripts/rust-source-evidence.py` from `Cargo.lock`. It holds every locked crate
+archive and, for a Git dependency such as Tesatlas Compute, the locked commit
+object and the source tree of that commit. Verification checks the tree against
+the commit without network access.
 
 ```sh
 cargo fetch --locked

@@ -43,10 +43,10 @@ must include the exact locked source or an independently durable, version-bound
 source location, plus an accompanying notice that tells recipients how to
 obtain it. A licence text or repository homepage alone is not a source offer.
 
-Generate `scripts/legal-bundle.py` after unsigned sidecar evidence and before
-platform packaging. Every distributed package must embed that exact verified
-bundle; release evidence must recompute the Rust material, verify the Go and
-Fleet locks, and byte-compare every packaged component.
+Generate the bundle with `scripts/legal-bundle.py` before platform packaging.
+Every distributed package must embed that exact verified bundle; release
+evidence must recompute the Rust material and byte-compare every packaged
+component.
 
 When a package declares a standard SPDX expression but its archive omits the
 licence text, release evidence may use only the pinned canonical SPDX corpus in

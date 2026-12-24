@@ -24,86 +24,14 @@ and no-redirect 30-second token exchange from Tesla Auth `v0.15.0`, revision
 The Wry/Tao GUI and Rust dependency graph are not bundled; macOS uses native
 WebKit, CryptoKit, Security, and URLSession.
 
-## Tesla Vehicle Command SDK
+## Retired companion programs
 
-The macOS service and optional Debian Fleet package separately bundle Tesla's
-official `tesla-http-proxy` from
-`https://github.com/teslamotors/vehicle-command`, release `v0.4.1`, revision
-`49977a18fd68567501d59e16a6c9e4a8b9348544`. It is Apache-2.0 licensed and is
-built with Go 1.27.4 exactly. A private source copy receives the tracked
-`packaging/tesla-command-proxy/0001-go-1.27-runtime-defaults.patch`
-(SHA-256
-`93a464c0e3a276d6c2c379ac33bb92ab10301cda7ddfb13cd7b155c7da8f87bc`).
-The patch updates the module requirements in `go.mod` and `go.sum`, and adds a
-dated file-level change notice and `godebug default=go1.27` to `go.mod`; the
-resulting `go.mod` SHA-256 is
-`8f7bb08108b8080cf0e9c361405405f3701cabc54f8bcb13e5c960080759781f`.
-The
-macOS build uses `CGO_ENABLED=1`, `GOOS=darwin`, `GOARCH=arm64`, and
-`MACOSX_DEPLOYMENT_TARGET=13.0`; Debian amd64 and ARM64 builds use
-`CGO_ENABLED=0`. The directive prevents the older upstream module directive
-from re-enabling legacy cryptographic compatibility defaults. No upstream source is
-linked into the Rust Hub; the proxy remains a separately executed program.
-
-Each macOS and Linux target has deterministic Go source, dependency inventory,
-SPDX SBOM, notices and a byte-identical clean-rebuild receipt generated on the
-reviewed macOS release host. The cross-platform source lock covers the complete
-20-module union, including Linux-only D-Bus and libsecret dependencies. Each
-receipt records its exact target, proxy, Go and compiler hashes plus GOROOT,
-Xcode and SDK identities. The signed app
-binds both the unsigned proxy digest and evidence-manifest digest; release
-checksums and signed candidate provenance bind every evidence component. The
-source archive includes both unchanged upstream module archives and the exact
-tracked overlay used to produce the modified `go.mod`.
-
-Debian release evidence additionally binds the matching Linux-target receipt
-to the packaged sidecar bytes, while a native signed Debian attestation records
-the same sidecar identities and bounded native execution. Cross-target rebuild
-and native execution are separate proof gates.
-
-The package contains only the proxy executable and applicable notices. Its
-command-authentication private key, TLS private key, certificate, OAuth
-tokens, and session cache are created or supplied at runtime below the user's
-private Hub data directory.
-
-## Tesla Fleet Telemetry receiver bridge
-
-The Fleet Telemetry bridge is built separately from Tesla's official receiver
-at `https://github.com/teslamotors/fleet-telemetry`; the macOS service package
-and optional Debian Fleet package bundle it. The reviewed release is `v0.9.4`, revision
-`d64c73ab65e7c5fb5fc12b35fe507e2c6054227b` (Apache-2.0). The locked upstream
-archive SHA-256 is
-`a30818d9d832cf6dcec7cf0d61b780d4bea52cc7c9f8edb31a111bc0f25cd6b9`.
-
-The build applies
-`packaging/fleet-telemetry-bridge/0001-tesatlas-http-dispatcher.patch`
-(SHA-256
-`196f33e7e05b880a16540accfcabf6f0abc88e560a61dd42544789f714272a83`)
-to a temporary private source copy. That patch adds the bounded Tesatlas loopback dispatcher and its configuration, and changes the receiver's debug log to record the record type instead of the raw telemetry payload. It forwards decoded `V` and
-connectivity records to
-`http://127.0.0.1:8080/v1/internal/fleet-telemetry`; vehicle records are
-acknowledged only after Hub accepts them. The build then replaces the upstream
-`go.mod` and `go.sum` with the tracked
-`packaging/fleet-telemetry-bridge/module-graph/go.mod` (SHA-256
-`5ad70b954f7da4ed26b820a8cd43b880aa77fe0ec08851d65506d60f45d0ab19`) and
-`go.sum` (SHA-256
-`352c1765e77e30087e74696e22d7d97ad169c775134d674376ff955e24557907`), which
-update the module requirements; the replacement `go.mod` carries a change notice. The bridge lock records both digests. The
-bridge is built with Go 1.27.4 exactly, `CGO_ENABLED=0`, `-trimpath`, and stripped symbols for Darwin amd64 and
-ARM64 plus Linux amd64 and ARM64. The CGO-only Kafka and ZMQ integrations are
-unavailable in this build; the Tesatlas runtime configuration selects only the
-fixed loopback dispatcher.
-
-Every Go source file the patch changes carries a dated Tesatlas change notice. Release Fleet
-evidence includes the exact upstream archive and the exact source zip and
-`go.mod` for every locked runtime module, including the EPL-2.0 Paho MQTT
-component, with directions in the generated third-party notice.
-
-The receiver remains a separately executed program; no upstream Go source is
-linked into the Rust Hub. Public receiver certificate/key material and the
-private loopback bearer are runtime deployment inputs and are never bundled.
-The Debian package carries neither program: it ships only `tesatlas-hub`, and its
-sidecar digest lock is retired.
+Earlier source states built Tesla's `tesla-http-proxy`
+(https://github.com/teslamotors/vehicle-command) and a modified Fleet Telemetry
+receiver (https://github.com/teslamotors/fleet-telemetry), both Apache-2.0, as
+separate programs for the macOS app. The current source contains neither the
+patches nor the build of either program, and no package carries them. The
+records for an earlier build are in the source commit it was built from.
 
 ## File classification
 

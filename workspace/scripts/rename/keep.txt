@@ -67,9 +67,8 @@ literal:teslatlas-credential-restore-
 literal:teslatlas-encrypted-restore-
 literal:teslatlas-restore-sweep-
 literal:teslatlas-hub-removals
-# The website domain moves only on G's purchase and DNS (scope); the URL migration note records live external URLs
+# The former website domain, still named in dated records
 literal:teslatlas.eu
-NEXT-RELEASE-URLS.md
 # Media types the Hub emits (described by the kept profiles): unchanged until the App lockstep batch
 literal:application/vnd.teslatlas.physical-delta+sqlite+zstd
 literal:application/vnd.teslatlas.sync-pack

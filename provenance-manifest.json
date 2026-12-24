@@ -611,7 +611,6 @@
       "rationale": "Hub source, guidance and documentation added after the previous manifest revision (October 2026). This treatment does not prove chain of title.",
       "paths": [
         "AGENTS.md",
-        "NEXT-RELEASE-URLS.md",
         "REUSE.toml",
         "docs/development/v7/compute-over-cap-months.md",
         "docs/development/v7/device-vehicle-scope.md",

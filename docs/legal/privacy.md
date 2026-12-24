@@ -23,25 +23,29 @@ A person or organisation deciding why and how deployment data is processed ordin
 Magrathean is responsible for personal data it actually receives for its own purposes, including support, website, security reports, commercial services or hosted infrastructure.
 
 Before submitting diagnostics, support material, security reports, or other
-personal data, read the live [Magrathean privacy notice](https://teslatlas.eu/privacy/).
+personal data, read the live [Tesatlas Hub privacy notice](https://magrathean.uk/solutions/tesatlas/hub/privacy/).
 That notice must describe these flows accurately.
 
 ## Optional geocoder-provider disclosure
 
-Geocoding is disabled by default and has no public default provider. Enabling
-it requires an operator-supplied HTTPS endpoint. For each uncached lookup, Hub
-sends the vehicle's precise latitude and longitude, zoom level 19, requested
-language, Hub user agent, operator IP address, and ordinary request metadata to
-that provider. A successful response can contain a precise street address and
+Geocoding is disabled by default. The Mac app offers it as a choice that is off
+until you tick it; turning it on there sets the endpoint to the public
+OpenStreetMap Nominatim service (https://nominatim.openstreetmap.org/), run by
+the OpenStreetMap Foundation, unless another endpoint is already set. In every
+other installation you supply an HTTPS endpoint yourself. For each uncached
+lookup, Hub sends the vehicle's precise latitude and longitude, zoom level 18,
+requested language, Hub user agent, operator IP address, and ordinary request
+metadata to that provider. A successful response can contain a precise street address and
 provider identifiers; Hub caches that response with the lookup coordinate in
 the operator-controlled database.
 
 The operator selects the recipient and is responsible for its privacy,
-retention, transfer, attribution, database-right, and rate-limit terms. Use a
-self-hosted or otherwise authorised Nominatim-compatible service; do not assume
-the public OpenStreetMap Foundation Nominatim service permits vehicle tracking,
-bulk enrichment, or submission of personal data. Disable all geocoder egress
-with `geocoder.enabled = false`.
+retention, transfer, attribution, database-right, and rate-limit terms. The
+public Nominatim service has its own usage policy
+(https://operations.osmfoundation.org/policies/nominatim/). Read it before you
+turn geocoding on, and use a self-hosted or otherwise authorised
+Nominatim-compatible service if your use does not fit it. Disable all geocoder
+egress with `geocoder.enabled = false`.
 
 ## Optional terrain-provider disclosure
 
