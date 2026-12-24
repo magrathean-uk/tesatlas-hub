@@ -39,6 +39,8 @@ fn millis(milliseconds: u64) -> Duration {
 /// How a scripted session ends.
 #[derive(Clone)]
 enum End {
+    /// The subscribed socket disappears without a WebSocket Close.
+    Reset,
     /// The server sends a Close frame with this code.
     Close(u16),
     /// The server sends a `control:hello` with this `code`.
@@ -126,6 +128,10 @@ async fn play(conn: Conn, plan: Plan) {
             }
             idle(&mut ws, secs(end_after)).await;
             match end {
+                End::Reset => {
+                    ws.log.mark(format!("end:{index}"));
+                    return;
+                }
                 End::Hold => {}
                 End::Close(code) => {
                     ws.log.mark(format!("end:{index}"));
@@ -2241,6 +2247,102 @@ async fn collector_m04_t12_sixty_second_glitch_recovers_within_thirty_seconds() 
         for jitter in [0.0, 1.0] {
             m04_t12_replay_outage(60, class, jitter, false).await;
         }
+    }
+}
+
+fn established_stream_before_reset(last: &str, idle_secs: u64) -> Plan {
+    Plan::data(
+        vec![
+            (0, u(T0, V1)),
+            (30, u(T0 + 30_000, V1)),
+            (30, u(T0 + 60_000, last)),
+        ],
+        idle_secs,
+        End::Reset,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_reset_retries_are_brief_bounded_and_keep_the_outage_counters() {
+    for draw in [0.0, 1.0] {
+        let mut plans = vec![established_stream_before_reset(V1, 1)];
+        plans.extend(vec![Plan::ends(End::Reset); 36]);
+        plans.push(Plan::hold());
+        let peer = plan_peer(plans).await;
+        let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
+        rig.jitter = vec![draw; 48];
+        let mut run = rig.start();
+        peer.log.wait_for("accept", 38).await;
+        let mut elapsed = Duration::ZERO;
+        let mut rapid = 0;
+        let waits = delays(&peer);
+        assert_eq!(waits.len(), 37);
+        // The quiet reconnect precedes the ordinary outage clock.
+        let slow_at = waits[0] + secs(300);
+        for (i, delay) in waits.into_iter().enumerate() {
+            if elapsed < secs(60) {
+                assert!((secs(1)..=millis(2500)).contains(&delay), "{i}: {delay:?}");
+                if i >= 2 {
+                    assert!(delay >= secs(2));
+                }
+                rapid += 1;
+            } else if elapsed >= slow_at {
+                assert!((secs(150)..=secs(300)).contains(&delay));
+            } else {
+                let remaining = (slow_at - elapsed).max(secs(1));
+                assert_eq!(
+                    delay,
+                    secs(if draw == 0.0 { 15 } else { 30 }).min(remaining)
+                );
+            }
+            elapsed += delay;
+        }
+        assert!((24..=31).contains(&rapid));
+        assert_min_spacing(&peer);
+        run.shut_down().await.expect("shutdown");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_reset_only_follows_recent_motion_and_never_overrides_a_server_end() {
+    let parked = "0,12345.6,80,25,,10.5,20.25,15,P,241.25,230.5,182";
+    for first in [
+        established_stream_before_reset(parked, 1),
+        established_stream_before_reset(V1, 10),
+    ] {
+        let peer = plan_peer(vec![
+            first,
+            Plan::ends(End::Reset),
+            Plan::ends(End::Reset),
+            Plan::ends(End::Reset),
+            Plan::hold(),
+        ])
+        .await;
+        let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
+        peer.log.wait_for("accept", 5).await;
+        assert_eq!(delays(&peer), [secs(1), secs(1), secs(2), secs(4)]);
+        run.shut_down().await.expect("shutdown");
+    }
+    for (end, wait) in [
+        (End::Close(1000), secs(4)),
+        (End::Close(1013), secs(150)),
+        (End::Error("vehicle_disconnected"), secs(4)),
+    ] {
+        let peer = plan_peer(vec![
+            established_stream_before_reset(V1, 1),
+            Plan::ends(End::Reset),
+            Plan::ends(End::Reset),
+            Plan::ends(end),
+            Plan::ends(End::Reset),
+            Plan::hold(),
+        ])
+        .await;
+        let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
+        peer.log.wait_for("accept", 6).await;
+        let waits = delays(&peer);
+        assert_eq!(waits[3], wait);
+        assert!(waits[4] >= secs(4));
+        run.shut_down().await.expect("shutdown");
     }
 }
 

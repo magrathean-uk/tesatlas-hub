@@ -143,7 +143,7 @@ impl HubStore {
                 commit.car_id,
                 "position",
                 position.drive_id,
-                position,
+                &Self::recorder_position_value(position)?,
             )?;
         }
         for sample in &delta.open_charge_samples {
@@ -362,8 +362,18 @@ impl HubStore {
             );
             positions_written += 1;
         }
+        // When a close also moves or rewrites a position, the terrain
+        // consumer compares the complete group of journal rows, including
+        // children from later pages. Keep that whole drive in full form.
+        let rewritten_drives = delta
+            .positions
+            .iter()
+            .filter_map(|position| position.drive_id)
+            .chain(delta.recompute_drive_ids.iter().copied())
+            .collect::<std::collections::HashSet<_>>();
         for drive in &delta.drives {
-            for_each_open_child_page(
+            let compact = !rewritten_drives.contains(&drive.id);
+            drain_open_child_pages(
                 transaction,
                 &vehicle_key,
                 OpenChildKind::Position,
@@ -379,17 +389,27 @@ impl HubStore {
                     if position.date_ms > drive.end_date_ms {
                         position.drive_id = None;
                     }
-                    terrain_requests.extend(
+                    let applied = if compact && position.drive_id == Some(drive.id) {
+                        let json =
+                            serde_json::to_string(&Self::recorder_position_value(&position)?)
+                                .map_err(StoreError::SerializeLifecycleRow)?;
+                        Self::write_materialised_position_json(
+                            transaction,
+                            commit,
+                            &position,
+                            json,
+                        )?
+                    } else {
                         Self::write_materialised_position(transaction, commit, &position)?
-                            .recompute_drive_ids,
-                    );
+                    };
+                    terrain_requests.extend(applied.recompute_drive_ids);
                     positions_written += 1;
                     Ok(())
                 },
             )?;
         }
         for drive_id in &delta.discarded_drive_ids {
-            for_each_open_child_page(
+            drain_open_child_pages(
                 transaction,
                 &vehicle_key,
                 OpenChildKind::Position,
@@ -430,7 +450,7 @@ impl HubStore {
             samples_written += 1;
         }
         for charge in &delta.charges {
-            for_each_open_child_page(
+            drain_open_child_pages(
                 transaction,
                 &vehicle_key,
                 OpenChildKind::ChargeSample,
@@ -459,14 +479,6 @@ impl HubStore {
             transaction
                 .execute(
                     "DELETE FROM lifecycle_open_rows
-                     WHERE vehicle_id = ?1 AND domain = 'position'
-                       AND parent_source_row_id = ?2",
-                    params![vehicle_key, drive.id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
-            transaction
-                .execute(
-                    "DELETE FROM lifecycle_open_rows
                      WHERE vehicle_id = ?1 AND domain = 'drive' AND source_row_id = ?2",
                     params![vehicle_key, drive.id],
                 )
@@ -476,28 +488,12 @@ impl HubStore {
             transaction
                 .execute(
                     "DELETE FROM lifecycle_open_rows
-                     WHERE vehicle_id = ?1 AND domain = 'position'
-                       AND parent_source_row_id = ?2",
-                    params![vehicle_key, drive_id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
-            transaction
-                .execute(
-                    "DELETE FROM lifecycle_open_rows
                      WHERE vehicle_id = ?1 AND domain = 'drive' AND source_row_id = ?2",
                     params![vehicle_key, drive_id],
                 )
                 .map_err(StoreError::LifecycleWrite)?;
         }
         for charge in &delta.charges {
-            transaction
-                .execute(
-                    "DELETE FROM lifecycle_open_rows
-                     WHERE vehicle_id = ?1 AND domain = 'charge_sample'
-                       AND parent_source_row_id = ?2",
-                    params![vehicle_key, charge.id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
             transaction
                 .execute(
                     "DELETE FROM lifecycle_open_rows
@@ -582,14 +578,42 @@ impl HubStore {
         Ok((positions_written, samples_written))
     }
 
+    /// Only for private recorder rows. A stream position often has no
+    /// climate, heater or tyre readings. Omit those nulls from the open
+    /// row and its copies on a plain drive close.
+    /// Previous readers decode an omitted option as None. Keep the parent
+    /// link explicit even for a standalone position. Public rows and both
+    /// sync layouts still use the ordinary ProjectionPosition serialiser.
+    fn recorder_position_value(
+        position: &crate::hub_pack::ProjectionPosition,
+    ) -> Result<serde_json::Value, StoreError> {
+        let mut value =
+            serde_json::to_value(position).map_err(StoreError::SerializeLifecycleRow)?;
+        if let serde_json::Value::Object(fields) = &mut value {
+            fields.retain(|field, item| !item.is_null() || field == "drive_id");
+        }
+        Ok(value)
+    }
+
     /// Write one materialised position and its sync mutation (C1 R11, R48).
     fn write_materialised_position(
         transaction: &Transaction<'_>,
         commit: &LifecycleCommit<'_>,
         position: &crate::hub_pack::ProjectionPosition,
     ) -> Result<TerrainRewriteApplied, StoreError> {
+        // Standalone positions, detached children and explicit rewrites
+        // retain the complete row, including null fields, in both copies.
         let position_json =
             serde_json::to_string(position).map_err(StoreError::SerializeLifecycleRow)?;
+        Self::write_materialised_position_json(transaction, commit, position, position_json)
+    }
+
+    fn write_materialised_position_json(
+        transaction: &Transaction<'_>,
+        commit: &LifecycleCommit<'_>,
+        position: &crate::hub_pack::ProjectionPosition,
+        position_json: String,
+    ) -> Result<TerrainRewriteApplied, StoreError> {
         // A long trip closes thousands of rows under the recorder's writer
         // lock. Reuse statements on this connection while retaining the
         // per-row terrain check, mutation order and single commit.

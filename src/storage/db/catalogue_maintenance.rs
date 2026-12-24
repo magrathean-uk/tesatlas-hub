@@ -122,6 +122,249 @@ fn referenced_pack_rows_with(
     Ok(deduplicated)
 }
 
+/// One rotation looks at this many of the oldest due receipts and retires at
+/// most [`DELIVERY_CLEANUP_GROUPS`] of them. A receipt that is refused or is
+/// still owned keeps its place without holding back the receipts behind it.
+const DELIVERY_CLEANUP_CANDIDATES: usize = 4;
+const DELIVERY_CLEANUP_GROUPS: usize = 2;
+
+/// Limit automatic cleanup to whole, small receipts of this vehicle.
+/// Large migrations and unrelated objects stay on the explicit reclaim path.
+#[derive(PartialEq, Eq)]
+struct ExpiredPhysicalDelivery {
+    receipt: String,
+    objects: Vec<ExpiredDeliveryObject>,
+    bytes: i64,
+}
+
+#[derive(PartialEq, Eq)]
+struct ExpiredDeliveryObject {
+    digest: Sha256Digest,
+    bytes: i64,
+    prepared_map: bool,
+}
+
+impl ExpiredPhysicalDelivery {
+    /// A single forward clock step must never trigger a removal by a rotation.
+    /// The service's own storage reclaim goes by the wall clock alone.
+    /// Require an earlier public rotation at or after expiry, followed by
+    /// at least the full deletion grace. An idle vehicle can keep more.
+    fn due(
+        connection: &Connection,
+        head: &PendingPhysicalV3Admission,
+        now: i64,
+    ) -> Result<Vec<Self>, StoreError> {
+        let vehicle = head.vehicle_id.to_string();
+        let cutoff = now.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
+        let mut query = connection
+            .prepare(
+                // Skip pinned groups before the candidate limit. A long
+                // backup or offer must not block the rest of the queue.
+                // The full owner check still runs under the write lock.
+                "WITH pinned AS (
+                     SELECT sha256 FROM backup_pack_pins WHERE expires_at_ms > ?7
+                     UNION SELECT sha256 FROM device_pack_offers WHERE expires_at_ms > ?3
+                 )
+                 SELECT receipt_id FROM retained_physical_v3_admissions AS old
+                  WHERE vehicle_id = ?1 AND chunk_count <= ?5
+                    AND expires_at_ms - retained_at_ms = ?2
+                    AND expires_at_ms <= (
+                        SELECT retained_at_ms FROM retained_physical_v3_admissions
+                         WHERE vehicle_id = ?1 AND retained_at_ms <= ?3
+                         ORDER BY head_sequence DESC LIMIT 1)
+                    AND EXISTS (SELECT 1 FROM pending_physical_v3_admissions
+                                 WHERE vehicle_id = ?1 AND receipt_id = ?4 AND serve_state = 'public_first')
+                    AND NOT EXISTS (SELECT 1 FROM physical_v3_delta_transitions
+                                     WHERE base_receipt_id = old.receipt_id)
+                    AND (SELECT sum(compressed_bytes) FROM retained_physical_v3_packs
+                          WHERE receipt_id = old.receipt_id)
+                        + (SELECT coalesce(sum(compressed_bytes), 0) FROM prepared_map_months
+                            WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id) <= ?6
+                    AND NOT EXISTS (SELECT 1 FROM retained_physical_v3_packs
+                                     WHERE receipt_id = old.receipt_id AND sha256 IN pinned)
+                    AND NOT EXISTS (SELECT 1 FROM prepared_map_months
+                                     WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id
+                                       AND pack_sha256 IN pinned)
+                    AND (SELECT count(*) FROM prepared_map_months
+                          WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id)
+                        <= ?5 - chunk_count
+                  ORDER BY expires_at_ms, head_sequence LIMIT ?8",
+            )
+            .map_err(StoreError::Query)?;
+        let mut receipts = query
+            .query(params![
+                vehicle,
+                RETIRED_LINEAGE_PACK_RETENTION_MS,
+                cutoff,
+                head.receipt_id,
+                DELIVERY_CLEANUP_BATCH as i64,
+                DELIVERY_CLEANUP_BYTES,
+                now,
+                DELIVERY_CLEANUP_CANDIDATES as i64
+            ])
+            .map_err(StoreError::Query)?;
+        let mut due = Vec::new();
+        while let Some(row) = receipts.next().map_err(StoreError::Query)? {
+            let receipt: String = row.get(0).map_err(StoreError::Query)?;
+            let mut members: Vec<_> =
+                retained_physical_v3_rows_for(connection, -1, Some(&receipt))?
+                    .into_iter()
+                    .map(|(digest, _, bytes)| (digest, bytes, false))
+                    .collect();
+            if members.is_empty() {
+                return Err(StoreError::PhysicalV3AdmissionConflict);
+            }
+            let mut maps = connection
+                .prepare(
+                    "SELECT pack_sha256, compressed_bytes FROM prepared_map_months
+                      WHERE vehicle_id = ?1 AND input_receipt_id = ?2 ORDER BY month LIMIT ?3",
+                )
+                .map_err(StoreError::Query)?;
+            let mut rows = maps
+                .query(params![vehicle, receipt, DELIVERY_CLEANUP_BATCH as i64 + 1])
+                .map_err(StoreError::Query)?;
+            while let Some(row) = rows.next().map_err(StoreError::Query)? {
+                members.push((
+                    row.get(0).map_err(StoreError::Query)?,
+                    row.get(1).map_err(StoreError::Query)?,
+                    true,
+                ));
+            }
+            if members.len() > DELIVERY_CLEANUP_BATCH {
+                continue;
+            }
+            let mut group = Self {
+                receipt,
+                objects: Vec::new(),
+                bytes: 0,
+            };
+            for (digest, bytes, prepared_map) in members {
+                if !(1..=DELIVERY_CLEANUP_BYTES).contains(&bytes) {
+                    return Err(StoreError::LineageCatalogConflict);
+                }
+                group.bytes += bytes;
+                group.objects.push(ExpiredDeliveryObject {
+                    digest: digest
+                        .parse()
+                        .map_err(|_| StoreError::LineageCatalogConflict)?,
+                    bytes,
+                    prepared_map,
+                });
+            }
+            due.push(group);
+        }
+        Ok(due)
+    }
+
+    fn forget(
+        &self,
+        transaction: &Transaction<'_>,
+        vehicle_id: Uuid,
+        cutoff: i64,
+    ) -> Result<(), StoreError> {
+        let vehicle = vehicle_id.to_string();
+        transaction
+            .execute(
+                "DELETE FROM prepared_map_months WHERE vehicle_id = ?1 AND input_receipt_id = ?2",
+                params![vehicle, self.receipt],
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        let deleted = transaction
+            .execute(
+                "DELETE FROM retained_physical_v3_admissions WHERE vehicle_id = ?1 AND receipt_id = ?2",
+                params![vehicle, self.receipt],
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        if deleted != 1 {
+            return Err(StoreError::PhysicalV3AdmissionConflict);
+        }
+        // Every member is absent on disk. Retire spent leases and markers
+        // for just these names, without sweeping unrelated offers.
+        if device_pack_offers_present(transaction)? {
+            let mut leases = transaction
+                .prepare(
+                    "DELETE FROM device_pack_offers
+                      WHERE sha256 = ?1 AND vehicle_id = ?2 AND expires_at_ms <= ?3",
+                )
+                .map_err(StoreError::LineageCatalog)?;
+            let mut markers = transaction
+                .prepare("DELETE FROM hub_metadata WHERE key = 'expired_pack_offer:' || ?1")
+                .map_err(StoreError::LineageCatalog)?;
+            for object in &self.objects {
+                let name = object.digest.to_string();
+                leases
+                    .execute(params![name, vehicle, cutoff])
+                    .map_err(StoreError::LineageCatalog)?;
+                markers
+                    .execute([name])
+                    .map_err(StoreError::LineageCatalog)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl HubStore {
+    fn reclaim_expired_physical_deliveries(
+        &self,
+        gate: &PublicationGate,
+        connection: &Connection,
+        head: &PendingPhysicalV3Admission,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let now = now.min(retired_lineage_clock_ms()?);
+        let mut remaining = (DELIVERY_CLEANUP_BATCH, DELIVERY_CLEANUP_BYTES);
+        let mut retired = 0;
+        let mut refused = None;
+        for group in ExpiredPhysicalDelivery::due(connection, head, now)? {
+            if retired == DELIVERY_CLEANUP_GROUPS {
+                break;
+            }
+            if group.objects.len() > remaining.0 || group.bytes > remaining.1 {
+                continue;
+            }
+            // Every attempt reads its files, so each one is charged.
+            remaining.0 -= group.objects.len();
+            remaining.1 -= group.bytes;
+            let content = self.packs_dir.join("sha256");
+            let paths = group
+                .objects
+                .iter()
+                .map(|object| content.join(format!("{}.sqlite.zst", object.digest)))
+                .collect::<Vec<_>>();
+            let mut outcomes = Vec::new();
+            let result = self.remove_unretained_packs_into(
+                gate,
+                group
+                    .objects
+                    .iter()
+                    .map(|object| object.digest)
+                    .zip(paths.iter().map(PathBuf::as_path)),
+                &mut outcomes,
+                Some((&group, head, now)),
+            );
+            match result {
+                // A receipt that still has an owner, or is no longer due
+                // under the lock, reports nothing and keeps every row and file.
+                Ok(()) if outcomes.is_empty() => {}
+                Ok(()) => retired += 1,
+                // A refusal keeps that receipt for a later attempt. Go on to
+                // the receipts behind it and report the first error. A busy
+                // catalogue ends the pass, so the gate is not held for a
+                // second wait.
+                Err(error) => {
+                    let busy = matches!(error, StoreError::Begin(_));
+                    refused.get_or_insert(error);
+                    if busy {
+                        break;
+                    }
+                }
+            }
+        }
+        refused.map_or(Ok(()), Err)
+    }
+}
+
 /// Delete the retention rows that expired before `cutoff_ms`. Shared by repair
 /// and storage reclamation; each runs it after its file removal, so the rows
 /// stay retryable when a removal fails.
@@ -1286,6 +1529,16 @@ fn retained_physical_v3_pack_rows(
     connection: &Connection,
     expiry_cutoff_ms: i64,
 ) -> Result<Vec<(String, String, i64)>, StoreError> {
+    retained_physical_v3_rows_for(connection, expiry_cutoff_ms, None)
+}
+
+/// A single expired receipt goes through the same manifest and ordered
+/// descriptor checks as the live reference set, even on a cleanup retry.
+fn retained_physical_v3_rows_for(
+    connection: &Connection,
+    expiry_cutoff_ms: i64,
+    receipt: Option<&str>,
+) -> Result<Vec<(String, String, i64)>, StoreError> {
     let admissions = connection
         .prepare(
             "SELECT vehicle_id, snapshot_id, installation_id, account_id,
@@ -1293,10 +1546,11 @@ fn retained_physical_v3_pack_rows(
                     chunk_count, manifest_sha256, ordered_chunks_sha256,
                     receipt_id, retained_at_ms, expires_at_ms, manifest_json
                FROM retained_physical_v3_admissions
-              WHERE expires_at_ms > ?1 ORDER BY vehicle_id",
+              WHERE expires_at_ms > ?1 AND (?2 IS NULL OR receipt_id = ?2)
+              ORDER BY vehicle_id",
         )
         .map_err(StoreError::Query)?
-        .query_map(params![expiry_cutoff_ms], |row| {
+        .query_map(params![expiry_cutoff_ms, receipt], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

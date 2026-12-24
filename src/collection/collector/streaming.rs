@@ -2646,7 +2646,11 @@ impl StreamContext {
                 );
             }
         }
-        self.last_stream_timestamp_ms = Some(observed_at_ms);
+        // A committed gap fill does not move the stream frontier backwards.
+        self.last_stream_timestamp_ms = Some(
+            self.last_stream_timestamp_ms
+                .map_or(observed_at_ms, |last| last.max(observed_at_ms)),
+        );
 
         let queue_lag_ms = i64::try_from(queue_lag.as_millis()).unwrap_or(i64::MAX);
         if queue_lag_ms >= STREAM_QUEUE_LAG_WARN_MS && !self.queue_lagging {
@@ -2760,6 +2764,11 @@ fn persist_stream_update_with_projection(
         if matches!(result, StreamObservationResult::Committed { .. }) {
             if let Some(guard) = intake.guard {
                 guard.record_intake(committed_at.saturating_duration_since(intake.accepted_at));
+                if context.writer.last_commit_closed_session()
+                    && let Some(progress) = &guard.progress
+                {
+                    progress.session_closed.store(true, Ordering::Release);
+                }
             }
             context.report_ingestion_health(update.timestamp_ms, *queue_lag);
         }

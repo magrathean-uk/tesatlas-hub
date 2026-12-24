@@ -2828,6 +2828,29 @@ mod tests {
                 [&first.admission.receipt_id],
             )
             .expect("expire only the first retained head without another import");
+        {
+            // Publication can run again inside the deletion grace or while
+            // another owner still needs the old month. Keep its digest with
+            // the receipt until reclamation has accounted for the file.
+            let gate = reopened.acquire_publication_gate().await.unwrap();
+            PreparedMonth::prune_stale_records(&reopened, &key, &gate).unwrap();
+            let retained: String = reopened
+                .open()
+                .unwrap()
+                .query_row(
+                    "SELECT pack_sha256 FROM prepared_map_months WHERE artifact_id = ?1",
+                    [&first_id],
+                    |r| r.get(0),
+                )
+                .expect("expiry must not orphan a prepared pack at publication");
+            assert_eq!(retained, digest.to_string());
+            assert!(stored.path.exists());
+            assert!(
+                current_receipt(&reopened, &key, binding.vehicle_id, &first_id)
+                    .unwrap()
+                    .is_none()
+            );
+        }
         reopened
             .repair()
             .expect("expiry repair without new publication");

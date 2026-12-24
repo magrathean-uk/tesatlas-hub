@@ -987,12 +987,12 @@ impl VehicleScheduler {
                 }
                 false
             }
-            ProbeOutcome::Read(phase, sleep_eligible) => {
+            ProbeOutcome::Read(reply) => {
                 let hold = self.vehicles.get(&id).map(|vehicle| vehicle.hold);
                 match hold {
                     Some(VehicleHold::Service) => {
                         self.release_hold(id, "service_exited", now);
-                        self.vehicle_succeeded(id, phase, sleep_eligible, now);
+                        self.vehicle_read_succeeded(id, reply, now);
                     }
                     Some(VehicleHold::Paused(_)) => {
                         self.note_success(now);
@@ -1004,7 +1004,7 @@ impl VehicleScheduler {
                         }
                     }
                     _ => {
-                        self.vehicle_succeeded(id, phase, sleep_eligible, now);
+                        self.vehicle_read_succeeded(id, reply, now);
                     }
                 }
                 false

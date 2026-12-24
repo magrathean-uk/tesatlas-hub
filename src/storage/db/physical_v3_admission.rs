@@ -369,7 +369,7 @@ impl HubStore {
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
         let serve_state = if public { "public_first" } else { "blocked_rotation" };
         let result = self.rotate_pending_physical_v3_admission_inner(
-            &candidate, delta.as_ref(), retained_at_ms, serve_state,
+            publication_gate, &candidate, delta.as_ref(), retained_at_ms, serve_state,
         );
         // A failed commit acknowledgement can still leave both objects
         // catalogued. Give both candidates the same reference-aware cleanup.
@@ -405,6 +405,7 @@ impl HubStore {
 
     fn rotate_pending_physical_v3_admission_inner(
         &self,
+        gate: &PublicationGate,
         candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
         delta: Option<&crate::sync::physical_delta_pack::StagedPhysicalDelta>,
         retained_at_ms: i64,
@@ -440,8 +441,33 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        // Deleting the prior target cascades to its incoming delta. The
+        // prior head itself remains retained, independently of these files.
+        let displaced = if serve_state == "public_first" {
+            displaced_delivery_packs(
+                transaction
+                    .prepare(
+                        "SELECT sha256, compressed_bytes FROM physical_v3_delta_packs
+                          WHERE target_receipt_id = ?1 ORDER BY ordinal",
+                    )
+                    .map_err(StoreError::Query)?
+                    .query([&rotation.prior.receipt_id])
+                    .map_err(StoreError::Query)?,
+                &HashSet::new(),
+            )?
+        } else {
+            Vec::new()
+        };
         rotation.write(&transaction, delta, &self.packs_dir, serve_state)?;
         self.commit_physical_v3_rotation(transaction, &rotation, serve_state)?;
+        self.reclaim_displaced_delivery_packs(gate, displaced);
+        if serve_state == "public_first"
+            && let Err(error) = self.reclaim_expired_physical_deliveries(
+                gate, &connection, &rotation.next, retained_at_ms,
+            )
+        {
+            tracing::warn!(%error, "expired physical delivery cleanup deferred");
+        }
         Ok(rotation.next)
     }
 

@@ -168,6 +168,7 @@ impl SourceDbStage {
             path,
             connection,
             writable: true,
+            fresh_seal: None,
             format,
             file_identity,
             directory: staging_dir,

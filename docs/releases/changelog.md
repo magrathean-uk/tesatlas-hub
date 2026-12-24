@@ -95,8 +95,29 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   slow but steady download may finish, and a passing read error no longer deletes a
   cached tile.
 
+With the direct owner sign-in and always-on recording on Linux:
+
+- A drive refreshes temperature and tyre pressure every 15 seconds while the stream is
+  healthy, not every 60, and an active fast charge is read every five seconds. This
+  sends more requests to Tesla. Set `driving_stream_poll_seconds = 60` and
+  `charging_poll_seconds = 10` to keep the earlier intervals.
+- Positions that arrive late from the stream fill the gap they belong to in the same
+  drive, also when a full reading came in between. They never move the end of the drive
+  or the car's current position.
+- After an abrupt end of the stream during a drive, the Hub reconnects sooner.
+- A finished drive or charge is checked for publication at once.
+- On a nearly full disk the Hub gives back its 32 MiB reserve in two halves, so a second
+  burst of readings still has room.
+- The database's write-ahead log shrinks to 4 MiB after a burst.
+
 ### Imports and history
 
+- An import and a rebuild need much less temporary space and memory. On a tight disk the
+  Hub measures its compressed copy before it writes it, and a first history is admitted
+  one pack at a time.
+- A repeated import of an unchanged history keeps the packs that phones already hold.
+- Packs that a new head displaces, and small expired ones, are removed earlier. A pack
+  that a head, a download, a backup or a phone within its retention needs always stays.
 - An impossible reading of the recorder no longer stops an import. The reading is left
   empty, a position without a usable coordinate is left out, and the report counts
   both.

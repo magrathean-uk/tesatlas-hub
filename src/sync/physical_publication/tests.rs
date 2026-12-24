@@ -1387,6 +1387,143 @@ fn the_full_snapshot_admission_follows_the_stage_not_its_cap() {
     );
 }
 
+fn first_head_budget() -> u64 {
+    2 * ProtocolLimits::hub_sync_v1_1_3_schema_2_2().max_uncompressed_pack_bytes
+}
+
+#[test]
+fn first_history_budget_can_publish_both_layouts_one_pack_at_a_time() {
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+    let binding = registered_admission_binding(&store);
+    let stage = physical_stage(temp.path(), "first-budget", &[10, 11]);
+    let key = CursorKey::from_bytes([0x45; 32]);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let snapshot_id = physical_v3_snapshot_id(stage.sealed_content_digest().unwrap(), &binding);
+    let (reference, stable) = build_full_candidate(
+        &stage,
+        &temp.path().join("reference"),
+        binding.clone(),
+        snapshot_id,
+        1,
+        &key,
+        SourceDbPhysicalFragmentLimits::default(),
+        &StableChunkReuse::default(),
+    )
+    .unwrap();
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| first_head_budget()));
+    let head = prepare_first_history_physical_head(&store, &key, binding.clone(), &stage, &gate)
+        .expect("one active fragment pair and the full stage floor fit");
+    assert_eq!(head.manifest, reference.manifest);
+    let chunks = store
+        .physical_v3_stable_chunks(binding.vehicle_id, snapshot_id)
+        .unwrap()
+        .unwrap();
+    let stable = stable.unwrap();
+    assert!(!chunks.is_empty());
+    assert_eq!(chunks.len(), stable.chunks.len());
+    for (actual, expected) in chunks.iter().zip(&stable.chunks) {
+        assert_eq!(actual.sha256, expected.metadata.sha256);
+    }
+    // The caller still owns the single atomic import commit.
+    assert!(
+        store
+            .pending_physical_v3_admission_for_vehicle(binding.vehicle_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn first_history_budget_refuses_before_writing_below_the_floor() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+    let binding = registered_admission_binding(&store);
+    let mut stage = SourceDbStage::create_physical_v3(
+        temp.path().join("limited"),
+        SourceDbStageLimits {
+            minimum_free_bytes: 1024 * 1024,
+            ..stage_limits()
+        },
+    )
+    .unwrap();
+    seed_roots(&mut stage);
+    seed_updates(&mut stage, &[10]);
+    stage.seal().unwrap();
+    let key = CursorKey::from_bytes([0x45; 32]);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| first_head_budget() + 1024 * 1024 - 1));
+    let error =
+        prepare_first_history_physical_head(&store, &key, binding, &stage, &gate).unwrap_err();
+    assert!(matches!(error, SourceDbPhysicalPublicationError::Pack(
+        ProjectionPackError::InsufficientFreeSpace {required, available}
+    ) if required == first_head_budget() + 1024 * 1024 && available == required - 1));
+    assert_eq!(first_head_files(store.packs_dir()).len(), 0);
+}
+
+fn first_head_files(root: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let dir = root.join("sha256");
+    if !dir.exists() {
+        return Default::default();
+    }
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect()
+}
+
+#[test]
+fn first_history_budget_reclaims_just_created_objects_on_a_late_refusal() {
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+    let binding = registered_admission_binding(&store);
+    let stage = physical_stage(temp.path(), "late-budget", &[10, 11]);
+    let key = CursorKey::from_bytes([0x45; 32]);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let snapshot_id = physical_v3_snapshot_id(stage.sealed_content_digest().unwrap(), &binding);
+    // A previous attempt already installed exactly the head-bound object.
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(false)));
+    let (existing, _) = build_full_candidate(
+        &stage,
+        store.packs_dir(),
+        binding.clone(),
+        snapshot_id,
+        1,
+        &key,
+        SourceDbPhysicalFragmentLimits::default(),
+        &StableChunkReuse::default(),
+    )
+    .unwrap();
+    let old = first_head_files(store.packs_dir());
+    assert_eq!(old.len(), 1);
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|root| {
+        if first_head_files(root).len() > 1 {
+            0
+        } else {
+            first_head_budget()
+        }
+    }));
+    let error = prepare_first_history_physical_head(&store, &key, binding.clone(), &stage, &gate)
+        .expect_err("losing the stable layout must refuse the constrained import");
+    assert!(
+        matches!(error, SourceDbPhysicalPublicationError::Fragment(_)),
+        "{error:?}"
+    );
+    assert_eq!(first_head_files(store.packs_dir()), old);
+    assert!(
+        store
+            .physical_v3_stable_chunks(binding.vehicle_id, snapshot_id)
+            .unwrap()
+            .is_none()
+    );
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| first_head_budget()));
+    let retry = prepare_first_history_physical_head(&store, &key, binding, &stage, &gate).unwrap();
+    assert_eq!(retry.manifest, existing.manifest);
+}
+
 #[tokio::test]
 async fn stable_catalogue_declines_missing_and_corrupt_objects() {
     TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));

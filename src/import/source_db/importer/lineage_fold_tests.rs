@@ -180,6 +180,7 @@ fn capacity_route(fixture: &Fixture, used: usize, limit: usize, bounded_refresh:
             "fold and run again".to_owned()
         }
         Ok(ImportPass::Captured(_)) => panic!("a refusal captured an import"),
+        Ok(ImportPass::ChangeAtFoldTrigger) => panic!("a capacity refusal needs its own retry"),
         Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(
             HistoryRefreshLimit::TooManyChanges,
         ))) => "too many changes".to_owned(),

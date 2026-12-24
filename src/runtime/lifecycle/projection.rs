@@ -279,45 +279,86 @@ fn carry_forward(state: &mut OpenSessionState, parsed: &mut ParsedSample, fresh:
     );
 }
 
-// Remember only the times and heights needed to insert late positions
-// from the other source. Bound both tails by count. At four frames per
-// second the stream tail covers eight seconds.
+// Retain 32 positions for ordinary cross-source arrivals. A dense stream
+// can also retain up to one moving poll interval for delayed frames. The
+// extra slots accommodate the poll itself among four frames per second.
 const RECENT_MOVING_POSITIONS: usize = 32;
+const DENSE_MOVING_POSITIONS: usize = 64;
+const SHORT_REORDER_MS: i64 = 8_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct RecentPositions {
     after_ms: i64,
     before: ElevationWalk,
     frames: std::collections::VecDeque<(i64, Option<i64>)>,
+    // Retain holes before a moving poll for delayed stream frames only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_poll_ms: Option<i64>,
 }
 
 impl RecentPositions {
     fn accepts(&self, t: i64, end: i64) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .nth(RECENT_MOVING_POSITIONS)
+            .is_none_or(|&(floor, _)| t > floor)
+            && self.unseen(t, end)
+    }
+
+    fn unseen(&self, t: i64, end: i64) -> bool {
         self.after_ms < t
             && self.frames.back().is_some_and(|&(last, _)| last == end)
             && !self.frames.iter().any(|&(at, _)| at == t)
     }
 
-    fn push(&mut self, at: i64, elevation: Option<i64>) {
-        if self.frames.len() >= RECENT_MOVING_POSITIONS
-            && let Some((at, height)) = self.frames.pop_front()
-        {
+    fn accepts_delayed(&self, t: i64, tail_end: i64, end: i64) -> bool {
+        if !self.unseen(t, tail_end) {
+            return false;
+        }
+        if end.saturating_sub(t) <= SHORT_REORDER_MS {
+            return true;
+        }
+        // Beyond the original window, require a chain of measured motion.
+        // A single old endpoint across a silent period is insufficient.
+        let mut later = end;
+        for &(at, _) in self.frames.iter().rev() {
+            if later.saturating_sub(at) > SHORT_REORDER_MS {
+                return false;
+            }
+            if at < t {
+                return true;
+            }
+            later = at;
+        }
+        later.saturating_sub(self.after_ms) <= SHORT_REORDER_MS
+    }
+
+    fn trim(&mut self, newest: i64) {
+        while self.frames.len() > RECENT_MOVING_POSITIONS {
+            let (at, height) = self.frames[0];
+            if self.frames.len() <= DENSE_MOVING_POSITIONS
+                && newest.saturating_sub(at) < STREAM_REORDER_WINDOW_MS
+            {
+                break;
+            }
+            self.frames.pop_front();
             self.after_ms = at;
             self.before.step(height);
         }
-        self.frames.push_back((at, elevation));
     }
 
-    fn insert_late(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
-        while let Some(&(at, height)) = self.frames.front() {
-            if at >= t {
-                break;
-            }
-            self.before.step(height);
-            self.frames.pop_front();
-        }
-        self.after_ms = t;
-        self.before.step(elevation);
+    fn push(&mut self, at: i64, elevation: Option<i64>) {
+        self.frames.push_back((at, elevation));
+        self.trim(at);
+    }
+
+    // Keep earlier holes available when several frames arrived out of order.
+    // Fold the oldest point into the prefix only when the bounded tail fills.
+    fn insert_missing(&mut self, at: i64, elevation: Option<i64>) -> ElevationWalk {
+        let index = self.frames.partition_point(|&(t, _)| t < at);
+        self.frames.insert(index, (at, elevation));
+        self.trim(self.frames.back().expect("inserted frame").0);
         let mut walk = self.before;
         for &(_, height) in &self.frames {
             walk.step(height);
@@ -345,11 +386,13 @@ impl OpenDrive {
             return;
         }
         let mut gap = prior
+            .or_else(|| self.poll_gap.take().map(|gap| gap.through(before)))
             .filter(|gap| gap.frames.back().is_some_and(|&(at, _)| at == before))
             .unwrap_or_else(|| {
                 Box::new(RecentPositions {
                     after_ms: before,
                     before: self.elevation_walk(),
+                    last_poll_ms: None,
                     frames: std::collections::VecDeque::new(),
                 })
             });
@@ -366,6 +409,8 @@ struct PollPositionGap {
     poll_elevation: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     earlier: Option<Box<RecentPositions>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_stream_ms: Option<i64>,
 }
 
 impl PollPositionGap {
@@ -374,29 +419,41 @@ impl PollPositionGap {
             Box::new(RecentPositions {
                 after_ms: self.after_ms,
                 before: self.before_poll,
+                last_poll_ms: None,
                 frames: std::collections::VecDeque::new(),
             })
         });
         earlier.push(at, self.poll_elevation);
+        earlier.last_poll_ms = Some(at);
         earlier
     }
 
     fn accepts(&self, t: i64) -> bool {
-        t > self.after_ms
-            || self
-                .earlier
-                .as_ref()
-                .is_some_and(|earlier| earlier.accepts(t, self.after_ms))
+        later_than(t, self.last_stream_ms)
+            && (t > self.after_ms
+                || self
+                    .earlier
+                    .as_ref()
+                    .is_some_and(|earlier| earlier.accepts(t, self.after_ms)))
     }
 
     fn insert_stream(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
         if t > self.after_ms {
-            self.earlier = None;
+            let earlier = self.earlier.get_or_insert_with(|| {
+                Box::new(RecentPositions {
+                    after_ms: self.after_ms,
+                    before: self.before_poll,
+                    last_poll_ms: None,
+                    frames: std::collections::VecDeque::new(),
+                })
+            });
+            earlier.push(t, elevation);
             self.after_ms = t;
             self.before_poll.step(elevation);
         } else if let Some(earlier) = self.earlier.as_mut() {
-            self.before_poll = earlier.insert_late(t, elevation);
+            self.before_poll = earlier.insert_missing(t, elevation);
         }
+        self.last_stream_ms = Some(self.last_stream_ms.map_or(t, |last| last.max(t)));
         let mut walk = self.before_poll;
         walk.step(self.poll_elevation);
         walk
@@ -418,12 +475,33 @@ impl OpenDrive {
             && self.last_motion_at_ms == Some(before)
             && self.last_folded_at_ms == Some(before)
             && position.date_ms > before)
-            .then(|| PollPositionGap {
-                after_ms: before,
-                before_poll: self.elevation_walk(),
-                poll_elevation: position.elevation,
-                earlier: self.poll_gap.take().map(|gap| gap.through(before)),
+            .then(|| {
+                let (earlier, last_stream_ms) = if let Some(gap) = self.poll_gap.take() {
+                    let last_stream_ms = gap.last_stream_ms;
+                    (Some(gap.through(before)), last_stream_ms)
+                } else {
+                    let tail = self
+                        .stream_gap
+                        .take()
+                        .filter(|tail| tail.frames.back().is_some_and(|&(t, _)| t == before));
+                    let last_stream_ms = tail.as_ref().map(|_| before);
+                    (tail, last_stream_ms)
+                };
+                PollPositionGap {
+                    after_ms: before,
+                    before_poll: self.elevation_walk(),
+                    poll_elevation: position.elevation,
+                    earlier,
+                    last_stream_ms,
+                }
             })
+    }
+
+    fn observe_late_position(&mut self, position: &ProjectionPosition, walk: ElevationWalk) {
+        self.store_elevation_walk(walk);
+        self.position_count = self.position_count.saturating_add(1);
+        self.observe_extrema(position.speed, position.power);
+        self.observe_displacement(position.latitude, position.longitude);
     }
 
     fn store_elevation_walk(&mut self, walk: ElevationWalk) {
@@ -455,6 +533,99 @@ impl OpenDrive {
                 .max_displacement_m
                 .max(crate::location::great_circle_distance_m(from, to));
         }
+    }
+}
+
+// A stream can deliver a missing measurement after newer moving frames.
+// Its time must lie inside the durable moving tail of this same open drive.
+// A gap in the tail, a stop, an imported boundary or an uncertain endpoint cannot be
+// repaired by inferring a session from a late frame.
+// At most one default driving poll interval. Count and time limits apply
+// independently, including when a newer poll is the endpoint.
+pub(crate) const STREAM_REORDER_WINDOW_MS: i64 = 15_000;
+
+impl OpenSessionState {
+    pub(crate) fn has_stream_position_gap(&self, car_id: i64, at: i64, newest: i64) -> bool {
+        let (Some(open), Some(end)) = (self.open_drive.as_ref(), self.last_position_fact_ms) else {
+            return false;
+        };
+        if at >= newest
+            || newest > end
+            || end.saturating_sub(at) > STREAM_REORDER_WINDOW_MS
+            || !later_than(at, self.imported_drive_watermark_ms)
+            || self.last_drive_timestamp_ms != Some(end)
+            || open.car_id != car_id
+            || open.last_motion_at_ms != Some(end)
+            || open.last_folded_at_ms != Some(end)
+            || open.last_position_date_ms != Some(end)
+            || open.still_checkpoint.is_some()
+            || !open.lead_checkpoints.is_empty()
+        {
+            return false;
+        }
+        if end == newest {
+            open.stream_gap
+                .as_ref()
+                .is_some_and(|tail| tail.accepts_delayed(at, end, end))
+        } else {
+            // A newer poll can be the endpoint while the stream watermark
+            // stays behind it. Require direct evidence of both clocks.
+            open.poll_gap.as_ref().is_some_and(|gap| {
+                gap.last_stream_ms == Some(newest)
+                    && gap
+                        .earlier
+                        .as_ref()
+                        .is_some_and(|tail| tail.accepts_delayed(at, gap.after_ms, end))
+            })
+        }
+    }
+
+    /// Add one measured position. No carry-forward, transition, endpoint,
+    /// freshness, reachability or odometer update belongs to a past point.
+    pub(crate) fn fill_stream_position_gap(
+        &mut self,
+        car_id: i64,
+        newest: i64,
+        sample: &LifecycleSample,
+    ) -> Result<Option<ProjectionPosition>, LifecycleError> {
+        let at = sample.observed_at_ms;
+        if sample.observation_id <= self.last_observation_id
+            || !self.has_stream_position_gap(car_id, at, newest)
+        {
+            return Ok(None);
+        }
+        let Ok(parsed) = parse_sample(sample) else {
+            return Ok(None);
+        };
+        if parsed.kind != SourceKind::Stream
+            || parsed.drive_timestamp_ms != at
+            || !parsed.carried.position
+            || valid_coordinates(parsed.latitude, parsed.longitude).is_none()
+            || classify_drive(&parsed, parsed.carried.motion) != DriveEvidence::Motion
+        {
+            return Ok(None);
+        }
+        let open = self.open_drive.as_mut().expect("checked open drive");
+        let Some(position) = position_from_sample(
+            allocate_hub_id(&mut self.next_position_id)?,
+            Some(open.id),
+            car_id,
+            &parsed,
+        )?
+        else {
+            return Ok(None);
+        };
+        let walk = if let Some(tail) = open.stream_gap.as_mut() {
+            tail.insert_missing(at, position.elevation)
+        } else {
+            open.poll_gap
+                .as_mut()
+                .expect("checked moving poll")
+                .insert_stream(at, position.elevation)
+        };
+        open.observe_late_position(&position, walk);
+        self.last_observation_id = sample.observation_id;
+        Ok(Some(position))
     }
 }
 
@@ -492,7 +663,7 @@ fn retain_overtaken_position(
         SourceKind::Full => {
             open.stream_gap
                 .as_ref()
-                .is_some_and(|gap| gap.accepts(t, end))
+                .is_some_and(|gap| later_than(t, gap.last_poll_ms) && gap.accepts(t, end))
                 && !(parsed.charge_timestamp_ms > t
                     && classify_charge(parsed, parsed.carried.charge_session).is_plugged())
         }
@@ -511,16 +682,14 @@ fn retain_overtaken_position(
         return Ok(());
     };
     let walk = if let Some(gap) = &mut open.stream_gap {
-        gap.insert_late(t, position.elevation)
+        gap.last_poll_ms = Some(t);
+        gap.insert_missing(t, position.elevation)
     } else if let Some(gap) = &mut open.poll_gap {
         gap.insert_stream(t, position.elevation)
     } else {
         return Ok(());
     };
-    open.store_elevation_walk(walk);
-    open.position_count = open.position_count.saturating_add(1);
-    open.observe_extrema(position.speed, position.power);
-    open.observe_displacement(position.latitude, position.longitude);
+    open.observe_late_position(&position, walk);
     delta.open_drive_positions.push(position);
     Ok(())
 }

@@ -757,100 +757,63 @@ fn v2_lineage_rebase_withheld_in(connection: &Connection, vehicle_id: Uuid) -> R
         .map_err(StoreError::ImportGeneration)
 }
 
-/// The import projection state tables a swap keeps, as (table, temporary
-/// copy). Every one cascades from `sync_bases`; heads before their rows.
-const V2_LINEAGE_REBASE_IMPORT_STATE: [(&str, &str); 5] = [
-    (
-        crate::db::import_table_names::import_projection_heads_table!(),
-        "v2_rebase_import_heads",
-    ),
-    (
-        crate::db::import_table_names::import_projection_state_heads_table!(),
-        "v2_rebase_import_state_heads",
-    ),
-    (
-        crate::db::import_table_names::import_projection_state_bridges_table!(),
-        "v2_rebase_import_state_bridges",
-    ),
-    (
-        crate::db::import_table_names::import_projection_rows_table!(),
-        "v2_rebase_import_rows",
-    ),
-    (
-        crate::db::import_table_names::import_projection_state_rows_table!(),
-        "v2_rebase_import_state_rows",
-    ),
+/// Only the two projection heads and the bridge reference the base snapshot.
+/// Their rows refer to the vehicle, so moving those three references before
+/// retirement keeps the inventory in place, including the older row layout.
+const REBASE_IMPORT_HEADS: [&str; 3] = [
+    crate::db::import_table_names::import_projection_heads_table!(),
+    crate::db::import_table_names::import_projection_state_heads_table!(),
+    crate::db::import_table_names::import_projection_state_bridges_table!(),
 ];
 
-/// Copies the vehicle's import projection state into connection-private
-/// TEMP tables before the retirement's cascade removes it.
-fn copy_rebased_import_state_in_transaction(
+fn move_rebased_import_heads_in_transaction(
     transaction: &Transaction<'_>,
     vehicle_key: &str,
+    from: Uuid,
+    to: Uuid,
+    sequence: i64,
 ) -> Result<(), StoreError> {
-    for (table, copy) in V2_LINEAGE_REBASE_IMPORT_STATE {
-        transaction
-            .execute_batch(&format!(
-                "DROP TABLE IF EXISTS temp.{copy};
-                 CREATE TEMP TABLE {copy} AS SELECT * FROM main.\"{table}\" WHERE 0;"
-            ))
-            .map_err(StoreError::LineageCatalog)?;
-        transaction
-            .execute(
-                &format!("INSERT INTO temp.{copy} SELECT * FROM main.\"{table}\" WHERE vehicle_id = ?1"),
-                params![vehicle_key],
-            )
-            .map_err(StoreError::LineageCatalog)?;
+    // The replacement base is published later in this same immediate
+    // transaction. Keep foreign keys enforced at commit. SQLite resets
+    // deferral on commit or rollback; never clear it between statements.
+    let enabled: bool = transaction
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .map_err(StoreError::LineageCatalog)?;
+    if !enabled {
+        return Err(StoreError::LineageCatalogConflict);
     }
-    Ok(())
-}
-
-/// Restores the copied import projection state on the new base: the heads
-/// and the bridge name the new snapshot and head sequence, the per-row state
-/// is unchanged. A later import of the same source then diffs against the
-/// same rows and finds what it already published.
-fn restore_rebased_import_state_in_transaction(
-    transaction: &Transaction<'_>,
-    snapshot_id: Uuid,
-    head_sequence: i64,
-) -> Result<(), StoreError> {
-    let snapshot = snapshot_id.to_string();
-    let [heads, state_heads, bridges, rows, state_rows] = V2_LINEAGE_REBASE_IMPORT_STATE;
-    for (table, copy) in [heads, state_heads] {
+    transaction
+        .pragma_update(None, "defer_foreign_keys", true)
+        .map_err(StoreError::LineageCatalog)?;
+    let old = from.to_string();
+    let new = to.to_string();
+    for table in REBASE_IMPORT_HEADS {
         transaction
             .execute(
                 &format!(
-                    "INSERT INTO main.\"{table}\"(
-                        vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
-                     SELECT vehicle_id, source_id, ?1, selected_car_id, ?2 FROM temp.{copy}"
+                    "UPDATE main.\"{table}\" SET base_snapshot_id = ?3, head_sequence = ?4
+                     WHERE vehicle_id = ?1 AND base_snapshot_id = ?2"
                 ),
-                params![snapshot, head_sequence],
+                params![vehicle_key, old, new, sequence],
             )
             .map_err(StoreError::LineageCatalog)?;
-    }
-    let (table, copy) = bridges;
-    transaction
-        .execute(
-            &format!(
-                "INSERT INTO main.\"{table}\"(
-                    vehicle_id, base_snapshot_id, head_sequence, algorithm,
-                    legacy_fingerprint_sha256, logical_fingerprint_sha256)
-                 SELECT vehicle_id, ?1, ?2, algorithm,
-                        legacy_fingerprint_sha256, logical_fingerprint_sha256
-                   FROM temp.{copy}"
-            ),
-            params![snapshot, head_sequence],
-        )
-        .map_err(StoreError::LineageCatalog)?;
-    for (table, copy) in [rows, state_rows] {
-        transaction
-            .execute_batch(&format!("INSERT INTO main.\"{table}\" SELECT * FROM temp.{copy};"))
+        // An absent head is valid. A mismatched one must never follow the
+        // old base's ON DELETE CASCADE or be adopted by another vehicle.
+        let conflict: bool = transaction
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM main.\"{table}\"
+                     WHERE base_snapshot_id = ?2
+                        OR (vehicle_id = ?1 AND (base_snapshot_id <> ?3 OR head_sequence <> ?4))
+                        OR (vehicle_id <> ?1 AND base_snapshot_id = ?3))"
+                ),
+                params![vehicle_key, old, new, sequence],
+                |row| row.get(0),
+            )
             .map_err(StoreError::LineageCatalog)?;
-    }
-    for (_, copy) in V2_LINEAGE_REBASE_IMPORT_STATE {
-        transaction
-            .execute_batch(&format!("DROP TABLE temp.{copy};"))
-            .map_err(StoreError::LineageCatalog)?;
+        if conflict {
+            return Err(StoreError::LineageCatalogConflict);
+        }
     }
     Ok(())
 }
@@ -894,7 +857,13 @@ fn swap_v2_lineage_rebase_in_transaction(
             ],
         )
         .map_err(StoreError::Query)?;
-    copy_rebased_import_state_in_transaction(transaction, &vehicle_key)?;
+    move_rebased_import_heads_in_transaction(
+        transaction,
+        &vehicle_key,
+        expected.base.snapshot_id,
+        manifest.snapshot_id,
+        head_sequence,
+    )?;
     // The spans of folded collector deltas go with them; their mark stays.
     let live_history = v2_live_delta_history_in(transaction, &vehicle_key)?;
     // Compare-and-swap on the folded lineage, then its checkpoint.
@@ -907,7 +876,6 @@ fn swap_v2_lineage_rebase_in_transaction(
         )?;
     }
     publish_manifest_in_transaction(transaction, manifest, Some(&candidate.binding))?;
-    restore_rebased_import_state_in_transaction(transaction, manifest.snapshot_id, head_sequence)?;
     // The source fingerprint an import recorded stays current on the base
     // that holds its rows.
     transaction

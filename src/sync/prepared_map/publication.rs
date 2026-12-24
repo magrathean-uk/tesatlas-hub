@@ -32,7 +32,7 @@ pub(super) fn publish_selected_month_with_policy(
     rdp_evaluation_limit: u64,
     sync_directory: &dyn Fn(&Path) -> io::Result<()>,
 ) -> PreparedResult<()> {
-    prune_stale_prepared_months(store, cursor_key, now_ms)?;
+    prune_stale_prepared_months(store, cursor_key)?;
     let staging = scratch_dir(store)?;
     if let Some(month) = build_selected_month_with_limit(
         store,
@@ -48,16 +48,12 @@ pub(super) fn publish_selected_month_with_policy(
     Ok(())
 }
 
-fn prune_stale_prepared_months(
-    store: &HubStore,
-    cursor_key: &CursorKey,
-    now_ms: i64,
-) -> PreparedResult<()> {
+fn prune_stale_prepared_months(store: &HubStore, cursor_key: &CursorKey) -> PreparedResult<()> {
     let catalogue = store.open()?;
     prune_obsolete_prepared_receipts(&catalogue, cursor_key)?;
-    // A replaced head remains available only while its PhysicalV3 rebase
-    // receipt is retained. Prune catalogues at admission; pack repair can
-    // reclaim the resulting orphaned content-addressed objects later.
+    // Keep the digest with its retained receipt through expiry, deletion
+    // grace and any outstanding pins. Reclamation needs both rows to remove
+    // the files together. Serving still requires the public head or a lease.
     catalogue.execute(
         "DELETE FROM prepared_map_months AS p
          WHERE NOT EXISTS (
@@ -69,9 +65,8 @@ fn prune_stale_prepared_months(
              SELECT 1 FROM retained_physical_v3_admissions AS r
              WHERE r.vehicle_id = p.vehicle_id
                AND r.receipt_id = p.input_receipt_id
-               AND r.expires_at_ms > ?1
          )",
-        [now_ms],
+        [],
     )?;
     Ok(())
 }
@@ -280,9 +275,8 @@ impl PreparedMonth {
         store: &HubStore,
         cursor_key: &CursorKey,
         _gate: &crate::db::PublicationGate,
-        now_ms: i64,
     ) -> PreparedResult<()> {
-        prune_stale_prepared_months(store, cursor_key, now_ms)
+        prune_stale_prepared_months(store, cursor_key)
     }
 
     pub(crate) fn publish(

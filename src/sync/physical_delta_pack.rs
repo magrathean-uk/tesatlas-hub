@@ -110,6 +110,48 @@ impl Drop for CreatedPacks {
     }
 }
 
+// A rotation builds the next SQLite file before publishing its
+// predecessor. The space probe already accounts for that predecessor,
+// any input currently open and all earlier compressed chunks.
+fn require_output_room(
+    available: u64,
+    minimum_free_bytes: u64,
+) -> Result<(), PhysicalDeltaPackError> {
+    let input =
+        crate::protocol::ProtocolLimits::hub_sync_v1_1_3_schema_2_2().max_uncompressed_pack_bytes;
+    let required = minimum_free_bytes
+        .checked_add(input)
+        .and_then(|n| n.checked_add(MAX_DECODED))
+        .and_then(|n| n.checked_add(MAX_COMPRESSED))
+        .ok_or(PhysicalDeltaPackError::Capacity)?;
+    if available < required {
+        return Err(PhysicalDeltaPackError::Capacity);
+    }
+    Ok(())
+}
+
+// Enforce the compressed limit during encoding, including the final
+// frame footer. An oversized chunk must never borrow the recorder floor.
+struct CompressedOutput<'a> {
+    file: &'a mut File,
+    remaining: u64,
+}
+
+impl io::Write for CompressedOutput<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.len() as u64 > self.remaining {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let written = self.file.write(buffer)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 struct DeltaOutput {
     sqlite: tempfile::NamedTempFile,
     connection: Connection,
@@ -117,7 +159,12 @@ struct DeltaOutput {
 }
 
 impl DeltaOutput {
-    fn new(staging: &Path, metadata: &[(&str, String)]) -> Result<Self, PhysicalDeltaPackError> {
+    fn new(
+        staging: &Path,
+        metadata: &[(&str, String)],
+        minimum_free_bytes: u64,
+    ) -> Result<Self, PhysicalDeltaPackError> {
+        require_output_room(available_bytes(staging)?, minimum_free_bytes)?;
         let sqlite = tempfile::Builder::new()
             .prefix("physical-delta-")
             .suffix(".sqlite")
@@ -127,7 +174,12 @@ impl DeltaOutput {
         connection.execute_batch(
             "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;",
         )?;
-        connection.pragma_update(None, "max_page_count", (MAX_DECODED / 4096) as i64)?;
+        let page_size: i64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        let pages = (MAX_DECODED as i64)
+            .checked_div(page_size)
+            .filter(|&n| n > 0)
+            .ok_or(PhysicalDeltaPackError::Capacity)?;
+        connection.pragma_update(None, "max_page_count", pages)?;
         connection.execute_batch(DELTA_SQL)?;
         for (key, value) in metadata {
             connection.execute(
@@ -190,7 +242,7 @@ fn rotate_if_full(
     if packs.0.len() >= MAX_PACKS {
         return Err(PhysicalDeltaPackError::Capacity);
     }
-    let next = DeltaOutput::new(staging, metadata)?;
+    let next = DeltaOutput::new(staging, metadata, minimum_free_bytes)?;
     let finished = std::mem::replace(output, next);
     let ordinal = u32::try_from(packs.0.len()).map_err(|_| PhysicalDeltaPackError::Capacity)?;
     packs
@@ -322,14 +374,8 @@ pub(crate) fn prepare_changed_set_with_chunk_target(
     let months = comparison.affected_months()?;
     let staging = packs_dir.join(".staging");
     ensure_private_staging_directory(&staging)?;
-    let required = MAX_AGGREGATE_DECODED
-        .checked_add(MAX_DECODED)
-        .and_then(|n| n.checked_add(MAX_COMPRESSED))
-        .and_then(|n| n.checked_add(minimum_free_bytes))
-        .ok_or(PhysicalDeltaPackError::Capacity)?;
-    if available_bytes(&staging)? < required {
-        return Err(PhysicalDeltaPackError::Capacity);
-    }
+    // Chunks are published in turn. Their aggregate protocol limits
+    // still apply to the completed set before a receipt can be issued.
     let metadata = [
         ("payload_format", FORMAT.to_owned()),
         ("base_manifest_id", prior.snapshot_id.to_string()),
@@ -347,7 +393,7 @@ pub(crate) fn prepare_changed_set_with_chunk_target(
         ("generation", binding.generation.to_string()),
         ("selected_car_id", binding.selected_car_id.to_string()),
     ];
-    let mut output = DeltaOutput::new(&staging, &metadata)?;
+    let mut output = DeltaOutput::new(&staging, &metadata, minimum_free_bytes)?;
     let mut packs = CreatedPacks(Vec::new());
     let mut tombstones =
         db.prepare("SELECT table_name,id FROM changed_raw WHERE removed=1 ORDER BY table_name,id")?;
@@ -618,23 +664,35 @@ fn copy_target_context(
     Ok(())
 }
 
+fn compress_delta(source: &Path, file: &mut File, remaining: u64) -> io::Result<()> {
+    let source_file = File::open(source)?;
+    let output = CompressedOutput { file, remaining };
+    let mut encoder = zstd::stream::write::Encoder::new(output, 4)?;
+    HandbackBuildStop::copy(&mut source_file.take(MAX_DECODED + 1), &mut encoder)?;
+    encoder.finish()?;
+    Ok(())
+}
+
 fn publish_pack(
     source: &Path,
     packs_dir: &Path,
     minimum_free_bytes: u64,
 ) -> Result<PhysicalDeltaPack, PhysicalDeltaPackError> {
     let staging = packs_dir.join(".staging");
+    if available_bytes(&staging)?.saturating_sub(minimum_free_bytes) < MAX_COMPRESSED {
+        return Err(PhysicalDeltaPackError::Capacity);
+    }
     let mut compressed = tempfile::Builder::new()
         .prefix("physical-delta-")
         .suffix(".zst")
         .rand_bytes(PHYSICAL_DELTA_TEMP_RANDOM_BYTES)
         .tempfile_in(&staging)?;
-    {
-        let source_file = fs::File::open(source)?;
-        let mut encoder = zstd::stream::write::Encoder::new(compressed.as_file_mut(), 4)?;
-        HandbackBuildStop::copy(&mut source_file.take(MAX_DECODED + 1), &mut encoder)?;
-        encoder.finish()?;
-    }
+    compress_delta(source, compressed.as_file_mut(), MAX_COMPRESSED).map_err(
+        |error| match error.kind() {
+            io::ErrorKind::FileTooLarge => PhysicalDeltaPackError::Capacity,
+            _ => PhysicalDeltaPackError::Io(error),
+        },
+    )?;
     compressed.as_file().sync_all()?;
     let bytes = fs::metadata(compressed.path())?.len();
     if bytes == 0 || bytes > MAX_COMPRESSED || available_bytes(&staging)? < minimum_free_bytes {
@@ -769,13 +827,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn physical_delta_reserves_one_input_output_and_compressed_file_on_rotation() {
+        let mib = 1024 * 1024;
+        let floor = 512 * mib;
+        let required = floor + 528 * mib;
+        assert!(require_output_room(required, floor).is_ok());
+        assert!(matches!(
+            require_output_room(required - 1, floor),
+            Err(PhysicalDeltaPackError::Capacity)
+        ));
+        assert!(matches!(
+            require_output_room(u64::MAX, u64::MAX),
+            Err(PhysicalDeltaPackError::Capacity)
+        ));
+
+        let temporary = crate::private_tempdir().unwrap();
+        let staging = temporary.path();
+        let mut output = DeltaOutput::new(staging, &[], 0).unwrap();
+        output.evidence_rows = 128;
+        let original = output.sqlite.path().to_path_buf();
+        let mut packs = CreatedPacks(Vec::new());
+        assert!(matches!(
+            rotate_if_full(
+                &mut output,
+                &mut packs,
+                staging,
+                &[],
+                staging,
+                4096,
+                u64::MAX
+            ),
+            Err(PhysicalDeltaPackError::Capacity)
+        ));
+        assert!(packs.0.is_empty());
+        assert_eq!(output.sqlite.path(), original);
+        drop(output);
+        assert_eq!(staging.read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn physical_delta_caps_the_encoded_frame_without_changing_the_bytes() {
+        let temporary = crate::private_tempdir().unwrap();
+        let source = temporary.path().join("delta.sqlite");
+        fs::write(&source, b"synthetic complete changed set").unwrap();
+        let mut expected = Vec::new();
+        let mut encoder = zstd::stream::write::Encoder::new(&mut expected, 4).unwrap();
+        HandbackBuildStop::copy(&mut File::open(&source).unwrap(), &mut encoder).unwrap();
+        encoder.finish().unwrap();
+        let limit = expected.len() as u64;
+        let target = temporary.path().join("output");
+        let mut small = File::create(&target).unwrap();
+        let error = compress_delta(&source, &mut small, limit - 1).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert!(small.metadata().unwrap().len() < limit);
+        drop(small);
+        compress_delta(&source, &mut File::create(&target).unwrap(), limit).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), expected);
+    }
+
+    #[test]
     fn restart_cleans_abandoned_physical_delta_staging_files() {
         let temporary = crate::private_tempdir().expect("temp dir");
         let store = crate::db::HubStore::initialize(temporary.path()).expect("store");
         let staging = store.packs_dir().join(".staging");
         ensure_private_staging_directory(&staging).expect("staging directory");
         let DeltaOutput { sqlite, connection, .. } =
-            DeltaOutput::new(&staging, &[]).expect("start physical delta");
+            DeltaOutput::new(&staging, &[], 0).expect("start physical delta");
         drop(connection);
         let (_, sqlite_path) = sqlite.keep().expect("leave interrupted SQLite output");
         let (_, compressed_path) = tempfile::Builder::new()

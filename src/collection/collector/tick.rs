@@ -491,11 +491,8 @@ fn read_reply_phase(
     snapshot: &VehicleData,
     received_at_ms: i64,
     req_not_unlocked: bool,
-) -> (PollPhase, bool) {
-    let reply = (
-        poll_phase(snapshot),
-        sleep_eligible_with_policy(snapshot, req_not_unlocked),
-    );
+) -> ReadReply {
+    let reply = ReadReply::from_snapshot(snapshot, req_not_unlocked);
     let Some(record) = scheduler.vehicles.get(&vehicle_id) else {
         return reply;
     };
@@ -504,7 +501,7 @@ fn read_reply_phase(
     };
     match store.current_observed_at_ms(hub_id, provider_vehicle_data_record_type(provider)) {
         Ok(Some(stored)) if stored > observation_timestamp(snapshot, received_at_ms) => {
-            (record.phase, true)
+            ReadReply::ordinary(record.phase, true)
         }
         _ => reply,
     }
@@ -1615,10 +1612,8 @@ impl TickRun<'_> {
     /// failure is not an error of the loop: the scheduler waits (R6).
     async fn commit_now(&mut self, now: Instant) -> Result<TickOutcome, CollectorError> {
         let batch = std::mem::take(&mut self.batch);
-        let progress = self
-            .scheduler
-            .write_guard()
-            .and_then(|guard| guard.progress.clone());
+        let guard = self.scheduler.write_guard();
+        let progress = guard.and_then(|guard| guard.progress.clone());
         // Includes the deferred compatibility publication inside commit_tick.
         let work = progress.as_deref().map(LoopProgress::local_store_work);
         let outcome =
@@ -1627,6 +1622,11 @@ impl TickRun<'_> {
         if let TickOutcome::Committed { wrote, report } = &outcome {
             self.any_wrote |= *wrote;
             if let Some(report) = report {
+                if (report.drives_closed > 0 || report.charges_closed > 0)
+                    && let Some(progress) = progress
+                {
+                    progress.session_closed.store(true, Ordering::Release);
+                }
                 #[cfg(test)]
                 supervised_test_collection_finished(report).await;
                 let _ = self.terrain_wake.try_send(());
@@ -2237,10 +2237,8 @@ fn intake_latency_json(
     })
 }
 
-/// The in-process status publication (C3 R13): the latest `CollectorStatus` of
-/// the running collector, for in-process readers. Other processes read the R4
-/// tables (R66). The collector holds the process's one lease, so one value
-/// suffices.
+/// One collector lease gives one in-process status (C3 R13). Other
+/// processes read the R4 tables (R66).
 static COLLECTOR_STATUS: std::sync::OnceLock<watch::Sender<Option<CollectorStatus>>> =
     std::sync::OnceLock::new();
 
@@ -2274,6 +2272,7 @@ tokio::task_local! {
 pub struct LoopProgress {
     clock: Arc<dyn CollectorClock>,
     busy_since_ms: std::sync::atomic::AtomicI64,
+    session_closed: AtomicBool,
     history: std::sync::Mutex<StallHistory>,
 }
 
@@ -2301,6 +2300,7 @@ impl LoopProgress {
         Self {
             clock,
             busy_since_ms: Default::default(),
+            session_closed: AtomicBool::new(false),
             history: Default::default(),
         }
     }
@@ -2325,6 +2325,10 @@ impl LoopProgress {
         }
         history.active += 1;
         LocalStoreWork(self)
+    }
+
+    pub fn take_session_closed(&self) -> bool {
+        self.session_closed.swap(false, Ordering::Acquire)
     }
 
     pub fn stalls(&self) -> crate::collection::window::supervisor::StallReport {

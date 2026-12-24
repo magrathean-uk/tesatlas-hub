@@ -101,8 +101,11 @@ on the catalogue filesystem in an anonymous file. It needs at least
 128 MiB available and will skip an allocation that would take a working
 publisher below its two-pack minimum. The filesystem must support anonymous
 files and real preallocation. The OS releases the allocation on process
-exit. Below 8 MiB available, a collector write or heartbeat can release it
-early. The heartbeat checks whether it can reallocate at most once a minute.
+exit. Below 8 MiB available, a collector write or heartbeat releases
+16 MiB. Hub checks every recorder write while it holds the other half.
+A second reading below 8 MiB releases the rest. If the first reading is
+zero, or the file cannot be shortened, Hub releases all 32 MiB at once.
+Only the heartbeat can refill an active reserve, at most once a minute.
 
 Treat a release as urgent. Other writes can use the same space. Expand the
 volume or free space outside the Hub data, then verify durable writes,
@@ -110,6 +113,22 @@ open sessions, reader progress and backlog separately. Leave the catalogue,
 WAL, packs and recovery copies intact. `availableBytes` reports space
 currently available, excluding any held reserve. Publishing may need more
 free space than capture.
+
+When a working stream drops without a closing handshake during a drive,
+Hub may need more connection attempts for up to a minute. This applies
+only after a stable session delivered new moving data in the last three
+seconds. Repeated abrupt resets after subscription then have at most
+2.5 seconds of scheduled wait. Connection setup can take longer. A
+server close, refusal, back-pressure response or failed connection ends
+the shorter schedule. Check both the stream and fallback readings when
+assessing a gap. Reconnecting cannot recreate missed readings.
+
+If the stream later supplies a missing moving position, Hub can still
+add it to the same open drive within 15 seconds of its latest position.
+This depends on the last 64 measured positions. Gaps longer than eight
+seconds in the supporting motion history prevent the extended repair.
+Hub leaves the latest reading and stream timestamp alone. A stop or an
+uncertain transition can make even a recent position ineligible.
 
 If a continuous polling tick fails to store a snapshot, the running
 collector remembers its earliest failed receipt for that car. On a full

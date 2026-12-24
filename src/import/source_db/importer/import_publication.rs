@@ -335,7 +335,8 @@ fn sweep_capture_staging(
     }
 }
 
-/// Names the scratch folder an archived capture is opened in again.
+/// Names the scratch folder in which earlier versions opened an archived
+/// capture again. Only the sweep still needs it.
 const HISTORY_POSITION_REUSE_PREFIX: &str = "history-position-reuse-";
 
 /// Removes the source captures and scratch folders that killed imports left
@@ -365,6 +366,21 @@ fn sweep_abandoned_captures(store: &HubStore, _publication_gate: &PublicationGat
             tracing::warn!(kind = ?error.kind(), "could not remove an interrupted import's scratch folder");
         }
     }
+}
+
+/// What a killed import left is settled before the next one captures. Its marked
+/// captures go first. Its interrupted publication is then finished (or dropped,
+/// or refused) before the new import may record its own (issue #60). The sweep
+/// takes the unmarked captures and scratch folders of earlier versions.
+fn settle_interrupted_imports(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    publication_gate: &PublicationGate,
+) -> Result<(), SourceDbImportError> {
+    crate::source_db_stage::reclaim_direct_captures(store, publication_gate)?;
+    resume_import_publications(store, cursor_key, publication_gate)?;
+    sweep_abandoned_captures(store, publication_gate);
+    Ok(())
 }
 
 /// Writes the import's capture durably and records its intent, before the
@@ -401,7 +417,7 @@ fn capture_import_publication(
         let updates_bytes =
             serde_json::to_vec(&CapturedUpdatesV2_2::of(updates)).map_err(|error| error.to_string())?;
         let receipt = stage
-            .write_kept_archive(
+            .write_import_archive(
                 &directory,
                 &kept_archive_name(vehicle_id, generation),
                 kept_archive_identity(binding),
@@ -1071,7 +1087,6 @@ fn resume_import_publication_in_handback(
                 cursor_key,
                 clock,
                 &admission,
-                now,
                 month.map_err(|error| error.to_string()),
             ) {
                 tracing::warn!(%vehicle, %reason, "optional prepared month is unavailable after import recovery");
@@ -1444,8 +1459,6 @@ fn prepare_history_position_reuse(
     binding: &ProjectionBinding,
     maximum_archive_bytes: Option<u64>,
 ) -> Option<crate::source_db_reader::HistoryPositionArchive> {
-    use std::os::unix::fs::PermissionsExt;
-
     let load = || {
         let Some((checkpoint, kept)) = store.history_position_archive(binding)
             .map_err(|error| error.to_string())? else {
@@ -1457,23 +1470,25 @@ fn prepare_history_position_reuse(
             return Ok(None);
         };
         let kept_dir = physical_kept_dir(store);
-        let staging = store.imports_dir().join(".staging");
+        let imports_dir = store.imports_dir();
         let binding = binding.clone();
         let open = move |checkpoint| {
             let load = || {
-                crate::hub_pack::ensure_private_staging_directory(&staging).map_err(|error| error.to_string())?;
-                let scratch = tempfile::Builder::new()
-                    .prefix(HISTORY_POSITION_REUSE_PREFIX)
-                    .permissions(std::fs::Permissions::from_mode(0o700))
-                    .tempdir_in(&staging)
-                    .map_err(|error| error.to_string())?;
-                let stage = open_archived_working_in_scratch(
-                    &kept_dir, &kept, &archive, &binding, scratch.path(),
+                let stage = SourceDbStage::decode_kept_archive_into(
+                    &kept_dir,
+                    &kept_archive_name(binding.vehicle_id, archive.generation),
+                    crate::source_db_stage::KeptArchiveExpected {
+                        identity: kept_archive_identity(&binding),
+                        logical: &kept.stage,
+                        digest: &archive.digest,
+                        bytes: archive.bytes,
+                        decoded_bytes: archive.decoded_bytes,
+                    },
+                    Some(&imports_dir),
                 )?;
-                Ok::<_, String>(crate::source_db_reader::HistoryPositionReuse {
+                Ok::<_, crate::source_db_stage::SourceDbStageError>(crate::source_db_reader::HistoryPositionReuse {
                     checkpoint,
-                    stage,
-                    _scratch: scratch,
+                    stage: crate::source_db_stage::OwnedSourceDbStage::new(stage),
                 })
             };
             load().map_err(|error| {

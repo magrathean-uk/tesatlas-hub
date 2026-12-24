@@ -6,6 +6,94 @@
 const LIVE_COMPACTION_MAX_ROWS: i64 = 250_000;
 const LIVE_COMPACTION_MAX_PAYLOAD_BYTES: i64 = 64 * 1024 * 1024;
 
+// The supervisor owns at most one read-only handle. No row, statement
+// cursor or read transaction is carried from one iteration to the next.
+pub(crate) struct ConfiguredVehicleReader<'a> {
+    store: &'a HubStore,
+    reusable: bool,
+    held: Option<(ConfiguredCatalogue, Connection)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ConfiguredCatalogueFile {
+    device: u64,
+    inode: u64,
+    owner: u32,
+    group: u32,
+    mode: u32,
+}
+
+type ConfiguredCatalogue = [ConfiguredCatalogueFile; 3];
+
+impl ConfiguredVehicleReader<'_> {
+    pub(crate) fn release(&mut self) {
+        self.held = None;
+    }
+
+    // Admit the full layout again on every call, including the journal.
+    // Only reuse a mapped WAL catalogue. Before WAL exists keep the
+    // ordinary short-lived open, including its missing-path behaviour.
+    fn catalogue(&self) -> Result<Option<ConfiguredCatalogue>, StoreError> {
+        let path = &self.store.database_path;
+        if let CatalogueAdmission::Absent(_) = admit_catalogue_paths(path)? {
+            return Ok(None);
+        }
+        let file = |suffix: &str| {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            match fs::symlink_metadata(&name) {
+                Ok(meta) if meta.is_file() => Ok(Some(ConfiguredCatalogueFile {
+                    device: meta.dev(),
+                    inode: meta.ino(),
+                    owner: meta.uid(),
+                    group: meta.gid(),
+                    mode: meta.mode(),
+                })),
+                Ok(_) => Err(StoreError::UnsafeSharedSqlite(name.into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(StoreError::InspectSharedSqlite(error)),
+            }
+        };
+        Ok(match (file("")?, file("-wal")?, file("-shm")?) {
+            (Some(main), Some(wal), Some(shm)) => Some([main, wal, shm]),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn read(&mut self) -> Result<Vec<(Uuid, i64, ProjectionCarSettings)>, StoreError> {
+        if !self.reusable {
+            return self.store.configured_tesla_vehicles();
+        }
+        // Taking ownership first drops the reader on any error.
+        let held = self.held.take();
+        let before = self.catalogue()?;
+        let changed = || StoreError::UnsafeSharedSqlite(self.store.database_path.clone());
+        let (identity, mut connection) = match (held, before) {
+            (Some((previous, connection)), Some(current)) if current == previous => {
+                (previous, connection)
+            }
+            (Some(_), _) => return Err(changed()),
+            (None, None) => return self.store.configured_tesla_vehicles(),
+            (None, Some(current)) => {
+                let connection = self.store.open_read_only_connection()?;
+                connection.set_prepared_statement_cache_capacity(1);
+                connection
+                    .execute_batch("PRAGMA cache_size = -128;")
+                    .map_err(StoreError::Configure)?;
+                (current, connection)
+            }
+        };
+        crate::platform::build_stop::HandbackBuildStop::watch_sql(&mut connection)
+            .map_err(StoreError::Configure)?;
+        let vehicles = HubStore::configured_vehicles_on(&connection)?;
+        if self.catalogue()? != Some(identity) {
+            return Err(changed());
+        }
+        self.held = Some((identity, connection));
+        Ok(vehicles)
+    }
+}
+
 impl HubStore {
     /// Supervised discovery may run when every configured vehicle is retired,
     /// but never without an existing durable collection lineage.
@@ -20,6 +108,19 @@ impl HubStore {
             .map_err(StoreError::Query)
     }
 
+    pub(crate) fn configured_vehicle_reader(
+        &self,
+        direct_recorder: bool,
+    ) -> ConfiguredVehicleReader<'_> {
+        ConfiguredVehicleReader {
+            store: self,
+            reusable: cfg!(target_os = "linux")
+                && direct_recorder
+                && self.immutable_snapshot.is_none(),
+            held: None,
+        }
+    }
+
     /// All configured cars eligible for account-owned collection. V2 bindings
     /// and Tesla EIDs are durable setup/import facts; never infer targets from
     /// mutable discovery data.
@@ -27,8 +128,14 @@ impl HubStore {
         &self,
     ) -> Result<Vec<(Uuid, i64, ProjectionCarSettings)>, StoreError> {
         let connection = self.open_read_only_connection()?;
+        Self::configured_vehicles_on(&connection)
+    }
+
+    fn configured_vehicles_on(
+        connection: &Connection,
+    ) -> Result<Vec<(Uuid, i64, ProjectionCarSettings)>, StoreError> {
         let mut statement = connection
-            .prepare(
+            .prepare_cached(
                 "SELECT binding.vehicle_id, eid.alias_value,
                         settings.enabled, settings.use_streaming_api,
                         settings.suspend_after_idle_min, settings.suspend_min,

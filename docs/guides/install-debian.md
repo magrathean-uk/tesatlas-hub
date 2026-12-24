@@ -229,9 +229,19 @@ Allow 1 GiB, plus about 2.5 KiB for each position and charge sample in the recor
 | A few thousand | A little over 1 GiB (the fixed reserve, worked out from the program) |
 | 12.6 million | About 33 GB (12.0 GB in use before publishing, then a reserve of about 20.5 GB, from a measured history rebuild, which is the same import) |
 
-Check `df -h /var/lib/tesatlas-hub` first. The import checks again before it
-publishes; with less free space it stops with `projection full snapshot needs ...
-free bytes` and publishes nothing.
+Check `df -h /var/lib/tesatlas-hub` first, and add room for PostgreSQL and backups if
+they share the volume. The final data folder is much smaller than the peak.
+
+The import checks the space again at each step, always above a floor of 512 MiB that it
+leaves free. With less room than the table asks for, a first import can still finish: it
+measures the compressed archive before it writes it, which adds a compression pass, and
+then admits its packs one at a time. A later step can still refuse. The import then names
+the required and the available bytes and publishes nothing. Make room and run it again;
+leave the Hub's staging and recovery files where they are.
+
+A later refresh of the history can also run with less temporary space for changed rows.
+If the changes do not fit, the refresh stops and the earlier history stays visible. Make
+room, then check that the newest drives and charges appear on the reader.
 
 The time depends on the number of position rows and, above all, on the disk.
 As a guide, a history of about 12 million positions from a PostgreSQL on the
