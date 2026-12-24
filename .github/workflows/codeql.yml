@@ -77,3 +77,8 @@ jobs:
         with:
           category: /language:swift
           upload: never
+      - name: Count what was scanned
+        run: |
+          seen=$(jq '[.runs[].invocations[].toolExecutionNotifications[]? | select(.descriptor.id == "swift/diagnostics/successfully-extracted-files") | .locations[]?.physicalLocation.artifactLocation.uri | select(endswith(".swift"))] | unique | length' "$RUNNER_WORKSPACE/results/swift.sarif")
+          echo "$seen of $(git ls-files '*.swift' | wc -l) Swift files"
+          test "$seen" -ge 50
