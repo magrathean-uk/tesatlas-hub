@@ -42,7 +42,8 @@
         ".github/README.md",
         ".github/SECURITY.md",
         ".github/SUPPORT.md",
-        ".github/release.yml"
+        ".github/release.yml",
+        ".github/workflows/codeql.yml"
       ]
     },
     {
