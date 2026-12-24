@@ -12,8 +12,10 @@ not evidence that a private instrument exists or remains sufficient.
 - Removed the sections on the retired command proxy and Fleet Telemetry receiver
   from `docs/legal/third-party-notices.md`, and replaced those in
   `docs/legal/provenance.md` with a short record.
-- Regenerated the `docs/legal/trademarks.md` line of
-  `docs/legal/owner-controlled-files.sha256`. No licence, copyright holder or
+- Replaced the branch and commit guidance in `.github/CONTRIBUTING.md` with one
+  rule. The contributor terms are unchanged.
+- Regenerated the `docs/legal/trademarks.md` and `.github/CONTRIBUTING.md` lines
+  of `docs/legal/owner-controlled-files.sha256`. No licence, copyright holder or
   required attribution changes.
 
 ## 2026-11-16 - Product name changed to Tesatlas

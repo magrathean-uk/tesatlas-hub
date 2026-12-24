@@ -16,11 +16,8 @@ Use synthetic data. Never submit credentials, VINs, precise journeys, private
 logs or production databases. Describe the problem you are solving, keep the
 change small, and leave unrelated code alone.
 
-In the owner's workspace, follow its agent guidance:
-
-- work on the existing `main` checkout and leave routine changes uncommitted;
-- identify tested edits by base commit plus dirty-file digest; and
-- commit or push only when the owner asks.
+Work on a topic branch and open a pull request against `main`. Keep one subject
+per branch. The maintainer reviews and merges it.
 
 ## Check the result
 
