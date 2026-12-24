@@ -64,7 +64,7 @@ FORBIDDEN_TOOL_ROOTS = {
     ".vscode",
 }
 FORBIDDEN_TOOL_FILES = {"GROK.md"}
-ALLOWED_ROOT_MARKDOWN = {"AGENTS.md", "NEXT-RELEASE-URLS.md"}
+ALLOWED_ROOT_MARKDOWN = {"AGENTS.md"}
 MAX_RUST_SOURCE_LINES = 3_000
 # Programme documents, not part of any release: not checked as repository content.
 EXCLUDED_PREFIX = "workspace/"

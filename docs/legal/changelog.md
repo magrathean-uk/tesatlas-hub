@@ -4,6 +4,20 @@ This file records material changes to licensing, attribution, provenance, privac
 Historical entries describe what the documents asserted at that time; they are
 not evidence that a private instrument exists or remains sufficient.
 
+## 2026-12-24 - Legal pages brought in line with the current source
+
+- With the owner's approval, updated `docs/legal/trademarks.md`,
+  `docs/legal/privacy.md` (notice address, address lookup and zoom level),
+  `docs/legal/source-availability.md` and `docs/legal/dependency-policy.md`.
+- Removed the sections on the retired command proxy and Fleet Telemetry receiver
+  from `docs/legal/third-party-notices.md`, and replaced those in
+  `docs/legal/provenance.md` with a short record.
+- Replaced the branch and commit guidance in `.github/CONTRIBUTING.md` with one
+  rule. The contributor terms are unchanged.
+- Regenerated the `docs/legal/trademarks.md` and `.github/CONTRIBUTING.md` lines
+  of `docs/legal/owner-controlled-files.sha256`. No licence, copyright holder or
+  required attribution changes.
+
 ## 2026-11-16 - Product name changed to Tesatlas
 
 - Under DEC-160 (owner, 2026-11-15; locked files name-only with the lock

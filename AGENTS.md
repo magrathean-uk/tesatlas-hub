@@ -55,10 +55,14 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 - **A Rust source file has at most 3,000 lines.** The layout check fails above that. Its one exception is `src/api/server/tests.rs`, with a limit of 3,200. The same limit holds for the Mac app's own Swift files. Split by responsibility instead of raising a limit or adding an exception.
 - **Every Rust source file starts with its SPDX line**, and `verify-provenance.py` fails on a tracked file without a class. `docs/legal/provenance.md` explains the classes. After you add, move or remove a file, update `provenance-manifest.json`, stage the paths and run the check.
 
+## Commits and branches
+
+Work on a topic branch, one subject per branch, and commit there. Push and merge only when the owner asks. This is the one rule for the whole repository, including its packages.
+
 ## What needs the owner's approval
 
 - Starting a live service, installing a LaunchAgent, or touching a running Hub or its data. A Hub may be recording on the machine you work on, and a second one would share its login. Validate the source with tests instead.
-- Commits, pushes, tags, releases, signing, publication and any change to an installed service.
+- Pushes, merges, tags, releases, signing, publication and any change to an installed service.
 - Hosted workflows. They stay off, and checks run locally.
 - Legal and governance files: `LICENSE`, `NOTICE`, `docs/legal/`, `docs/governance/`, contributor terms, and copyright and attribution lines. The layout check compares ten of them with `docs/legal/owner-controlled-files.sha256`. The others, such as `docs/legal/privacy.md`, need approval just the same, although no check fails when they change.
 - Removing a package or a design record under `docs/development`.

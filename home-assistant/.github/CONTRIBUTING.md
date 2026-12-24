@@ -49,7 +49,7 @@ Describe what changed, why, the exact checks run and any remaining acceptance ga
 
 A passing local suite does not prove installed Home Assistant behavior or real-Hub compatibility. Runtime claims need evidence from the exact component and runtime, including the UI flow, refresh, reauthentication, reload and restart behavior.
 
-GitHub is used for source storage. Do not add CI, hosted builds, release publishing, dependency bots or HACS automation. Preserve the owner's branch and task restrictions when working in the coordinated workspace.
+GitHub is used for source storage. Do not add CI, hosted builds, release publishing, dependency bots or HACS automation.
 
 ## Licensing
 

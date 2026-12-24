@@ -38,7 +38,7 @@ Real-Hub helpers need a fresh, explicitly scoped handoff with the exact package,
 
 Review notes should describe the behaviour change, source revision, checks actually run, and remaining gaps. Do not include tokens, pairing invitations, private certificates, vehicle identifiers, or location data. Report vulnerabilities using [SECURITY.md](SECURITY.md).
 
-GitHub is source storage for this project. Do not add CI, release automation, tags, registry publication, or deployment as an implied contribution step. Preserve existing changes and follow the workspace's branch and publication rules.
+GitHub is source storage for this project. Do not add CI, release automation, tags, registry publication, or deployment as an implied contribution step. Preserve existing changes.
 
 ## Licensing
 

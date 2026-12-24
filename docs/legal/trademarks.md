@@ -36,9 +36,10 @@ Write "Tesatlas" and "Tesatlas Hub" exactly as shown. Use `tesatlas` and
 
 - Tesla and its product names are trade marks of Tesla, Inc.
 - Apple, PostgreSQL and other names belong to their owners.
-- Tesatlas Hub does not name the software it imports from, apart from some
-  internal file and format names that later releases replace. It calls that
-  software the source application and its database the source database.
+- Tesatlas Hub names the software it imports from only where a guide or a
+  compatibility statement needs it, and in some internal file and format names.
+  Elsewhere it calls that software the source application and its database the
+  source database.
 
 We use other names only to identify the products and services Tesatlas Hub
 works with. Their owners did not make, approve or sponsor Tesatlas.
