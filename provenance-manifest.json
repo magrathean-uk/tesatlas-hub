@@ -243,7 +243,7 @@
         "docs/assets/hub-migration.png"
       ],
       "exception": {
-        "origin": "HubVisualSnapshotTests.testEveryPreviewSceneRendersANonEmptyNativeSurface at release source c1b6ef38a89d6c1992636f81849d9626b7661bd6; R07-dashboard and R03-migration attachments from the verified 5 September 2026 AppKit run.",
+        "origin": "HubVisualSnapshotTests.testEveryPreviewSceneRendersANonEmptyNativeSurface at source 127e04a201e7544b3a5ecb0c91222c4ab24d2ab3; R07-dashboard and R03-migration attachments from the 24 December 2026 AppKit run.",
         "licensing": "Generated views of the AGPL-3.0-only project UI with system AppKit rendering. No production telemetry or Figma reference imagery is included.",
         "release_treatment": "Retain the native UI and fictional fixture sources; regenerate with HubVisualSnapshotTests and inspect for personal data. Label screenshots as demonstration data, not live collection evidence."
       }
