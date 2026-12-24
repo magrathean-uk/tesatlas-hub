@@ -198,7 +198,8 @@ fn always_on_closure_hint_checks_the_store_once_before_the_minute() {
     rig.clock.advance(5);
     assert!(supervisor.step().collector_running);
     assert!(controller.take_coverage_sealed());
-    assert_eq!(seals(&db()), vec![(b.clone(), start, start + 15000)]);
+    // The seal ends just after B's newest stored row, not at the clock.
+    assert_eq!(seals(&db()), vec![(b.clone(), start, start + 8001)]);
     assert!(!slot.log.lock().unwrap().session_closed);
 
     // No signal for the next close. Idle ticks stay cheap, then the

@@ -335,7 +335,8 @@ fn sweep_capture_staging(
     }
 }
 
-/// Names the scratch folder an archived capture is opened in again.
+/// Names the scratch folder in which earlier versions opened an archived
+/// capture again. Only the sweep still needs it.
 const HISTORY_POSITION_REUSE_PREFIX: &str = "history-position-reuse-";
 
 /// Removes the source captures and scratch folders that killed imports left

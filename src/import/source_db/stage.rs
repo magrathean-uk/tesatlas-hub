@@ -35,8 +35,8 @@ const STAGING_DIRECTORY: &str = ".staging";
 const STAGE_FILE_EXTENSION: &str = "sqlite";
 const DIRECT_CAPTURE_PREFIX: &str = "direct-capture-v1-";
 
-/// Only a gate-owned working file can be reclaimed by the next direct
-/// import. Public stages can be reopened later, including after a restart.
+/// Only a gate-owned working file carries the mark that `reclaim_direct_captures`
+/// looks for. The importer's sweep removes the unmarked ones of a killed import.
 enum StageFileKind {
     Standalone,
     DirectCapture,
@@ -1480,7 +1480,8 @@ fn map_write_error(error: rusqlite::Error, maximum: u64) -> SourceDbStageError {
 /// An abrupt process exit bypasses the working stage's Drop. Every direct
 /// import holds this store's exclusive gate from before capture through
 /// publication. Its recovery intent names the durable archive, never these
-/// temporary images. Keep unmarked stages, handback areas and unknown files.
+/// temporary images. Unmarked stages are left to the importer's sweep, and
+/// handback areas and unknown files are kept.
 pub(crate) fn reclaim_direct_captures(
     store: &crate::db::HubStore,
     _gate: &crate::db::PublicationGate,

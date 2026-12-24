@@ -605,7 +605,10 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
         minimum_free_bytes: 0,
         ..SourceDbReadLimits::default()
     };
-    let capture = |ceiling| {
+    // The background rebuild follows the same rule as a requested snapshot.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let rebuild = CaptureCutoverPolicy::HistoryRebuild { stop: &stop };
+    let capture_as = |policy, ceiling| {
         import_with_fold_ceiling(
             &store,
             &source,
@@ -615,10 +618,11 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
             limits,
             true,
             Default::default(),
-            CaptureCutoverPolicy::HistorySnapshot,
+            policy,
             ceiling,
         )
     };
+    let capture = |ceiling| capture_as(CaptureCutoverPolicy::HistorySnapshot, ceiling);
     let finish =
         |captured| finish_selected_schema_22_publication(&store, &cursor_key, captured).unwrap();
     let first = finish(capture(512).await.unwrap());
@@ -685,6 +689,10 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     );
     assert_eq!(lineage(), before);
     assert_eq!(physical(), physical_before);
+    assert!(finish(capture_as(rebuild, ceiling).await.unwrap()).import.skipped);
+    assert_eq!(retired(), 0, "an unchanged rebuild must keep its served packs too");
+    assert_eq!(lineage(), before);
+    assert_eq!(physical(), physical_before);
 
     // The same pressure on a changed source still makes space. The
     // previous base stays pinned, and an identical retry is a no-op.
@@ -735,7 +743,7 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     assert_eq!(lineage(), before);
     assert_eq!(physical(), physical_before);
 
-    let changed = finish(capture(ceiling).await.unwrap());
+    let changed = finish(capture_as(rebuild, ceiling).await.unwrap());
     assert!(!changed.import.skipped);
     assert_eq!(retired(), 1);
     let after = lineage();

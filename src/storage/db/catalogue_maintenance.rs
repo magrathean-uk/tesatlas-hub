@@ -145,7 +145,8 @@ struct ExpiredDeliveryObject {
 }
 
 impl ExpiredPhysicalDelivery {
-    /// A single forward clock step must never trigger automatic removal.
+    /// A single forward clock step must never trigger a removal by a rotation.
+    /// The service's own storage reclaim goes by the wall clock alone.
     /// Require an earlier public rotation at or after expiry, followed by
     /// at least the full deletion grace. An idle vehicle can keep more.
     fn due(

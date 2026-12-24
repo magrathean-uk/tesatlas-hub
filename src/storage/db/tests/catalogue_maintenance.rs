@@ -435,9 +435,10 @@ fn storage_reclaim_keeps_a_blocked_rotations_predecessor_for_its_recovery() {
     }
 }
 
-/// Each head is a complete new set of head-bound packs. The running service's
-/// reclaim keeps the folder at the heads still inside their retention and
-/// grace, however many were published, and never touches those.
+/// Each head is a complete new set of head-bound packs. A public rotation and the
+/// running service's reclaim together keep the folder at the heads still inside
+/// their retention and grace, however many were published, and never touch those.
+/// Which of the two frees a small expired head first does not matter.
 #[test]
 fn storage_reclaim_in_the_service_bounds_the_folder_over_many_heads() {
     const HEADS: u64 = 8;
@@ -446,7 +447,6 @@ fn storage_reclaim_in_the_service_bounds_the_folder_over_many_heads() {
     let (temporary, store) = try_test_store().expect("store");
     // Each head with the time its successor replaced it.
     let mut heads: Vec<(PendingPhysicalV3Admission, Option<i64>)> = Vec::new();
-    let mut reclaimed = 0;
     for sequence in 1..=HEADS {
         let now_ms = 1_000 + i64::try_from(sequence).expect("sequence") * interval;
         let (_, candidate) =
@@ -466,7 +466,6 @@ fn storage_reclaim_in_the_service_bounds_the_folder_over_many_heads() {
 
         if let Some(report) = store.reclaim_storage_if_due_at(false, now_ms, &|| false).expect("service reclaim") {
             assert!(report.reclaimed_bytes > 0, "head {sequence}: a due reclaim frees its head");
-            reclaimed += report.reclaimed_files;
         }
 
         let mut kept = 0;
@@ -481,7 +480,8 @@ fn storage_reclaim_in_the_service_bounds_the_folder_over_many_heads() {
         assert!(kept <= 4, "head {sequence}: {kept} heads kept");
         assert_eq!(pack_object_hashes(&store).len(), kept * CHUNKS as usize);
     }
-    assert_eq!(reclaimed, (HEADS - 4) * u64::from(CHUNKS));
+    let gone = heads.iter().filter(|(head, _)| chunk_files(&store, head).iter().all(|(path, _)| !path.is_file())).count();
+    assert_eq!(gone, HEADS as usize - 4, "every head past its retention and grace is gone");
 }
 
 #[test]
