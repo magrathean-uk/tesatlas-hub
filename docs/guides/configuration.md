@@ -550,7 +550,7 @@ driving_poll_milliseconds = 10000  # driving, no healthy stream
 updating_poll_seconds = 120        # software install
 # online_poll_seconds = 60         # direct always-on Owner default is 10
 suspended_poll_seconds = 30        # state check while the car is left to sleep
-# sleeping_poll_seconds = 30       # direct always-on Owner default is 2, see below
+sleeping_poll_seconds = 30         # state check while the car is asleep or offline, see below
 offline_drive_timeout_seconds = 600
 max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
@@ -604,15 +604,17 @@ What each interval is for:
   positions itself, so reads only refresh the groups the stream lacks.
 - Charging: at 30 s one interval is 0.09 kWh at 11 kW AC and 1.25 kWh at 150 kW DC.
 - State checks (`suspended_poll_seconds`, `sleeping_poll_seconds`): one list request
-  covers every car. For an always-on recorder using the direct Owner API,
-  omitting `sleeping_poll_seconds` sets a two-second interval for an asleep,
-  offline or unknown car. A windowed or custom Owner endpoint defaults to
-  30 seconds. An explicit value always wins. The suspended interval stays
-  at 30 seconds. Fleet polling has its own priced intervals.
-  Two seconds means up to 1,800 scheduled checks per hour of sleep.
-  A five-second override allows up to 720 and 30 seconds up to 120.
-  In a synthetic replay the five-second setting missed a whole four-second
-  drive. The two-second setting caught it. List checks ask for state without
+  covers every car. Both default to 30 seconds. `sleeping_poll_seconds` is
+  for an asleep, offline or unknown car. Fleet polling has its own priced
+  intervals.
+  Thirty seconds means up to 120 scheduled checks per hour of sleep, five
+  seconds up to 720 and two seconds up to 1,800. Tesla publishes no limit
+  for this list, and a refused login stops the recording, so lower the value
+  with care.
+  A drive that begins right after a wake can lose its first 30 seconds, and
+  a shorter one can be missed as a whole. In a synthetic replay the
+  five-second setting missed a whole four-second drive and the two-second
+  setting caught it. List checks ask for state without
   vehicle data. The next successful check must still discover a wake.
   Network delays, backoff and provider state lag add to the interval.
   A direct Owner always-on recorder can read on a fresh wake after a

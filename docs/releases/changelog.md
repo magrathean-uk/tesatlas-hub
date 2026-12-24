@@ -101,6 +101,10 @@ With the direct owner sign-in and always-on recording on Linux:
   healthy, not every 60, and an active fast charge is read every five seconds. This
   sends more requests to Tesla. Set `driving_stream_poll_seconds = 60` and
   `charging_poll_seconds = 10` to keep the earlier intervals.
+- While every car sleeps, the vehicle list is asked for every 30 seconds, not every two:
+  2,880 requests a day at most instead of 43,200. A drive that begins right after a
+  wake can lose its first 30 seconds. Set `sleeping_poll_seconds` for another interval;
+  a value that is already in the configuration stays.
 - Positions that arrive late from the stream fill the gap they belong to in the same
   drive, also when a full reading came in between. They never move the end of the drive
   or the car's current position.

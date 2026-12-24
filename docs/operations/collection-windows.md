@@ -79,12 +79,11 @@ The interval defaults to zero, which disables polling even if the collection
 window reports `open`. Fresh setup can set the interval when it configures a
 car. Check the saved configuration after a restore or upgrade. The 300 seconds
 govern the vehicle list when no state check is due. [Vehicle data uses separate
-intervals](../guides/configuration.md). With a direct Owner login and no
-explicit `sleeping_poll_seconds`, this configuration checks the shared
-vehicle list every two seconds during sleep. To retain the previous
-30-second cadence, set `sleeping_poll_seconds = 30`. An entire short trip
-can fit between two checks. While online in the idle window and while
-charging, the same direct login defaults to a full read every ten seconds.
+intervals](../guides/configuration.md). While every car sleeps, the Hub
+checks the shared vehicle list every 30 seconds (`sleeping_poll_seconds`).
+An entire short trip can fit between two checks. While online in the idle
+window and while charging, a direct Owner login defaults to a full read
+every ten seconds.
 During an active fast charge with positive power the next read is due in
 five seconds. Set `charging_poll_seconds = 10` to keep all chargers on
 the ten-second interval. `online_poll_seconds` controls idle reads

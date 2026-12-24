@@ -53,10 +53,11 @@ impl CollectionMode {
 }
 
 impl super::CollectorConfig {
-    /// The direct Owner login uses one account list for every sleeping
-    /// vehicle. Keep the list request separate from a vehicle data read.
-    /// Five seconds between lists hid entire three- and four-second
-    /// drives on wake. Two seconds caught both in the same replay (#326).
+    /// Defaults for a direct Owner login that records without a break.
+    /// `sleeping_poll_seconds` keeps its ordinary default of 30 seconds.
+    /// Two seconds caught a three-second drive on wake in a replay (#326),
+    /// but asked the owner's only login for up to 43,200 lists a day. A
+    /// refused login costs far more than the start of one short drive.
     pub(super) fn use_recorder_default(&mut self, table: Option<&toml::Table>) {
         if self.mode != CollectionMode::AlwaysOn
             || super::collector_mode(self) != super::CollectorMode::Legacy
@@ -69,9 +70,6 @@ impl super::CollectorConfig {
         // when every stream frame arrives.
         if !table.contains_key("driving_stream_poll_seconds") {
             self.driving_stream_poll_seconds = 15;
-        }
-        if !table.contains_key("sleeping_poll_seconds") {
-            self.sleeping_poll_seconds = 2;
         }
         // Stream power can stay at zero throughout a charge. Either a
         // 60 s idle poll or a 30 s charging poll can miss the next 14 s
