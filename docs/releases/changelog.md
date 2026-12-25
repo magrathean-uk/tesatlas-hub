@@ -35,6 +35,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - `control export-gpx` now reads the stored routes of imported drives. It no
   longer prints an empty track with exit status 0 for a drive whose positions
   it does not hold: it exits 1 when the database does not hold the whole track.
+- The debug log of the live stream no longer shows the car's stream number when the
+  server repeats it inside an error word.
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in

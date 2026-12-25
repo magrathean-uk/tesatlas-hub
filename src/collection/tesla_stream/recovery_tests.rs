@@ -1098,16 +1098,22 @@ async fn r24_a_gear_letter_is_kept_when_it_is_the_subscribed_token() {
     assert_eq!(counts[0].fields_invalid, 0);
 }
 
-/// R52: an `error_type` that is exactly the session's stream tag is logged as `other`, at
-/// the `data:error` site and at the non-success hello site, whatever the token is. The
+/// R52: an `error_type` that holds the session's stream tag, whole or inside other text, is
+/// logged as `other`, at the `data:error` site and at the non-success hello site, whatever the token is. The
 /// class is read from the original value: a hello 401 with that `error_type` is still
 /// `Unknown`, so it makes an outage event and no refusal.
 #[tokio::test(start_paused = true)]
 async fn r52_a_reflected_stream_tag_is_not_logged_as_an_error_type() {
+    for reflected in [TAG.to_owned(), format!("x_{TAG}")] {
+        a_reflected_stream_tag_is_logged_as_other(reflected.leak()).await;
+    }
+}
+
+async fn a_reflected_stream_tag_is_logged_as_other(reflected: &'static str) {
     let logs = LogCapture::start();
-    let hello = json!({"msg_type": "control:hello", "code": 401, "error_type": TAG}).to_string();
+    let hello = json!({"msg_type": "control:hello", "code": 401, "error_type": reflected}).to_string();
     let peer = plan_peer(vec![
-        Plan::ends(End::Error(TAG)),
+        Plan::ends(End::Error(reflected)),
         Plan::ends(End::Raw(hello)),
         Plan::hold(),
     ])
@@ -1121,8 +1127,8 @@ async fn r52_a_reflected_stream_tag_is_not_logged_as_an_error_type() {
     let output = logs.text();
     // Not a search for the bare digits: a timestamp may contain them.
     assert!(
-        !output.contains(&format!("error_type={TAG}"))
-            && !output.contains(&format!("error_type=\"{TAG}\"")),
+        !output.contains(&format!("error_type={reflected}"))
+            && !output.contains(&format!("error_type=\"{reflected}\"")),
         "the log carries the stream tag as an error type:\n{output}"
     );
     for site in ["stream error frame", "stream hello was not a success"] {
