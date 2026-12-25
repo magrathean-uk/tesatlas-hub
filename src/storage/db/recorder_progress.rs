@@ -104,6 +104,9 @@ pub struct RecorderVehicleProgress {
     pub vehicle_id: Uuid,
     pub phase: String,
     pub hold: String,
+    /// The stored reason word of the hold, for the service log only.
+    #[serde(skip)]
+    pub hold_reason: String,
     pub capture_state: &'static str,
     pub stale_after_ms: i64,
     pub last_observed_at_ms: Option<i64>,
@@ -232,7 +235,7 @@ impl HubStore {
         let mut statement = tx.prepare(
             "SELECT v.vehicle_id, coalesce(s.phase,'unknown'), coalesce(s.hold,'none'),
                     coalesce(s.phase_since_ms,v.created_at_ms), s.suspended_until_ms, s.next_probe_ms,
-                    h.head_sequence
+                    h.head_sequence, coalesce(s.reason_code,'')
                FROM vehicles v
                LEFT JOIN collector_vehicle_state s ON s.vehicle_id = v.vehicle_id
                LEFT JOIN sync_heads h ON h.vehicle_id = v.vehicle_id
@@ -253,6 +256,7 @@ impl HubStore {
             let resume = row.get(4).map_err(StoreError::Query)?;
             let next_probe_ms = row.get(5).map_err(StoreError::Query)?;
             let reader_head_sequence = row.get(6).map_err(StoreError::Query)?;
+            let hold_reason = row.get(7).map_err(StoreError::Query)?;
             let (last_observed_at_ms, last_received_at_ms) = tx.query_row(
                 "SELECT max(observed_at_ms), max(received_at_ms) FROM current_observations
                   WHERE vehicle_id = ?1 AND record_type IN
@@ -329,6 +333,7 @@ impl HubStore {
                 stale_after_ms: timing.limit_ms(&phase),
                 phase,
                 hold,
+                hold_reason,
                 capture_state: "unknown",
                 last_observed_at_ms,
                 last_received_at_ms,
