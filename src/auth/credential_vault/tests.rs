@@ -6,6 +6,7 @@ use super::entry::SourceTakeoverOutcome;
 
 include!("tests/admitted.rs");
 include!("tests/power.rs");
+include!("tests/restored.rs");
 
 const OWNER: CredentialSlot = CredentialSlot::OwnerApi;
 fn entry(access: &str, refresh: &str) -> CredentialEntry {

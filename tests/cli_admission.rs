@@ -1143,6 +1143,8 @@ mod source_takeover {
         let output = take_over(&fenced, &source_url(&source), &input(), Some(&pair));
         assert_refused(&output, "fresh_sign_in_required");
         assert_secret_free(&output);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(said.contains("setup begin") && said.contains("setup complete"), "{said}");
         let output = take_over(&fenced, &source_url(&source), &input(), Some(&pair));
         assert_refused(&output, "fresh_sign_in_required");
         assert_eq!(source.connections(), 0, "the double stood in for the source");

@@ -7,6 +7,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- A Hub restored from a backup no longer takes over the source application's
+  login: `take-over-source-token` answers `fresh_sign_in_required`, because the
+  backup cannot show whether that login has been used since. Sign in with Tesla
+  in the Hub, which works as before. `status` shows `tokenEntryRequiresSignIn`
+  as true on a restored Hub from then on. A restore made by an earlier version
+  left no such mark, and a new, empty data directory cannot know of an earlier
+  use. See
+  [Restore](../operations/backup-and-recovery.md#restore).
 - After `take-over-source-token` you can go back to history-only. Sign out under
   the configuration you took the login over with, then switch: the history-only
   start no longer refuses the key file that sign-out leaves, or the files of

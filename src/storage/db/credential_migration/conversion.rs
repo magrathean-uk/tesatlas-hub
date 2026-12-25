@@ -515,6 +515,12 @@ impl CredentialConnection {
                 }
             }
             for (generation, (identity, time)) in &persisted {
+                // A restore of an older backup left its mark before this conversion.
+                if *identity == LegacyFenceIdentity::Opaque
+                    && generation.to_string() == crate::storage::restored_fence::RESTORED_FENCE_GENERATION
+                {
+                    continue;
+                }
                 let anchored = plan.pairs.iter().any(|pair| pair.generation == *generation);
                 if legacy.get(generation) != Some(time)
                     || (*identity == LegacyFenceIdentity::Anchored && !anchored)

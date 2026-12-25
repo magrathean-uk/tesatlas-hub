@@ -5,4 +5,5 @@
 pub mod data_recovery;
 pub mod db;
 pub(crate) mod durability_fault;
+pub(crate) mod restored_fence;
 pub mod setup_marker;

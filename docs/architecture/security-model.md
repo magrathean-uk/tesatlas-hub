@@ -73,6 +73,12 @@ can introduce this origin; refresh successors keep it. Direct, provider and past
 `setup` or `migrate`, source credentials owned by an external refresher or on
 the Fleet slot, source writes and Tesla sends outside a window remain refused.
 
+A data backup holds no sign-in, and may be older than the last use of one. Every
+restore therefore leaves one opaque fence with a fixed, reserved generation, so
+a restored Hub takes over no source login and stores a sign-in only from its own
+login. The fence cannot reach a new, empty data directory, which has no record
+of an earlier use.
+
 Status distinguishes `none_sent` (source login untouched), `attempt_recorded`
 (refresh in progress, keep the source stopped until the outcome is known),
 `completed` (Hub holds the login and the source copy may stop working) and

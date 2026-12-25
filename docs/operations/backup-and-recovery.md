@@ -634,6 +634,18 @@ also removes any that an older backup still carried. If this Hub collects from t
 account, sign in again after every restore (`setup` for the Owner API, `setup-fleet` for
 Fleet), before the readiness check below. A history-only Hub has no such sign-in and needs none.
 
+A restored Hub also does not take over a login from the source application.
+The backup cannot show whether that login was used after the backup was made, so
+[`take-over-source-token`](../releases/migration.md#command-line-take-over)
+answers `fresh_sign_in_required`, even if this Hub never used it. Sign in with
+Tesla in the Hub instead; on a server without a screen, with
+[`setup begin` and `setup complete`](collection-windows.md#sign-in-again-on-a-server-without-a-screen).
+The mark stays with the data and with its later
+backups: `status` shows `opaqueLegacyFences` of 1 or more, which `legacyFences`
+does not count, and `tokenEntryRequiresSignIn` as true. Signing in at the Hub and recording work as
+before. A restore made by an earlier version left no mark. A new, empty data
+directory holds none either and cannot know of an earlier use.
+
 Copy the packaged configuration to a separate recovery file. The shell's
 no-clobber option makes this fail if the recovery file already exists; the
 installed configuration remains unchanged. Edit only the recovery copy and set

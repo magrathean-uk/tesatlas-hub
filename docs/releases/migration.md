@@ -122,6 +122,16 @@ These steps apply to the earlier Mac collector migration.
 
 ### If the take-over cannot finish
 
+A Hub whose data was restored from a backup answers `fresh_sign_in_required`
+and stores nothing. The app shows the same take-over failure; choose **Sign in
+with Tesla Instead**. On a server without a screen, start the service again and
+[sign in with any browser](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen).
+This applies even if the Hub never used the source login,
+for example after you moved the imported history to another host with a backup.
+A new, empty data directory cannot know whether a source login was used
+before, by another Hub or an earlier copy of this one. Do not take such a login
+over again; sign in with Tesla.
+
 A wrong encryption key gives `source_token_key_mismatch`: the key does not
 open the stored login. The app shows **History imported; Tesla login not taken
 over**. Check the deployment's key, paste it again and choose **Retry**. The
@@ -264,6 +274,10 @@ run prints only:
 ```json
 {"status":"taken_over","origin":"source_token","firstRefresh":"next_window","refreshProgress":"none_sent","sourceSessionsSeen":0,"sourceNeverMutated":true}
 ```
+
+On a Hub restored from a backup the command refuses with
+`fresh_sign_in_required` (see
+[If the take-over cannot finish](#if-the-take-over-cannot-finish)).
 
 A repeat for the same login reports `already_taken_over`, with no writes. Its
 `firstRefresh` is `next_window` only while `refreshProgress` is `none_sent`;

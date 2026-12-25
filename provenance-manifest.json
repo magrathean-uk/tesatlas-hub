@@ -341,6 +341,7 @@
         "src/auth/credential_vault/tests.rs",
         "src/auth/credential_vault/tests/admitted.rs",
         "src/auth/credential_vault/tests/power.rs",
+        "src/auth/credential_vault/tests/restored.rs",
         "src/auth/credential_vault/types.rs",
         "src/auth/credential_sign_in.rs",
         "src/auth/credential_sign_in/buffers.rs",
