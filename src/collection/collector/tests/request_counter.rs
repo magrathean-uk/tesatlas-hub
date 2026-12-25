@@ -26,6 +26,17 @@ fn k7_policy(cap_cents: u32, pricing: crate::config::FleetPricing) -> crate::con
     policy
 }
 
+/// Pricing under which a state check is billed at the data rate, and so the
+/// intervals default to 600 s and 3,600 s. The published list is free; the tests
+/// of the reservation, the cap, the restart and the month change run billed, so
+/// that a list takes part in the rule they pin.
+fn k7_billed_state_pricing() -> crate::config::FleetPricing {
+    crate::config::FleetPricing {
+        state: Some(500),
+        ..crate::config::FLEET_PRICING
+    }
+}
+
 /// Pricing under which state checks are not billed (C3 R17, CT1).
 fn k7_free_state_pricing() -> crate::config::FleetPricing {
     crate::config::FleetPricing {
@@ -55,7 +66,7 @@ impl LedgerBed {
     fn fleet(cap_cents: u32, wall_ms: i64) -> Self {
         Self::new(
             crate::config::CollectorMode::FleetPolling,
-            k7_policy(cap_cents, crate::config::FLEET_PRICING),
+            k7_policy(cap_cents, k7_billed_state_pricing()),
             wall_ms,
         )
     }
@@ -155,8 +166,8 @@ fn ct15_a_stop_after_the_month_ends_is_not_shown() {
 }
 
 #[test]
-fn ct15_consent_example_with_the_defaults_costs_72_cents_a_day_and_stops_on_day_14() {
-    let policy = k7_policy(1_000, crate::config::FLEET_PRICING);
+fn ct15_consent_example_with_billed_state_checks_costs_72_cents_a_day_and_stops_on_day_14() {
+    let policy = k7_policy(1_000, k7_billed_state_pricing());
     let example = consent_example(&policy, 31, 1_000);
     // 120 driving reads, 60 charging reads, 4 x 8 idle-window reads and 4 wake reads.
     assert_eq!(example.reads_per_day, 216);
@@ -178,7 +189,7 @@ fn ct15_consent_example_with_free_state_checks_costs_64800_units_and_stops_on_da
 
 #[test]
 fn ct15_consent_example_follows_the_owners_intervals_and_cap() {
-    let mut policy = k7_policy(2_000, crate::config::FLEET_PRICING);
+    let mut policy = k7_policy(2_000, k7_billed_state_pricing());
     policy.intervals.driving = Duration::from_secs(60);
     policy.intervals.charging = Duration::from_secs(300);
     let example = consent_example(&policy, 30, 2_000);
@@ -196,12 +207,11 @@ fn the_published_prices_are_exact_whole_cost_units() {
     assert_eq!(price_units(&pricing, RequestCategory::Data), Some(300));
     assert_eq!(price_units(&pricing, RequestCategory::Command), Some(150));
     assert_eq!(price_units(&pricing, RequestCategory::Wake), Some(3_000));
-    // State checks are billed at the data rate until gate M-C1 records Tesla's
-    // category (C3 R24): the safe side for a cap.
-    assert_eq!(price_units(&pricing, RequestCategory::State), Some(300));
+    // Tesla does not charge a vehicle list; a billed one would be priced.
+    assert_eq!(price_units(&pricing, RequestCategory::State), None);
     assert_eq!(
-        price_units(&k7_free_state_pricing(), RequestCategory::State),
-        None
+        price_units(&k7_billed_state_pricing(), RequestCategory::State),
+        Some(300)
     );
     // 150,000 signals a dollar is one unit each.
     assert_eq!(COST_UNITS_PER_DOLLAR / u64::from(pricing.signal), 1);
@@ -434,7 +444,7 @@ fn ct16_the_scheduler_enters_cap_reached_once_and_stops_everything() {
     let mut scheduler = VehicleScheduler::new_with(
         core_cadence(),
         crate::config::CollectorMode::FleetPolling,
-        k7_policy(1, crate::config::FLEET_PRICING),
+        k7_policy(1, k7_billed_state_pricing()),
         t0,
         clock.clone(),
         FixedJitter::constant(0.0),
@@ -499,7 +509,7 @@ fn ct16_owner_retry_re_checks_the_cap_at_the_next_billable_request() {
     let mut scheduler = VehicleScheduler::new_with(
         core_cadence(),
         crate::config::CollectorMode::FleetPolling,
-        k7_policy(0, crate::config::FLEET_PRICING),
+        k7_policy(0, k7_billed_state_pricing()),
         t0,
         clock,
         FixedJitter::constant(0.0),
@@ -627,7 +637,7 @@ fn ct20_a_persisted_later_month_is_kept_when_the_clock_is_earlier() {
         // The wall clock says 2026-10-31.
         let bed = LedgerBed::new(
             mode,
-            k7_policy(1_000, crate::config::FLEET_PRICING),
+            k7_policy(1_000, k7_billed_state_pricing()),
             utc_ms(2026, 10, 31, 0),
         );
         bed.ledger
@@ -651,7 +661,7 @@ fn ct20_a_backward_wall_step_never_reopens_an_earlier_month() {
     ] {
         let bed = LedgerBed::new(
             mode,
-            k7_policy(1_000, crate::config::FLEET_PRICING),
+            k7_policy(1_000, k7_billed_state_pricing()),
             utc_ms(2026, 11, 2, 0),
         );
         bed.ledger.record_completed(RequestCategory::Data, true);
@@ -666,7 +676,7 @@ fn ct20_a_backward_wall_step_never_reopens_an_earlier_month() {
 fn ct20_owner_wire_follows_the_calendar_forward() {
     let bed = LedgerBed::new(
         crate::config::CollectorMode::Legacy,
-        k7_policy(1_000, crate::config::FLEET_PRICING),
+        k7_policy(1_000, k7_billed_state_pricing()),
         utc_ms(2026, 10, 31, 23),
     );
     bed.ledger.record_completed(RequestCategory::Data, false);
@@ -710,7 +720,7 @@ fn ct63_a_forward_wall_step_cannot_reset_the_count_inside_the_real_month() {
     let mut scheduler = VehicleScheduler::new_with(
         core_cadence(),
         crate::config::CollectorMode::FleetPolling,
-        k7_policy(1_000, crate::config::FLEET_PRICING),
+        k7_policy(1_000, k7_billed_state_pricing()),
         t0,
         clock.clone(),
         FixedJitter::constant(0.0),
@@ -789,7 +799,7 @@ fn ct63_without_a_divergence_the_wall_clock_decides_the_month() {
     let mut scheduler = VehicleScheduler::new_with(
         core_cadence(),
         crate::config::CollectorMode::FleetPolling,
-        k7_policy(1_000, crate::config::FLEET_PRICING),
+        k7_policy(1_000, k7_billed_state_pricing()),
         t0,
         clock.clone(),
         FixedJitter::constant(0.0),
@@ -807,7 +817,7 @@ fn a_month_change_probes_a_billing_suspension_and_ends_a_cap_stop() {
     let mut scheduler = VehicleScheduler::new_with(
         core_cadence(),
         crate::config::CollectorMode::FleetPolling,
-        k7_policy(0, crate::config::FLEET_PRICING),
+        k7_policy(0, k7_billed_state_pricing()),
         t0,
         clock.clone(),
         FixedJitter::constant(0.0),
@@ -946,7 +956,7 @@ fn a_stored_cap_stop_is_lifted_at_the_start_only_when_the_cap_now_allows_a_reque
         let mut scheduler = VehicleScheduler::new_with(
             core_cadence(),
             crate::config::CollectorMode::FleetPolling,
-            k7_policy(cap_cents, crate::config::FLEET_PRICING),
+            k7_policy(cap_cents, k7_billed_state_pricing()),
             t0,
             clock,
             FixedJitter::constant(0.0),
@@ -1119,7 +1129,7 @@ fn a_request_in_flight_at_a_month_change_counts_in_the_new_month() {
 fn only_a_ledger_that_loaded_the_store_flushes_what_a_one_shot_sender_counted() {
     let dir = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(dir.path()).expect("store");
-    let policy = k7_policy(1_000, crate::config::FLEET_PRICING);
+    let policy = k7_policy(1_000, k7_billed_state_pricing());
     let first = RequestLedger::standalone(&store, &policy).expect("ledger");
     first.record_fleet_result(RequestCategory::State, &Ok::<(), FleetApiError>(()));
     first.record_fleet_result(RequestCategory::Command, &Ok::<(), FleetApiError>(()));
@@ -1934,7 +1944,7 @@ async fn ct13_a_reservation_that_rides_on_waiting_results_is_not_a_lone_commit()
 
 #[tokio::test]
 async fn ct16_the_cap_stops_the_fake_at_five_requests_and_the_stop_survives_a_restart() {
-    let mut bed = FleetBed::new(k7_policy(1, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1, k7_billed_state_pricing()), "online").await;
     // Tick 1: the list (300 U) and the first read (300 U).
     bed.tick().await;
     assert_eq!((bed.lists(), bed.reads()), (1, 1));
@@ -2022,7 +2032,7 @@ async fn ct16_free_state_checks_leave_room_for_a_fifth_read() {
 
 #[tokio::test]
 async fn ct17_a_crash_after_a_send_leaves_a_reservation_that_counts_as_sent() {
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     // A long-running process sends 7 reads; the reservation grows with use, by
     // steps of at most 20, always within the cap.
     bed.tick().await;
@@ -2069,7 +2079,7 @@ async fn ct17_a_crash_after_a_send_leaves_a_reservation_that_counts_as_sent() {
 #[tokio::test]
 async fn ct17_in_a_run_to_the_cap_no_request_passes_the_reservation_and_gross_stays_under_it() {
     // 40 cents: 60,000 U, two hundred requests in all.
-    let mut bed = FleetBed::new(k7_policy(40, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(40, k7_billed_state_pricing()), "online").await;
     for _ in 0..5_000 {
         bed.tick().await;
         if bed.scheduler.account.state == AccountState::CapReached {
@@ -2099,7 +2109,7 @@ async fn ct17_in_a_run_to_the_cap_no_request_passes_the_reservation_and_gross_st
 /// CT62's course: ten starts, each making a lone reservation commit for one list,
 /// sending it and dying before the tick commits.
 async fn ct62_course(allow_refresh: bool) {
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "asleep").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "asleep").await;
     bed.allow_refresh = allow_refresh;
     for start in 1..=10_usize {
         if start > 1 {
@@ -2157,7 +2167,7 @@ async fn a_list_that_carries_the_ticks_refreshed_token_is_not_refreshed_again() 
     // C3 R47: at most one token refresh per tick. A list whose tick has already
     // refreshed (the latch is set) meets 401 with that token: it is a credential stop,
     // with no second token request and no resend.
-    let bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.fake.reject_every_token.store(true, Ordering::SeqCst);
     let tick = TickRefresh::default();
     tick.note();
@@ -2182,7 +2192,7 @@ async fn a_managed_tick_reserves_exactly_what_it_sends_and_plans_no_resend_slot(
     // resend, whether or not the tick may refresh. The first tick of three online cars
     // reserves one `state` request for its list and three `data` requests for its reads.
     let mut bed =
-        FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3).await;
+        FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3).await;
     bed.allow_refresh = true;
     bed.tick().await;
     assert_eq!((bed.lists(), bed.reads()), (1, 3));
@@ -2201,7 +2211,7 @@ async fn ct62b_a_crash_loop_after_unbilled_sends_counts_only_what_may_have_been_
     // After the tenth reload the `state` count is 56 and `sent` 110 (the fake
     // received 10 lists); the CHECKs hold at every commit; no start makes more than
     // one lone reservation commit before its list.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "asleep").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "asleep").await;
     let month = bed.scheduler.ledger.lock().span.key.clone();
     let seed = crate::db::CollectorRowsWrite {
         now_ms: CORE_W0,
@@ -2252,7 +2262,7 @@ async fn ct54_with_every_commit_failing_sends_stop_once_the_persisted_reservatio
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async move {
             let mut bed =
-                FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+                FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
             // A driving car is read every 30 s and never goes idle, so reads keep
             // coming for as long as the reservation allows them.
             bed.fake.driving.store(true, Ordering::SeqCst);
@@ -2313,7 +2323,7 @@ async fn a_fleet_tick_writes_its_counters_in_its_own_transaction_and_an_idle_tic
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async move {
             let mut bed =
-                FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "asleep").await;
+                FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "asleep").await;
             bed.tick().await;
             assert_eq!(bed.lists(), 1);
             let after_first = witness.tick_commits();
@@ -2343,7 +2353,7 @@ async fn a_fleet_tick_writes_its_counters_in_its_own_transaction_and_an_idle_tic
 
 #[tokio::test]
 async fn r50_a_billing_suspension_probes_with_one_counted_list_and_resumes_without_idling() {
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "asleep").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "asleep").await;
     // The first tick lists; the car sleeps, so nothing is read.
     bed.tick().await;
     assert_eq!((bed.lists(), bed.reads()), (1, 0));
@@ -2392,7 +2402,7 @@ async fn r50_a_billing_suspension_probes_with_one_counted_list_and_resumes_witho
 async fn r50_a_probe_the_cap_forbids_is_asked_again_at_the_next_probe_time() {
     // One cent is five requests at the data price: the list, the 402 and what the
     // probes add reach the cap, and the suspended account neither spins nor sends.
-    let mut bed = FleetBed::new(k7_policy(1, crate::config::FLEET_PRICING), "asleep").await;
+    let mut bed = FleetBed::new(k7_policy(1, k7_billed_state_pricing()), "asleep").await;
     bed.tick().await;
     bed.fake.list_status.store(402, Ordering::SeqCst);
     bed.advance(Duration::from_secs(600));
@@ -2418,7 +2428,7 @@ async fn r50_a_probe_the_cap_forbids_is_asked_again_at_the_next_probe_time() {
 
 #[tokio::test]
 async fn r47_a_fleet_403_sends_one_request_and_makes_no_token_refresh() {
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.allow_refresh = true;
     // A 403 on the list is the account's `FleetAccessRefused`, not a credential
     // outcome: one list, no refresh, no resend.
@@ -2431,7 +2441,7 @@ async fn r47_a_fleet_403_sends_one_request_and_makes_no_token_refresh() {
         AccountState::FleetAccessRefused
     );
     // A 403 on a car's read pauses that car as `AccessRefused`: one read, no refresh.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.allow_refresh = true;
     bed.fake.read_status.store(403, Ordering::SeqCst);
     bed.tick().await;
@@ -2510,7 +2520,7 @@ async fn the_loss_of_sensitive_access_on_the_list_or_a_read_ends_the_tick_with_n
     // because the admission failed ends the run with the error: no `CredentialStop`,
     // no `auth_terminal` gap, no account row written, and nothing stored for the tick.
     // On the list:
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.lose_sensitive_access().await;
     let error = bed.try_tick().await.expect_err("the run ends");
     assert!(loses_sensitive_access(&error), "{error:?}");
@@ -2518,7 +2528,7 @@ async fn the_loss_of_sensitive_access_on_the_list_or_a_read_ends_the_tick_with_n
     assert!(bed.store.collection_gaps(10).expect("gaps").is_empty());
     assert_eq!(bed.stored_account_state(), None, "no account row is written");
     // On a read: the list works, then the admission fails before the reads.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.tick().await;
     assert_eq!((bed.lists(), bed.reads()), (1, 1));
     let stored_before: i64 = bed
@@ -2566,7 +2576,7 @@ async fn ct67_three_reads_with_an_expired_token_make_one_refresh_and_resend_what
         .scope(seam.clone(), async {
             let frozen = tokio::time::Instant::now();
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.warm_up_until_a_resend_is_covered().await;
             assert_eq!(bed.fake.token_requests.load(Ordering::SeqCst), 0);
@@ -2612,7 +2622,7 @@ async fn ct67b_a_resend_the_reservation_does_not_cover_stays_due_without_a_wait_
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam.clone(), async {
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.allow_refresh = true;
             bed.fake.token_expired.store(true, Ordering::SeqCst);

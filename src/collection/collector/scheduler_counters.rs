@@ -1158,9 +1158,9 @@ struct ConsentExample {
 /// of `cap_cents` (C3 R17, R26): one hour of driving, two hours of charging, four
 /// parkings each with a full idle window and a wake read, and at most one list per
 /// state-check interval (inventory lists run only when no state check is due, so
-/// they are inside that bound). With the defaults that is 216 reads and 144 lists
-/// a day, 108,000 U (72 cents), $22.32 gross over 31 days, and a stop on day 14
-/// for a cap of 1,000 cents.
+/// they are inside that bound). With the defaults that is 216 reads and 2,880
+/// unbilled lists a day, 64,800 U (43.2 cents), $13.40 gross over 31 days, and a
+/// stop on day 24 for a cap of 1,000 cents.
 // Consumer: the consent screen of the Mac GUI (G2-8, C3 R26) and the control CLI; tested here.
 #[allow(dead_code)]
 fn consent_example(

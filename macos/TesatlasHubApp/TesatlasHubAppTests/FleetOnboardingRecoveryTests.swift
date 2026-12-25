@@ -360,7 +360,7 @@ private final class FleetRecoveryRunner: HubCommandRunning, @unchecked Sendable 
         run(arguments: arguments, completion: completion)
     }
 
-    static let figures = #"{"collectionIntervalSeconds":0,"monthlyCapCents":1000,"pollingSeconds":{"charging":120,"driving":30,"inventory":3600,"online":120,"stateCheck":600,"updating":300},"provider":"fleet","requestsPerDollar":{"data":500,"state":500}}"#
+    static let figures = #"{"collectionIntervalSeconds":0,"monthlyCapCents":1000,"pollingSeconds":{"charging":120,"driving":30,"inventory":300,"online":120,"stateCheck":30,"updating":300},"provider":"fleet","requestsPerDollar":{"data":500,"state":null}}"#
 }
 
 private final class FleetRecoveryService: HubServiceControlling, @unchecked Sendable {

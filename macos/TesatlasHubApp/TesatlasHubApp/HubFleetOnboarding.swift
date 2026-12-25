@@ -159,7 +159,7 @@ struct HubFleetApplication: Equatable {
 
 /// The polling figures the consent page states and the owner accepts: the cadence, the price
 /// and the monthly cap in effect for this Hub. Defaults mirror `src/runtime/config.rs` (the Fleet
-/// poll intervals, the billed state check and list intervals, `FLEET_PRICING` and
+/// poll intervals, the unbilled state check and list intervals, `FLEET_PRICING` and
 /// `DEFAULT_FLEET_MONTHLY_CAP_CENTS`); the configuration's `[collector.fleet_polling]` overrides
 /// them. The service will report these figures itself (needs-from-service.md).
 /// The Fleet figures in effect as the service states them (`setup-fleet figures`, interface
@@ -172,12 +172,12 @@ struct HubFleetConsentFigures: Equatable {
     var chargingSeconds = 120
     var updatingSeconds = 300
     var onlineSeconds = 120
-    var stateCheckSeconds = 600
-    var inventorySeconds = 3_600
+    var stateCheckSeconds = 30
+    var inventorySeconds = 300
     /// Requests per US dollar for a vehicle data read.
     var dataRequestsPerDollar = 500
     /// Requests per US dollar for a vehicle list (state check, inventory); nil when Tesla does not bill it.
-    var stateRequestsPerDollar: Int? = 500
+    var stateRequestsPerDollar: Int? = nil
     var monthlyCapCents = 1_000
 
     /// The example answer of section 12 (the service's defaults with collection off). The app

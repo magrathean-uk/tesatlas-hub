@@ -161,7 +161,7 @@ async fn ct67c_a_read_refused_with_the_refreshed_token_is_a_credential_stop_with
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async {
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.warm_up_until_a_resend_is_covered().await;
             bed.fake.reject_every_token.store(true, Ordering::SeqCst);
@@ -210,7 +210,7 @@ async fn ct67c_a_self_refreshed_token_stop_cancels_queued_reads() {
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async {
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.warm_up_until_a_resend_is_covered().await;
             bed.fake.reject_every_token.store(true, Ordering::SeqCst);
@@ -274,7 +274,7 @@ async fn r47_cancelling_a_never_polled_fleet_request_releases_its_admission() {
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async {
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.allow_refresh = true;
             bed.tick().await;
@@ -404,7 +404,7 @@ async fn ct67c_a_failed_stop_commit_keeps_fleet_stopped_without_queued_sends() {
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async move {
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.warm_up_until_a_resend_is_covered().await;
             bed.fake.reject_every_token.store(true, Ordering::SeqCst);
@@ -497,7 +497,7 @@ async fn ct67b_a_read_lost_before_the_handler_is_one_unreachable_car_with_no_fai
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async {
             let mut bed =
-                FleetBed::with_cars(k7_policy(1_000, crate::config::FLEET_PRICING), "online", 3)
+                FleetBed::with_cars(k7_policy(1_000, k7_billed_state_pricing()), "online", 3)
                     .await;
             bed.allow_refresh = true;
             bed.fake.token_expired.store(true, Ordering::SeqCst);

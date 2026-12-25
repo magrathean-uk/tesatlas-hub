@@ -208,9 +208,9 @@ it captures: the account list goes on naming it, so a healthy one passes. A
 contact is any read of the car that the Hub stored, account list entries
 included. An unchanged car is stored again at most every 15 minutes, so the
 limit is 30 minutes plus the interval between account lists: 35 minutes with
-the default settings, and longer for Fleet polling with billed lists or with a
-longer `interval_seconds`. The check can therefore take that long to notice a
-stop.
+the default settings, and longer with a longer `interval_seconds` or, in Fleet
+polling, a longer `inventory_poll_seconds` or `state_poll_seconds`. The check can
+therefore take that long to notice a stop.
 
 | Reason | What it means and what to do |
 |---|---|

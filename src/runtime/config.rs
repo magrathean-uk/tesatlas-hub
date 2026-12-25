@@ -762,9 +762,14 @@ const DEFAULT_FLEET_ONLINE_POLL_SECONDS: u64 = 120;
 /// to ten minutes before a wake is seen.
 const FLEET_STATE_CHECK_BILLED_SECONDS: u64 = 600;
 
-/// Fleet state check interval default when state checks are not billed
-/// (C3 R17): they cost nothing, so the Owner-wire interval applies for the
-/// same reason (C3 R20).
+/// Fleet state check interval default when state checks are not billed, as at
+/// Tesla's published pricing (C3 R17): they cost nothing, so the Owner-wire
+/// interval applies for the same reason (C3 R20). A list never wakes a car,
+/// and one covers every car, so it is two requests a minute however many cars
+/// there are (no limit for the list is recorded here; Tesla's realtime data
+/// limit is 60 a minute). A short interval also suits a sleeping car: it bounds how
+/// late a wake is seen. The price is paid elsewhere: more short wakes are seen,
+/// and each can lead to billed data reads, which the monthly cap bounds.
 const FLEET_STATE_CHECK_FREE_SECONDS: u64 = DEFAULT_STATE_CHECK_SECONDS;
 
 /// Fleet inventory list interval default when lists are billed (C3 R17): the
@@ -781,7 +786,7 @@ const FLEET_INVENTORY_FREE_SECONDS: u64 = DEFAULT_INVENTORY_INTERVAL_SECONDS;
 /// own gross spend at Tesla's $10 monthly discount, so a configuration written
 /// without an explicit figure spends no more than the discount covers when no
 /// other application of the account uses it. With the defaults it stops
-/// collection around day 14 of a month, which the consent screen states.
+/// collection around day 24 of a month, which the consent screen states.
 const DEFAULT_FLEET_MONTHLY_CAP_CENTS: u32 = 1_000;
 
 const fn default_owner_api_timeout_seconds() -> u64 {
@@ -1063,15 +1068,21 @@ impl FleetPricing {
 
 /// Tesla's published Fleet API rates of 2026-10-11 (Tesla developer home
 /// page, usage-based pricing: streaming signals 150,000, commands 1,000, data
-/// 500 and wakes 50 requests per dollar; C3 R24, R26). `state` is
-/// `Some(500)`, the data rate, until gate M-C1 records the "Pricing Category"
-/// of Tesla's list and vehicle endpoint pages (their text rendering of
-/// 2026-10-11 does not show it): counting an unverified category as billed
-/// errs towards over-estimating, the safe side for a cap. Changing a rate is a
+/// 500 and wakes 50 requests per dollar; C3 R24, R26). Changing a rate is a
 /// dated decision.
+///
+/// `state` is `None` since 2026-12-25: the "Pricing Category" section of
+/// <https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints>,
+/// read on that day, does not charge `GET /api/1/vehicles`, the only request
+/// Fleet polling counts as a state check. (The Owner wire's lists are never
+/// priced.) The same page charges `vehicle_data` as device data.
+///
+/// `GET /api/1/vehicles/{vin}/vehicle_data_cached` exists and is not charged.
+/// It never wakes the car, never holds a position and can be hours old. The
+/// Hub does not use it.
 pub const FLEET_PRICING: FleetPricing = FleetPricing {
     data: 500,
-    state: Some(500),
+    state: None,
     wake: 50,
     command: 1_000,
     signal: 150_000,

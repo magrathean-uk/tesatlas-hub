@@ -216,6 +216,25 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Collection
 
+- Fleet polling no longer counts the list of your cars as charged. Tesla's vehicle
+  endpoints page, read on 2026-12-25, does not charge it; vehicle data reads are still
+  charged. State checks now default to every 30 s (was 600 s) and the list to every
+  300 s (was 3,600 s). One list covers every car, and it never wakes one. Set
+  `state_poll_seconds` and `inventory_poll_seconds` to keep the old intervals.
+- An ordinary month is now estimated at about $13.40 gross (was $22.32), and the default
+  cap of 1,000 cents stops it around day 24 (was day 14). A cap of 1,340 cents or more
+  covers it. More wakes are now seen, and each can lead to charged reads.
+- State checks already counted this month stay in the counts but no longer add to the
+  cost. A stop by the cap is lifted at the restart after the upgrade only if one data
+  read now fits; if the data reads alone fill the cap, it stays.
+- A car that the list no longer names is now marked removed no sooner than five minutes
+  after the first list that leaves it out (was an hour), because the second absence
+  counts only `inventory_poll_seconds` or more after the first. A "not found" answer to
+  a read of the car can bring this forward.
+- The cap does not apply to the list: under a cap of 0, lists go on until a charged read
+  is refused.
+- The Mac app's Fleet pages, switched off in this release, state the new figures.
+
 - The log has one line when a charge starts and one when it ends, with the rule that
   did it, the car's charging state, the kind of reading, the power and the seconds since
   the previous sample. It names no car or place.
@@ -398,7 +417,7 @@ With the direct owner sign-in and always-on recording on Linux:
   longest back-off 300 s (was 900 s). An owner relying on the defaults collects at a
   different density.
 - Fleet polling now follows `[collector.fleet_polling]` (30, 120, 300 and 120 s) with a
-  default monthly cap of 1,000 cents, which stops collection around day 14 of the month.
+  default monthly cap of 1,000 cents, which stops collection around day 24 of the month.
 - A Legacy token without a readable issuer needs `stream_region`; a non-Tesla
   `owner_api_base_url` is Provider mode and needs `[collector.legacy_auth] token_url`.
   Otherwise the collector sends nothing (`collector_auth_configuration_error`).

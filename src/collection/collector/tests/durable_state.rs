@@ -62,7 +62,8 @@ impl TickBed {
         let mut scheduler = VehicleScheduler::new_with(
             core_cadence(),
             mode,
-            core_cadence().fleet_policy(),
+            // Billed lists: a Fleet list then takes a reservation.
+            k7_policy(1_000, k7_billed_state_pricing()),
             t0,
             clock.clone(),
             FixedJitter::constant(0.0),
@@ -261,7 +262,7 @@ fn restarted_scheduler(
     let scheduler = VehicleScheduler::new_with(
         core_cadence(),
         mode,
-        core_cadence().fleet_policy(),
+        k7_policy(1_000, k7_billed_state_pricing()),
         t0,
         clock.clone(),
         FixedJitter::constant(0.0),
@@ -2370,7 +2371,7 @@ async fn b2_a_fleet_restart_lifts_only_the_derived_credential_stop() {
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam, async {
             let mut bed =
-                FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+                FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
             bed.tick().await;
             assert_eq!((bed.lists(), bed.reads()), (1, 1));
             // A durable rate-limit wait, committed in a tick of its own: the account is

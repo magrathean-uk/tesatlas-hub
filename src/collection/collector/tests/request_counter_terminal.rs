@@ -6,7 +6,7 @@ async fn r47_a_terminal_credential_outcome_stops_the_account_inside_the_loop_and
     // run does not end (C3 R47, B2 clarification): the account is `CredentialStop`,
     // the tick's rows, the `auth_terminal` gap among them, are stored, and the
     // iteration goes on without sending anything.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.fake.token_expired.store(true, Ordering::SeqCst);
     let outcome = bed.try_tick().await.expect("the loop goes on");
     assert!(outcome.requests_sent && outcome.tick_wrote, "{outcome:?}");
@@ -31,7 +31,7 @@ async fn r9_every_scheduled_request_is_logged_at_debug_with_its_operation_class_
     // duration in milliseconds and the Hub id. Never the VIN, a Tesla id, a URL or
     // path, a token or a body.
     let log = DecisionLog::start();
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.tick().await;
     assert_eq!((bed.lists(), bed.reads()), (1, 1));
     // A failing read: 503 is a transient failure of the car, still one event.
@@ -89,7 +89,7 @@ async fn r47_a_terminal_outcome_on_a_read_stops_the_account_and_stores_the_gap_t
     // The same as for the list, on the read path: the closure that handles the
     // result enters `CredentialStop`, and `drive_requests` stores the tick's rows;
     // the loop goes on.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.tick().await;
     assert_eq!((bed.lists(), bed.reads()), (1, 1));
     bed.fake.token_expired.store(true, Ordering::SeqCst);

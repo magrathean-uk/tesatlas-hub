@@ -73,6 +73,7 @@ include!("tests/refusals.rs");
 include!("tests/request_counter.rs");
 include!("tests/request_counter_month.rs");
 include!("tests/request_counter_b2.rs");
+include!("tests/free_state_checks.rs");
 include!("tests/sleep_policy.rs");
 include!("tests/stream_evidence.rs");
 include!("tests/stream_evidence_b2.rs");
