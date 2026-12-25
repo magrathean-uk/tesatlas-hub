@@ -151,8 +151,19 @@ pub fn requires_user_hub_admission(command: &Command) -> bool {
 /// (`import_running`).
 #[derive(Debug)]
 pub struct ImportAdmission {
-    _claim: OwnedFd,
-    _window: Option<OwnedFd>,
+    _claim: SharedLock,
+    _window: Option<SharedLock>,
+}
+
+/// A shared `flock` held for the life of the value.
+#[derive(Debug)]
+struct SharedLock(OwnedFd);
+
+impl Drop for SharedLock {
+    /// Releases the lock itself, as [`crate::collection::window::claim::FileLock`] does.
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
 }
 
 fn ledger_synced(ledger: &[crate::collection::window::ledger::Line<HubEntry>]) -> bool {
@@ -268,7 +279,7 @@ fn private_dir(dir: &Path) -> Result<(), OperatorRefusal> {
 /// the file at `path` after the lock is taken, so a lock file replaced
 /// meanwhile cannot leave the import holding a lock nobody else checks.
 /// `Ok(None)` when another holder has it exclusively.
-fn stable_shared_lock(path: &Path) -> Result<Option<OwnedFd>, OperatorRefusal> {
+fn stable_shared_lock(path: &Path) -> Result<Option<SharedLock>, OperatorRefusal> {
     for _ in 0..3 {
         let fd = open(
             path,
@@ -281,10 +292,12 @@ fn stable_shared_lock(path: &Path) -> Result<Option<OwnedFd>, OperatorRefusal> {
             Err(Errno::WOULDBLOCK) => return Ok(None),
             Err(_) => return Err(io_refusal()),
         }
-        let held = fstat(&fd).map_err(|_| io_refusal())?;
+        // Built at once, so that the retry and the error paths release it too.
+        let lock = SharedLock(fd);
+        let held = fstat(&lock.0).map_err(|_| io_refusal())?;
         match stat(path) {
             Ok(now) if now.st_dev == held.st_dev && now.st_ino == held.st_ino => {
-                return Ok(Some(fd));
+                return Ok(Some(lock));
             }
             _ => continue,
         }
@@ -392,3 +405,7 @@ fn mirror_coverage(
     seal_restored_open_windows(&connection, None)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "admission_tests.rs"]
+mod tests;

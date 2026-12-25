@@ -135,10 +135,20 @@ fn a_program_that_calls_itself_the_hub_is_not_taken_for_it() {
 
     let mut impostor = std::process::Command::new("/bin/sh")
         .arg0(&ours)
-        .args(["-c", "read line"])
+        .args(["-c", "echo running; read line"])
         .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("impostor");
+    // Until the child runs its own program the kernel may still name this one.
+    // Only that program prints the line.
+    let mut running = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(impostor.stdout.take().expect("its output")),
+        &mut running,
+    )
+    .expect("impostor is running");
+    assert_eq!(running, "running\n");
     let theirs = process_executable(impostor.id() as i32);
     drop(impostor.stdin.take());
     let _ = impostor.wait();

@@ -172,9 +172,7 @@ pub(crate) fn ensure_command_key_with(
         EntryState::Unsafe(_) => return Err(FleetKeyError::Unsafe),
     };
     validate_file(&lock)?;
-    if !private_directory::try_lock_exclusive(&lock).map_err(|_| FleetKeyError::Storage)? {
-        return Err(FleetKeyError::Busy);
-    }
+    let _lock = CommandKeyLock::acquire(lock)?;
     // Only our UUID-named abandoned staging files are removed, under the lock.
     for name in directory
         .entry_names()
@@ -216,6 +214,27 @@ pub(crate) fn ensure_command_key_with(
         }
         EntryState::Unsafe(_) => Err(FleetKeyError::Unsafe),
         EntryState::Absent => create_key(&directory),
+    }
+}
+
+/// The lock on the command key, held for the life of the value.
+struct CommandKeyLock(File);
+
+impl Drop for CommandKeyLock {
+    /// Releases the lock itself instead of only closing the file. A child that
+    /// another thread is starting holds a copy of the descriptor until it runs
+    /// its own program, and would keep the lock busy for that moment.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl CommandKeyLock {
+    fn acquire(file: File) -> Result<Self, FleetKeyError> {
+        if !private_directory::try_lock_exclusive(&file).map_err(|_| FleetKeyError::Storage)? {
+            return Err(FleetKeyError::Busy);
+        }
+        Ok(Self(file))
     }
 }
 
@@ -512,6 +531,24 @@ mod tests {
             ensure_command_key(tmp.path()),
             Err(FleetKeyError::Busy)
         ));
+    }
+
+    /// A child that is just starting still holds a copy of the descriptor: the
+    /// key is free all the same once its holder lets it go.
+    #[test]
+    fn fleet_keys_lock_is_free_while_a_copy_of_its_descriptor_lives() {
+        let tmp = crate::private_tempdir().unwrap();
+        ensure_command_key(tmp.path()).unwrap();
+        let path = tmp.path().join("secrets").join(LOCK_NAME);
+        let held = CommandKeyLock::acquire(File::open(&path).unwrap()).unwrap();
+        let copy = held.0.try_clone().unwrap();
+        assert!(matches!(
+            ensure_command_key(tmp.path()),
+            Err(FleetKeyError::Busy)
+        ));
+        drop(held);
+        assert!(ensure_command_key(tmp.path()).is_ok());
+        drop(copy);
     }
 
     #[test]

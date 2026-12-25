@@ -12,6 +12,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in
   `recorderProgress`. See the
   [runbook](../operations/runbook.md#check-that-recording-has-not-stopped).
+- A Hub, a collection window, an import or a Fleet key request (`setup-fleet
+  public-key`, `setup-fleet register`) that starts just as another command lets go
+  of its lock is no longer refused as busy now and then. This covers the host
+  claim, the login claim, the locks an import holds and the lock on the Fleet key.
 - A passing refusal of the Owner API no longer stops collection until you act. The Hub
   asks for the car list after an hour and then every 6 hours, also after a restart,
   and resumes on the first answer. `collector retry` asks once at once, at most once

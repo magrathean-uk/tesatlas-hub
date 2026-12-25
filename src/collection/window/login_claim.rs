@@ -66,8 +66,15 @@ impl LoginClaimRefusal {
 /// A held login claim: the lock lives as long as the value.
 #[derive(Debug)]
 pub struct LoginClaim {
-    _lock: OwnedFd,
+    lock: OwnedFd,
     key: String,
+}
+
+impl Drop for LoginClaim {
+    /// Releases the lock itself, as [`super::claim::FileLock`] does.
+    fn drop(&mut self) {
+        let _ = flock(&self.lock, FlockOperation::Unlock);
+    }
 }
 
 /// The login claims of the user whose per-user host claim is `claim_path`:
@@ -199,7 +206,7 @@ impl LoginClaim {
             Err(Errno::WOULDBLOCK) => return Err(LoginClaimRefusal::Busy),
             Err(_) => return Err(LoginClaimRefusal::Unusable),
         }
-        let claim = Self { _lock: lock, key };
+        let claim = Self { lock, key };
         claim.check_owner(dir, data_dir)?;
         Ok(claim)
     }
@@ -302,6 +309,21 @@ mod tests {
             LoginClaim::acquire(&claims, &LOGIN, &first).unwrap_err(),
             LoginClaimRefusal::Taken
         );
+    }
+
+    /// A child that is just starting still holds a copy of the descriptor: the
+    /// login is free all the same once its Hub lets it go.
+    #[test]
+    fn a_released_login_is_free_while_a_copy_of_its_descriptor_lives() {
+        let root = tempfile::tempdir().unwrap();
+        let claims = root.path().join("logins");
+        let hub = data(root.path(), "hub");
+        let held = LoginClaim::acquire(&claims, &LOGIN, &hub).unwrap();
+        let copy = held.lock.try_clone().unwrap();
+        assert_eq!(LoginClaim::acquire(&claims, &LOGIN, &hub).unwrap_err(), LoginClaimRefusal::Busy);
+        drop(held);
+        assert!(LoginClaim::acquire(&claims, &LOGIN, &hub).is_ok());
+        drop(copy);
     }
 
     /// The claim directory is private to the user, one another user can
