@@ -56,6 +56,13 @@ pub fn listener_certificate_is_ca(certificate_pem: &[u8]) -> bool {
     first_pem_certificate(certificate_pem).is_ok_and(|der| der_certificate_is_ca(der.as_ref()))
 }
 
+/// The start and end of the first certificate of `certificate_pem` as Unix
+/// seconds, or `None` when it cannot be read.
+pub fn listener_certificate_validity(certificate_pem: &[u8]) -> Option<(i64, i64)> {
+    let der = first_pem_certificate(certificate_pem).ok()?;
+    der_certificate_validity(der.as_ref())
+}
+
 /// True when `error` (or an error it wraps, including inside nested `io::Error`
 /// values, whose `source` skips the wrapped error itself) is a TLS certificate
 /// refusal.

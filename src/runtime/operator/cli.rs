@@ -617,7 +617,7 @@ pub enum Command {
     /// Set up a self-signed LAN TLS identity for phone pairing when none is configured:
     /// P-256, valid 397 days, written to the data folder's `tls/`. With --host (the
     /// Mac) the Hub then listens on 0.0.0.0:8443. With --listen-ip (a history-only
-    /// Hub, such as on Linux) the certificate names that one private IPv4 address and
+    /// Hub, or a Hub that records on Linux) the certificate names that one private IPv4 address and
     /// the Hub listens on it alone. Restart the Hub afterwards. Does nothing when the
     /// configured identity already matches.
     #[command(name = "lan-tls")]
@@ -625,7 +625,7 @@ pub enum Command {
         /// This Mac's lowercase Bonjour name, such as "office-mac.local".
         #[arg(long, required_unless_present = "listen_ip", conflicts_with = "listen_ip")]
         host: Option<String>,
-        /// History-only Hub: the one private IPv4 address to serve on (10.0.0.0/8,
+        /// History-only Hub, or a recording Hub on Linux: the one private IPv4 address to serve on (10.0.0.0/8,
         /// 172.16.0.0/12 or 192.168.0.0/16); the certificate names it.
         #[arg(long, value_name = "IPV4")]
         listen_ip: Option<std::net::Ipv4Addr>,

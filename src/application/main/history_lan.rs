@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// `lan-tls --listen-ip`: the TLS identity of a history-only Hub's private LAN
-// listener (Linux-first gap 1). The Hub serves one exact RFC1918 IPv4 address;
+// `lan-tls --listen-ip`: the TLS identity of a Hub's private LAN listener
+// (Linux-first gap 1), for a history-only Hub and, outside macOS, for a Hub
+// that records. The Hub serves one exact RFC1918 IPv4 address;
 // its self-signed P-256 leaf names that address as its only subject alternative
 // name, and the pairing link carries the leaf's SHA-256 as the phone's pin. The
-// Mac's `--host` flow (`setup_lan_tls`) is separate and unchanged.
+// Mac's `--host` flow (`setup_lan_tls`) is separate and unchanged. A recording
+// configuration has no listener rules of its own beyond TLS off loopback, so
+// the address, URL and certificate rules are this command's to keep.
 
 /// One `lan-tls --listen-ip` request.
 #[cfg(unix)]
@@ -18,7 +21,7 @@ struct HistoryLanRequest {
     identity_only: bool,
 }
 
-/// The two `lan-tls` forms: the Mac's `--host`, or a history-only Hub's
+/// The two `lan-tls` forms: the Mac's `--host`, or a private address's
 /// `--listen-ip` with its options, which mean nothing to the Mac form and are
 /// refused there rather than ignored.
 #[cfg(unix)]
@@ -165,7 +168,9 @@ fn utf8_path(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// `lan-tls --listen-ip <ip> [--port N] [--renew] [--identity-only]` for a
-/// history-only Hub.
+/// history-only Hub, or, outside macOS (`mac_hub` false), for a Hub that
+/// records. It reads and writes the configuration and `tls/` only: no login,
+/// collector lease or catalogue, so it runs while the service runs.
 ///
 /// Without `--identity-only` it is the same recoverable transaction as the Mac's
 /// `setup_lan_tls`, under the configuration writer lock: a pending marker, the
@@ -188,7 +193,9 @@ fn setup_history_lan_tls(
     request: HistoryLanRequest,
     now: SystemTime,
 ) -> Result<HistoryLanTlsReport, Box<dyn std::error::Error>> {
-    setup_history_lan_tls_observed(config_path, request, now, &mut || {}, LAN_TLS_LOCK_WAIT)
+    setup_history_lan_tls_observed(
+        config_path, request, now, &mut || {}, LAN_TLS_LOCK_WAIT, cfg!(target_os = "macos"),
+    )
 }
 
 /// `setup_history_lan_tls` with the test seams of `setup_lan_tls_observed`.
@@ -199,15 +206,19 @@ fn setup_history_lan_tls_observed(
     now: SystemTime,
     before_replace: &mut dyn FnMut(),
     lock_wait: Duration,
+    mac_hub: bool,
 ) -> Result<HistoryLanTlsReport, Box<dyn std::error::Error>> {
     use std::os::unix::fs::OpenOptionsExt as _;
     use tesatlas_hub::{
-        config::{ConfigError, TlsListenerConfig, history_lan_public_url},
+        config::{TlsListenerConfig, history_lan_public_url},
         platform::start_preflight::history_lan_certificate_names,
     };
 
     if !request.ip.is_private() {
-        return Err(ConfigError::HistoryListenerNotPrivate.into());
+        return Err(
+            "lan-tls --listen-ip needs one private IPv4 address in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16"
+                .into(),
+        );
     }
     if request.port == 0 {
         return Err("--port must not be zero".into());
@@ -220,9 +231,10 @@ fn setup_history_lan_tls_observed(
     };
     let admitted = read_admitted_config(config_path)?;
     let (config, _) = HubConfig::from_exact_bytes(&admitted.bytes)?;
-    if !config.is_history_only() {
+    // The Mac Hub that records keeps `--host`, which its app runs.
+    if mac_hub && !config.is_history_only() {
         return Err(
-            "lan-tls --listen-ip is for a history-only Hub ([import_source] mode = \"history-only\"); a Mac Hub uses --host"
+            "on a Mac, lan-tls --listen-ip is for a history-only Hub ([import_source] mode = \"history-only\"); a Mac Hub that records uses --host"
                 .into(),
         );
     }
@@ -386,4 +398,14 @@ fn setup_history_lan_tls_observed(
 #[cfg(all(test, unix))]
 mod history_lan_tests {
     include!("history_lan_tests.rs");
+}
+
+#[cfg(all(test, unix))]
+mod history_lan_recording_tests {
+    include!("history_lan_recording_tests.rs");
+}
+
+#[cfg(all(test, unix))]
+mod certificate_end_tests {
+    include!("certificate_end_tests.rs");
 }

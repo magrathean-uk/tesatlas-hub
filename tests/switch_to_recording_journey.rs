@@ -27,6 +27,11 @@
 //! "stop the Hub" is SIGTERM to `serve`. Every proxy variable points at a
 //! counting endpoint that must stay untouched.
 //!
+//! **Commands taken from the pages** (not on a Mac): the renewal blocks of the
+//! Debian guide in B3, with `ip`, `ss` and `systemctl` stood in for, and the
+//! configuration step of "Go back". The listener then goes back to loopback,
+//! with the renewed identity.
+//!
 //! **What runs where.** macOS refuses `mode = "always_on"`, so there the
 //! switched Hub records inside a collection window, and `control sign-out` is
 //! never run: on a Mac it stops the installed LaunchAgent of the account that
@@ -56,6 +61,8 @@
 mod serve_child;
 #[path = "support/switch_interrupted.rs"]
 mod interrupted;
+#[path = "support/switch_pages.rs"]
+mod pages;
 #[path = "support/switch_phone.rs"]
 mod phone;
 #[path = "support/switch_recorder.rs"]
@@ -539,6 +546,8 @@ impl Journey {
         drop(step);
 
         let step = Step::begin("B2 change the configuration and take the login over");
+        // The copy of step 4, which "Go back" uses.
+        self.private_file("config.history-only.toml", &fs::read(self.path("config.toml")).expect("configuration"));
         self.configure(Mode::Records);
         // The new configuration loads and records, before anything is taken over.
         let check: Value = serde_json::from_slice(&self.run(&["recording-check"]).stdout).expect("JSON answer");
@@ -553,10 +562,15 @@ impl Journey {
         assert_eq!(answer["refreshProgress"], "none_sent", "{answer}");
         drop(step);
 
-        let _step = Step::begin("B3 lan-tls is refused from here on");
-        let refused = self.run(&["lan-tls", "--listen-ip", LAN_IP, "--identity-only"]);
-        assert!(!refused.status.success());
-        assert!(text(&refused.stderr).contains("history-only"), "{}", text(&refused.stderr));
+        let _step = Step::begin("B3 the phone certificate can still be renewed");
+        if cfg!(target_os = "macos") {
+            // A Mac Hub that records keeps `--host`.
+            let renewed = self.run(&["lan-tls", "--listen-ip", LAN_IP, "--identity-only", "--renew"]);
+            assert!(!renewed.status.success());
+            assert!(text(&renewed.stderr).contains("--host"), "{}", text(&renewed.stderr));
+        } else {
+            self.renew_by_the_page();
+        }
         assert_eq!(self.tesla.requests(), 0, "nothing is sent before the start");
     }
 
@@ -696,7 +710,7 @@ fn journey_b_undo_before_recording_leaves_a_history_only_hub() {
     drop(step);
 
     let step = Step::begin("B-undo history-only again, serving the same history");
-    journey.configure(Mode::Mirror);
+    journey.go_back_by_the_page();
     let serve = journey.serve();
     assert_eq!(journey.history(), mirrored);
     drop(step);
@@ -737,7 +751,7 @@ fn journey_c_the_way_back_loses_no_drive() {
     drop(step);
 
     let step = Step::begin("C3 one history-only start hands the recording back");
-    journey.configure(Mode::Mirror);
+    journey.go_back_by_the_page();
     let requests = journey.tesla.requests();
     let serve = journey.serve();
     assert!(journey.log().contains("always-on recording handed back"), "{}", journey.log());

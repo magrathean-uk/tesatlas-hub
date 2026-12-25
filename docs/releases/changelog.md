@@ -61,6 +61,23 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   keeps its code; after `setup complete` the same address can be pasted again
   within 10 minutes. A code that was sent, or may have been, is still never sent
   twice.
+- On Linux, `lan-tls --listen-ip` now also works for a Hub that records, so the
+  certificate the phones pin can be renewed without going back to history only.
+  A renewal still means pairing every phone again. See
+  [Private LAN listener](../guides/configuration.md#private-lan-listener-for-a-history-only-hub).
+- `status` now shows when the TLS certificate ends
+  (`tlsCertificateExpiresAtMs`) and, from 30 days before, warns with
+  `tlsCertificateWarning`, also while the service runs. `doctor` gives the same
+  warning without failing, and `recording-check` adds `certificateWarning`
+  without changing its answer. The advice follows the Hub's own certificate: the
+  `lan-tls` command with your address and port only where that command made it.
+  [Install on Debian](../guides/install-debian.md#renew-the-certificate) has the
+  renewal steps. They restart the Hub only when this machine has the address,
+  and [Go back](../operations/switch-to-recording.md#go-back) now keeps the
+  renewed certificate and address instead of restoring the old ones. It keeps
+  the earlier history-only configuration beside them. The renewal steps also work
+  with port 443, can be run again after a failed start, and report success only
+  when the Hub's own process listens.
 - After `take-over-source-token` you can go back to history-only. Sign out under
   the configuration you took the login over with, then switch: the history-only
   start no longer refuses the key file that sign-out leaves, or the files of

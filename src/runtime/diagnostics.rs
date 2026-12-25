@@ -251,6 +251,10 @@ pub struct HubDoctorReport {
 
 const STREAM_AUDIT_DIAGNOSTIC_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 
+mod certificate_end;
+pub use certificate_end::{certificate_end_ms, certificate_warning};
+pub(crate) use certificate_end::certificate_word;
+
 #[cfg(test)]
 #[path = "diagnostics/durability_readiness_tests.rs"]
 mod durability_readiness_tests;
@@ -571,6 +575,11 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
             if tls.ca_style_certificate {
                 detail.push_str(" caStyleCertificate=true: ");
                 detail.push_str(CA_STYLE_CERTIFICATE_HINT);
+            }
+            // A warning only: the check passes on an ending certificate.
+            if let Some(warning) = certificate_warning(config, now_ms) {
+                detail.push_str(" certificateWarning: ");
+                detail.push_str(&warning);
             }
             detail
         },
