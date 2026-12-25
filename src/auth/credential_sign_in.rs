@@ -19,6 +19,7 @@ mod protocol;
 mod supplied;
 mod owner_client;
 mod exchange;
+mod keep_answer;
 mod owner_session;
 mod discovery;
 mod service;

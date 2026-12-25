@@ -14,7 +14,8 @@
 //! 1. the material is checked locally (exact redirect, verifier grammar,
 //!    bounded code);
 //! 2. the code is recorded as used in this process, so a second exchange with
-//!    the same code is refused locally, whatever happened to the first;
+//!    the same code is refused locally, unless the first is proven never to
+//!    have been sent (no window at the send, or no connection);
 //! 3. the window's egress gate is asked for a token-exchange permit
 //!    (`window_closed` unless a window is Open), immediately before the send;
 //! 4. one POST, bounded by the permit, with no redirect followed and the answer
@@ -25,7 +26,8 @@
 //!    checked through the window's write fence before every mutation, so
 //!    once the window has lapsed it nothing more is written; the window is
 //!    handed back within its grace whatever the write is doing (design 2.7,
-//!    M02-T13 round 2).
+//!    M02-T13 round 2). A store or durability fault there is tried again with
+//!    the same answer ([`super::keep_answer`]).
 //!
 //! Every error is a fixed code: no code, verifier, token or issuer text appears
 //! in an error, a log line or a report.
@@ -42,7 +44,8 @@ use crate::CredentialVaultEntry;
 use crate::fleet_api::egress::{self, PermitKind, Provider};
 use crate::runtime::shutdown::TokenExchanges;
 use super::{CredentialCommandError, SecretBuffer, SecretText, owner_client::{OWNER_CLIENT_ID, OWNER_REDIRECT_URI, OWNER_TOKEN_ENDPOINT}, protocol::{SignInSettings, parameter, state_matches, token_answer}};
-use super::super::{credential_envelope::CredentialSlot, credential_vault::{CredentialStoreError, RedeemedGrant, SignInError, SignInRefusalCode, SignInSession, WriteAuthority}};
+use super::keep_answer::{self, Accepted};
+use super::super::{credential_envelope::CredentialSlot, credential_vault::{CredentialStoreError, SignInError, SignInRefusalCode, SignInSession, WriteAuthority}};
 
 /// The longest authorisation code accepted. Tesla's codes are far shorter; the
 /// bound keeps the request small and refuses pasted garbage locally.
@@ -314,7 +317,7 @@ fn now_s() -> Result<i64, CredentialCommandError> {
 /// order of checks; a refusal at any step leaves the store unchanged.
 pub async fn exchange_owner_code(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str) -> Result<OwnerSignIn, CredentialCommandError> {
     let endpoint = Url::parse(OWNER_TOKEN_ENDPOINT).map_err(|_| failure(SignInError::SettingsInvalid))?;
-    exchange_at(entry, code, code_verifier, redirect_uri, endpoint, false).await
+    exchange_at(entry, code, code_verifier, redirect_uri, endpoint, false, &mut false).await
 }
 
 /// The exchange against a loopback stub token endpoint, for the binary's
@@ -324,7 +327,7 @@ pub async fn exchange_owner_code(entry: &CredentialVaultEntry, code: &str, code_
 #[doc(hidden)]
 pub async fn exchange_owner_code_with_stub_for_test(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, stub: &str) -> Result<OwnerSignIn, CredentialCommandError> {
     let endpoint = stub_endpoint(stub)?;
-    exchange_at(entry, code, code_verifier, redirect_uri, endpoint, true).await
+    exchange_at(entry, code, code_verifier, redirect_uri, endpoint, true, &mut false).await
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -339,27 +342,34 @@ pub(super) fn stub_endpoint(stub: &str) -> Result<Url, CredentialCommandError> {
     Ok(url)
 }
 
-pub(super) async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, endpoint: Url, loopback: bool) -> Result<OwnerSignIn, CredentialCommandError> {
+/// `unsent` is set when a refusal is proven to have sent nothing, so that the
+/// caller may keep what it would need to try again.
+pub(super) async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, endpoint: Url, loopback: bool, unsent: &mut bool) -> Result<OwnerSignIn, CredentialCommandError> {
     check_material(code, code_verifier, redirect_uri)?;
     // A vault that cannot store the answer refuses now: the code is sent once,
     // and the owner would have to start the sign-in again. What the check
     // records is a write, so it too is made only while the window is open.
     let open = || egress::ask(endpoint.as_str(), Provider::Legacy, PermitKind::TokenExchange).is_ok();
-    entry.vault().check_sign_in_writable(WriteAuthority::of(&open))?;
-    spend_code(&CodeNamespace { slot: CredentialSlot::OwnerApi, issuer: endpoint.as_str(), client_id: OWNER_CLIENT_ID }, code)?;
-    let body = request_body(code, code_verifier)?;
+    entry.vault().check_sign_in_writable(WriteAuthority::of(&open)).inspect_err(|_| *unsent = true)?;
+    let issuer = endpoint.as_str().to_owned();
+    let namespace = CodeNamespace { slot: CredentialSlot::OwnerApi, issuer: &issuer, client_id: OWNER_CLIENT_ID };
+    spend_code(&namespace, code)?;
+    // Until the send, and for a request that never left, the code is forgotten
+    // again.
+    let mut never_sent = |error: CredentialCommandError| { release_code(&namespace, code); *unsent = true; error };
+    let body = request_body(code, code_verifier).map_err(&mut never_sent)?;
     crate::crypto::install_default_provider();
-    let client = crate::legacy_auth::build_auth_client(loopback).map_err(|_| failure(SignInError::Unavailable))?;
+    let client = crate::legacy_auth::build_auth_client(loopback).map_err(|_| never_sent(failure(SignInError::Unavailable)))?;
     // The gate is the last check before the send: a refusal opens no
     // connection and is never retried.
     let permit = egress::ask(endpoint.as_str(), Provider::Legacy, PermitKind::TokenExchange)
-        .map_err(|_| CredentialCommandError::new(WINDOW_CLOSED))?;
-    let sent_at_s = now_s()?;
+        .map_err(|_| never_sent(CredentialCommandError::new(WINDOW_CLOSED)))?;
+    let sent_at_s = now_s().map_err(&mut never_sent)?;
     // A service stop waits until the answer is stored: the code is spent.
     let _running = TokenExchanges::process().enter();
     let answer = match permit.bound(send(&client, endpoint, reqwest::Body::from(axum::body::Bytes::from_owner(body)), "application/json")).await {
         Ok(Ok(answer)) => answer,
-        Ok(Err(error)) if error.is_connect() || error.is_builder() => return Err(failure(SignInError::Unavailable)),
+        Ok(Err(error)) if error.is_connect() || error.is_builder() => return Err(never_sent(failure(SignInError::Unavailable))),
         // Sent and not answered in full, or cut at the window's deadline: the
         // code may be spent at Tesla and nothing is stored.
         Ok(Err(_)) | Err(_) => return Err(failure(SignInError::AnswerInvalid)),
@@ -385,22 +395,19 @@ pub(super) async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_v
     permit.check().map_err(|_| CredentialCommandError::new(WINDOW_CLOSED))?;
     #[cfg(test)]
     tests::persistence_pause::reached();
-    let live = || permit.check().is_ok();
-    let authority = WriteAuthority::of(&live);
     // The local binding that proves this grant came from the Hub's own
-    // exchange; begun only now, so a failed exchange leaves none behind.
+    // exchange is begun only now, so a failed exchange leaves none behind.
     // Each step below that refuses while the authority holds leaves no
     // binding or attempt-created key behind; the vault removes them (or
     // reports a committed but unproven write as `sign_in_stored_unconfirmed`).
     // Once the authority has ended a refused attempt's binding expires
     // unused.
-    let session = entry.vault().begin_sign_in_under(CredentialSlot::OwnerApi, authority)?;
-    let sign_in_id = session.id();
-    let grant = RedeemedGrant::from_validated_redemption_at(session, Zeroizing::new(tokens.access.as_str().to_owned()),
-        Zeroizing::new(tokens.refresh.as_str().to_owned()), tokens.expires_in, None, None, sent_at_s);
+    let accepted = Accepted { slot: CredentialSlot::OwnerApi, access: tokens.access.as_str(), refresh: tokens.refresh.as_str(),
+        expires_in: tokens.expires_in, client_id: None, region: None, sent_at_s };
+    let stored = keep_answer::store(entry, accepted, None, &permit).await?;
     drop(tokens);
-    let grant = grant.inspect_err(|_| entry.vault().abandon_sign_in_under(sign_in_id, authority))?;
-    let stored = entry.vault().store_hub_grant_under(grant, authority)?;
+    let live = || permit.check().is_ok();
+    let authority = WriteAuthority::of(&live);
     // The generation this exchange wrote, so the same material may later
     // resume this sign-in while that pair is still the stored one.
     if let Ok(Some(generation)) = entry.vault().stored_generation(CredentialSlot::OwnerApi) {
@@ -719,14 +726,12 @@ async fn fleet_exchange_at(entry: &CredentialVaultEntry, held: &mut Option<Fleet
     // the stored login (M09-T19 ruling 6).
     fleet_grant_scopes(tokens.access.as_str())?;
     permit.check().map_err(|_| CredentialCommandError::new(WINDOW_CLOSED))?;
+    let accepted = Accepted { slot: CredentialSlot::FleetApi, access: tokens.access.as_str(), refresh: tokens.refresh.as_str(),
+        expires_in: tokens.expires_in, client_id: Some(&client_id), region, sent_at_s };
+    let stored = keep_answer::store(entry, accepted, Some(session), &permit).await?;
+    drop(tokens);
     let live = || permit.check().is_ok();
     let authority = WriteAuthority::of(&live);
-    let sign_in_id = session.id();
-    let grant = RedeemedGrant::from_validated_redemption_at(session, Zeroizing::new(tokens.access.as_str().to_owned()),
-        Zeroizing::new(tokens.refresh.as_str().to_owned()), tokens.expires_in, Some(client_id), region, sent_at_s);
-    drop(tokens);
-    let grant = grant.inspect_err(|_| entry.vault().abandon_sign_in_under(sign_in_id, authority))?;
-    let stored = entry.vault().store_hub_grant_under(grant, authority)?;
     tracing::info!(slot = "fleet_api", origin = "fleet_oauth", refresh_owner = "hub", provenance = "hub_grant", "credential write");
     let aftercare = entry.vault().finish_hub_grant_aftercare_under(stored, authority);
     drop(permit);
@@ -741,7 +746,7 @@ async fn fleet_exchange_at(entry: &CredentialVaultEntry, held: &mut Option<Fleet
 
 #[cfg(test)]
 async fn exchange_at_stub_for_test(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, stub: &str) -> Result<OwnerSignIn, CredentialCommandError> {
-    exchange_at(entry, code, code_verifier, redirect_uri, stub_endpoint(stub)?, true).await
+    exchange_at(entry, code, code_verifier, redirect_uri, stub_endpoint(stub)?, true, &mut false).await
 }
 
 #[cfg(test)]

@@ -47,11 +47,10 @@ fn sign_in_exchange_setup_refuses_while_the_gate_is_closed() {
     assert_no_pair(root.path());
 }
 
-/// A wrong redirect is refused locally, and a code is used at most once: the
-/// second `setup` with the same code is refused locally, whatever the first
-/// one's outcome.
+/// A wrong redirect is refused locally. A closed window sends nothing, so it
+/// leaves the code unused and the same `setup` is refused the same way again.
 #[test]
-fn sign_in_exchange_setup_refuses_a_wrong_redirect_and_a_reused_code_locally() {
+fn sign_in_exchange_setup_refuses_a_wrong_redirect_and_keeps_an_unsent_code() {
     let root = root();
     let entry = exchange_entry(root.path());
     let issuer = StubIssuer::valid();
@@ -59,10 +58,11 @@ fn sign_in_exchange_setup_refuses_a_wrong_redirect_and_a_reused_code_locally() {
         let refusal = stub_setup(&entry, &issuer, "code-bin-redirect-0001", redirect).unwrap_err();
         assert_eq!(refusal.code, sign_in::SIGN_IN_MATERIAL_INVALID);
     }
-    assert_eq!(stub_setup(&entry, &issuer, "code-bin-reused-0001", sign_in::OWNER_REDIRECT_URI).unwrap_err().code, "window_closed");
-    let refusal = stub_setup(&entry, &issuer, "code-bin-reused-0001", sign_in::OWNER_REDIRECT_URI).unwrap_err();
-    assert_eq!(refusal.code, sign_in::SIGN_IN_CODE_REUSED);
-    assert!(!refusal.message.contains("code-bin-reused-0001"), "no code in the refusal");
+    for _ in 0..2 {
+        let refusal = stub_setup(&entry, &issuer, "code-bin-unsent-0001", sign_in::OWNER_REDIRECT_URI).unwrap_err();
+        assert_eq!(refusal.code, "window_closed");
+        assert!(!refusal.message.contains("code-bin-unsent-0001"), "no code in the refusal");
+    }
     assert_eq!(issuer.calls(), 0, "nothing sent");
     drop(entry);
     assert_no_pair(root.path());
