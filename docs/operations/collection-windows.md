@@ -408,10 +408,16 @@ have its own document accepted without the dialog.
    redirect, a malformed verifier or code (`sign_in_material_invalid`) and a
    code it has already tried (`sign_in_code_reused`) are refused locally. It
    then asks the egress gate, sends one request and stores only a complete,
-   valid answer, as the Hub's own login (origin `hub_login`). An issuer
-   refusal (`sign_in_refused`), an unusable or oversized answer
-   (`sign_in_answer_invalid`) or an unreachable issuer (`sign_in_unavailable`)
-   stores nothing; start the sign-in again for a new code. Refusals name a
+   valid answer, as the Hub's own login (origin `hub_login`). If the Hub's
+   database is busy, locked or full, or a write fails on the disk, the Hub
+   tries to store that answer up to three times, a second apart, without asking
+   Tesla again. A failed sync of the key file is not tried again: the Hub then
+   writes no further credential until it restarts. An expired sign-in, and any
+   other refusal that is not a storage fault, is not tried again either. An
+   issuer refusal (`sign_in_refused`) or an unusable or oversized answer
+   (`sign_in_answer_invalid`) stores nothing; start the sign-in again for a new
+   code. If no connection to the issuer was made (`sign_in_unavailable`),
+   nothing was sent and the same code may be tried again. Refusals name a
    fixed code only, never the code, verifier or a token.
 
    Vehicle discovery follows in the same request, inside the same Open window,
@@ -522,8 +528,11 @@ function of the [install guide](../guides/install-debian.md); elsewhere, write
    observations advance.
 
 The address holds a one-time code. The Hub sends it to Tesla at most once:
-after `setup complete` has tried the exchange, run `setup begin` and sign in
-again, whatever the outcome. If the report shows
+once it has been sent, or may have been, run `setup begin` and sign in again,
+whatever the outcome. If nothing was sent, because no connection was made
+(`sign_in_unavailable`) or the window closed before the send
+(`window_closed`), the Hub keeps the sign-in: run `setup complete` again with
+the same address within the 10 minutes. Tesla may expire its code sooner. If the report shows
 `"vehicleDiscovery": "failed"`, the login is stored; to choose the cars, do
 steps 3 to 6 again with the choice.
 
@@ -537,7 +546,8 @@ These refusals send nothing to Tesla:
 | `sign_in_expired` | More than 10 minutes passed. | Start at step 3. |
 | `sign_in_state_used` | That sign-in was already used. | Start at step 3. |
 | `sign_in_material_invalid` | This is not the redirect address, or it has no usable code. | Copy the address again and run `setup complete`. |
-| `window_closed` | No collection window is open. | Open one, then start at step 3. |
+| `window_closed` | No collection window is open. | Open one and run `setup complete` again. If that answers `sign_in_state_used` or `sign_in_not_begun`, start at step 3. |
+| `sign_in_unavailable` | The Hub could not reach Tesla's sign-in service. | Check the connection and run `setup complete` again. If that answers `sign_in_state_used` or `sign_in_not_begun`, start at step 3. |
 
 ## Stop
 

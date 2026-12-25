@@ -1401,3 +1401,6 @@ fn fleet_request_form_never_grows_past_its_first_allocation() {
     assert!(buffer.starts_with(format!("client_secret={FLEET_SECRET}").as_bytes()));
     assert!(after_reserve >= format!("client_secret={FLEET_SECRET}").len());
 }
+
+#[path = "keep_answer_tests.rs"]
+mod keep_answer;

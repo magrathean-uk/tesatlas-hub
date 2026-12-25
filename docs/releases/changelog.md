@@ -32,6 +32,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   back, with what you must see before each next step. Neither program comes
   back after a reboot before the step that says so, and a take-over refused
   because the recorder was still there sends you back to the last import.
+- A sign-in that Tesla has accepted is no longer lost to a brief fault of the
+  Hub's database or disk: storing the answer is tried up to three times, without
+  asking Tesla again. A failed sync of the key file is not tried again. A Legacy
+  sign-in that was never sent, for instance because no connection could be made,
+  keeps its code; after `setup complete` the same address can be pasted again
+  within 10 minutes. A code that was sent, or may have been, is still never sent
+  twice.
 - After `take-over-source-token` you can go back to history-only. Sign out under
   the configuration you took the login over with, then switch: the history-only
   start no longer refuses the key file that sign-out leaves, or the files of

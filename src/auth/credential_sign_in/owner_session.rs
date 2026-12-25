@@ -17,8 +17,10 @@
 //!    begun, another's and expired are each refused under their own code, and
 //!    the pending sign-in is kept;
 //! 3. the vault is asked whether it can store a login now;
-//! 4. the sign-in is used up, whatever follows, and the code is exchanged: a
-//!    code that may have been sent is never sent again.
+//! 4. the sign-in is used up and the code is exchanged: a code that may have
+//!    been sent is never sent again. An exchange proven to have sent nothing
+//!    (no window at the send, or no connection) gives the sign-in back, unless
+//!    a newer one has begun meanwhile.
 
 use std::sync::Mutex;
 
@@ -40,6 +42,12 @@ pub const SIGN_IN_STATE_MISSING: &str = "sign_in_state_missing";
 pub const SIGN_IN_STATE_USED: &str = "sign_in_state_used";
 
 fn failure(error: SignInError) -> CredentialCommandError { CredentialStoreError::SignIn(error).into() }
+
+/// The refusal of a `setup complete` that keeps the pending sign-in: a closed
+/// window says to run it again, not to start the sign-in again.
+fn sign_in_kept(error: CredentialCommandError) -> CredentialCommandError {
+    if error.code() == WINDOW_CLOSED { CredentialCommandError::owner_sign_in(WINDOW_CLOSED) } else { error }
+}
 
 fn now_ms() -> Result<i64, CredentialCommandError> {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()
@@ -174,6 +182,20 @@ impl OwnerSignInSlot {
         state.used = Some(encoded_state(&binding.session));
         Ok(binding)
     }
+
+    /// Gives back a sign-in [`Self::take`] used up whose exchange sent
+    /// nothing. A newer sign-in, pending or already used, is left as it is.
+    /// Answers whether it was given back.
+    fn restore(&self, binding: OwnerSignInBinding) -> bool {
+        let Ok(mut state) = self.lock() else { return false };
+        let own = encoded_state(&binding.session);
+        if state.pending.is_none() && state.used.as_ref().is_some_and(|used| used.as_bytes() == own.as_bytes()) {
+            state.used = None;
+            state.pending = Some(binding);
+            return true;
+        }
+        false
+    }
 }
 
 /// Exchanges the returned code with the pending sign-in's verifier and stores
@@ -193,19 +215,23 @@ pub async fn complete_owner_sign_in_with_stub_for_test(entry: &CredentialVaultEn
 
 async fn redeem(entry: &CredentialVaultEntry, slot: &OwnerSignInSlot, returned: OwnerReturn, endpoint: Url, loopback: bool, now_ms: i64) -> Result<OwnerSignIn, CredentialCommandError> {
     slot.lock()?.check(&returned, now_ms)?;
-    let verifier = {
+    let (binding, verifier) = {
         // A vault that cannot store the answer refuses before the sign-in is
         // used up.
         let open = || egress::ask(endpoint.as_str(), Provider::Legacy, PermitKind::TokenExchange).is_ok();
         let authority = WriteAuthority::of(&open);
-        entry.vault().check_sign_in_writable(authority)?;
+        entry.vault().check_sign_in_writable(authority).map_err(|error| sign_in_kept(error.into()))?;
         let binding = slot.take(&returned, now_ms)?;
         // The exchange records a binding of its own for what it stores.
         entry.vault().abandon_sign_in_under(binding.session.id(), authority);
-        pkce_verifier(binding.session.grant_secret())
+        let verifier = pkce_verifier(binding.session.grant_secret());
+        (binding, verifier)
     };
     let code = returned.code.ok_or_else(|| CredentialCommandError::new(SIGN_IN_MATERIAL_INVALID))?;
-    exchange_at(entry, &code, &verifier, OWNER_REDIRECT_URI, endpoint, loopback).await
+    let mut unsent = false;
+    let outcome = exchange_at(entry, &code, &verifier, OWNER_REDIRECT_URI, endpoint, loopback, &mut unsent).await;
+    if unsent && slot.restore(binding) { return outcome.map_err(sign_in_kept); }
+    outcome
 }
 
 #[cfg(test)]

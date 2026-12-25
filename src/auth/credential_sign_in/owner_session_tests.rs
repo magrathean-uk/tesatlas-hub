@@ -284,3 +284,6 @@ async fn owner_session_address_refusals_say_to_paste_the_address_again() {
     }
     assert_eq!(stub.requests.lock().expect("requests").len(), 0);
 }
+
+#[path = "owner_session_unsent_tests.rs"]
+mod unsent;

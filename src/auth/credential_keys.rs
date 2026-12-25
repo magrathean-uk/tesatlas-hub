@@ -1114,6 +1114,11 @@ thread_local! {
     static KEY_FAULTS: std::cell::RefCell<KeyFaults> = std::cell::RefCell::new(KeyFaults::default());
     static KEY_EVENTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+/// Ends the injected faults part way through a [`with_key_faults`] action.
+#[cfg(test)]
+pub(super) fn clear_key_faults() {
+    KEY_FAULTS.with(|state| *state.borrow_mut() = KeyFaults::default());
+}
 #[cfg(test)]
 pub(super) fn with_key_faults<T>(faults: KeyFaults, action: impl FnOnce() -> T) -> T {
     struct Reset(Option<KeyFaults>);

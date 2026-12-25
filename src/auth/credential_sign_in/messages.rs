@@ -63,7 +63,7 @@ pub fn credential_owner_message(
         "sign_in_expired" => "The sign-in took longer than 10 minutes. Start it again.",
         "sign_in_answer_invalid" => "The sign-in answer could not be used. Start it again.",
         "sign_in_stored_unconfirmed" => "The sign-in was written but the disk did not confirm it. Check the Hub's status before signing in again.",
-        "sign_in_unavailable" => "The Hub could not reach Tesla's sign-in service. Check the connection and start again.",
+        "sign_in_unavailable" => "The Hub could not reach Tesla's sign-in service. Check the connection, then try again.",
         "sign_in_binding_invalid" => "The sign-in could not be completed: it is not the newest sign-in begun for this application. Start it again.",
         "fleet_token_claims_invalid" => "Tesla's Fleet sign-in answer could not be read as the collector reads it, so the stored login was kept. Start the sign-in again.",
         "fleet_scope_missing_vehicle_device_data" => "Tesla's Fleet sign-in did not grant the vehicle_device_data scope (vehicle information), which collection needs, so the stored login was kept. Allow vehicle information on Tesla's consent page and sign in again.",
@@ -147,14 +147,15 @@ pub fn owner_sign_in_discovery_message(code: &str) -> Option<&'static str> {
 }
 
 impl CredentialCommandError {
-    /// A refusal of the address given to `setup complete`. The pending sign-in
-    /// is kept, so a wrong state or an unusable address asks for the address
-    /// again.
+    /// A refusal of `setup complete` that keeps the pending sign-in, so a
+    /// wrong state, an unusable address or a closed window asks for `setup
+    /// complete` again.
     pub(crate) fn owner_sign_in(code: &'static str) -> Self {
         let mut error = Self::new(code);
         let text = match code {
             "sign_in_state_mismatch" => Some("This address belongs to another sign-in, so nothing was sent to Tesla. Run setup complete again and paste the address of the newest sign-in."),
             "sign_in_material_invalid" => Some("This is not the address the browser landed on, or it has no usable code, so nothing was sent to Tesla. Copy the whole address and paste it again: run setup complete."),
+            "window_closed" => Some("Sign-in needs an open collection window, so Tesla was not asked for tokens. The sign-in is kept: open a window and run setup complete again with the same address, within 10 minutes of setup begin."),
             _ => None,
         };
         if let Some(text) = text { error.message = Some(text.to_owned()); }
