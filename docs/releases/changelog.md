@@ -82,6 +82,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Collection
 
+- A car that sits at its charge limit no longer adds a string of charges with 0 kWh.
+  A later charge on the same plug-in that ends with no energy is not stored. Charges
+  with energy, and the first charge after plugging in, are stored as before, and rows
+  already stored stay as they are.
+- The log has one line when a charge starts and one when it ends, with the rule that
+  did it, the car's charging state, the kind of reading, the power and the seconds since
+  the previous sample. It names no car or place.
 - The collector rests while a parked car's stream is silent, instead of running a full
   pass ten times a second. A stream that sends one frame and then goes silent no
   longer counts as stable.

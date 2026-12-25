@@ -50,6 +50,7 @@ pub(crate) const DEFAULT_OFFLINE_DRIVE_TIMEOUT: Duration = Duration::from_secs(1
 include!("lifecycle/models.rs");
 include!("lifecycle/projection.rs");
 include!("lifecycle/drive_and_charge.rs");
+include!("lifecycle/charge_transitions.rs");
 include!("lifecycle/imported_charge_aggregates.rs");
 include!("lifecycle/state_and_updates.rs");
 
@@ -124,3 +125,11 @@ mod live_vehicle_patch;
 #[cfg(test)]
 #[path = "lifecycle/charge_continuity_tests.rs"]
 mod charge_continuity_tests;
+
+#[cfg(test)]
+#[path = "lifecycle/charge_hold_back_tests.rs"]
+mod charge_hold_back;
+
+#[cfg(test)]
+#[path = "lifecycle/charge_comparison_tests.rs"]
+mod charge_comparison;

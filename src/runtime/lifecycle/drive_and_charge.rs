@@ -2259,7 +2259,8 @@ fn charge_close_step(
     let close = lost_evidence || counter_fell || gap_breaks;
     if close {
         let end_ms = open.last_evidence_ms();
-        close_open_charge(state, delta, end_ms, false)?;
+        let rule = charge_close_rule(state, observation, counter_fell);
+        close_open_charge(state, delta, end_ms, false, rule)?;
     }
     Ok(())
 }
@@ -2326,7 +2327,7 @@ fn resolve_pending_counter_reset(
         return Ok(());
     }
     let end_ms = open.last_evidence_ms();
-    close_open_charge(state, delta, end_ms, false)?;
+    close_open_charge(state, delta, end_ms, false, "counter_restart")?;
     let start = pending.sample.timestamp_ms.max(end_ms);
     let ledger = open_from_ledger(
         state,
@@ -2361,43 +2362,7 @@ fn resolve_pending_counter_reset(
     open.last_sample_timestamp_ms = Some(sample.timestamp_ms);
     delta.open_charge_samples.push(sample);
     state.open_charge = Some(open);
-    Ok(())
-}
-
-/// Close the open charge (C1 R63, R64, R69, R71).
-///
-/// The end is never earlier than the start, so the closed row always passes
-/// the timeline check of `finalize_charge`. The row is assembled by the
-/// retained `finalize_charge`; the unit adds one `(charge id, latitude,
-/// longitude)` entry when the start coordinates are known, which storage uses
-/// to label the charge with the one geofence rule (R11, R81). Children travel
-/// in the delta (R11), so a buffer kept in memory by a pure test is forwarded
-/// like any other child and is empty in production. The close leaves the
-/// parked snapshot behind (R69), with `unplugged` set when a `Disconnected`
-/// sample ended the session, and writes the row's counter back to the session
-/// ledger (design 2.4).
-fn close_open_charge(
-    state: &mut OpenSessionState,
-    delta: &mut LifecycleDelta,
-    end_ms: i64,
-    unplugged: bool,
-) -> Result<(), LifecycleError> {
-    let Some(open) = state.open_charge.take() else {
-        return Ok(());
-    };
-    let end_ms = end_ms.max(open.start_date_ms);
-    state.parked_snapshot = Some(snapshot_after_charge(&open, end_ms, unplugged));
-    write_ledger_at_close(state, &open, unplugged);
-    let charge_id = open.id;
-    let start_coordinates = open.start_latitude.zip(open.start_longitude);
-    let closed = finalize_charge(open, Some(end_ms))?;
-    delta.charges.push(closed.charge);
-    if let Some((latitude, longitude)) = start_coordinates {
-        delta
-            .charge_start_coordinates
-            .push((charge_id, latitude, longitude));
-    }
-    delta.open_charge_samples.extend(closed.samples);
+    delta.charge_transitions.push(ChargeTransition::new(true, "counter_restart"));
     Ok(())
 }
 
@@ -2530,7 +2495,8 @@ fn recover_completed_gap_charge(
     observe_charge_sample(&mut open, &sample);
     delta.open_charge_samples.push(sample);
     state.open_charge = Some(open);
-    close_open_charge(state, delta, end_ms, pending.unplugged)
+    delta.charge_transitions.push(ChargeTransition::new(true, "gap_recovered"));
+    close_open_charge(state, delta, end_ms, pending.unplugged, "gap_recovered")
 }
 
 /// Drop the retained gap charge. One retained from a `Disconnected` reading
@@ -2687,6 +2653,9 @@ fn charge_open_step(
     open.last_odometer_coarse = odometer.map(|_| parsed.kind != SourceKind::Full);
     ledger.preset(&mut open);
     state.open_charge = Some(open);
+    let active = observation.charge == ChargeEvidence::Active;
+    let rule = if active { "charging" } else { "after_gap" };
+    delta.charge_transitions.push(ChargeTransition::new(true, rule));
     Ok(())
 }
 
@@ -2791,7 +2760,8 @@ fn charge_sample_step(
     charge_ledger_odometer_while_open(state, observation);
     if anchors && observation.charge.is_end() {
         let unplugged = observation.charge == ChargeEvidence::Disconnected;
-        close_open_charge(state, delta, parsed.charge_timestamp_ms, unplugged)?;
+        let rule = if unplugged { "disconnected" } else { "complete" };
+        close_open_charge(state, delta, parsed.charge_timestamp_ms, unplugged, rule)?;
     }
     Ok(())
 }

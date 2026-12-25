@@ -1147,6 +1147,9 @@ pub struct LifecycleDelta {
     /// Drive IDs rejected during close. The durable path uses these to remove
     /// provisional children instead of leaving orphaned open rows.
     pub discarded_drive_ids: Vec<i64>,
+    /// Charge IDs that closed with no energy and leave no row. The durable path
+    /// removes their stored samples.
+    pub discarded_charge_ids: Vec<i64>,
     /// Ids of the closed drives in `drives` whose walk was inherited from an
     /// earlier build (C1 R93), in step order. The durable path recomputes each
     /// one's ascent and descent from its stored positions once every position
@@ -1161,6 +1164,8 @@ pub struct LifecycleDelta {
     pub charge_start_coordinates: Vec<(i64, f64, f64)>,
     pub open_drive_positions: Vec<ProjectionPosition>,
     pub open_charge_samples: Vec<ProjectionChargeSample>,
+    /// Charges this step opened or closed, for the store to log.
+    pub charge_transitions: Vec<ChargeTransition>,
 }
 
 /// One geofence as the labelling rule reads it (C1 R57, R58).

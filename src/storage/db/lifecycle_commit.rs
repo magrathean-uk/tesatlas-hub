@@ -502,6 +502,16 @@ impl HubStore {
                 )
                 .map_err(StoreError::LifecycleWrite)?;
         }
+        for charge_id in &delta.discarded_charge_ids {
+            transaction
+                .execute(
+                    "DELETE FROM lifecycle_open_rows
+                     WHERE vehicle_id = ?1 AND domain = 'charge_sample'
+                       AND parent_source_row_id = ?2",
+                    params![vehicle_key, charge_id],
+                )
+                .map_err(StoreError::LifecycleWrite)?;
+        }
         for state in &delta.states {
             if state.end_date_ms.is_some() {
                 transaction
@@ -574,6 +584,12 @@ impl HubStore {
 
         enqueue_address_jobs(transaction, commit.vehicle_id, &delta)?;
         prune_processed_observations(transaction, commit.vehicle_id, commit.last_observation_id)?;
+
+        // Said here, after every write of the commit, and not by the pure steps.
+        // Only the transaction's own commit can still fail.
+        for transition in &delta.charge_transitions {
+            transition.log();
+        }
 
         Ok((positions_written, samples_written))
     }

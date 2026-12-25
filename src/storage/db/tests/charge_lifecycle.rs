@@ -137,3 +137,85 @@ fn st64_a_closed_charge_is_labelled_from_its_start_coordinates() {
     assert_eq!(history.charges[0].geofence.as_deref(), Some("Home"));
     assert_eq!(history.charges[1].geofence, None);
 }
+
+/// A `Charging` and `Complete` pair with no energy after a finished charge
+/// leaves no row, and its stored samples go with it.
+#[test]
+fn an_empty_charge_leaves_no_row_and_no_stored_sample() {
+    let temp = crate::private_tempdir().expect("tempdir");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let mut samples = charge_sequence();
+    let last = samples.last().expect("sample").clone();
+    for (offset, state) in [(1, "Charging"), (2, "Complete")] {
+        let mut sample = last.clone();
+        let at = sample.observed_at_ms + offset * 60_000;
+        sample.observation_id += offset;
+        sample.observed_at_ms = at;
+        let charge = &mut sample.payload["provider_raw_json"]["response"]["charge_state"];
+        charge["timestamp"] = serde_json::json!(at);
+        charge["charging_state"] = serde_json::json!(state);
+        charge["charger_power"] = serde_json::json!(0);
+        samples.push(sample);
+    }
+    // One commit per reading, so the empty row's sample is stored before it closes.
+    for sample in &samples {
+        feed_owner_samples(&store, &source, &vehicle, std::slice::from_ref(sample));
+    }
+    let history = store.materialised_history(vehicle.vehicle_id).expect("history");
+    assert_eq!(history.charges.len(), 1);
+    // Charge ids are given in order, so the empty row had the next one.
+    let dropped = history.charges[0].id + 1;
+    let stored = store
+        .open_charge_samples(vehicle.vehicle_id, dropped)
+        .expect("open samples");
+    assert!(stored.is_empty(), "{stored:?}");
+}
+
+/// What is logged while `f` runs on this thread.
+fn charge_log_of(f: impl FnOnce()) -> String {
+    let file = crate::private_tempdir().expect("tempdir");
+    let path = file.path().join("log");
+    let writer = std::fs::File::create(&path).expect("log file");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(writer))
+        .finish();
+    tracing::callsite::rebuild_interest_cache();
+    tracing::subscriber::with_default(subscriber, f);
+    std::fs::read_to_string(path).expect("log")
+}
+
+#[test]
+fn a_committed_charge_logs_one_line_when_it_opens_and_one_when_it_closes() {
+    let temp = crate::private_tempdir().expect("tempdir");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let samples = charge_sequence();
+    let logs = charge_log_of(|| {
+        feed_owner_samples(&store, &source, &vehicle, &samples);
+        // A repeated delivery changes nothing and logs nothing.
+        feed_owner_samples(&store, &source, &vehicle, &samples[3..]);
+    });
+    let lines = logs
+        .lines()
+        .filter(|line| line.contains("charge opened") || line.contains("charge closed"))
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2, "{logs}");
+    for (line, words) in lines.iter().zip([
+        ["charge opened", "rule=\"charging\"", "charging_state=\"Charging\""],
+        ["charge closed", "rule=\"complete\"", "charging_state=\"Complete\""],
+    ]) {
+        for word in words {
+            assert!(line.contains(word), "{word}: {line}");
+        }
+        assert!(line.contains("collector.decision"), "{line}");
+        assert!(line.contains("source=\"full\""), "{line}");
+        // No identifier of the car or of the account.
+        for identifier in [vehicle.vehicle_id.to_string(), "vehicle-test".to_owned(), "account-test".to_owned()] {
+            assert!(!line.contains(&identifier), "{line}");
+        }
+    }
+    assert!(lines[1].contains("since_last_sample_s=120"), "{}", lines[1]);
+}
