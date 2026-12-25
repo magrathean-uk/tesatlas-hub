@@ -190,3 +190,32 @@ fn data_recovery_f6_pty_failed_restoration_is_reported() {
     assert!(!shown.contains("OUTCOME accepted"), "{shown}");
     assert!(!shown.contains("correct horse"), "nothing is echoed:\n{shown}");
 }
+
+/// The child for a hidden line (the address of `setup complete`) whose
+/// terminal settings cannot be restored. Outside the harness it does nothing.
+#[test]
+fn data_recovery_pty_child_hidden_line_with_failing_restore() {
+    let Ok(_scenario) = std::env::var(PTY_SCENARIO) else {
+        return;
+    };
+    crate::data_recovery::recovery_password::test_seam::fail_restore();
+    match crate::data_recovery::read_hidden_line("Recovery password: ", 64) {
+        Ok(_) => println!("OUTCOME accepted"),
+        Err(error) => println!("OUTCOME refused {error}"),
+    }
+}
+
+/// A hidden line reports a failed restoration as the password prompt does,
+/// and the line read before it is not returned.
+#[cfg(target_os = "macos")]
+#[test]
+fn data_recovery_pty_hidden_line_reports_a_failed_restoration() {
+    let mut pty = Pty::start("recovery_prompt_and_destination_faults::data_recovery_pty_child_hidden_line_with_failing_restore", "single");
+    wait_for_prompt(&mut pty);
+    pty.send(b"synthetic-hidden-line\n");
+    let shown = finish_with_next_line(pty);
+    assert!(shown.contains("OUTCOME refused"), "{shown}");
+    assert!(shown.contains("stty sane"), "{shown}");
+    assert!(!shown.contains("OUTCOME accepted"), "{shown}");
+    assert!(!shown.contains("synthetic-hidden-line"), "nothing is echoed:\n{shown}");
+}

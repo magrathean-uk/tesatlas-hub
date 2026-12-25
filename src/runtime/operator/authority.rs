@@ -165,8 +165,14 @@ pub fn start_always_on_authority(data_dir: &Path) -> Result<Arc<WindowController
     // live under the home its account lists, whatever HOME this process was
     // started with; with no such home the Hub does not start always-on.
     let home = always_on_home(crate::collection::window::account_home())?;
+    Ok(start_always_on_authority_under(data_dir, &home))
+}
+
+/// [`start_always_on_authority`] with the claims under `home`: the service
+/// passes the account's home, and only a journey's doubles name another.
+pub fn start_always_on_authority_under(data_dir: &Path, home: &Path) -> Arc<WindowController> {
     let host_id = super::host::this_host_id().unwrap_or_else(|_| "always-on".to_owned());
-    let config = service_window_config(data_dir, &home, host_id);
+    let config = service_window_config(data_dir, home, host_id);
     let logins = crate::collection::window::login_claim_dir(&config.claim_path);
     let controller = WindowController::start_always_on_with_login_claims(
         config,
@@ -178,7 +184,7 @@ pub fn start_always_on_authority(data_dir: &Path) -> Result<Arc<WindowController
         Some(logins),
     );
     tracing::info!("always-on collection: no collection window is used on this Hub");
-    Ok(Arc::new(controller))
+    Arc::new(controller)
 }
 
 /// The home always-on collection keeps its claims under: the account's home
@@ -546,6 +552,17 @@ pub trait ServiceBackend: Send + Sync {
         all_vehicles: bool,
     ) -> Result<Value, OperatorRefusal>;
     /// `setup-fleet begin` (M09-T09). Called only while the window is Open.
+    fn owner_sign_in_begin(&self) -> Result<Value, OperatorRefusal> {
+        Err(OperatorRefusal::new("owner_sign_in_unsupported", "this service cannot begin a sign-in"))
+    }
+    fn owner_sign_in_complete(
+        &self,
+        _input: FleetSignInInput,
+        _vehicle_id: Option<i64>,
+        _all_vehicles: bool,
+    ) -> Result<Value, OperatorRefusal> {
+        Err(OperatorRefusal::new("owner_sign_in_unsupported", "this service cannot begin a sign-in"))
+    }
     fn fleet_sign_in_begin(&self, _input: FleetSignInInput) -> Result<Value, OperatorRefusal> {
         Err(OperatorRefusal::new(
             "fleet_sign_in_unavailable",
@@ -858,6 +875,19 @@ impl OperatorHandler for OperatorService {
                     ));
                 }
                 self.backend.setup(material, vehicle_id, all_vehicles)
+            }
+            // `setup begin` and `setup complete` are gated as `setup` is.
+            OperatorRequest::OwnerSignInBegin => {
+                self.require_open_window()?;
+                self.backend.owner_sign_in_begin()
+            }
+            OperatorRequest::OwnerSignInComplete {
+                input,
+                vehicle_id,
+                all_vehicles,
+            } => {
+                self.require_open_window()?;
+                self.backend.owner_sign_in_complete(input, vehicle_id, all_vehicles)
             }
             // The Fleet sign-in (M09-T09) is gated as the owner sign-in is:
             // its binding, exchange and discovery need an Open window, and

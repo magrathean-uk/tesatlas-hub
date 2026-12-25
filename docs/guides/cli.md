@@ -28,12 +28,25 @@ appear in process arguments.
 |---|---|
 | `init` | Initialize or migrate the local Hub database. |
 | `bootstrap` | Create the configured packaged Linux store. |
-| `setup` | Forward a Legacy authorisation code, PKCE verifier and redirect URI to the running service as bounded JSON on standard input. Token files are refused. |
+| `setup` | Forward a Legacy authorisation code, PKCE verifier and redirect URI to the running service as bounded JSON on standard input. Token files are refused. `setup begin` and `setup complete` do the Legacy sign-in without that material, on a server without a screen. |
 | `setup-fleet` | Set up Fleet polling with your own application. See `setup-fleet --help` for registration, sign-in, discovery and activation. |
 | `configure-fleet-telemetry` | Always refused. This release supports Fleet polling only. |
 | `lan-tls` | Make the TLS identity that phones pair with. `--host NAME.local` is for a Mac Hub set up with the owner sign-in and refuses a history-only Hub. `--listen-ip IPV4` is for a history-only Hub; see [Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub). The Mac app runs the right one for you. |
 | `serve` | Run the HTTP service in the foreground. |
 | `service status\|start\|stop\|restart` | Control the installed Linux service; Linux only. |
+
+`setup begin` asks the running service for a Legacy sign-in address and prints
+it as JSON: `authorizeUrl`, `expiresAt` (Unix seconds, 10 minutes ahead) and
+the steps to follow. The service keeps the matching PKCE verifier and state in
+its memory only; a newer `begin` or a service restart drops them.
+`setup complete` reads one line, at a prompt with echo off or from standard
+input: the full address of the page the browser landed on, or a JSON object
+with `code` and `state`. Nothing of it is an argument. It takes `--vehicle-id`
+and `--all-vehicles` as `setup` does and prints the same report, with
+`collectionState`, `collectionCode` and `collectionMessage` added when
+`interval_seconds` is 0 and nothing will be recorded. Both need an open
+collection window in the default mode. See
+[Sign in again on a server without a screen](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen).
 
 On macOS, `control sign-out` disables the per-user agent, stops Hub and removes
 the persisted Tesla account credentials. It stays stopped across logins until

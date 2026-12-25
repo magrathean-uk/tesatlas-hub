@@ -17,6 +17,7 @@ mod protocol;
 mod supplied;
 mod owner_client;
 mod exchange;
+mod owner_session;
 mod discovery;
 mod service;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code, reason = "Observer stubs are unexported in release builds."))]
@@ -34,7 +35,7 @@ pub use custody::{FileCustodyError, read_credential_file, read_credential_file_w
 pub use entries::{CanonicalOwnerTokens, OwnerEntryKind, PreparedOwnerEntry, PreparedFleetEntry, persist_owner_entry, prepare_owner_entry, persist_fleet_entry, prepare_fleet_entry};
 pub use messages::{CredentialCommandError, SOURCE_CREDENTIAL_DISABLED_TEXT, credential_entry_error, credential_owner_message, source_credential_disabled};
 pub use messages::{SignInPreconditionError, owner_sign_in_precondition, sign_in_input_error, sign_in_service_pause_failed, sign_in_service_restart_failed, sign_in_unavailable};
-pub use messages::diagnostic_admission_error;
+pub use messages::{diagnostic_admission_error, owner_sign_in_discovery_message};
 pub use status::{BlockedReasons, CredentialStatus, CredentialStoreStatus, SlotStatus, credential_status, credential_store_unhealthy};
 pub use control::{RotationResult, SignOutResult, rotate_credential_key, sign_out};
 pub use input::{SIGN_IN_LINE_CAP, SignInInput, SignInInputError};
@@ -49,6 +50,10 @@ pub use exchange::{FLEET_SCOPES_MISSING, FLEET_SCOPE_MISSING_VEHICLE_DEVICE_DATA
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use exchange::{begin_fleet_sign_in_with_stub_for_test, exchange_fleet_code_with_stub_for_test};
+pub use owner_session::{OwnerReturn, OwnerSignInBinding, OwnerSignInSlot, SIGN_IN_NOT_BEGUN, SIGN_IN_STATE_MISSING, SIGN_IN_STATE_USED, begin_owner_sign_in, complete_owner_sign_in, parse_owner_return};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use owner_session::complete_owner_sign_in_with_stub_for_test;
 pub use discovery::{OwnerDiscovery, discover_owner_cars, owner_car_selection};
 pub use crate::collection::collector::OwnerCarSelection;
 #[cfg(debug_assertions)]

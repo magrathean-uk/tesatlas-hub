@@ -7,6 +7,7 @@ use std::fmt;
 use zeroize::Zeroize;
 use crate::fleet_api::{FleetClientId, FleetRegion, WireSecret};
 use super::observe::{SecretBuffer, SecretText};
+use super::owner_client::{OWNER_AUTHORIZATION_ENDPOINT, OWNER_CLIENT_ID, OWNER_REDIRECT_URI, OWNER_SCOPE, OWNER_TOKEN_ENDPOINT};
 use super::{CredentialCommandError, super::{credential_envelope::CredentialSlot, credential_vault::{CredentialStoreError, SignInError, SignInSession}}};
 // The generic sign-in below (`SignInAttempt`) is compiled into test builds only (M09-T22).
 #[cfg(any(test, feature = "journey-doubles"))]
@@ -62,7 +63,7 @@ fn encode_secret(secret: &[u8; 32], kind: &'static str) -> SecretText {
 }
 /// The state of `session` as it stands in its authorisation address and must
 /// come back in the redirect.
-fn encoded_state(session: &SignInSession) -> SecretText { encode_secret(session.state(), "expected_state") }
+pub(super) fn encoded_state(session: &SignInSession) -> SecretText { encode_secret(session.state(), "expected_state") }
 
 /// Whether `returned` is the state of `session`. Every byte is compared; only
 /// the length, which is public, ends the comparison early.
@@ -176,6 +177,14 @@ impl SignInSettings {
         let [client_id, region, redirect_uri, client_secret]: [WireSecret; 4] = values.try_into().map_err(|_| failure(SignInError::SettingsInvalid))?;
         if client_secret.as_str().is_empty() { return Err(failure(SignInError::SettingsInvalid)); }
         Self::fleet_from(&client_id, &region, &redirect_uri, Some(client_secret))
+    }
+
+    /// The public owner client at the global issuer, as the Mac app's sign-in
+    /// window uses it ([`super::owner_client`]).
+    pub(super) fn owner() -> Result<Self, CredentialCommandError> {
+        Ok(Self { slot: CredentialSlot::OwnerApi, authorization: endpoint(OWNER_AUTHORIZATION_ENDPOINT, false)?, token: endpoint(OWNER_TOKEN_ENDPOINT, false)?,
+            client_id: OWNER_CLIENT_ID.to_owned(), redirect_uri: OWNER_REDIRECT_URI.to_owned(), scope: OWNER_SCOPE.to_owned(),
+            region: None, client_secret: None })
     }
 
     /// The Fleet settings of the owner's own application from its public
@@ -292,22 +301,65 @@ fn secret_object(bytes: &[u8], keys: &[&str]) -> Result<Vec<WireSecret>, ()> {
     Ok(values)
 }
 
-#[cfg(any(test, feature = "journey-doubles"))]
-fn decoded_component(value: &str) -> Result<SecretText, CredentialCommandError> {
+fn decoded_component(value: &str) -> Option<SecretText> {
     let mut bytes = SecretBuffer::new("redirect_query", value.len());
     let mut input = value.bytes();
     while let Some(byte) = input.next() {
         bytes.push(match byte {
             b'+' => b' ',
             b'%' => {
-                let digit = |byte: Option<u8>| byte.and_then(|byte| (byte as char).to_digit(16)).ok_or_else(|| failure(SignInError::AnswerInvalid));
+                let digit = |byte: Option<u8>| byte.and_then(|byte| (byte as char).to_digit(16));
                 (digit(input.next())? * 16 + digit(input.next())?) as u8
             }
             value => value,
         });
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| failure(SignInError::AnswerInvalid))?;
-    Ok(SecretText::copy("redirect_component", text))
+    let text = std::str::from_utf8(&bytes).ok()?;
+    Some(SecretText::copy("redirect_component", text))
+}
+
+/// The answer members of a redirect address.
+pub(super) struct RedirectFields {
+    pub(super) state: Option<SecretText>,
+    pub(super) code: Option<SecretText>,
+    pub(super) error: Option<SecretText>,
+}
+
+/// Reads the address a sign-in was redirected to. `None` for an address that
+/// is not `expected` (scheme, host, port and path), that names a member twice
+/// or whose query cannot be decoded.
+pub(super) fn redirect_fields(address: &str, expected: &str) -> Option<RedirectFields> {
+    let address = address.split('#').next().unwrap_or_default();
+    let (base, query) = address.split_once('?').unwrap_or((address, ""));
+    let base = url::Url::parse(base).ok()?;
+    let expected = url::Url::parse(expected).ok()?;
+    if !base.username().is_empty() || base.password().is_some() || base.scheme() != expected.scheme()
+        || base.host() != expected.host() || base.port_or_known_default() != expected.port_or_known_default() || base.path() != expected.path()
+    { return None; }
+    let mut fields = RedirectFields { state: None, code: None, error: None };
+    for field in query.split('&') {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        let key = decoded_component(key)?;
+        let value = decoded_component(value)?;
+        let target = match key.as_str() { "state" => &mut fields.state, "code" => &mut fields.code, "error" => &mut fields.error, _ => continue };
+        if target.is_some() { return None; }
+        *target = Some(value);
+    }
+    Some(fields)
+}
+
+/// An input object of exactly `code` and `state`, or of `code` alone, which
+/// answers no state. `None` for any other shape or an escape the Hub does not
+/// read.
+pub(super) fn state_and_code(line: &[u8]) -> Option<(Option<SecretText>, SecretText)> {
+    let line = crate::fleet_api::json_without_escapes(line).ok()?;
+    let copy = |value: &WireSecret| SecretText::copy("redirect_component", value.as_str());
+    if let Ok(values) = secret_object(&line, &["code", "state"]) {
+        let [code, state]: [WireSecret; 2] = values.try_into().ok()?;
+        return Some((Some(copy(&state)), copy(&code)));
+    }
+    let values = secret_object(&line, &["code"]).ok()?;
+    Some((None, copy(values.first()?)))
 }
 
 /// The generic sign-in for any slot, without the Fleet begin's window permit
@@ -333,24 +385,8 @@ impl<'a> SignInAttempt<'a> {
         let line = escape_free(line, SignInError::AnswerInvalid)?;
         let mut values = secret_object(&line, &["redirectUrl"]).map_err(|_| failure(SignInError::AnswerInvalid))?;
         let address = values.pop().expect("one redirect field");
-        let address = address.as_str().split('#').next().unwrap_or_default();
-        let (base, query) = address.split_once('?').ok_or_else(|| failure(SignInError::AnswerInvalid))?;
-        let base = url::Url::parse(base).map_err(|_| failure(SignInError::AnswerInvalid))?;
-        let expected = url::Url::parse(&self.settings.redirect_uri).map_err(|_| failure(SignInError::SettingsInvalid))?;
-        if !base.username().is_empty() || base.password().is_some() || base.scheme() != expected.scheme()
-            || base.host() != expected.host() || base.port_or_known_default() != expected.port_or_known_default() || base.path() != expected.path()
-        { return Err(failure(SignInError::AnswerInvalid)); }
-        let mut state = None;
-        let mut code = None;
-        let mut error = None;
-        for field in query.split('&') {
-            let (key, value) = field.split_once('=').unwrap_or((field, ""));
-            let key = decoded_component(key)?;
-            let value = decoded_component(value)?;
-            let target = match key.as_str() { "state" => &mut state, "code" => &mut code, "error" => &mut error, _ => continue };
-            if target.is_some() { return Err(failure(SignInError::AnswerInvalid)); }
-            *target = Some(value);
-        }
+        let RedirectFields { state, code, error } = redirect_fields(address.as_str(), &self.settings.redirect_uri)
+            .ok_or_else(|| failure(SignInError::AnswerInvalid))?;
         let state = state.ok_or_else(|| failure(SignInError::AnswerInvalid))?;
         if !state_matches(&self.session, &state) { return Err(failure(SignInError::StateMismatch)); }
         match (code, error) {

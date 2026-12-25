@@ -21,6 +21,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - A host clock that was more than about four hours ahead and is then corrected no
   longer holds back the next sign-in renewal for as long as it was wrong. A smaller
   lead is still waited out.
+- A server without a screen can sign in again with the Legacy (Owner API) login:
+  `setup begin` prints the address to open in any browser, and `setup complete`
+  reads the address the browser lands on from a prompt or standard input. `setup`
+  with ready-made sign-in material works as before. On Linux, set the
+  `[collector]` interval first: the sign-in does not change it, and
+  `setup complete` reports `collection_interval_unavailable` while it is 0.
 - A stop no longer cuts off a token exchange with Tesla, which could cost the
   sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
   that was cut off on one sign-in no longer blocks the other one after a restart.

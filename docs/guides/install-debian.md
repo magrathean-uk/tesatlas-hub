@@ -549,11 +549,22 @@ Inspect the installed interface without signing in:
 
 ```sh
 hub setup --help
+hub setup complete --help
 hub setup-fleet --help
 hub window status --help
 ```
 
-- For a new Legacy sign-in, `hub setup` forwards one bounded JSON object
+- For a Legacy sign-in on this server, first stop any other recorder that uses
+  this login, because only one may hold it. Then set the `[collector]` table of
+  `/etc/tesatlas-hub/config.toml` as `root`, since the packaged configuration
+  leaves collection off: `mode = "always_on"` and `interval_seconds = 300` to
+  record continuously. Run `systemctl restart tesatlas-hub.service`. Run
+  `hub setup begin`, sign in with any browser at the address it prints, check
+  that it is the right Tesla account, then run `hub setup complete` and paste
+  the address the browser landed on at its prompt. The exact steps are under
+  [Sign in again on a server without a screen](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen);
+  they serve a first sign-in too.
+- With ready-made sign-in material, `hub setup` forwards one bounded JSON object
   with `code`, `codeVerifier` and `redirectUri` from standard input to the
   running service. It accepts no token files. With multiple cars, select
   one with `--vehicle-id ID` or explicitly select `--all-vehicles`.

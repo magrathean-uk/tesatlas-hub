@@ -104,6 +104,16 @@ impl ServiceBackend for FakeBackend {
         Ok(json!({ "mode": "purge" }))
     }
 
+    fn owner_sign_in_begin(&self) -> Result<Value, OperatorRefusal> {
+        self.0.push("owner_begin");
+        Ok(json!({ "status": "sign_in_begun" }))
+    }
+
+    fn owner_sign_in_complete(&self, input: FleetSignInInput, vehicle_id: Option<i64>, all_vehicles: bool) -> Result<Value, OperatorRefusal> {
+        self.0.push(&format!("owner_complete:{}:{vehicle_id:?}:{all_vehicles}", input.0.len()));
+        Ok(json!({ "status": "signed_in" }))
+    }
+
     fn fleet_sign_in_begin(&self, input: FleetSignInInput) -> Result<Value, OperatorRefusal> {
         self.0.push(&format!("fleet_begin:{}", input.0.len()));
         Ok(json!({ "status": "sign_in_begun" }))
@@ -2738,3 +2748,5 @@ fn collection_window_backup_result_cli_routes_and_response_hints_are_specific_to
         failure
     );
 }
+
+include!("owner_sign_in_channel_tests.rs");

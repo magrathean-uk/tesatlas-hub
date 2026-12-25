@@ -57,6 +57,9 @@ pub fn credential_owner_message(
             let issuer = issuer_code.filter(|code| matches!(*code, "invalid_request" | "unauthorized_client" | "access_denied" | "unsupported_response_type" | "invalid_scope" | "server_error" | "temporarily_unavailable")).unwrap_or("other");
             return Some(format!("Tesla did not complete the sign-in. ({issuer})"));
         }
+        "sign_in_not_begun" => "No sign-in is waiting: none was begun, or the Hub service restarted since. Nothing was sent to Tesla. Run setup begin again.",
+        "sign_in_state_missing" => "The answer carries no state, so its code was not sent. Copy the full address of the page the browser landed on.",
+        "sign_in_state_used" => "This sign-in was already used and its code is never sent twice. Run setup begin again.",
         "sign_in_expired" => "The sign-in took longer than 10 minutes. Start it again.",
         "sign_in_answer_invalid" => "The sign-in answer could not be used. Start it again.",
         "sign_in_stored_unconfirmed" => "The sign-in was written but the disk did not confirm it. Check the Hub's status before signing in again.",
@@ -125,7 +128,38 @@ fn fleet_discovery_message(code: &str) -> Option<&'static str> {
     })
 }
 
+/// The text of a car-discovery refusal of `setup complete`, where `setup`'s
+/// own says to run setup again: the used sign-in cannot be completed twice, so
+/// it names `setup begin`.
+pub fn owner_sign_in_discovery_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "discovery_vehicle_not_listed" => "Tesla does not list the chosen car on this account, so no car was configured. The sign-in is stored; run setup begin again, then setup complete with a listed car.",
+        "discovery_selection_required" => "This Tesla account lists several cars, so no car was configured. The sign-in is stored; run setup begin again, then setup complete with --vehicle-id for one car or --all-vehicles.",
+        "discovery_answer_invalid" => "Tesla's car list could not be used, so no car was configured. The sign-in is stored; run setup begin and setup complete again to retry.",
+        "discovery_refused" => "Tesla refused the car list, so no car was configured. The sign-in is stored; run setup begin and setup complete again to retry.",
+        "discovery_rate_limited" => "Tesla asked the Hub to wait before listing the cars, so no car was configured. The sign-in is stored; run setup begin and setup complete again later.",
+        "discovery_unavailable" => "The Hub could not reach Tesla to list the cars, so no car was configured. The sign-in is stored; run setup begin and setup complete again to retry.",
+        "discovery_failed" => "The Hub could not record the chosen cars. The sign-in is stored; run setup begin and setup complete again to retry.",
+        "discovery_pair_unavailable" => "The Hub holds no usable sign-in of its own, so the cars were not listed. Run setup begin and setup complete again.",
+        "window_closed" => "The collection window closed before the cars were listed, so no car was configured. The sign-in is stored; open a window, then run setup begin and setup complete again.",
+        _ => return None,
+    })
+}
+
 impl CredentialCommandError {
+    /// A refusal of the address given to `setup complete`. The pending sign-in
+    /// is kept, so a wrong state or an unusable address asks for the address
+    /// again.
+    pub(crate) fn owner_sign_in(code: &'static str) -> Self {
+        let mut error = Self::new(code);
+        let text = match code {
+            "sign_in_state_mismatch" => Some("This address belongs to another sign-in, so nothing was sent to Tesla. Run setup complete again and paste the address of the newest sign-in."),
+            "sign_in_material_invalid" => Some("This is not the address the browser landed on, or it has no usable code, so nothing was sent to Tesla. Copy the whole address and paste it again: run setup complete."),
+            _ => None,
+        };
+        if let Some(text) = text { error.message = Some(text.to_owned()); }
+        error
+    }
     /// A Fleet car-discovery refusal, with the Fleet steps in its text.
     pub(crate) fn fleet_discovery(code: &'static str) -> Self {
         let mut error = Self::new(code);

@@ -39,6 +39,11 @@ pub(crate) const ENV: &str = "TESATLAS_HUB_JOURNEY_DOUBLES";
 pub(crate) struct JourneyDoubles {
     /// Absolute folder of the file-backed anchor (the test's own).
     anchor_dir: PathBuf,
+    /// Absolute folder that holds the claims of an always-on service in place
+    /// of the account's home, so that a journey neither meets nor holds off a
+    /// Hub of the account that runs it.
+    #[serde(default)]
+    claim_home: Option<PathBuf>,
     /// Loopback `http` owner token endpoint.
     #[serde(default)]
     token_endpoint: Option<String>,
@@ -63,6 +68,9 @@ pub(crate) fn active() -> Result<Option<&'static JourneyDoubles>, Box<dyn std::e
             let doubles: JourneyDoubles = serde_json::from_slice(&std::fs::read(path)?)?;
             if !doubles.anchor_dir.is_absolute() {
                 return Err("the journey anchor folder must be an absolute path".into());
+            }
+            if doubles.claim_home.as_deref().is_some_and(|home| !home.is_absolute()) {
+                return Err("the journey claim folder must be an absolute path".into());
             }
             Some(doubles)
         }
@@ -113,6 +121,13 @@ impl JourneyDoubles {
             ),
         );
         Ok((Arc::new(controller), outcome))
+    }
+
+    /// The always-on authority with its claims in the test's own folder, if the
+    /// test named one.
+    pub(crate) fn start_always_on(&self, data_dir: &Path) -> Option<Arc<WindowController>> {
+        let home = self.claim_home.as_deref()?;
+        Some(authority::start_always_on_authority_under(data_dir, home))
     }
 
     /// [`authority::service_trust_authority`] with the file-backed pin and an

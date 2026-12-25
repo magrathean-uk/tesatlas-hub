@@ -119,7 +119,7 @@ fn verifier_is_valid(verifier: &str) -> bool {
 
 /// RFC 6749 appendix A.11 VSCHAR without the space, so the code cannot carry
 /// a separator or a control character.
-fn code_is_valid(code: &str) -> bool {
+pub(super) fn code_is_valid(code: &str) -> bool {
     (1..=MAX_OWNER_CODE_BYTES).contains(&code.len()) && code.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
@@ -328,7 +328,7 @@ pub async fn exchange_owner_code_with_stub_for_test(entry: &CredentialVaultEntry
 }
 
 #[cfg(any(test, debug_assertions))]
-fn stub_endpoint(stub: &str) -> Result<Url, CredentialCommandError> {
+pub(super) fn stub_endpoint(stub: &str) -> Result<Url, CredentialCommandError> {
     let url = Url::parse(stub).map_err(|_| failure(SignInError::SettingsInvalid))?;
     let loopback = match url.host() {
         Some(url::Host::Ipv4(address)) => address.is_loopback(),
@@ -339,7 +339,7 @@ fn stub_endpoint(stub: &str) -> Result<Url, CredentialCommandError> {
     Ok(url)
 }
 
-async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, endpoint: Url, loopback: bool) -> Result<OwnerSignIn, CredentialCommandError> {
+pub(super) async fn exchange_at(entry: &CredentialVaultEntry, code: &str, code_verifier: &str, redirect_uri: &str, endpoint: Url, loopback: bool) -> Result<OwnerSignIn, CredentialCommandError> {
     check_material(code, code_verifier, redirect_uri)?;
     // A vault that cannot store the answer refuses now: the code is sent once,
     // and the owner would have to start the sign-in again. What the check
@@ -746,4 +746,4 @@ async fn exchange_at_stub_for_test(entry: &CredentialVaultEntry, code: &str, cod
 
 #[cfg(test)]
 #[path = "exchange_tests.rs"]
-mod tests;
+pub(super) mod tests;

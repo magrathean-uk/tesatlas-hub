@@ -97,6 +97,8 @@ struct TeslaState {
     requests: Mutex<Vec<String>>,
     unexpected: AtomicUsize,
     no_cars: AtomicBool,
+    /// Every PKCE verifier the token double was sent.
+    verifiers: Mutex<Vec<String>>,
 }
 
 /// The Tesla double: the owner token endpoint, the Owner API (products,
@@ -129,6 +131,9 @@ fn jwt_access_token() -> String {
 async fn token(State(state): State<Arc<TeslaState>>, body: String) -> impl IntoResponse {
     record(&state, "POST /oauth2/v3/token".to_owned());
     let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    if let Some(verifier) = request["code_verifier"].as_str() {
+        state.verifiers.lock().expect("verifiers").push(verifier.to_owned());
+    }
     if request["grant_type"] != "authorization_code" || request["code"] != "journey-code-0001" {
         state.unexpected.fetch_add(1, Ordering::SeqCst);
         return (StatusCode::BAD_REQUEST, r#"{"error":"invalid_grant"}"#.to_owned());
@@ -926,6 +931,74 @@ fn fresh_install_journey_now_fix_p2_orphan_recovery_keeps_preflight_stdout_one_j
     assert_eq!(answer["status"], "ready", "{answer}");
     assert!(stderr(&check).contains("moved the credential keyring"), "{}", stderr(&check));
     assert!(!data.join("secrets").join("credential-keys").exists(), "the keyring is moved aside");
+}
+
+/// Sign-in on a server without a screen: `setup begin` prints the address,
+/// `setup complete` reads the address the browser landed on from standard
+/// input, and the running service exchanges the code with the verifier it
+/// kept. Neither the verifier nor the code reaches any output or log.
+#[test]
+fn fresh_install_journey_sign_in_without_a_screen_completes_a_begun_sign_in() {
+    let hub = Hub::new();
+    let mut serve = hub.spawn_serve("headless");
+    assert_eq!(hub.await_window_status(&mut serve, "headless")["phase"], "closed");
+
+    // No window: nothing is begun.
+    let refused = hub.run(&["setup", "begin"], b"");
+    assert!(!refused.status.success() && stderr(&refused).contains("window_closed"), "{}", stderr(&refused));
+    hub.open_window();
+
+    let begun = hub.run(&["setup", "begin"], b"");
+    assert!(begun.status.success(), "{}", stderr(&begun));
+    let answer: serde_json::Value = serde_json::from_slice(&begun.stdout).expect("JSON answer");
+    assert_eq!(answer["status"], "sign_in_begun", "{answer}");
+    let address = url::Url::parse(answer["authorizeUrl"].as_str().expect("address")).expect("URL");
+    let query: std::collections::BTreeMap<String, String> = address.query_pairs().into_owned().collect();
+    assert_eq!(address.host_str(), Some("auth.tesla.com"));
+    assert_eq!(query["redirect_uri"], "tesla://auth/callback");
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(hub.tesla.traffic(), (0, 0), "a begin sends nothing");
+
+    // Another sign-in's state: refused, nothing sent, the sign-in kept.
+    let wrong = hub.run(&["setup", "complete"], b"tesla://auth/callback?code=journey-code-0001&state=another\n");
+    assert!(!wrong.status.success() && stderr(&wrong).contains("sign_in_state_mismatch"), "{}", stderr(&wrong));
+    assert!(!stderr(&wrong).contains("journey-code-0001"));
+    assert_eq!(hub.tesla.traffic(), (0, 0));
+
+    let returned = format!("tesla://auth/callback?code=journey-code-0001&state={}&issuer=x\n", query["state"]);
+    let done = hub.run(&["setup", "complete", "--all-vehicles"], returned.as_bytes());
+    assert!(done.status.success(), "{}", stderr(&done));
+    let report: serde_json::Value = serde_json::from_slice(&done.stdout).expect("JSON answer");
+    assert_eq!(report["status"], "signed_in", "{report}");
+    assert_eq!(report["origin"], "hub_login", "{report}");
+    assert_eq!(report["vehiclesConfigured"], 1, "{report}");
+    assert_eq!(hub.tesla.count("POST /oauth2/v3/token"), 1);
+
+    let again = hub.run(&["setup", "complete"], returned.as_bytes());
+    assert!(!again.status.success() && stderr(&again).contains("sign_in_state_used"), "{}", stderr(&again));
+    assert_eq!(hub.tesla.count("POST /oauth2/v3/token"), 1, "the code is never sent twice");
+
+    let verifiers = hub.tesla.state.verifiers.lock().expect("verifiers").clone();
+    let [verifier] = verifiers.as_slice() else { panic!("one exchange") };
+    assert_eq!(
+        URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(verifier.as_bytes())),
+        query["code_challenge"],
+        "the verifier sent is the one the address challenged"
+    );
+    hub.close_window();
+    serve.stop(SERVE_START_LIMIT);
+    let mut shown = hub.serve_log("headless");
+    for name in ["headless.out", "headless.err"] {
+        shown.push_str(&fs::read_to_string(hub.path(name)).expect("log"));
+    }
+    for output in [&refused, &begun, &wrong, &done, &again] {
+        shown.push_str(&stdout(output));
+        shown.push_str(&stderr(output));
+    }
+    for secret in [verifier.as_str(), "journey-code-0001", "journey-refresh-0001"] {
+        assert!(!shown.contains(secret), "a secret reached an output or a log");
+    }
+    assert_eq!(hub.proxied.load(Ordering::SeqCst), 0, "nothing left the Mac");
 }
 
 /// DEC-116 condition 4: the build check. A plain `cargo build`, debug or
