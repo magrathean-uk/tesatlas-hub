@@ -151,7 +151,7 @@ fn event(id: i64, t: i64, kind: &str) -> LifecycleSample {
 /// A legacy stream frame built the way production builds it. `soc` and the
 /// ranges are set, the gear and the speed are empty, so the frame is no drive
 /// evidence.
-fn sframe(id: i64, t: i64, soc: i64, odometer_mi: Option<f64>) -> LifecycleSample {
+pub(crate) fn sframe(id: i64, t: i64, soc: i64, odometer_mi: Option<f64>) -> LifecycleSample {
     let update = StreamUpdate {
         tag: "9".to_owned(),
         timestamp_ms: t,

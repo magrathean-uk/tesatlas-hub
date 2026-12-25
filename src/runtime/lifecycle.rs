@@ -51,6 +51,7 @@ include!("lifecycle/models.rs");
 include!("lifecycle/projection.rs");
 include!("lifecycle/drive_and_charge.rs");
 include!("lifecycle/charge_transitions.rs");
+include!("lifecycle/paused_counter_fall.rs");
 include!("lifecycle/imported_charge_aggregates.rs");
 include!("lifecycle/state_and_updates.rs");
 include!("lifecycle/imported_retirement.rs");
@@ -122,6 +123,14 @@ mod updates_watermark;
 #[cfg(test)]
 #[path = "lifecycle/live_vehicle_patch_tests.rs"]
 mod live_vehicle_patch;
+
+#[cfg(test)]
+#[path = "lifecycle/paused_counter_fall_tests.rs"]
+mod paused_counter_fall_tests;
+
+#[cfg(test)]
+#[path = "lifecycle/paused_counter_fall_sweep_tests.rs"]
+mod paused_counter_fall_sweep_tests;
 
 #[cfg(test)]
 #[path = "lifecycle/charge_continuity_tests.rs"]
