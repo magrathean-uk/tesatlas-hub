@@ -55,6 +55,11 @@ impl From<&HubConfig> for WatchConfig {
 #[derive(Default)]
 struct VehicleWatch {
     alarm: Option<&'static str>,
+    /// The hold and its reason already said while the alert stands.
+    told_hold: Option<(String, String)>,
+    /// The car was quiet or held since the last warning, so that a new stall is
+    /// a new fault.
+    quiet: bool,
     pending: Option<(i64, std::time::Instant)>,
     blocked: bool,
     movement: Option<crate::lifecycle::UnaccountedMovement>,
@@ -72,18 +77,35 @@ impl VehicleWatch {
                     "parked odometer advanced outside recorded drive distance");
             }
         }
-        let alarm = match car.capture_state {
-            "stalled" | "clock_skew" | "quarantined" => Some(car.capture_state),
-            _ => None,
-        };
-        if alarm != self.alarm {
-            self.alarm = alarm;
-            if let Some(reason) = alarm {
-                tracing::warn!(target: "recorder.freshness", %vehicle_id, reason,
-                    last_observed_at_ms = car.last_observed_at_ms, "recorder needs attention");
-            } else {
+        // Only current data ends an alert: a car that is held, quiet or waiting
+        // for its first reading has recorded nothing again.
+        match car.capture_state {
+            reason @ ("stalled" | "clock_skew" | "quarantined") => {
+                if self.alarm != Some(reason) || self.quiet {
+                    self.alarm = Some(reason);
+                    self.quiet = false;
+                    tracing::warn!(target: "recorder.freshness", %vehicle_id, reason,
+                        last_observed_at_ms = car.last_observed_at_ms, "recorder needs attention");
+                }
+            }
+            "held" | "asleep" | "offline" | "suspended" => self.quiet = true,
+            "current" if self.alarm.is_some() => {
+                self.alarm = None;
+                self.quiet = false;
                 tracing::info!(target: "recorder.freshness", %vehicle_id, state = car.capture_state,
                     "recorder alert cleared");
+            }
+            _ => {}
+        }
+        // Also for a quarantined car, whose state does not show its hold.
+        if car.hold == "none" {
+            self.told_hold = None;
+        } else if self.alarm.is_some() {
+            let hold = (car.hold.clone(), car.hold_reason.clone());
+            if self.told_hold.as_ref() != Some(&hold) {
+                self.told_hold = Some(hold);
+                tracing::warn!(target: "recorder.freshness", %vehicle_id, hold = %car.hold,
+                    reason = %car.hold_reason, "the car is on hold; the recorder alert stays");
             }
         }
         self.pending = car
@@ -235,25 +257,8 @@ mod tests {
     fn continuous_progress_watches_each_vehicle_and_stuck_publication_separately() {
         let now = std::time::Instant::now();
         let mut car = crate::db::RecorderVehicleProgress {
-            vehicle_id: Uuid::new_v4(),
-            phase: "driving".to_owned(),
-            hold: "none".to_owned(),
-            capture_state: "current",
-            stale_after_ms: 60_000,
-            last_observed_at_ms: Some(3),
-            last_received_at_ms: Some(5),
-            last_contact_ms: Some(5),
-            last_durable_write_ms: Some(10),
-            open_drive_since_ms: Some(1),
-            open_charge_since_ms: None,
-            last_completed_drive_ms: None,
-            unaccounted_movement: None,
-            last_completed_charge_ms: None,
-            last_live_publication_ms: None,
-            reader_head_sequence: None,
-            pending_changes: None,
             oldest_pending_revision: Some(3),
-            next_probe_ms: None,
+            ..progress("current")
         };
         let mut watch = VehicleWatch::default();
         watch.observe(&car, now);
@@ -284,6 +289,97 @@ mod tests {
             car.capture_state = state;
             watch.observe(&car, now + Duration::from_secs(510));
             assert_eq!(watch.alarm, Some(state));
+        }
+    }
+
+    /// A paused car is not a recovered one: the alert stays, the hold is said
+    /// once, and only current data clears the alert.
+    #[test]
+    fn an_alert_stays_through_a_hold_until_the_car_is_current_again() {
+        // Level, message, and the hold, reason and state of one captured line.
+        fn words(line: &str) -> String {
+            let (head, rest) = line.split_once(" recorder.freshness: ").expect("a watch line");
+            let (message, fields) = rest.split_once(" vehicle_id=").expect("a car's line");
+            let mut words = vec![head.split_whitespace().last().expect("level"), message];
+            for name in ["hold=", "reason=", "state="] {
+                words.extend(fields.split_whitespace().find_map(|field| field.strip_prefix(name)));
+            }
+            words.join(" | ").replace('"', "")
+        }
+
+        let now = std::time::Instant::now();
+        let mut car = progress("stalled");
+        let mut watch = VehicleWatch::default();
+        let mut see = |hold: &str, reason: &str, state: &'static str| {
+            car.hold = hold.to_owned();
+            car.hold_reason = reason.to_owned();
+            car.capture_state = state;
+            crate::test_log_capture::arm();
+            watch.observe(&car, now);
+            crate::test_log_capture::disarm().lines().map(words).collect::<Vec<_>>()
+        };
+        let attention = |state: &str| [format!("WARN | recorder needs attention | {state}")];
+        let kept = |hold: &str, reason: &str| {
+            [format!("WARN | the car is on hold; the recorder alert stays | {hold} | {reason}")]
+        };
+        let none: [String; 0] = [];
+
+        assert_eq!(see("none", "", "stalled"), attention("stalled"));
+        let paused = ("paused", "paused_persistent_failure");
+        assert_eq!(see(paused.0, paused.1, "held"), kept(paused.0, paused.1));
+        assert_eq!(see(paused.0, paused.1, "held"), none);
+        // Released, or quiet, is not yet recording again.
+        for state in ["awaiting_data", "asleep", "offline", "suspended"] {
+            assert_eq!(see("none", "resumed", state), none, "{state}");
+        }
+        // After a hold or a quiet time a stall is a new fault, and said once.
+        assert_eq!(see("none", "", "stalled"), attention("stalled"));
+        for state in ["awaiting_data", "stalled"] {
+            assert_eq!(see("none", "", state), none, "{state}");
+        }
+        for state in ["asleep", "offline", "suspended"] {
+            assert_eq!(see("none", "", state), none, "{state}");
+            assert_eq!(see("none", "", "stalled"), attention("stalled"), "{state}");
+        }
+        // A later hold is said again, and so is another reason of the same hold.
+        assert_eq!(see("service", "service_entered", "held"), kept("service", "service_entered"));
+        assert_eq!(see(paused.0, paused.1, "held"), kept(paused.0, paused.1));
+        for expected in [&kept("paused", "paused_access_refused")[..], &none[..]] {
+            assert_eq!(see("paused", "paused_access_refused", "held"), expected);
+        }
+        assert_eq!(see("none", "", "current"), ["INFO | recorder alert cleared | current"]);
+        // A quarantine hides the hold in the state, not in the log.
+        assert_eq!(see("none", "", "quarantined"), attention("quarantined"));
+        assert_eq!(see(paused.0, paused.1, "quarantined"), kept(paused.0, paused.1));
+        assert_eq!(see(paused.0, paused.1, "quarantined"), none);
+        assert_eq!(see("none", "", "current"), ["INFO | recorder alert cleared | current"]);
+        // A hold without an alert says nothing here.
+        assert_eq!(see(paused.0, paused.1, "held"), none);
+        assert_eq!(see("none", "resumed", "current"), none);
+    }
+
+    fn progress(capture_state: &'static str) -> crate::db::RecorderVehicleProgress {
+        crate::db::RecorderVehicleProgress {
+            vehicle_id: Uuid::new_v4(),
+            phase: "driving".to_owned(),
+            hold: "none".to_owned(),
+            hold_reason: String::new(),
+            capture_state,
+            stale_after_ms: 60_000,
+            last_observed_at_ms: Some(3),
+            last_received_at_ms: Some(5),
+            last_contact_ms: Some(5),
+            last_durable_write_ms: Some(10),
+            open_drive_since_ms: Some(1),
+            open_charge_since_ms: None,
+            last_completed_drive_ms: None,
+            unaccounted_movement: None,
+            last_completed_charge_ms: None,
+            last_live_publication_ms: None,
+            reader_head_sequence: None,
+            pending_changes: None,
+            oldest_pending_revision: None,
+            next_probe_ms: None,
         }
     }
 }

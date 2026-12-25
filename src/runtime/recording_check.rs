@@ -72,6 +72,9 @@ pub struct Facts<'a> {
     pub service_failure: Option<&'static str>,
     /// The one collection attention, in `status`'s words.
     pub attention: Option<&'static str>,
+    /// The configured provider has no stored login, and nothing else is wrong
+    /// with its credential slot.
+    pub stored_login_missing: bool,
     pub cars: &'a [CarFacts<'a>],
     pub available_bytes: Option<u64>,
     pub now_ms: i64,
@@ -107,7 +110,9 @@ pub fn configuration_reasons(
 
 /// The whole decision. A configuration that does not record is answered by
 /// itself. Otherwise every car is judged alone, so that a fresh car never hides
-/// a stopped one. Cars the owner disabled and cars in service are not judged.
+/// a stopped one. Cars the owner disabled are not judged. A car in service is
+/// judged on its contact, which the account list keeps renewing, and never on
+/// its capture.
 pub fn evaluate(facts: &Facts<'_>) -> Report {
     let configuration = configuration_reasons(
         facts.mode,
@@ -123,13 +128,17 @@ pub fn evaluate(facts: &Facts<'_>) -> Report {
             reasons.push(reason);
         }
     };
-    if let Some(reason) = facts.service_failure {
-        add(reason);
+    match facts.service_failure {
+        // Without a login no collector starts, so that is the cause to name.
+        Some("collector_absent" | "collector_stale") if facts.stored_login_missing => {
+            add("no_stored_login");
+        }
+        Some(reason) => add(reason),
+        None => {}
     }
     if let Some(reason) = facts.attention {
         add(reason);
     }
-    // A car in service is a recorded car, although it is not judged.
     if facts.cars.iter().all(|car| car.hold == "disabled") {
         add("no_car_recorded");
     }
@@ -138,7 +147,7 @@ pub fn evaluate(facts: &Facts<'_>) -> Report {
     for car in facts
         .cars
         .iter()
-        .filter(|car| !matches!(car.hold, "disabled" | "service"))
+        .filter(|car| car.hold != "disabled")
     {
         let held = match car.hold {
             "removed" => Some("car_removed"),
@@ -148,7 +157,8 @@ pub fn evaluate(facts: &Facts<'_>) -> Report {
         if let Some(reason) = held {
             add(reason);
         }
-        match car.capture_state {
+        let capture_state = if car.hold == "service" { "held" } else { car.capture_state };
+        match capture_state {
             "stalled" => add("capture_stalled"),
             "clock_skew" => add("clock_skew"),
             "quarantined" => add("capture_quarantined"),
@@ -270,6 +280,12 @@ pub fn read(store: &HubStore, config: &HubConfig, now_ms: i64) -> Result<Report,
         collector.provider == CollectorProvider::Legacy,
         collector.provider == CollectorProvider::Fleet,
     );
+    let slot = match collector.provider {
+        CollectorProvider::Legacy => &credentials.legacy_credentials,
+        CollectorProvider::Fleet => &credentials.fleet_credentials,
+    };
+    // A slot that is blocked, pending or unreadable may still hold a login.
+    let stored_login_missing = !slot.present && slot.store_state == "ok";
     let progress = store.read_recorder_progress(timing, now_ms, false)?;
     let cars: Vec<CarFacts<'_>> = progress
         .vehicles
@@ -290,6 +306,7 @@ pub fn read(store: &HubStore, config: &HubConfig, now_ms: i64) -> Result<Report,
             view.service.err().map(|failure| failure.code.code())
         },
         attention: view.attention.map(|attention| attention.code()),
+        stored_login_missing,
         cars: &cars,
         available_bytes: progress.available_bytes,
         now_ms,
@@ -316,6 +333,7 @@ mod tests {
             fleet_telemetry: false,
             service_failure: None,
             attention: None,
+            stored_login_missing: false,
             cars,
             available_bytes: Some(LOW_FREE_SPACE_BYTES * 8),
             now_ms: NOW,
@@ -368,12 +386,37 @@ mod tests {
     }
 
     #[test]
-    fn disabled_cars_and_cars_in_service_are_ignored() {
-        for hold in ["disabled", "service"] {
-            let held = CarFacts { hold, capture_state: "stalled", last_contact_ms: None };
-            let report = evaluate(&facts(&[held, car(2)]));
-            assert_eq!(report.recording, Verdict::Ok, "{hold}");
-            assert_eq!(report.oldest_contact_age_seconds, Some(120), "{hold}");
+    fn disabled_cars_are_ignored() {
+        let held = CarFacts { hold: "disabled", capture_state: "stalled", last_contact_ms: None };
+        let report = evaluate(&facts(&[held, car(2)]));
+        assert_eq!(report.recording, Verdict::Ok);
+        assert_eq!(report.oldest_contact_age_seconds, Some(120));
+    }
+
+    #[test]
+    fn a_car_in_service_is_judged_on_contact_and_never_on_capture() {
+        for capture_state in ["held", "stalled", "clock_skew", "quarantined"] {
+            let fresh = CarFacts { hold: "service", capture_state, ..car(20) };
+            let report = evaluate(&facts(&[fresh]));
+            assert_eq!(report.reasons, Vec::<&str>::new(), "{capture_state}");
+            assert_eq!(report.oldest_contact_age_seconds, Some(1_200), "{capture_state}");
+        }
+        let in_service = |minutes_ago| CarFacts { hold: "service", ..car(minutes_ago) };
+        assert_eq!(reasons(&facts(&[in_service(35)])), Vec::<&str>::new());
+        assert_eq!(reasons(&facts(&[in_service(36)])), ["contact_stale"]);
+        let never = CarFacts { last_contact_ms: None, ..in_service(1) };
+        assert_eq!(reasons(&facts(&[never])), ["contact_missing"]);
+    }
+
+    #[test]
+    fn of_two_cars_one_in_service_each_answers_for_its_own_contact() {
+        let in_service = |minutes_ago| CarFacts { hold: "service", ..car(minutes_ago) };
+        for (cars, expected) in [
+            ([in_service(90), car(1)], vec!["contact_stale"]),
+            ([in_service(1), car(90)], vec!["contact_stale"]),
+            ([in_service(1), car(1)], vec![]),
+        ] {
+            assert_eq!(reasons(&facts(&cars)), expected);
         }
     }
 
@@ -382,8 +425,20 @@ mod tests {
         assert_eq!(reasons(&facts(&[])), ["no_car_recorded"]);
         let disabled = CarFacts { hold: "disabled", ..car(1) };
         assert_eq!(reasons(&facts(&[disabled])), ["no_car_recorded"]);
-        let in_service = CarFacts { hold: "service", ..car(90) };
+        let in_service = CarFacts { hold: "service", ..car(1) };
         assert_eq!(reasons(&facts(&[in_service])), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_missing_login_replaces_only_the_missing_or_stale_collector() {
+        let cars = [car(1)];
+        let without = |service_failure| Facts { stored_login_missing: true, service_failure, ..facts(&cars) };
+        for failure in ["collector_absent", "collector_stale"] {
+            assert_eq!(reasons(&without(Some(failure))), ["no_stored_login"]);
+        }
+        assert_eq!(reasons(&without(Some("catalogue_unavailable"))), ["catalogue_unavailable"]);
+        // A running collector is not contradicted.
+        assert_eq!(reasons(&without(None)), Vec::<&str>::new());
     }
 
     #[test]

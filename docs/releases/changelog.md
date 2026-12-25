@@ -16,6 +16,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   public-key`, `setup-fleet register`) that starts just as another command lets go
   of its lock is no longer refused as busy now and then. This covers the host
   claim, the login claim, the locks an import holds and the lock on the Fleet key.
+- A car that is put on hold after its recording stalled no longer makes the log
+  say that the recorder alert is cleared. The alert stays, the hold and its
+  reason are logged once, and it clears only when the car is current again.
+- `recording-check` now judges a car in service on its contact, so a lost network
+  or a refusal shows also when that is the only car. It reports `no_stored_login`
+  instead of `collector_absent` or `collector_stale` when the Hub has no login.
 - A passing refusal of the Owner API no longer stops collection until you act. The Hub
   asks for the car list after an hour and then every 6 hours, also after a restart,
   and resumes on the first answer. `collector retry` asks once at once, at most once

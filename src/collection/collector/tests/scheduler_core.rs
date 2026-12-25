@@ -1987,6 +1987,31 @@ fn r53_a_configured_car_the_list_never_names_waits_for_the_inventory_cadence_and
 
 // ---- Issues #114 and #115: the tick's stored phase and presence ------------
 
+/// `recording-check` judges a car in service on contact alone, so the account
+/// list must go on advancing it while the car is held.
+#[tokio::test]
+async fn the_account_list_keeps_renewing_the_contact_of_a_car_in_service() {
+    let mut bed = TickBed::owner();
+    let car = || vec![core_vehicle(1, "online")];
+    let received = |bed: &TickBed| -> i64 {
+        bed.query(
+            "SELECT received_at_ms FROM current_observations
+              WHERE record_type = 'owner_api_discovery_v1'",
+        )
+    };
+    bed.list(car()).await;
+    let now = bed.now();
+    assert!(bed.scheduler.enter_service_mode(core_id(1), now));
+    for _ in 0..3 {
+        bed.advance(Duration::from_millis(
+            u64::try_from(crate::db::DISCOVERY_PRESENCE_REFRESH_MS).unwrap(),
+        ));
+        bed.list(car()).await;
+        assert_eq!(bed.scheduler.vehicles[&core_id(1)].hold, VehicleHold::Service);
+        assert_eq!(received(&bed), bed.wall());
+    }
+}
+
 /// Issue #115 (P06-F10): an unchanged discovery advances the car's durable
 /// current observation once the stored one is older than the presence bound, and
 /// a repeat inside the bound still writes nothing.

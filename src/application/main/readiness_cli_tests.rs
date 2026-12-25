@@ -378,6 +378,22 @@ fn recording_check_fails_on_an_account_refusal() {
     assert_eq!(recording(&store, &config).reasons, ["collector_api_refused"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn recording_check_names_a_missing_login() {
+    let (temporary, store) = private_hub();
+    let mut config = load(temporary.path(), "on.toml", "interval_seconds = 300");
+    config.collector.mode = tesatlas_hub::config::CollectionMode::AlwaysOn;
+    assert_eq!(recording(&store, &config).reasons, ["no_stored_login", "no_car_recorded"]);
+    seed_car(&store);
+    let vehicle = store.published_vehicles().expect("vehicles")[0].vehicle_id;
+    asleep_car(&store, vehicle, "none", real_now_ms() - 60_000);
+    assert_eq!(recording(&store, &config).reasons, ["no_stored_login"]);
+    // With a login, a missing collector is what it says.
+    legacy_pair(temporary.path(), &store, "access", "refresh", None);
+    assert_eq!(recording(&store, &config).reasons, ["collector_absent"]);
+}
+
 /// A second source's rows are history, not the Hub's own contact.
 #[cfg(unix)]
 #[test]

@@ -827,6 +827,13 @@ const LEDGER: &[Pin] = &[
             "Free-space checks only. A hand-back checks its room before it decodes a kept archive and again before it builds a new head, a short capture or new head keeps its typed error, and migrate reads the committed import heads and counts a killed import's files before it creates a store. A run that has the room reads, projects and writes the same rows and packs",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "69ce4c99c69e606bafaa1a8038f430e029c40457ab0d71044f61cf262c2d1f17",
+        decision: Decision::NoOutputChange(
+            "The recorder progress report also reads the stored reason word of a car's hold, for one service log line, and leaves it out of its JSON. No import, projection or publication reads it, and no row changes",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -929,6 +936,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b036dcbf84dbbb2f47e3d33bf9e210f1309e94b9719a2152de332c0f7b61b7a",
     "f259e1e976134584eb679e77354a69baceb936c5a8f5a17b31b250678b3beb18",
     "f1bc53818be94d7e68f954cbab36ef54149e698ef9ce05f57bfb86f779fd4e73",
+    "6916eb52232a2539f52e3d08460d119f7c20faef33f510042aa4f6ef8c194181",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -79,9 +79,17 @@ summary separates the following signals.
   routes separately before assuming it has caught up.
 
 The watchdog checks each car every 30 seconds. It warns on `stalled`,
-`clock_skew` and `quarantined` transitions. For active capture,
-`staleAfterMs` allows two polling intervals plus 15 seconds with a minimum
-of 60 seconds. A fresh observation from a different car cannot clear the
+`clock_skew` and `quarantined` transitions. The log says
+`recorder alert cleared` only when the car is current again: a car that goes to
+sleep or offline, or is released from a hold, keeps its alert until new data
+arrives. A new stall after such a time is warned about again. When a car with
+an alert is put on hold, the log says once
+`the car is on hold; the recorder alert stays`, with the `hold` (`paused`,
+`service`, `removed` or `disabled`) and its reason, such as
+`paused_persistent_failure`, and says it again when the reason changes.
+
+For active capture, `staleAfterMs` allows two polling intervals plus 15 seconds
+with a minimum of 60 seconds. A fresh observation from a different car cannot clear the
 warning. Expect silence for a sleeping or offline car without an open
 session. Check explicit holds and suspension deadlines before intervening.
 The watchdog also reports a missing active lease after a start-up grace
@@ -194,10 +202,12 @@ age of the last accepted contact of the car heard from longest ago. It is `null`
 when some car has no usable contact time, and when the check stopped before it
 looked at the cars.
 
-Each car is judged by itself. Cars you disabled and cars in service are not
-judged. A contact is any read of the car that the Hub stored, account list
-entries included. An unchanged car is stored again at most every 15 minutes, so
-the limit is 30 minutes plus the interval between account lists: 35 minutes with
+Each car is judged by itself. Cars you disabled are not judged. A car in
+service is judged on its contact only, with the same limit, and never on what
+it captures: the account list goes on naming it, so a healthy one passes. A
+contact is any read of the car that the Hub stored, account list entries
+included. An unchanged car is stored again at most every 15 minutes, so the
+limit is 30 minutes plus the interval between account lists: 35 minutes with
 the default settings, and longer for Fleet polling with billed lists or with a
 longer `interval_seconds`. The check can therefore take that long to notice a
 stop.
@@ -208,7 +218,8 @@ stop.
 | `collection_disabled` | `interval_seconds` is 0. Set a positive value, such as 300. |
 | `fleet_telemetry_configured` | A Fleet Telemetry table is configured, which this check cannot judge. Remove it. The configuration loader refuses the table first, so a file that has one reports `config_unreadable`. |
 | `collector_cadence_invalid` | A polling interval breaks a rule. `status` names it; correct it and restart. |
-| `collector_absent`, `collector_stale` | No collector is running, or it stopped renewing its lease. Check the service and its log. Without a stored login no collector starts: check `status` and sign in. |
+| `collector_absent`, `collector_stale` | No collector is running, or it stopped renewing its lease. Check the service and its log. |
+| `no_stored_login` | No collector is running and the Hub has no stored login for the configured provider, so none can start. Sign in; on a server without a screen, [with any browser](collection-windows.md#sign-in-again-on-a-server-without-a-screen). |
 | `collector_auth_terminal`, `collector_auth_sign_in_required` | Sign in again; on a server without a screen, [with any browser](collection-windows.md#sign-in-again-on-a-server-without-a-screen). |
 | `collector_auth_waiting` | The sign-in is waiting and nothing is collected. Check `doctor`; a short wait clears by itself. |
 | `collector_auth_configuration_error`, `collector_config_error` | A sign-in or account setting is refused. Check `doctor` and the configuration. |
