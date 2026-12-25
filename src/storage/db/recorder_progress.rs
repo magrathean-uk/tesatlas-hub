@@ -108,6 +108,10 @@ pub struct RecorderVehicleProgress {
     pub stale_after_ms: i64,
     pub last_observed_at_ms: Option<i64>,
     pub last_received_at_ms: Option<i64>,
+    /// The newest receipt of any of the Hub's own reads of this car, account
+    /// list entries included. An unchanged car advances it at most every
+    /// `DISCOVERY_PRESENCE_REFRESH_MS`, after a successful list and a commit.
+    pub last_contact_ms: Option<i64>,
     pub last_durable_write_ms: Option<i64>,
     pub open_drive_since_ms: Option<i64>,
     pub open_charge_since_ms: Option<i64>,
@@ -255,6 +259,19 @@ impl HubStore {
                     ('owner_api_vehicle_data_v1','fleet_api_vehicle_data_v1','tesla_stream_update_v1')",
                 [&key], |r| Ok((r.get(0)?, r.get(1)?)),
             ).map_err(StoreError::Query)?;
+            let last_contact_ms = tx
+                .query_row(
+                    concat!(
+                        "SELECT max(o.received_at_ms) FROM current_observations o
+                           JOIN sources s ON s.source_id = o.source_id
+                          WHERE o.vehicle_id = ?1 AND s.source_kind <> ?2
+                            AND o.record_type IN ",
+                        hub_record_types_sql!()
+                    ),
+                    params![&key, IMPORT_SOURCE_KIND],
+                    |r| r.get(0),
+                )
+                .map_err(StoreError::Query)?;
             let mark = |operation: &str| -> Result<Option<i64>, StoreError> {
                 Ok(
                     metadata_value_in(&tx, &format!("recorder_{operation}_ms:{key}"))?
@@ -315,6 +332,7 @@ impl HubStore {
                 capture_state: "unknown",
                 last_observed_at_ms,
                 last_received_at_ms,
+                last_contact_ms,
                 last_durable_write_ms: mark("write")?,
                 open_drive_since_ms,
                 open_charge_since_ms,

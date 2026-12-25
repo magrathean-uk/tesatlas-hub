@@ -7,6 +7,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- A new `recording-check` command tells a sleeping car from recording that has
+  stopped. It prints one JSON line without identifiers and exits 1 when something
+  is wrong or cannot be told. `status` now shows `lastContactMs` for each car in
+  `recorderProgress`. See the
+  [runbook](../operations/runbook.md#check-that-recording-has-not-stopped).
 - A stop no longer cuts off a token exchange with Tesla, which could cost the
   sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
   that was cut off on one sign-in no longer blocks the other one after a restart.

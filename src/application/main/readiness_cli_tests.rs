@@ -304,6 +304,115 @@ fn status_reports_recorder_freshness_alongside_history_refresh() {
     }));
 }
 
+/// A continuous recorder with a live lease and one car asleep, last heard
+/// `minutes_ago`. The mode is set after loading, so this runs on a Mac too.
+#[cfg(unix)]
+fn recording_hub(minutes_ago: i64) -> (tempfile::TempDir, HubStore, HubConfig, Uuid) {
+    let (temporary, store) = private_hub();
+    seed_car(&store);
+    let mut config = load(temporary.path(), "on.toml", "interval_seconds = 300");
+    config.collector.mode = tesatlas_hub::config::CollectionMode::AlwaysOn;
+    let now = real_now_ms();
+    lease(&store, now - 10_000, now - 1_000, now + 29_000, "active");
+    let vehicle = store.published_vehicles().expect("vehicles")[0].vehicle_id;
+    asleep_car(&store, vehicle, "none", now - minutes_ago * 60_000);
+    (temporary, store, config, vehicle)
+}
+
+/// The car's collector row and one stored discovery from the Hub's own source.
+#[cfg(unix)]
+fn asleep_car(store: &HubStore, vehicle: Uuid, hold: &str, received: i64) {
+    use tesatlas_hub::db::SourceDescriptor;
+    let source = store
+        .register_source(&SourceDescriptor::new("owner_api", "synthetic-account"), received)
+        .expect("source");
+    let connection = sql(store);
+    connection
+        .execute(
+            "INSERT INTO collector_vehicle_state(vehicle_id, phase, hold, reason_code,
+                 phase_since_ms, updated_at_ms)
+             VALUES (?1, 'asleep', ?2, 'synthetic', ?3, ?3)",
+            params![vehicle.to_string(), hold, received],
+        )
+        .expect("vehicle state");
+    connection
+        .execute(
+            "INSERT INTO current_observations(vehicle_id, record_type, observation_id,
+                 source_id, observed_at_ms, received_at_ms, payload_sha256, payload_json)
+             VALUES (?1, 'owner_api_discovery_v1', 900001, ?2, ?3, ?3, ?4, '{}')",
+            params![vehicle.to_string(), source.source_id.to_string(), received, [7_u8; 32]],
+        )
+        .expect("observation");
+}
+
+#[cfg(unix)]
+fn recording(store: &HubStore, config: &HubConfig) -> tesatlas_hub::runtime::recording_check::Report {
+    tesatlas_hub::runtime::recording_check::read(store, config, real_now_ms()).expect("report")
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_check_tells_an_asleep_car_from_a_stopped_recorder() {
+    let (_temporary, store, config, vehicle) = recording_hub(10);
+    let report = recording(&store, &config);
+    assert_eq!(report.reasons, Vec::<&str>::new());
+    let line = serde_json::to_string(&report).expect("line");
+    assert!(line.starts_with(r#"{"recording":"ok","reasons":[],"oldestContactAgeSeconds":6"#), "{line}");
+
+    let (temporary, store, config, _) = recording_hub(36);
+    assert_eq!(recording(&store, &config).reasons, ["contact_stale"]);
+    // What `/readyz` asks of the same store still says ready.
+    let now = real_now_ms();
+    assert_eq!(status(temporary.path(), &config, now)["ready"], true);
+    let line = serde_json::to_string(&recording(&store, &config)).expect("line");
+    for private in [vehicle.to_string(), "CLI fixture".to_owned(), "5YJ3".to_owned(), temporary.path().display().to_string()] {
+        assert!(!line.contains(&private), "{line}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_check_fails_on_an_account_refusal() {
+    let (_temporary, store, config, _) = recording_hub(1);
+    account(&store, "legacy", "owner_api_refused");
+    assert_eq!(recording(&store, &config).reasons, ["collector_api_refused"]);
+}
+
+/// A second source's rows are history, not the Hub's own contact.
+#[cfg(unix)]
+#[test]
+fn recording_check_ignores_rows_from_a_source_database() {
+    let (_temporary, store, config, _) = recording_hub(36);
+    sql(&store)
+        .execute(
+            "UPDATE sources SET source_kind = 'source_db' WHERE source_id IN
+                (SELECT source_id FROM current_observations)",
+            [],
+        )
+        .expect("imported rows");
+    assert_eq!(recording(&store, &config).reasons, ["contact_missing"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_check_answers_from_the_configuration_without_a_store() {
+    let (temporary, _store) = private_hub();
+    let path = write_config(temporary.path(), "windows.toml", "interval_seconds = 300");
+    let report = tesatlas_hub::runtime::recording_check::check(&path);
+    assert_eq!(report.reasons, ["not_always_on"]);
+    let mut stdout = Vec::new();
+    assert_eq!(crate::answer_recording_check(&path, &mut stdout), 1);
+    assert_eq!(
+        String::from_utf8(stdout).expect("line"),
+        "{\"recording\":\"failed\",\"reasons\":[\"not_always_on\"],\"oldestContactAgeSeconds\":null}\n",
+    );
+    let missing = tesatlas_hub::runtime::recording_check::check(&temporary.path().join("none.toml"));
+    assert_eq!(
+        serde_json::to_string(&missing).expect("line"),
+        r#"{"recording":"unknown","reasons":["config_unreadable"],"oldestContactAgeSeconds":null}"#,
+    );
+}
+
 #[test]
 fn status_counts_the_rows_a_history_refresh_left_out() {
     use tesatlas_hub::config::ImportSourceMode;

@@ -15,6 +15,8 @@ pub mod history_refresh;
 pub mod live_overlay;
 pub mod lifecycle;
 pub mod operator;
+#[cfg(unix)]
+pub mod recording_check;
 pub mod recorder_freshness;
 pub mod shutdown;
 pub mod telemetry;

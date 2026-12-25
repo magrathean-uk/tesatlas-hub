@@ -1690,6 +1690,7 @@ impl StoreCommand {
             | Command::ServingCheck { .. }
             | Command::Doctor
             | Command::Status
+            | Command::RecordingCheck
             | Command::ConfigDataDirectory
             | Command::Control { .. }
             | Command::Collector { .. }

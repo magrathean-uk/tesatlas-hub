@@ -242,6 +242,7 @@ mod tests {
             stale_after_ms: 60_000,
             last_observed_at_ms: Some(3),
             last_received_at_ms: Some(5),
+            last_contact_ms: Some(5),
             last_durable_write_ms: Some(10),
             open_drive_since_ms: Some(1),
             open_charge_since_ms: None,

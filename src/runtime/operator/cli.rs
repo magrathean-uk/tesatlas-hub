@@ -444,6 +444,10 @@ pub enum Command {
     Doctor,
     /// Print the local status, which the native control app reads. It names the car and the database path.
     Status,
+    /// Say whether continuous recording is working, as one JSON line without identifiers. Exit status 0 means it is; 1 means it is not, or that this cannot be told. Reads only, without the network.
+    #[cfg(unix)]
+    #[command(name = "recording-check")]
+    RecordingCheck,
     /// Print the data directory selected by the service configuration.
     #[command(hide = true)]
     ConfigDataDirectory,

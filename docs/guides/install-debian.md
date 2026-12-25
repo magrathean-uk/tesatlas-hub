@@ -540,6 +540,11 @@ an open [collection window](../operations/collection-windows.md#open).
 [Always-on Linux](../operations/collection-windows.md#always-on-collection-linux)
 can start collecting at service start with a stored login.
 
+The packaged configuration does not record. Continuous recording needs
+`mode = "always_on"` and a positive `interval_seconds`, such as 300, under
+`[collector]`. Once it records, watch it with
+[`recording-check`](../operations/runbook.md#check-that-recording-has-not-stopped).
+
 Inspect the installed interface without signing in:
 
 ```sh

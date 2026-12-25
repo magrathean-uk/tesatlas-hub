@@ -1068,18 +1068,29 @@ impl HubStore {
 // Each key ends with the vehicle and source UUIDs, separated by a colon.
 const RECORDER_OBSERVATION_PREFIX: &str = "recorder_source_observation:";
 
+// The record types only the Hub's own Tesla reads and stream write, as an SQL
+// list. `recorder_progress` reads the same rows.
+macro_rules! hub_record_types_sql {
+    () => {
+        "('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1', \
+          'owner_api_discovery_v1', 'fleet_api_discovery_v1')"
+    };
+}
+
 fn hub_recorder_observation_in(
     connection: &Connection,
     vehicle_id: Option<Uuid>,
     latest_ms: i64,
 ) -> Result<Option<i64>, StoreError> {
     connection.query_row(
-        "SELECT MAX(o.observed_at_ms) FROM current_observations o
-         JOIN vehicles v ON v.vehicle_id = o.vehicle_id
-         WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
-           AND o.observed_at_ms <= ?2
-           AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1',
-                                 'owner_api_discovery_v1', 'fleet_api_discovery_v1')",
+        concat!(
+            "SELECT MAX(o.observed_at_ms) FROM current_observations o
+             JOIN vehicles v ON v.vehicle_id = o.vehicle_id
+             WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
+               AND o.observed_at_ms <= ?2
+               AND o.record_type IN ",
+            hub_record_types_sql!()
+        ),
         params![vehicle_id.map(|id| id.to_string()), latest_ms],
         |row| row.get(0),
     ).map_err(StoreError::Query)

@@ -806,6 +806,13 @@ const LEDGER: &[Pin] = &[
             "The publication gate unlocks itself when it is dropped, and the recording reserve reads the free space through the function that backups use. Neither reads or writes a history row.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "7b1cf6b615f125076e70c2d593c9954088e1ed6a126fcd7fadfabe3b49f3f5e6",
+        decision: Decision::NoOutputChange(
+            "One more read for the recorder's progress report, the time of the last accepted contact of a car, and one shared list of record types. No import, projection or publication reads it.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -905,6 +912,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "55fbd13994830b4792e22d11aec092116764e40d8bb804a66ea204f063b55aa3",
     "6c595c7fbde74aa2a4e0bb291c2594c36d16dfa3c4464eaac2015ecca0d3b158",
     "a5b37ef43a53ff99bf536692725a2a9e46214878082eace2e7f7ef779d000890",
+    "7b036dcbf84dbbb2f47e3d33bf9e210f1309e94b9719a2152de332c0f7b61b7a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
