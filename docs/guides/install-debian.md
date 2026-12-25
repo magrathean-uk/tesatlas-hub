@@ -564,7 +564,8 @@ can start collecting at service start with a stored login.
 
 The packaged configuration does not record. Continuous recording needs
 `mode = "always_on"` and a positive `interval_seconds`, such as 300, under
-`[collector]`. Once it records, watch it with
+`[collector]`. A Hub that mirrors a recorder today switches over, and back,
+with [Switch from mirroring to recording](../operations/switch-to-recording.md). Once it records, watch it with
 [`recording-check`](../operations/runbook.md#check-that-recording-has-not-stopped).
 
 Inspect the installed interface without signing in:

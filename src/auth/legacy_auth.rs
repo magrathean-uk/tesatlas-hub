@@ -19,6 +19,12 @@ pub(crate) mod authority;
 pub(crate) mod effective;
 mod endpoint;
 mod http_date;
+#[cfg(feature = "journey-doubles")]
+mod journey_token_double;
+#[cfg(feature = "journey-doubles")]
+pub use journey_token_double::install_journey_token_double;
+#[cfg(feature = "journey-doubles")]
+pub(crate) use journey_token_double::redirect as redirect_to_journey_double;
 pub(crate) mod rejection;
 pub(crate) mod schedule;
 pub(crate) mod state;

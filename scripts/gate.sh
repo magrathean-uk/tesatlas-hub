@@ -65,6 +65,12 @@ unmet() {
                 "$root/scripts/test-history-postgres.sh" --find-postgres >/dev/null 2>&1 \
                     || { printf '%s' 'needs the PostgreSQL server tools and an account other than root'; return; }
                 ;;
+            no-installed-hub)
+                case $(systemctl is-active tesatlas-hub.service 2>/dev/null) in
+                    active | activating | deactivating | reloading)
+                        printf '%s' 'needs a machine without a running tesatlas-hub.service'; return ;;
+                esac
+                ;;
             image=*)
                 docker image inspect "${need#image=}" >/dev/null 2>&1 \
                     || { printf '%s' "needs Docker with the ${need#image=} image"; return; }
@@ -100,6 +106,7 @@ add sdk-tests sdk-typescript "npm test"
 if [ "$mode" = full ]; then
     add cargo-test . "cargo test --locked"
     add history-postgres . "scripts/test-history-postgres.sh" "postgresql"
+    add switch-journey . "cargo test --locked --test switch_to_recording_journey -- --ignored" "postgresql no-installed-hub"
     add audit . "scripts/audit-dependencies.sh"
     # The interop fixture is behind a feature that the plain commands leave off.
     add interop-clippy . "cargo clippy --locked --features interop-fixture --test interop_fixture --example interop_fixture -- -D warnings"

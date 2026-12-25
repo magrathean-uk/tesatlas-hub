@@ -183,7 +183,8 @@ until you can establish the outcome; do not infer that no refresh was sent.
 
 ### Going back to a history-only Hub
 
-After a take-over you can return the Hub to history-only. Work out how far you
+On Debian, [Switch from mirroring to recording](../operations/switch-to-recording.md)
+orders the whole change and the way back. After a take-over you can return the Hub to history-only. Work out how far you
 got, then do the steps in this order. `control sign-out` is refused while the
 configuration says `[import_source] mode = "history-only"`, so run it before you
 change the configuration, or change it back for that one command.

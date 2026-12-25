@@ -55,6 +55,10 @@ Home Assistant integration and, on a Mac, the control app.
   `cargo test` reports as ignored, against a throwaway PostgreSQL server. It
   needs the PostgreSQL server tools and an account other than root; see the
   [fixture](../../fixtures/history-recorder/README.md#import-and-refresh-tests).
+- `cargo test --locked --test switch_to_recording_journey -- --ignored` walks the
+  [switch from mirroring to recording](../operations/switch-to-recording.md) and
+  the way back with stand-ins, and has the same needs. On Linux it refuses to run
+  beside an active `tesatlas-hub.service`.
 
 Two tests are in no gate, because they need more than a checkout:
 

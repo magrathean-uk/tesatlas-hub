@@ -26,6 +26,7 @@ The Mac app builder uses the maintained workspace.
 | Configure Fleet API polling | [Fleet setup](guides/fleet-setup.md) |
 | Learn the command-line interface | [CLI reference](guides/cli.md) |
 | Operate and diagnose Hub | [Operations](operations/runbook.md) |
+| Let a mirroring Debian Hub record the car | [Switch from mirroring to recording](operations/switch-to-recording.md) |
 | Back up or recover a deployment | [Backup and recovery](operations/backup-and-recovery.md) |
 | Upgrade or plan rollback | [Upgrade and rollback](releases/upgrade.md) |
 | Consult the earlier collector migration | [Source migration](releases/migration.md) |

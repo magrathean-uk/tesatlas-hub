@@ -90,6 +90,7 @@
         "docs/operations/data-protection-for-deployers.md",
         "docs/operations/error-reporting.md",
         "docs/operations/runbook.md",
+        "docs/operations/switch-to-recording.md",
         "docs/releases/changelog.md",
         "docs/releases/compliance.md",
         "docs/releases/migration.md",
@@ -369,6 +370,10 @@
         "src/auth/credential_sign_in/tests.rs",
         "tests/support/service_recording.rs",
         "tests/support/serve_child.rs",
+        "tests/support/switch_interrupted.rs",
+        "tests/support/switch_phone.rs",
+        "tests/support/switch_recorder.rs",
+        "tests/support/switch_tesla.rs",
         "src/collection/loopback_fixture.rs"
       ],
       "globs": [

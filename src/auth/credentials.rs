@@ -1685,8 +1685,11 @@ impl LegacyAuthManager {
         let Some(endpoint) = self.auth.request_url() else {
             return Err(LegacyAuthError::RefreshNotPossible.into());
         };
+        let client = client.clone();
+        #[cfg(feature = "journey-doubles")]
+        let (client, endpoint) = crate::auth::legacy_auth::redirect_to_journey_double(client, endpoint);
         let input = ExchangeInput {
-            client: client.clone(),
+            client,
             endpoint,
             access_token: Zeroizing::new(self.auth.access_token().to_owned()),
             refresh_token: Zeroizing::new(self.auth.refresh_token().to_owned()),

@@ -67,7 +67,9 @@ sign out in Hub before restarting the source application. See the
 
 For continuous recording on Linux, configure both the mode and a positive
 inventory interval. Apply this example only after a handover to a single
-recorder. Leave collection disabled for a history-only installation.
+recorder. Leave collection disabled for a history-only installation. To change
+a mirroring Hub into the recorder, follow
+[Switch from mirroring to recording](switch-to-recording.md).
 
 ```toml
 [collector]
