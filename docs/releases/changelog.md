@@ -26,6 +26,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   [collection guide](../operations/collection-windows.md) now also says that an
   older copy of the data can still send a used refresh token, so sign in again
   after a restore.
+- A new page,
+  [Switch from mirroring to recording](../operations/switch-to-recording.md),
+  orders the change of a Debian history-only Hub into the recorder, and the way
+  back, with what you must see before each next step. Neither program comes
+  back after a reboot before the step that says so, and a take-over refused
+  because the recorder was still there sends you back to the last import.
 - After `take-over-source-token` you can go back to history-only. Sign out under
   the configuration you took the login over with, then switch: the history-only
   start no longer refuses the key file that sign-out leaves, or the files of

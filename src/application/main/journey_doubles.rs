@@ -80,6 +80,10 @@ pub(crate) fn active() -> Result<Option<&'static JourneyDoubles>, Box<dyn std::e
         tesatlas_hub::owner_api::install_journey_owner_api_double(base)
             .map_err(|_| "the journey Owner API double must be a loopback http base")?;
     }
+    // A refresh of a stored login goes to the same double as a sign-in.
+    if let Some(endpoint) = doubles.and_then(|doubles| doubles.token_endpoint.as_deref()) {
+        tesatlas_hub::legacy_auth::install_journey_token_double(endpoint)?;
+    }
     Ok(doubles)
 }
 
