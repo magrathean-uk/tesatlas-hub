@@ -12,6 +12,8 @@ mod messages;
 mod status;
 mod scope;
 mod control;
+#[cfg(test)]
+mod takeover_abort_tests;
 mod input;
 mod protocol;
 mod supplied;

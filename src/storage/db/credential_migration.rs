@@ -810,3 +810,5 @@ fn credential_format_state_keyring_exposure_column(
     }
     transaction.commit().map_err(StoreError::Migrate)
 }
+
+include!("credential_migration/stored_login.rs");

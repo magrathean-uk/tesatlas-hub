@@ -50,7 +50,9 @@ collection window in the default mode. See
 
 On macOS, `control sign-out` disables the per-user agent, stops Hub and removes
 the persisted Tesla account credentials. It stays stopped across logins until
-**Start Hub** in the app enables it again.
+**Start Hub** in the app enables it again. After a take-over its answer also
+says whether the source application's copy of the login may be spent; see
+[Going back to a history-only Hub](../releases/migration.md#going-back-to-a-history-only-hub).
 
 On macOS, `control rotate-credential-key` stops a running Hub, rotates the key and
 starts the Hub again, also when the rotation fails; its answer names the service

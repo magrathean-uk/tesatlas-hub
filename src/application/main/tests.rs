@@ -2604,6 +2604,9 @@ mod service_cli_tests;
 #[cfg(not(target_os = "macos"))]
 #[path = "history_only_handback_tests.rs"]
 mod history_only_handback_tests;
+#[cfg(unix)]
+#[path = "takeover_abort_tests.rs"]
+mod takeover_abort_tests;
 
 #[cfg(target_os = "macos")]
 #[path = "serving_check_tls_tests.rs"]
