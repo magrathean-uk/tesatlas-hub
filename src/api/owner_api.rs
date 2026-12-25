@@ -37,6 +37,7 @@ use crate::{
     tesla_stream::{StreamPowerGate, StreamRegion},
 };
 
+mod data_client;
 mod legacy_requests;
 use legacy_requests::AnswerMeta;
 pub(crate) mod provider_secrets;
@@ -287,7 +288,7 @@ impl OwnerApi {
         // and commands, so install the one Hub TLS provider at this boundary
         // instead of relying on the serving or PostgreSQL path to run first.
         crate::crypto::install_default_provider();
-        let client = Client::builder()
+        let client = data_client::builder(&options.base_url.url)
             .https_only(!allow_insecure_test_base)
             .redirect(Policy::none())
             .timeout(options.request_timeout)

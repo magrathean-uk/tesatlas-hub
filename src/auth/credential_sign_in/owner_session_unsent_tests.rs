@@ -31,6 +31,8 @@ async fn owner_session_unsent_exchange_keeps_the_sign_in_and_the_code() {
     for _ in 0..2 {
         let error = complete_to(&entry, &slot, &line, &closed).await.unwrap_err();
         assert_eq!(error.code(), "sign_in_unavailable");
+        let text = error.to_string();
+        assert!(text.contains("HTTP/2 and TLS 1.3"), "the owner learns what the connection needs: {text}");
     }
     assert_eq!(bindings(root.path()), 0, "no binding left behind");
     complete(&entry, &slot, &line, &stub).await.expect("the same address finishes the sign-in");
