@@ -56,6 +56,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   it does not hold: it exits 1 when the database does not hold the whole track.
 - The debug log of the live stream no longer shows the car's stream number when the
   server repeats it inside an error word.
+- One low reading of the car's energy counter while a charge is paused or complete no
+  longer splits the charge or counts its energy twice. As for a running charge, the
+  fall now waits for the next charge reading. Two low readings in a row are still read
+  as a new charging session, and so is a single one when the next reading has no figure,
+  or when the figure is so small, or was last read so long ago, that a new session could
+  have charged back to it. A low reading that comes with a higher battery level does
+  not wait: it takes effect at once, even when the fall is small. So does a low reading
+  of a charge taken over from an import whose newest reading was already a low one.
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in

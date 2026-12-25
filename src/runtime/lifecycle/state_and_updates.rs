@@ -430,6 +430,12 @@ fn charge_ledger_step(state: &mut OpenSessionState, observation: &Observation<'_
             .reference_kwh()
             .is_some_and(|last| counter_restarted(last, now))
     });
+    if !moved && parked_paused_fall(ledger, observation, counter, restarted).is_some() {
+        if ledger.live {
+            ledger.record_odometer(odometer);
+        }
+        return;
+    }
     if moved || restarted {
         *ledger = ChargeLedger::default();
         return;
@@ -437,6 +443,7 @@ fn charge_ledger_step(state: &mut OpenSessionState, observation: &Observation<'_
     ledger.record_odometer(odometer);
     if let Some(now) = counter {
         ledger.last_kwh = Some(now);
+        ledger.last_kwh_at_ms = Some(parsed.charge_timestamp_ms);
         ledger.pending_fall_kwh = None;
     }
 }
@@ -553,6 +560,8 @@ fn open_from_ledger(
     let restarted = counter
         .zip(ledger.reference_kwh())
         .is_some_and(|(now, last)| counter_restarted(last, now));
+    // A record that opens ends any wait; [`parked_paused_fall`] has judged it.
+    ledger.paused_fall_waiting = false;
     if !ledger.live || restarted {
         *ledger = ChargeLedger::renewed(odometer);
         return LedgerOpen {
@@ -591,6 +600,7 @@ fn write_ledger_at_close(state: &mut OpenSessionState, open: &OpenCharge, unplug
     }
     if let Some(last) = open.last_energy_added {
         ledger.last_kwh = Some(last);
+        ledger.last_kwh_at_ms = open.last_counter_at_ms;
     }
     ledger.pending_fall_kwh = open.pending_counter_reset_kwh;
     ledger.record_odometer(

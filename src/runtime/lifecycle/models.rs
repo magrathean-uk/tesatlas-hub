@@ -122,7 +122,7 @@ pub struct OpenSessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_gap_charge: Option<PendingGapCharge>,
     /// One charge sample whose counter fell by more than a dip during a
-    /// continuous Active charge (issue #13), held until the very next
+    /// continuous charge (issue #13), held until the very next
     /// sample-anchoring observation decides whether it belongs to the open
     /// charge or starts its successor. The raw observation is stored as usual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,8 +228,16 @@ pub struct ChargeLedger {
     /// parked Hold and Complete readings): the restart test reference, as the
     /// fold's `l`.
     pub(crate) last_kwh: Option<f64>,
+    /// When `last_kwh` was read. `None` when unknown (a seeded or older
+    /// ledger): a paused fall from it is then not waited for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_kwh_at_ms: Option<i64>,
     /// A provisional counter reset (issue #13) still open when the row closed.
     pub(crate) pending_fall_kwh: Option<f64>,
+    /// A paused fall waits, while no row is open, for the next charge reading
+    /// before it ends the plug-in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) paused_fall_waiting: bool,
     /// A row of this session has taken the session-fee slot.
     pub(crate) fee_taken: bool,
     /// Last odometer of a full source (fine), in km.
@@ -255,6 +263,12 @@ pub struct PendingCounterReset {
     pub(crate) coordinates: Option<(f64, f64)>,
     pub(crate) odometer_km: Option<f64>,
     pub(crate) odometer_coarse: Option<bool>,
+    /// The fallen reading was a paused or complete one, not an Active one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) paused: bool,
+    /// The fallen reading said `Complete`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) completed: bool,
 }
 
 /// Bounded reference to normalized imported open-session rows. Child rows stay
@@ -657,6 +671,7 @@ fn open_charge_from_source(
         first_energy_added: None,
         max_energy_added: None,
         last_energy_added: None,
+        last_counter_at_ms: None,
         last_battery_level: None,
         last_ideal_range_km: None,
         last_rated_range_km: None,
@@ -1033,6 +1048,11 @@ pub struct OpenCharge {
     #[serde(default)]
     pub max_energy_added: Option<f64>,
     pub last_energy_added: Option<f64>,
+    /// When `last_energy_added` was read; `None` when unknown (an older row).
+    /// An imported row takes it from its samples. Readings without a counter do
+    /// not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_counter_at_ms: Option<i64>,
     pub last_battery_level: Option<i64>,
     #[serde(default)]
     pub last_ideal_range_km: Option<f64>,

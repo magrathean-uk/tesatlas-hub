@@ -736,8 +736,13 @@ fn observe_charge_sample(open: &mut OpenCharge, sample: &ProjectionChargeSample)
     let counter = match usable_energy_counter(sample) {
         Some(counter) => {
             fold_energy_counter(open, counter);
-            // A provisional reset's own reading feeds no interval (issue #13).
-            open.pending_counter_reset_kwh.is_none().then_some(counter)
+            // A provisional reset's own reading feeds no interval (issue #13)
+            // and is not the counter `last_energy_added` holds.
+            let folded = open.pending_counter_reset_kwh.is_none();
+            if folded {
+                open.last_counter_at_ms = Some(sample.timestamp_ms);
+            }
+            folded.then_some(counter)
         }
         None => {
             if open.pending_counter_reset_kwh.take().is_some() {
@@ -2093,6 +2098,7 @@ impl OpenCharge {
             first_energy_added: None,
             max_energy_added: None,
             last_energy_added: None,
+            last_counter_at_ms: None,
             last_battery_level: None,
             last_ideal_range_km: None,
             last_rated_range_km: None,
@@ -2236,13 +2242,14 @@ fn charge_close_step(
         .saturating_sub(open.last_evidence_ms())
         > observation.t_gap_ms;
     let gap_breaks = anchors && gap && !charge_continues_across_gap(open, observation);
-    // Issue #13: a fall within a continuous Active charge is provisional for
-    // one reading. Its sample waits in the session state, and the next
+    // Issue #13: a fall within a continuous charge is provisional for one
+    // reading. Its sample waits in the session state, and the next
     // sample-anchoring observation decides where it belongs.
     if counter_fell
         && !lost_evidence
         && !gap_breaks
-        && observation.charge == ChargeEvidence::Active
+        && (observation.charge == ChargeEvidence::Active
+            || open_paused_fall_waits(open, parsed, observation.charge))
         && usable_energy_counter_of(parsed).is_some()
     {
         let charge_id = open.id;
@@ -2253,6 +2260,8 @@ fn charge_close_step(
             coordinates: observed,
             odometer_km: parsed.odometer,
             odometer_coarse: parsed.odometer.map(|_| parsed.kind != SourceKind::Full),
+            paused: observation.charge != ChargeEvidence::Active,
+            completed: observation.charge == ChargeEvidence::Complete,
         });
         return Ok(());
     }
@@ -2269,101 +2278,6 @@ fn charge_close_step(
 /// reads it from a stored sample.
 fn usable_energy_counter_of(parsed: &ParsedSample) -> Option<f64> {
     finite_reading(parsed.charge_energy_added).filter(|counter| *counter >= 0.0)
-}
-
-/// Resolve a provisional counter reset (issue #13) before this observation's
-/// closes. Only lost evidence or the next sample-anchoring observation decides
-/// it; anything else (a discovery, a stream frame) leaves it waiting.
-///
-/// - A usable counter that is still a restart against the open charge's last
-///   counter corroborates the reset: the charge closes at its own evidence,
-///   which the pending sample never touched, and the pending sample starts the
-///   successor; the restart against the ledger's last counter gives it a zero
-///   baseline and the session fee (design 2.3), as the close at the fall would
-///   have done.
-/// - Anything else attaches the unchanged sample to the open charge: a
-///   returning counter contradicts the reset and the fold leaves that reading
-///   out of the derived energy; a missing counter, lost evidence or hand-back
-///   leaves the counter-dependent totals unknown ([`fold_energy_counter`]).
-fn resolve_pending_counter_reset(
-    state: &mut OpenSessionState,
-    observation: &Observation<'_>,
-    lost_evidence: bool,
-    delta: &mut LifecycleDelta,
-) -> Result<(), LifecycleError> {
-    let Some(pending) = state.pending_counter_reset.as_ref() else {
-        return Ok(());
-    };
-    let Some(open) = state
-        .open_charge
-        .as_ref()
-        .filter(|open| open.id == pending.charge_id)
-    else {
-        state.pending_counter_reset = None;
-        return Ok(());
-    };
-    if !lost_evidence && !anchors_charge_sample(state, observation) {
-        return Ok(());
-    }
-    let corroborated = !lost_evidence
-        && matches!(
-            (usable_energy_counter_of(observation.parsed), open.last_energy_added),
-            (Some(now), Some(last)) if counter_restarted(last, now)
-        );
-    let Some(pending) = state.pending_counter_reset.take() else {
-        return Ok(());
-    };
-    if !corroborated {
-        let id = allocate_charge_sample_id(state)?;
-        let mut sample = pending.sample;
-        sample.id = id;
-        if let Some(open) = state.open_charge.as_mut() {
-            sample.charge_process_id = open.id;
-            observe_charge_aggregate(open, &sample);
-            observe_charge_sample(open, &sample);
-            open.last_sample_timestamp_ms = Some(sample.timestamp_ms);
-        }
-        delta.open_charge_samples.push(sample);
-        return Ok(());
-    }
-    let end_ms = open.last_evidence_ms();
-    close_open_charge(state, delta, end_ms, false, "counter_restart")?;
-    let start = pending.sample.timestamp_ms.max(end_ms);
-    let ledger = open_from_ledger(
-        state,
-        usable_energy_counter(&pending.sample),
-        pending
-            .odometer_km
-            .map(|km| (km, pending.odometer_coarse.unwrap_or(true))),
-    );
-    let id = allocate_charge_id(state)?;
-    let mut open = OpenCharge::empty(id, observation.car_id, start);
-    open.start_battery_level = pending.sample.battery_level;
-    open.start_ideal_range_km = pending.sample.ideal_range_km;
-    open.start_rated_range_km = pending.sample.rated_range_km;
-    let coordinates = pending.coordinates.or_else(|| {
-        state
-            .parked_snapshot
-            .as_ref()
-            .and_then(|snapshot| valid_coordinates(snapshot.latitude, snapshot.longitude))
-    });
-    if let Some((latitude, longitude)) = coordinates {
-        open.start_latitude = Some(latitude);
-        open.start_longitude = Some(longitude);
-    }
-    open.last_odometer_km = pending.odometer_km;
-    open.last_odometer_coarse = pending.odometer_coarse;
-    ledger.preset(&mut open);
-    let mut sample = pending.sample;
-    sample.id = allocate_charge_sample_id(state)?;
-    sample.charge_process_id = id;
-    observe_charge_aggregate(&mut open, &sample);
-    observe_charge_sample(&mut open, &sample);
-    open.last_sample_timestamp_ms = Some(sample.timestamp_ms);
-    delta.open_charge_samples.push(sample);
-    state.open_charge = Some(open);
-    delta.charge_transitions.push(ChargeTransition::new(true, "counter_restart"));
-    Ok(())
 }
 
 /// Step 6, drive open (C1 R41, R41a, R9).

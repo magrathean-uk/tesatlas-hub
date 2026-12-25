@@ -185,6 +185,11 @@ A build from before the background full rebuild refuses to start when
 (see [Background full rebuild](../guides/configuration.md#background-full-rebuild))
 before installing the earlier build.
 
+### Going back while a paused fall waits
+
+Going back to an earlier package while a low energy reading of a paused charge is
+still waiting for the next one can leave the energy of that one charge unknown.
+
 ### Installations with the retired command proxy or Fleet Telemetry services
 
 No prebuilt package ever shipped these two services; only a local source build

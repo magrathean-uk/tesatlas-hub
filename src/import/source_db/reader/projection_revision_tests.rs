@@ -855,6 +855,13 @@ const LEDGER: &[Pin] = &[
             "Read-only modules hand the stored rows and drive routes of one period to the export-history and export-gpx commands, and db.rs declares them. They write nothing, and no import, publication, row or pack changes",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "c9c280231fb1f0a473ef7f675be95c6cddb84f5ced911cedea669bec9977ca5f",
+        decision: Decision::NoOutputChange(
+            "A paused or complete charge now holds one low counter reading until the next charge reading, so observations the Hub records from a car can give one row where they gave two. It applies only to observations not yet processed: committed rows are not rewritten, and import and publication of recorder rows do not run these lifecycle steps.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -961,6 +968,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a9916a597f75223b4cd7d6c71f2d435c325d1d2d32c84104e3f648578ece355b",
     "ab288d1b179629e618031d556135fb770a2bc34e49fd73fe366f3ce7e445ee16",
     "aa31e70ef93f4fce821ccf61ec24c727951b6d69e38e402669681040ca81f787",
+    "1de86ed7ae9f2b9daba33b91c2f4ca54eee79c7a0e3736731b7da0e42de0d3d9",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
