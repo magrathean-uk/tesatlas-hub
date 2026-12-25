@@ -2392,9 +2392,9 @@ impl TeslaStreamSupervisor {
         }
     }
 
-    /// The `error_type` as the log may carry it (R52): `other` when it is
-    /// exactly the session's own stream tag, which the token grammar alone
-    /// would let through, else [`EchoGuard::loggable`]. Only the logged text
+    /// The `error_type` as the log may carry it (R52): `other` when it holds
+    /// the session's own stream tag, whole or inside other text, which the
+    /// token grammar alone would let through, else [`EchoGuard::loggable`]. Only the logged text
     /// changes; the class is always taken from the original value.
     fn loggable_error_type<'a>(
         &self,
@@ -2402,7 +2402,7 @@ impl TeslaStreamSupervisor {
         error_type: Option<&'a str>,
     ) -> &'a str {
         match error_type {
-            Some(token) if token == self.tag => "other",
+            Some(token) if token.contains(&self.tag) => "other",
             _ => state.echo.loggable(error_type),
         }
     }
