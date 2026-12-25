@@ -923,6 +923,23 @@ timeout_seconds = 30
 - While address lookup is off or paused, drives and charges keep their lookups
   pending and are looked up later. A drive or charge ends without an address only
   when the provider has no result for the point or its answer cannot be used.
+- Only drives and charges that the Hub records itself are looked up, and only
+  while its collector runs. A history-only Hub looks nothing up: it serves the
+  addresses that its recorder holds.
+- `doctor` shows under `collector.geocoder.lookups` how many lookups are
+  `waiting`, how many are `retrying` after a failure, how many were
+  `closedWithoutAddress`, and in `lastError` the kind of the most recent failure
+  among those being retried: `timeout`, `transport`, `refused` (403 or 429),
+  `httpStatus`, `responseTooLarge`, `responseRead`, `configuration`, `cache`,
+  `backingOff` or `other`. `lookups` is `null` when the counts cannot be read.
+  None of these shows a position, an address or a car, or changes the overall
+  status.
+- When a lookup fails for another reason than a refusal, the service logs
+  `address_lookup_failing` with that kind, and `address_lookup_working` when the
+  provider next answers. Repeats are silent, and there is at most one such pair an
+  hour. Both rules hold only since the service started: the Hub keeps neither
+  across a restart. After one, a lookup that still fails is logged again, and a
+  recovery from a failure that was logged before the restart is not.
 - Each lookup is `GET <endpoint path>/reverse` with exactly six query parameters:
   `format=jsonv2`, `lat`, `lon`, `zoom=18` (building level), `addressdetails=1`
   and `accept-language`. It carries three headers: `User-Agent`, which names the

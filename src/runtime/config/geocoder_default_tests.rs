@@ -65,3 +65,46 @@ fn c7_t64_defaults() {
         );
     }
 }
+
+/// The lines of the commented `[geocoder]` example in `text`: from the line
+/// `# [geocoder]` for as long as the lines are comments.
+fn commented_example(text: &str) -> Vec<&str> {
+    text.lines()
+        .skip_while(|line| *line != "# [geocoder]")
+        .take_while(|line| line.starts_with("# "))
+        .collect()
+}
+
+#[test]
+fn the_packaged_address_lookup_example_loads_once_uncommented() {
+    let packaged = include_str!("../../../packaging/linux/config.toml");
+    let shipped =
+        include_str!("../../../packaging/linux/config.address-lookup.example.toml");
+    let guide = include_str!("../../../docs/guides/install-debian.md");
+    let (parsed, _) = HubConfig::from_exact_bytes(packaged.as_bytes()).expect("as packaged");
+    assert!(!parsed.geocoder.enabled);
+    assert!(parsed.geocoder.endpoint.is_none());
+
+    let example = commented_example(shipped);
+    assert!(!example.is_empty(), "no commented example");
+    assert_eq!(commented_example(guide), example, "the guide shows the same example");
+    assert!(
+        guide.contains("/usr/share/doc/tesatlas-hub/config.address-lookup.example.toml"),
+        "the guide names the installed example"
+    );
+    // As the files say: the example takes the place of the table that is off.
+    let off = "[geocoder]\nenabled = false\n";
+    assert!(packaged.contains(off));
+    let uncommented: String = example
+        .iter()
+        .map(|line| format!("{}\n", &line[2..]))
+        .collect();
+    let (parsed, _) =
+        HubConfig::from_exact_bytes(packaged.replace(off, &uncommented).as_bytes())
+            .expect("the uncommented example loads");
+    assert!(parsed.geocoder.enabled);
+    assert_eq!(
+        parsed.geocoder.endpoint_url(false).expect("endpoint").as_str(),
+        PUBLIC_ENDPOINT
+    );
+}

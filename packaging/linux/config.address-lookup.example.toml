@@ -1,0 +1,21 @@
+# Tesatlas Hub on Debian: address lookup (example).
+#
+# Address lookup gives the drives and charges that this Hub records their
+# addresses. Switched on, it sends the exact position of each start and end to
+# the service that you name. To switch it on, replace the [geocoder] table in
+# /etc/tesatlas-hub/config.toml with the commented one below, uncommented, and
+# restart the Hub:
+#
+#   systemctl restart tesatlas-hub.service
+#
+# It needs both `enabled = true` and an https `endpoint`: your own
+# Nominatim-compatible service, or the public one shown. The public server's
+# usage policy allows at most one request a second, and the Hub sends it at most
+# one every 15 seconds: https://operations.osmfoundation.org/policies/nominatim/
+# Drives and charges recorded while lookup was off are filled in afterwards.
+
+# [geocoder]
+# enabled = true
+# endpoint = "https://nominatim.openstreetmap.org/"
+# language = "en"
+# timeout_seconds = 30

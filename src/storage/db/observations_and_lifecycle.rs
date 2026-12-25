@@ -368,10 +368,7 @@ impl HubStore {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         validate_timestamp("address retry now_ms", now_ms)?;
-        let delay_seconds = 5_u64
-            .saturating_mul(1_u64 << job.attempts.min(14))
-            .min(24 * 60 * 60);
-        let delay_ms = i64::try_from(delay_seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+        let delay_ms = address_retry_delay_ms(job.attempts);
         let bounded_error = error
             .chars()
             .filter(|character| !character.is_control())

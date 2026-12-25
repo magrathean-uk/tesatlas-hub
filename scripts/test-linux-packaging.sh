@@ -97,7 +97,7 @@ test_sha256() {
 # The Linux package ships only tesatlas-hub: the retired command proxy and Fleet
 # Telemetry sidecars have no unit, conffile, lock, binary or reference left.
 [ "$(cd "$root/packaging/linux" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = \
-    './config.history-only.example.toml ./config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ' ] \
+    './config.address-lookup.example.toml ./config.history-only.example.toml ./config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ' ] \
     || fail 'packaging/linux holds files other than the Hub package payload'
 grep -Fqx 'Wants=network-online.target' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub unit wants more than the network target'
@@ -1475,10 +1475,11 @@ printf '%s\n' \
     '[ "$(ls "$1/usr/lib/systemd/system")" = tesatlas-hub.service ]' \
     '[ ! -e "$1/lib" ]' \
     'cmp "$EXPECTED_HISTORY_EXAMPLE" "$1/usr/share/doc/tesatlas-hub/config.history-only.example.toml"' \
+    'cmp "$EXPECTED_ADDRESS_EXAMPLE" "$1/usr/share/doc/tesatlas-hub/config.address-lookup.example.toml"' \
     '[ ! -e "$1/usr/lib/tesatlas-hub" ]' \
     '[ ! -e "$1/etc/systemd" ]' \
     '[ "$(ls "$1/etc/tesatlas-hub")" = config.toml ]' \
-    '[ "$(ls "$1/usr/share/doc/tesatlas-hub" | LC_ALL=C sort | tr "\\n" " ")" = "ADDITIONAL_TERMS.md NOTICE PROVENANCE.md RELEASE_VERIFICATION.md SOURCE_AVAILABILITY.md THIRD_PARTY_NOTICES.md config.history-only.example.toml copyright dependency-legal " ]' \
+    '[ "$(ls "$1/usr/share/doc/tesatlas-hub" | LC_ALL=C sort | tr "\\n" " ")" = "ADDITIONAL_TERMS.md NOTICE PROVENANCE.md RELEASE_VERIFICATION.md SOURCE_AVAILABILITY.md THIRD_PARTY_NOTICES.md config.address-lookup.example.toml config.history-only.example.toml copyright dependency-legal " ]' \
     'if (cd "$1" && find . | grep -Eiq "proxy|fleet|sidecar|terminal-failure"); then exit 1; fi' \
     '! grep -Eiq "command-proxy|fleet-telemetry" "$1/usr/lib/systemd/system/tesatlas-hub.service" "$1/DEBIAN/control"' \
     'cp "$1/DEBIAN/control" "$CAPTURED_CONTROL"' \
@@ -1600,6 +1601,7 @@ run_package() {
             EXPECTED_RELEASE_VERIFICATION="$root/docs/releases/verification.md" \
             EXPECTED_LEGAL_BUNDLE="$legal_bundle_base" \
             EXPECTED_HISTORY_EXAMPLE="$root/packaging/linux/config.history-only.example.toml" \
+            EXPECTED_ADDRESS_EXAMPLE="$root/packaging/linux/config.address-lookup.example.toml" \
             STRIP_LOG="$strip_log" \
             PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" "$@"
@@ -1690,6 +1692,7 @@ build_version() {
             EXPECTED_RELEASE_VERIFICATION="$root/docs/releases/verification.md" \
             EXPECTED_LEGAL_BUNDLE="$legal_bundle_base" \
             EXPECTED_HISTORY_EXAMPLE="$root/packaging/linux/config.history-only.example.toml" \
+            EXPECTED_ADDRESS_EXAMPLE="$root/packaging/linux/config.address-lookup.example.toml" \
             STRIP_LOG="$strip_log" PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" "$@"
     ) >"$test_root/build-version-output" 2>&1 || build_status=$?

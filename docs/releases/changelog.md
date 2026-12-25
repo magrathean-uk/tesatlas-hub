@@ -67,6 +67,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - Encrypted backups carry only the packs that the catalogue references. A leftover
   file in the pack folder no longer enters a backup or stops one: the report counts
   it in `unreferencedPacks`, and `repair` removes it.
+- The Debian package brings a commented example,
+  `/usr/share/doc/tesatlas-hub/config.address-lookup.example.toml`, and the
+  install guide shows how to switch address lookup on with it, what it sends and
+  to whom. The packaged `config.toml` is unchanged. `doctor` counts the lookups
+  that wait, are retried or were closed without an address, with the kind of the
+  last error, and the service logs when lookups start to fail and when they work
+  again, at most once an hour since it started.
 - A fault in the address lookup, a taken command-socket path or another job that holds
   the publication gate no longer stops or delays recording. A frame met by a busy
   database while its stream stops is kept in always-on recording.

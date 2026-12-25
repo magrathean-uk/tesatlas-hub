@@ -508,6 +508,7 @@
       "rationale": "Repository-maintained launchd, systemd, Debian, and macOS package configuration and lifecycle scripts.",
       "paths": [
         "packaging/README.md",
+        "packaging/linux/config.address-lookup.example.toml",
         "packaging/linux/config.history-only.example.toml",
         "packaging/linux/config.toml",
         "packaging/linux/control.in",

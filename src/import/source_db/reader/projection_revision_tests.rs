@@ -834,6 +834,13 @@ const LEDGER: &[Pin] = &[
             "The recorder progress report also reads the stored reason word of a car's hold, for one service log line, and leaves it out of its JSON. No import, projection or publication reads it, and no row changes",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "2aa24b4ddaae8f332b23c5b49ff57cd8c971826ec8e1967d08b2e6ad4ef3418c",
+        decision: Decision::NoOutputChange(
+            "Read-only counts of the address lookup jobs for doctor, read in one transaction together with the last error of jobs being retried, and the retry delay moved unchanged into a function that the counts also use. No import, projection, lifecycle commit, publication or written row changes",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -937,6 +944,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f259e1e976134584eb679e77354a69baceb936c5a8f5a17b31b250678b3beb18",
     "f1bc53818be94d7e68f954cbab36ef54149e698ef9ce05f57bfb86f779fd4e73",
     "6916eb52232a2539f52e3d08460d119f7c20faef33f510042aa4f6ef8c194181",
+    "a9916a597f75223b4cd7d6c71f2d435c325d1d2d32c84104e3f648578ece355b",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
