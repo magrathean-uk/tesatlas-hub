@@ -44,8 +44,8 @@ pub fn credential_owner_message(
         }
         "source_credential_disabled" => SOURCE_CREDENTIAL_DISABLED_TEXT,
         "unknown_origin" => "The stored sign-in was not made by the Hub's own login, so the Hub does not use it. Sign in with the Hub's own login (in the app, or with the setup command, which reads the sign-in from standard input).",
-        "token_entry_requires_sign_in" => "Some sign-ins this Hub used before its last update cannot be recognised in every form, so it now stores new sign-ins only from its own login. Tokens entered by hand, provider refresh tokens and token imports are refused; sign in with the Hub's login instead.",
-        "fresh_sign_in_required" => "This Hub cannot confirm that this token was not used before its last update, so it stores new sign-ins only from its own login. Sign in with the Hub's login (in the app, or with the setup command, which reads the sign-in from standard input; for the Fleet connection, with setup-fleet begin and then setup-fleet).",
+        "token_entry_requires_sign_in" => "Some sign-ins this Hub used before its last update or a restore cannot be recognised in every form, so it now stores new sign-ins only from its own login. Tokens entered by hand, provider refresh tokens and token imports are refused; sign in with the Hub's login instead.",
+        "fresh_sign_in_required" => "This Hub cannot confirm that this token was not used before its last update or a restore, so it stores new sign-ins only from its own login. Sign in with the Hub's login: in the app, or, on a server without a screen, start the service again and run setup begin and then setup complete, with a collection window open if the Hub collects in windows. For the Fleet connection use setup-fleet begin and then setup-fleet.",
         "empty_access_token" => "The access token was empty, so nothing was stored.",
         "empty_refresh_token" => "The refresh token was empty, so nothing was stored.",
         "token_too_large" => "A token is larger than the Hub accepts, so nothing was stored.",

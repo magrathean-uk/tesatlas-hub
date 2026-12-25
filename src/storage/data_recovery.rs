@@ -2828,7 +2828,8 @@ fn seal_backup_payload(payload: &Path) -> Result<(), DataRecoveryError> {
 /// R53 step 5: the sanitising seal of a restored payload, before its first
 /// open: credential rows (and, in a generation written before this unit, the
 /// OLD-T1 and OLD-T2 rows) are deleted under `secure_delete`, every pending
-/// slot becomes discarded with no reason, fences and attempts stay.
+/// slot becomes discarded with no reason, fences and attempts stay, and the
+/// restore leaves its own fence.
 fn seal_restored_payload(payload: &Path) -> Result<(), DataRecoveryError> {
     let catalogue = payload.join("hub.sqlite");
     require_regular_file(&catalogue, "restored catalogue")?;
@@ -2876,6 +2877,8 @@ fn seal_restored_payload(payload: &Path) -> Result<(), DataRecoveryError> {
             )
             .map_err(DataRecoveryError::CatalogueIdentity)?;
     }
+    crate::storage::restored_fence::record_restored_fence(&transaction)
+        .map_err(DataRecoveryError::CatalogueIdentity)?;
     transaction
         .commit()
         .map_err(DataRecoveryError::CatalogueIdentity)?;

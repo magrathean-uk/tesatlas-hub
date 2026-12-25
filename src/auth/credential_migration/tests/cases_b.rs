@@ -749,8 +749,8 @@ pub(in crate::auth) fn ct062_data_backup() {
         );
         assert_eq!(
             count("SELECT COUNT(*) FROM credential_legacy_fences"),
-            live_fences.len() as i64,
-            "CT62.f legacy fences present"
+            live_fences.len() as i64 + 1,
+            "CT62.f legacy fences present, with the restore mark"
         );
     }
     let store = HubStore::initialize(&restored).unwrap();
@@ -821,6 +821,17 @@ pub(in crate::auth) fn ct062_data_backup() {
     env.run()
         .expect("CT62.f the first admitted open maps the fences, purges and completes");
     assert!(is_complete(&env.state()), "CT62.f complete");
+    {
+        let raw = Connection::open(env.data.join("hub.sqlite")).unwrap();
+        let marks: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM credential_legacy_fences WHERE legacy_generation=?1",
+                [crate::storage::restored_fence::RESTORED_FENCE_GENERATION],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marks, 1, "CT62.f the conversion keeps the restore mark");
+    }
     assert_eq!(env.predecessors_present(), 0, "CT62.f old tables dropped");
     let floor_values = earlier_values(&catalogue_vector("floor"));
     assert!(
