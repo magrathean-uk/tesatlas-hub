@@ -80,10 +80,117 @@ Any other account, root included, is refused before anything is stopped.
 | `backup` | Create a data-only backup generation. |
 | `verify-backup` | Verify one immutable backup without mutation. |
 | `restore-data` | Restore data into a new directory without credentials. |
+| `control export-history --from TIME --to TIME --output NEW_FOLDER` | Write the drives and charges of one period into a new folder of CSV and GPX files. See [Export a period of history](#export-a-period-of-history). |
+| `control export-gpx --drive-id N` | Write one completed drive as GPX 1.1 to standard output. Exits 1 when the database does not hold the whole track; see [Tracks of imported drives](#tracks-of-imported-drives). |
 | `generate-backup-password` | Print one new random recovery password for encrypted backups. The Hub saves it nowhere. |
 | `export-recovery-credentials` | Export keys into a separately encrypted recovery file. |
 | `restore-recovery-credentials` | Restore that key export into a matching data restore. |
 | `pair` | Create a short-lived (at most 24 hours), single-use device pairing invitation (stop the Hub first; use `control pair` while it runs). On a terminal it prints a QR of the link above the link itself. `--vehicle UUID` (repeatable) grants only those vehicles, `--all-vehicles` or no flag grants every vehicle active when the invitation is claimed. `--no-qr` prints the link only; `--qr` prints the QR even when output is piped. |
+
+### Export a period of history
+
+```sh
+tesatlas-hub control export-history --from 2026-01-01T00:00:00+01:00 \
+  --to 2026-02-01T00:00:00+01:00 --output ./january
+```
+
+The command takes the recorded history of one car out of the Hub as a folder
+that you can read without any other program. It reads only, sends nothing over
+the network and works while the service runs. With more than one car, put
+`--vehicle-id UUID` after `control`. It prints one JSON line of counts.
+
+A time is a date and time with `Z` or an offset. The period includes `--from`
+and stops just before `--to`. A drive or charge belongs to the period when it
+overlaps it, and is then written whole, with all its positions or samples, also
+those before or after the period. A position of a stored drive follows its
+drive only. Positions and samples that belong to no drive or charge are
+written when their own time is in the period.
+
+| File | Content |
+|---|---|
+| `drives.csv`, `charges.csv`, `charge_samples.csv` | One row for each stored row, in time order. Times are UTC in ISO 8601, and column names carry the units. `cost`, `cost_per_unit` and `session_fee` are in your own currency. |
+| `positions.csv` | One row for each position, drive by drive in the order of `drives.csv` and in time order within a drive, then the positions that belong to no drive, in time order. |
+| `drive-N.gpx` | The track of the drive with `drive_id` N: time, position and elevation. |
+| `summary.txt` | Counts, kilometres, kilowatt hours, first and last time, and for each drive and charge whether the Hub made it, it came from the source, or it came from the source and the Hub continued it. The totals count whole drives and charges. |
+| `manifest.json` | Written last: format version, period, the number of open sessions and of drives without their whole track, row counts and a SHA-256 sum of every other file. A folder without it is incomplete. Delete it and run the command again. |
+
+The files hold every stored field of these rows; the vehicle identification
+number is not part of them. Car states, software updates and car settings are
+not exported. A few columns need a word:
+
+- An empty cell means that nothing is stored.
+- `efficiency` is copied as stored. The Hub gives it no unit.
+- `origin` is the same statement as in the summary.
+- `track` is `complete`, `partly held` or `not held`; see below.
+- `owner_cost_marker` is `1` when you set the cost yourself, `2` when the
+  charge is older than that marker, and `0` otherwise.
+- `continues_plug_in` is `1` when an earlier charge of the same plug-in already
+  took the session fee.
+- `elevation_coverage` says whether `ascent_m` and `descent_m` rest on the
+  whole route (`complete`) or part of it (`partial`).
+- `other_fields_json` holds any stored field that has no column of its own.
+
+CSV files are UTF-8 with commas between the fields. Every text is in double
+quotes, so commas, quotes and line ends stay inside their cell. A spreadsheet
+can run a text that starts with `=`, `+`, `-` or `@` as a formula. The Hub puts
+an apostrophe (`'`) before a text that starts with one of these, with a tab or
+return, or with an apostrophe. Remove one leading apostrophe to get the stored
+text back. Numbers, such as a negative temperature, are not changed. Import
+the files as comma-separated: a spreadsheet that splits at semicolons can read
+part of an address as a cell of its own.
+
+A drive or charge that is still open is not exported, and neither are its
+positions or samples. `summary.txt` lists it, the other files are written, and
+the command exits with status 1. The summary says how to close it; see the
+[runbook](../operations/runbook.md#take-a-period-of-history-out).
+
+#### Tracks of imported drives
+
+A drive imported from the recorder's database keeps its positions apart from
+those the Hub recorded itself. The Hub fetches them from the source after the
+import, a part at a time, and until then holds them only in the packs it sends
+to the App. The export and `export-gpx` cannot read packs. `track` says what
+the folder has:
+
+- `complete`: the Hub's database holds the track of the drive. It can be empty,
+  for example for a drive the Hub recorded without access to the location; its
+  GPX file then has no point.
+- `partly held`: some positions are written, and others are, or may be,
+  missing. This is so for an imported drive whose route is not fetched, for a
+  drive that an import merged with another, and for a repaired drive.
+- `not held`: the drive has, or may have, positions, but none is written, and
+  its GPX file has no point.
+
+`summary.txt` names every drive that is not `complete`, the manifest and the
+printed line count them, and the command exits with status 1 after writing the
+rest. The Hub may mark a drive `partly held` although nothing is missing,
+because it cannot always tell. Keep the recorder's database, or a backup of the
+Hub, for as long as you want those tracks. `export-gpx` writes nothing for a
+drive that is `not held`. For one that is `partly held` it writes what is there
+and says so on standard error. In both cases it exits with status 1. For a
+`complete` drive without positions it writes an empty track and exits with
+status 0.
+
+Two groups of imported positions are never in the folder: those of a drive
+that never closed in the source, and parked positions that arrived since the
+last full import. The Hub cannot count them. `summary.txt` says so for a car
+with imported history, and this does not change the exit status.
+
+#### Space and failures
+
+The command stops when less than 512 MiB is free on the volume of the output
+folder or of the Hub's data, so that recording keeps its room. It looks before
+the first file, again every few thousand rows, and before it writes the first
+parked position and the first charge sample. When it stops for this or any
+other error, it removes the files and the folder that it made. A command that
+is interrupted, for example with Ctrl-C, cannot do that: it leaves a folder
+without `manifest.json`, which you should delete. The command also fails when
+the folder is moved or replaced while it runs, and it never writes or removes
+anything through a link put in its place.
+
+The folder is made with mode 0700 and the files with mode 0600. An existing
+folder is refused. The files are not encrypted and show where the car has been,
+so keep them as you would keep a backup password.
 
 ## Migration and interoperability
 

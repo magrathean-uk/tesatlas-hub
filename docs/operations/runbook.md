@@ -343,6 +343,59 @@ sudo systemctl start tesatlas-hub.service
 On Debian, the package ships only the Hub unit, so the Hub service command is the
 whole lifecycle control.
 
+## Take a period of history out
+
+Use this to keep the drives and charges of a period, for example before you end
+a trial of the Hub. On a Debian package installation, write to a folder that the
+service account can create:
+
+```sh
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control export-history \
+  --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z \
+  --output /var/tmp/tesatlas-export
+```
+
+The service can keep running. Before you start:
+
+- Have free about three times the size that `positions.csv` will have, over
+  and above the 512 MiB below which the command stops. The GPX files and a
+  temporary sort need room too, and while the export runs the database cannot
+  reclaim its write-ahead log.
+- Do not stop, start or restart the Hub, and do not open or close a collection
+  window, until the export has ended. Nothing prevents it, but the export reads
+  one snapshot of the database: on macOS a start can then fail because the Hub
+  cannot empty its write-ahead log, and on any system a stop can end with an
+  error for the same reason. Start the Hub again when the export has ended.
+
+The files are described in the
+[command-line guide](../guides/cli.md#export-a-period-of-history). The system
+can delete old files in `/var/tmp`, so straight away copy the folder, as root,
+to a place of your own, and check the copy against the sums in
+`manifest.json`:
+
+```sh
+cp -a /var/tmp/tesatlas-export /root/tesatlas-export
+cd /root/tesatlas-export
+python3 -c 'import json; [print(f["sha256"], f["name"], sep="  ") for f in json.load(open("manifest.json"))["files"]]' | sha256sum -c
+```
+
+If it reports drives without their whole track, see
+[Tracks of imported drives](../guides/cli.md#tracks-of-imported-drives).
+
+If the command reports open sessions, close them and export again into a new
+folder. A drive or charge closes by itself when the Hub sees it end. To close it
+without waiting:
+
+- With collection windows, run `tesatlas-hub window close`.
+- With always-on collection, stop the service, set `mode = "windows"` or switch
+  the Hub to history-only, and start it once. See
+  [Always-on collection](collection-windows.md#always-on-collection-linux).
+- A drive or charge that was still open in the source when a history-only Hub
+  imported it closes with a later import, after the source has finished it.
+- A charge reading that the summary calls held is settled by the next reading
+  from the car.
+
 ## Upgrade
 
 On macOS, close the collection window and wait for `window status` to report

@@ -1640,6 +1640,8 @@ mod imported_session_retirement;
 use imported_session_retirement::{RefreshedSessions, retire_finished_inherited_sessions_in, settle_inherited_sessions_in};
 #[path = "db/hub_ids.rs"]
 pub mod hub_ids;
+#[path = "db/history_export.rs"]
+pub mod history_export;
 include!("db/seam_links.rs");
 include!("db/collection_coverage.rs");
 include!("db/migrations.rs");

@@ -9,16 +9,26 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::{
-    db::{HubStore, StoreError},
+    db::{HubStore, StoreError, history_export::TrackState},
     hub_pack::ProjectionPosition,
 };
-
-const POSITION_PAGE_SIZE: u32 = 2_048;
 
 #[derive(Debug, Error)]
 pub enum GpxError {
     #[error("drive {0} was not found")]
     DriveNotFound(i64),
+    #[error(
+        "the Hub's database holds no positions of drive {0}, so no GPX is written; the track of \
+         an imported drive is not there until the Hub has fetched it from the source"
+    )]
+    TrackNotHeld(i64),
+    #[error(
+        "only part of the track of drive {0} is held, or may be; what was written to standard \
+         output is not known to be the whole drive"
+    )]
+    TrackPartlyHeld(i64),
+    #[error("a stored position cannot be read")]
+    UnreadablePosition,
     #[error("drive timestamp is outside the GPX date range")]
     InvalidTimestamp,
     #[error("cannot format GPX timestamp")]
@@ -29,6 +39,8 @@ pub enum GpxError {
     Io(#[from] io::Error),
 }
 
+/// Writes one drive. Nothing is written for a drive whose track is not held;
+/// one held in part is written and then reported as an error.
 pub fn export_drive_gpx<W: Write>(
     store: &HubStore,
     vehicle_id: Uuid,
@@ -38,7 +50,31 @@ pub fn export_drive_gpx<W: Write>(
     let drive = store
         .materialised_drive_for_vehicle(vehicle_id, drive_id)?
         .ok_or(GpxError::DriveNotFound(drive_id))?;
-    let name = timestamp(drive.start_date_ms)?;
+    // The period does not matter to one drive's track. The read transaction
+    // ends before anything is written.
+    let track = store.open_history_export(vehicle_id, 0, 0)?.drive_track(drive_id)?;
+    if track.state == TrackState::NotHeld {
+        return Err(GpxError::TrackNotHeld(drive_id));
+    }
+    write_gpx_start(writer, drive.start_date_ms)?;
+    for point in &track.points {
+        let position: ProjectionPosition =
+            serde_json::from_str(&point.json).map_err(|_| GpxError::UnreadablePosition)?;
+        write_gpx_point(writer, &position)?;
+    }
+    write_gpx_end(writer)?;
+    if track.state == TrackState::PartlyHeld {
+        writer.flush()?;
+        return Err(GpxError::TrackPartlyHeld(drive_id));
+    }
+    Ok(())
+}
+
+/// The document up to its first point: one track of one segment, named with the
+/// time the drive started. [`write_gpx_point`] follows for each position in time
+/// order, and [`write_gpx_end`] closes it.
+pub fn write_gpx_start<W: Write>(writer: &mut W, start_ms: i64) -> Result<(), GpxError> {
+    let name = timestamp(start_ms)?;
     writeln!(writer, "<?xml version=\"1.0\"?>")?;
     writeln!(
         writer,
@@ -47,31 +83,17 @@ pub fn export_drive_gpx<W: Write>(
     writeln!(writer, "  <trk>")?;
     writeln!(writer, "    <name>{name}</name>")?;
     writeln!(writer, "    <trkseg>")?;
+    Ok(())
+}
 
-    let mut after = None;
-    loop {
-        let positions =
-            store.drive_positions_page(vehicle_id, drive_id, after, POSITION_PAGE_SIZE)?;
-        if positions.is_empty() {
-            break;
-        }
-        for position in &positions {
-            write_position(writer, position)?;
-        }
-        let last = positions.last().expect("nonempty position page");
-        after = Some((last.date_ms, last.id));
-        if positions.len() < POSITION_PAGE_SIZE as usize {
-            break;
-        }
-    }
-
+pub fn write_gpx_end<W: Write>(writer: &mut W) -> Result<(), GpxError> {
     writeln!(writer, "    </trkseg>")?;
     writeln!(writer, "  </trk>")?;
     writeln!(writer, "</gpx>")?;
     Ok(())
 }
 
-fn write_position<W: Write>(writer: &mut W, position: &ProjectionPosition) -> Result<(), GpxError> {
+pub fn write_gpx_point<W: Write>(writer: &mut W, position: &ProjectionPosition) -> Result<(), GpxError> {
     // GPX 1.1 excludes the positive representation of the antimeridian.
     let longitude = if position.longitude == 180.0 {
         -180.0
@@ -150,7 +172,7 @@ mod tests {
             let mut point = position(0, None);
             point.longitude = longitude;
             let mut output = Vec::new();
-            write_position(&mut output, &point).unwrap();
+            write_gpx_point(&mut output, &point).unwrap();
             let output = String::from_utf8(output).unwrap();
             assert!(output.contains("<trkpt lat=\"47.5\" lon=\"-180\">"));
         }
@@ -159,14 +181,14 @@ mod tests {
     #[test]
     fn position_xml_matches_the_source_db_gpx_surface() {
         let mut output = Vec::new();
-        write_position(&mut output, &position(0, Some(123))).unwrap();
+        write_gpx_point(&mut output, &position(0, Some(123))).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("<trkpt lat=\"47.5\" lon=\"19\">"));
         assert!(output.contains("<ele>123</ele>"));
         assert!(output.contains("<time>2023-11-14T22:13:20Z</time>"));
 
         let mut output = Vec::new();
-        write_position(&mut output, &position(1, None)).unwrap();
+        write_gpx_point(&mut output, &position(1, None)).unwrap();
         assert!(!String::from_utf8(output).unwrap().contains("<ele>"));
     }
 }

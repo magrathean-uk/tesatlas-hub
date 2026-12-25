@@ -848,6 +848,13 @@ const LEDGER: &[Pin] = &[
             "Lifecycle state only. An incremental history view commit retires an inherited open drive or charge that the source has ended or deleted, and gives a still-open charge its newer samples; the start of always-on recording retires one whose finished row the history holds, car by car; every car, drive, charge, sample, route, pack and journal row an import or publication writes is unchanged",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "cfb0a250764fd64ce3e46b3735434ddeb844b653a333fb6d76009ad9fb8fd6b7",
+        decision: Decision::NoOutputChange(
+            "Read-only modules hand the stored rows and drive routes of one period to the export-history and export-gpx commands, and db.rs declares them. They write nothing, and no import, publication, row or pack changes",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -953,6 +960,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6916eb52232a2539f52e3d08460d119f7c20faef33f510042aa4f6ef8c194181",
     "a9916a597f75223b4cd7d6c71f2d435c325d1d2d32c84104e3f648578ece355b",
     "ab288d1b179629e618031d556135fb770a2bc34e49fd73fe366f3ce7e445ee16",
+    "aa31e70ef93f4fce821ccf61ec24c727951b6d69e38e402669681040ca81f787",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
