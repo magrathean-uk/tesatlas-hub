@@ -862,6 +862,27 @@ const LEDGER: &[Pin] = &[
             "A paused or complete charge now holds one low counter reading until the next charge reading, so observations the Hub records from a car can give one row where they gave two. It applies only to observations not yet processed: committed rows are not rewritten, and import and publication of recorder rows do not run these lifecycle steps.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "b52064277ea7e02ef9d5d1cc051d78cc23ceac49a00c5b5a7d3d41ed2fc52f22",
+        decision: Decision::NoOutputChange(
+            "A store keeps, in memory only, a refreshed login it could not yet write and the closing of a token request it still owes. No import, publication, row form or pack changes",
+        ),
+    },
+    Pin {
+        revision: 8,
+        sources: "961d2573a89a4ab75bacf5e52bfe76fbc3e02719c8adc0d6cd5be9b981fc21fd",
+        decision: Decision::NoOutputChange(
+            "Readiness no longer reports an unknown Fleet renewal while this process still owes the record of one never sent. No import, publication, row form or pack changes",
+        ),
+    },
+    Pin {
+        revision: 8,
+        sources: "3c3909cd0817024f7fc6932eac1817afa9330f8076c8519a348f31ba8752c263",
+        decision: Decision::NoOutputChange(
+            "The store's memory of a refresh gains a test-only read fault and a test-only query. No import, publication, row form or pack changes",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -969,6 +990,9 @@ const LEDGER_CHAIN: &[&str] = &[
     "ab288d1b179629e618031d556135fb770a2bc34e49fd73fe366f3ce7e445ee16",
     "aa31e70ef93f4fce821ccf61ec24c727951b6d69e38e402669681040ca81f787",
     "1de86ed7ae9f2b9daba33b91c2f4ca54eee79c7a0e3736731b7da0e42de0d3d9",
+    "e717ed47a6f4ea7adb1b47abe695788c14c31cd158e19d044dd9e812152d2074",
+    "a68a25743bd84e67f0a1e59688115e82200a60f7f7246c34c49efa1acf630a52",
+    "5874abf9f4b6f571387e9859d5d844b9e5dc60a3ef565ef6e365e30ede348db3",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

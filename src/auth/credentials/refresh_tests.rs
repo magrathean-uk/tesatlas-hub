@@ -2946,6 +2946,9 @@ async fn credential_attention_transitions_are_logged_once_and_redacted() {
     }
 }
 
+#[path = "held_refresh_tests.rs"]
+mod held_refresh_tests;
+
 #[path = "rejection_tests.rs"]
 mod rejection_tests;
 

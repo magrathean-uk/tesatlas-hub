@@ -4,6 +4,7 @@
 
 use crate::auth::credential_vault::{CredentialVault, CredentialStoreError};
 use crate::auth::credential_envelope::{CredentialSlot, RefreshOwner};
+use crate::legacy_auth::attempt::{Attempt, Closing, PendingClose};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 #[cfg(test)]
@@ -665,7 +666,17 @@ impl FleetExchangeJob {
                     if self.vault.close_refresh(self.receipt_id, self.generation, completion.outcome, completion.http_status, completion.retry_after_seconds, true)
                         .is_err()
                     {
-                        return failed(FleetCredentialError::RotationOutcomeUnknown, true);
+                        // The token was not used, so the closing is owed and not
+                        // lost: the next reservation or run makes it first.
+                        self.vault.store().owe_closing(CredentialSlot::FleetApi, PendingClose::Close(
+                            Attempt { receipt: Some(self.receipt_id), input: self.generation },
+                            Closing {
+                                outcome: completion.outcome,
+                                http_status: completion.http_status,
+                                retry_after_seconds: completion.retry_after_seconds,
+                                release_input: true,
+                            },
+                        ));
                     }
                     return failed(FleetCredentialError::Api(error), false);
                 }
@@ -759,6 +770,7 @@ impl FleetAuthManager {
         if plain.refresh_owner != RefreshOwner::Hub { return Err(FleetCredentialError::RotationOutcomeUnknown); }
         let access_token = FleetAccessToken::new(plain.access.as_str())?;
         let refresh_token = FleetRefreshToken::new(plain.refresh.as_str())?;
+        vault.settle_owed_closing(CredentialSlot::FleetApi)?;
         let unresolved = vault.has_unresolved_refresh(CredentialSlot::FleetApi)?;
         let input_fenced = if unresolved {
             if !accept_identified || !vault.inspect_fleet_refresh_receipt()? { return Err(FleetCredentialError::RotationOutcomeUnknown); }

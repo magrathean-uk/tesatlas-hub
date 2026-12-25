@@ -1428,6 +1428,110 @@ async fn a_store_failure_before_the_request_leaves_the_refresh_retryable() {
     auth.stop().await;
 }
 
+/// A reservation that was never sent and could not be cancelled at once is
+/// cancelled later: it does not end the refreshes of the login, in this run or
+/// the next.
+#[tokio::test]
+async fn r6_a_fleet_reservation_whose_cancel_also_fails_is_cancelled_later() {
+    for restart in [false, true] {
+        let (temporary, store) = due_fleet_store();
+        let mut manager =
+            FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+        let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+        store.open().expect("catalogue").execute_batch(
+            "CREATE TRIGGER fixture_cancel BEFORE UPDATE ON outbound_request_receipts
+             WHEN NEW.outcome = 'cancelled'
+             BEGIN SELECT RAISE(ABORT, 'fixture_store_failure'); END;",
+        ).expect("store fault");
+        manager.vault.test_fail_barrier_at(Some(1));
+        let refused = manager.refresh_now(&auth.api, SystemTime::now()).await;
+        manager.vault.test_fail_barrier_at(None);
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(manager.vault.has_unresolved_refresh(CredentialSlot::FleetApi).unwrap_or(true));
+        // While the cancellation still fails, the store is asked again later.
+        let waiting = manager.refresh_now(&auth.api, SystemTime::now()).await;
+        assert!(matches!(waiting, Err(FleetCredentialError::Store(_))), "{waiting:?}");
+        assert_eq!(auth.posts(), 0, "nothing was sent");
+        store.open().expect("catalogue")
+            .execute_batch("DROP TRIGGER fixture_cancel;")
+            .expect("store recovers");
+        if restart {
+            drop(manager);
+            manager = FleetAuthManager::from_store(store.clone(), temporary.path()).expect("next run");
+        }
+        auth.release.notify_one();
+        manager.refresh_now(&auth.api, SystemTime::now()).await.expect("the next attempt refreshes");
+        assert_eq!(auth.posts(), 1);
+        auth.stop().await;
+    }
+}
+
+/// A renewal that never left and whose record could not be closed is closed
+/// later, in this run or the next, and does not end the refreshes of the login.
+#[tokio::test]
+async fn r6_a_fleet_renewal_never_sent_whose_close_fails_is_closed_later() {
+    for restart in [false, true] {
+        let (temporary, store) = due_fleet_store();
+        let mut manager =
+            FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+        let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+        store.open().expect("catalogue").execute_batch(
+            "CREATE TRIGGER fixture_close BEFORE UPDATE ON outbound_request_receipts
+             WHEN NEW.outcome = 'transport_error'
+             BEGIN SELECT RAISE(ABORT, 'fixture_store_failure'); END;",
+        ).expect("store fault");
+        manager
+            .start_scripted_failure(
+                &auth.api,
+                SystemTime::now(),
+                ScriptedFailure {
+                    error: FleetApiError::RequestNotSent,
+                    hold: Box::pin(std::future::ready(())),
+                },
+            )
+            .expect("the exchange starts");
+        let failed = manager.finish_exchange().await;
+        assert!(
+            matches!(failed, Err(FleetCredentialError::Api(FleetApiError::RequestNotSent))),
+            "{failed:?}"
+        );
+        assert!(manager.vault.has_unresolved_refresh(CredentialSlot::FleetApi).unwrap_or(false));
+        // The running Hub knows the renewal was never sent and does not ask to
+        // reconnect. A reader without its memory sees only the open record.
+        let attention = |store: &HubStore| {
+            let now_ms = 1_800_000_000_000;
+            let context = crate::db::ReadinessContext {
+                mode: Some(crate::config::CollectorMode::FleetPolling),
+                ..crate::db::ReadinessContext::context_free(true, now_ms)
+            };
+            store.collector_readiness_view(&context).attention
+        };
+        assert_eq!(attention(&store), None);
+        assert_eq!(
+            attention(&HubStore::open_existing(temporary.path()).expect("another reader")),
+            Some(crate::db::CollectionAttentionCode::CollectorFleetRefreshOutcomeUnknown)
+        );
+        // While the close still fails, the store is asked again later.
+        let waiting = manager.refresh_now(&auth.api, SystemTime::now()).await;
+        assert!(matches!(waiting, Err(FleetCredentialError::Store(_))), "{waiting:?}");
+        assert_eq!(auth.posts(), 0, "nothing was sent");
+        store.open().expect("catalogue")
+            .execute_batch("DROP TRIGGER fixture_close;")
+            .expect("store recovers");
+        if restart {
+            drop(manager);
+            manager = FleetAuthManager::from_store(store.clone(), temporary.path()).expect("next run");
+        }
+        auth.release.notify_one();
+        manager.refresh_now(&auth.api, SystemTime::now()).await.expect("the next attempt refreshes");
+        assert_eq!(auth.posts(), 1);
+        let after = fleet_ledger(&store).expect("pair");
+        assert_eq!(after.attempts[0].1, "transport_error", "the owed close is made");
+        assert!(!after.attempts[0].5, "and the input is released");
+        auth.stop().await;
+    }
+}
+
 type FleetSnapshot = (Vec<u8>,Vec<u8>,i64,i64,Option<Uuid>,String,String);
 /// Test-owned ciphertext observation, never used to hand credentials to a manager.
 fn fleet_snapshot(store: &HubStore) -> Result<Option<FleetSnapshot>,StoreError> {

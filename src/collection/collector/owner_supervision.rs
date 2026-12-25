@@ -160,16 +160,21 @@ where
     // C5 R57 step 6 and the B2 clarification: the credential unit was built before
     // this start path ran, so it is told here whether C3 reset a refusal and what
     // its account row holds now.
-    {
+    let applied = {
         let mut manager = manager.lock().await;
         // C5 R33a: the unit's shutdown flag is held outside its lock, so the run can
         // raise it the moment its shutdown begins.
         refresh.register_shutdown(manager.shutdown_flag());
-        manager.apply_collector_start(&collector_start.credential_view());
-    }
+        manager.apply_collector_start(&collector_start.credential_view())
+    };
     let (mut workers, collector_state, mut startup_result) =
         RunWorkers::start(store, config, collector_lease, &cursor_key, &write_guard).await;
     let terrain_wake = workers.terrain.wake.clone();
+    // A unit that could not finish its start ends the run here, through the
+    // ordinary stop, which releases the lease.
+    if startup_result.is_ok() {
+        startup_result = applied.map_err(CollectorError::from);
+    }
     if startup_result.is_ok() && workers.heartbeat_task.is_finished() {
         startup_result = Err(CollectorError::SupervisedHeartbeatTask);
     }

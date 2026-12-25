@@ -638,7 +638,11 @@ impl HubStore {
                 None,
             ),
         };
-        let fleet_refresh_unknown = fleet && self.identified_unresolved_fleet_refresh()?;
+        // A record this process still has to close is of a renewal that was
+        // never sent, so its outcome is not unknown.
+        let fleet_refresh_unknown = fleet
+            && self.owed_closing(crate::auth::credential_envelope::CredentialSlot::FleetApi).is_none()
+            && self.identified_unresolved_fleet_refresh()?;
         Ok(CollectionFacts {
             account_state: account.map(|(_, state, ..)| state),
             audit_failed,

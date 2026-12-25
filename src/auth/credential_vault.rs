@@ -7,6 +7,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 use super::{credential_envelope::{CredentialSlot, CredentialOrigin, RefreshOwner, EnvelopeError, canonical_token, refresh_fingerprint, parse_header, ENVELOPE_HEADER_BYTES, OsNonces}, credential_keys::{self, BackupExclusion, CredentialKeyError, ExclusionState, KeyringHandle, SystemBackupExclusion}, credential_migration::{self, CredentialPhaseB, CredentialMigrationError}};
 use crate::{db::{HubStore, CredentialConnection, CredentialPairPresence, SealedCredentialPair, StoreError, EntryProvenance, ReplacePolicy, RefreshCompletion, LegacyCandidates, OutboundRequestReceiptId, OutboundRequestOutcome, CredentialSecretsExclusion, CredentialSlotFormatState}, hub_user_process::AdmittedUserHub, platform::private_directory::{self, PrivateDirectory, EntryState, durable_sync_fd}};
+use crate::legacy_auth::attempt::{Attempt, PendingClose};
 
 pub(crate) mod types;
 pub mod entry;
@@ -561,6 +562,11 @@ impl CredentialVault {
     pub(crate) fn test_turn_read_only(&self) {
         self.lock().expect("fixture state").read_only = true;
     }
+    /// Test only: fails the numbered durability barrier from now; `None` fails none.
+    #[cfg(test)]
+    pub(in crate::auth) fn test_fail_barrier_at(&self, call: Option<usize>) {
+        self.lock().expect("fixture state").connection.set_test_barrier_failure_at(call);
+    }
     /// Test only: lets the next write check a failed backup exclusion again
     /// without waiting out the interval.
     #[cfg(test)]
@@ -713,7 +719,29 @@ impl CredentialVault {
         if status == CredentialSlotFormatState::Pending && blocked.is_none() { return Err(CredentialStoreError::MigrationPending(slot)); }
         Ok(())
     }
+    pub(in crate::auth) fn store(&self) -> &HubStore { &self.store }
+    /// Close the reservation of `slot` that could not be closed when its attempt
+    /// ended: cancel one that was never sent, or record the answer of one that
+    /// was. An error means it is still owed, and the caller waits as for any
+    /// other store failure.
+    pub(crate) fn settle_owed_closing(&self, slot: CredentialSlot) -> Result<(), CredentialStoreError> {
+        let Some(owed) = self.store.owed_closing(slot) else { return Ok(()) };
+        let done = match owed {
+            PendingClose::Cancel(attempt) => attempt.receipt.map_or(Ok(()), |receipt| self.cancel_refresh(receipt, attempt.input)),
+            PendingClose::Close(attempt, closing) => attempt.receipt.map_or(Ok(()), |receipt| self.close_refresh(receipt, attempt.input,
+                closing.outcome, closing.http_status, closing.retry_after_seconds, closing.release_input)),
+        };
+        match done {
+            // Something else has already resolved it, such as a new sign-in.
+            Err(CredentialStoreError::Store(StoreError::RefreshOutcomeUnknown { .. })) => {}
+            Err(error) if self.has_unresolved_refresh(slot)? => return Err(error),
+            Ok(()) | Err(_) => {}
+        }
+        self.store.clear_owed_closing(slot);
+        Ok(())
+    }
     pub(crate) fn begin_refresh(&self, slot: CredentialSlot, input: Uuid) -> Result<OutboundRequestReceiptId, CredentialStoreError> {
+        self.settle_owed_closing(slot)?;
         let mut state = self.lock()?; self.exclusion_writable(&mut state, WriteAuthority::UNBOUNDED)?; state.guard_read()?;
         // A blocked pre-un-park Fleet pair is never refreshed, so it never has
         // a successor that the barrier would not know (M09-T08).
@@ -725,7 +753,9 @@ impl CredentialVault {
         if let Err(error) = state.barrier() {
             // No request can have left; release the reservation using R32.
             let VaultState { connection, commits_issued, .. } = &mut *state;
-            let _ = connection.cancel_unsent_credential_refresh_with_commit(receipt, input, &mut || *commits_issued += 1);
+            if connection.cancel_unsent_credential_refresh_with_commit(receipt, input, &mut || *commits_issued += 1).is_err() {
+                self.store.owe_closing(slot, PendingClose::Cancel(Attempt { receipt: Some(receipt), input }));
+            }
             return Err(error);
         }
         Ok(receipt)

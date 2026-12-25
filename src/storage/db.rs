@@ -359,6 +359,8 @@ pub struct HubStore {
     /// this store's clones, because the store that refused a receipt would refuse a
     /// write of this signal too. Readiness reads it beside the stored rows.
     stream_audit_failed_cars: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// What a refresh still owes this store, kept past the run that owed it.
+    refresh_memory: std::sync::Arc<refresh_memory::RefreshMemory>,
     #[cfg(target_os = "linux")]
     recording_space: Option<std::sync::Arc<std::sync::Mutex<RecordingSpace>>>,
     #[cfg(test)]
@@ -1580,6 +1582,7 @@ macro_rules! next_observation_id_sql {
 }
 
 mod device_grants;
+mod refresh_memory;
 mod geocoder_provider_state;
 
 pub use device_grants::{

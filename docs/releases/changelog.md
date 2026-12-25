@@ -78,6 +78,30 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   the earlier history-only configuration beside them. The renewal steps also work
   with port 443, can be run again after a failed start, and report success only
   when the Hub's own process listens.
+- A renewed Tesla sign-in that could not be written, for example on a full disk,
+  is no longer lost when a run of the collector ends while the Hub keeps running.
+  The next run writes it before it starts, so collection resumes by itself once
+  storage works. Until then the Hub logs `refreshed_login_not_stored`, and its
+  stored status no longer says that it is collecting, if the store accepts that
+  write. A renewal that was never sent, or that Tesla answered with an error, and
+  whose record could not be closed at once, is closed later, also by the next run:
+  a passing failure no longer asks you to sign in again, unless the Hub lost
+  access to its data folder, and a rejected refresh token stays rejected. For a
+  Fleet login this covers only a renewal that was never sent. A Hub that stops or
+  crashes before the write still needs a new sign-in.
+- A `collector retry` after a sign-out caused by a rejected access token no
+  longer asks you to sign in again because the record of Tesla's answer was still
+  to be written. It writes that record first, and likewise cancels a renewal that
+  was never sent. While the store cannot write this, or cannot be read, the
+  sign-out stays and you can retry later.
+- When a start lifts a refusal of the Owner API sign-in, after a new sign-in or a
+  configuration change, and the store cannot be read, that start now fails and the
+  Hub tries again. Until a start succeeds, the sign-in can still appear
+  `ready`. The next successful start asks you to sign in again if Tesla
+  rejected the refresh token.
+- When Tesla rejected an Owner API refresh token and the answer was recorded only
+  after its run of the collector had ended, the status could show `ready`. It now
+  asks you to sign in again.
 - After `take-over-source-token` you can go back to history-only. Sign out under
   the configuration you took the login over with, then switch: the history-only
   start no longer refuses the key file that sign-out leaves, or the files of

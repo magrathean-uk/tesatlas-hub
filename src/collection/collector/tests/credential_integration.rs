@@ -755,7 +755,7 @@ async fn ct72_e_a_refusal_the_unit_set_becomes_the_accounts_refusal_by_mode_and_
             .apply_collector_start(&CollectorStartView {
                 reset_refusal: false,
                 account: Some(("legacy", "owner_api_refused", expected)),
-            });
+            }).expect("collector start");
         let _ = reason;
         let now = core.at(0);
         // A refusal is the scheduler's own state, not a credential stop.
