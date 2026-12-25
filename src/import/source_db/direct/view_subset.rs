@@ -37,6 +37,10 @@ pub(crate) struct DirectViewSubset {
     /// Every affected charging process ID, ascending.
     pub(crate) charge_ids: Vec<i64>,
     pub(crate) charges: Vec<ProjectionCharge>,
+    /// The affected charging processes the source still has open, and their
+    /// samples as read: what an inherited open charge is rebuilt from.
+    pub(crate) open_charges: Vec<SourceDbChargingProcess>,
+    pub(crate) open_charge_samples: Vec<crate::source_db_projection::SourceDbCharge>,
     /// Every sample of the affected charges, in source ID order.
     pub(crate) charge_samples: Vec<crate::hub_pack::ProjectionChargeSample>,
     /// The whole route (every position) of each re-projected drive the
@@ -294,7 +298,15 @@ pub(crate) async fn read_direct_view_subset(
         charge_samples: u64::try_from(samples.len()).unwrap_or(u64::MAX),
         route_positions: routes.iter().map(|(_, route)| u64::try_from(route.len()).unwrap_or(u64::MAX)).sum(),
     };
+    let open_charges: Vec<SourceDbChargingProcess> =
+        processes.into_iter().filter(|process| process.end_date_ms.is_none()).collect();
+    let open_charge_samples = samples
+        .into_iter()
+        .filter(|sample| open_charges.iter().any(|process| process.id == sample.charging_process_id))
+        .collect();
     Ok(Some(DirectViewSubset {
+        open_charges,
+        open_charge_samples,
         car,
         drive_ids,
         drives: projected_drives,

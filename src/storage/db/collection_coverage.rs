@@ -864,6 +864,7 @@ pub fn begin_always_on_era(connection: &Connection, now_ms: i64) -> Result<Optio
         if let Some(era) = era {
             mark_recorder(&transaction, era)?;
         }
+        retire_finished_inherited_sessions_in(&transaction)?;
         transaction.commit()?;
         return Ok(None);
     }
@@ -879,6 +880,7 @@ pub fn begin_always_on_era(connection: &Connection, now_ms: i64) -> Result<Optio
         params![seq, COVERAGE_ALWAYS_ON_DIGEST, start, COVERAGE_SEALED_ALWAYS_ON_START],
     )?;
     mark_recorder(&transaction, start)?;
+    retire_finished_inherited_sessions_in(&transaction)?;
     transaction.commit()?;
     Ok(Some(start))
 }

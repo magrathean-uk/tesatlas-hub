@@ -841,6 +841,13 @@ const LEDGER: &[Pin] = &[
             "Read-only counts of the address lookup jobs for doctor, read in one transaction together with the last error of jobs being retried, and the retry delay moved unchanged into a function that the counts also use. No import, projection, lifecycle commit, publication or written row changes",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "ad41a7693a4f528b000e12678ac652ae1aa561c5ea7da9a04e637ac4b0d095a1",
+        decision: Decision::NoOutputChange(
+            "Lifecycle state only. An incremental history view commit retires an inherited open drive or charge that the source has ended or deleted, and gives a still-open charge its newer samples; the start of always-on recording retires one whose finished row the history holds, car by car; every car, drive, charge, sample, route, pack and journal row an import or publication writes is unchanged",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -945,6 +952,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f1bc53818be94d7e68f954cbab36ef54149e698ef9ce05f57bfb86f779fd4e73",
     "6916eb52232a2539f52e3d08460d119f7c20faef33f510042aa4f6ef8c194181",
     "a9916a597f75223b4cd7d6c71f2d435c325d1d2d32c84104e3f648578ece355b",
+    "ab288d1b179629e618031d556135fb770a2bc34e49fd73fe366f3ce7e445ee16",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -53,6 +53,7 @@ include!("lifecycle/drive_and_charge.rs");
 include!("lifecycle/charge_transitions.rs");
 include!("lifecycle/imported_charge_aggregates.rs");
 include!("lifecycle/state_and_updates.rs");
+include!("lifecycle/imported_retirement.rs");
 
 #[cfg(test)]
 #[path = "lifecycle/tests.rs"]

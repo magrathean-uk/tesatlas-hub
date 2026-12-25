@@ -291,6 +291,10 @@ pub(crate) struct HistoryViewCommit<'a> {
     pub(crate) charge_ids: &'a [i64],
     pub(crate) charges: &'a [crate::hub_pack::ProjectionCharge],
     pub(crate) charge_samples: &'a [crate::hub_pack::ProjectionChargeSample],
+    /// The affected charging processes still open in the source, and their
+    /// samples, for a charge the lifecycle inherited.
+    pub(crate) open_charges: &'a [crate::source_db_projection::SourceDbChargingProcess],
+    pub(crate) open_charge_samples: &'a [crate::source_db_projection::SourceDbCharge],
     /// The whole route of each re-projected drive the change names: replaces
     /// the stored one.
     pub(crate) routes: &'a [DriveRoute],
@@ -823,6 +827,21 @@ impl HubStore {
                 changed.charges.push(charge);
             }
         }
+
+        // The lifecycle may still hold one of these sessions as open.
+        settle_inherited_sessions_in(
+            &transaction,
+            &vehicle_key,
+            Some(&RefreshedSessions {
+                source_id: binding.account_id,
+                current: commit.current,
+                drive_ids: commit.drive_ids,
+                drives: commit.drives,
+                charge_ids: commit.charge_ids,
+                open_charges: commit.open_charges,
+                charge_samples: commit.open_charge_samples,
+            }),
+        )?;
 
         // The IDs of an earlier record carry forward whatever its revision
         // (they are source IDs); its basis and dates do not.

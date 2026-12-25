@@ -292,6 +292,8 @@ async fn refresh_from_checkpoint(
                     charge_ids: &subset.charge_ids,
                     charges: &subset.charges,
                     charge_samples: &subset.charge_samples,
+                    open_charges: &subset.open_charges,
+                    open_charge_samples: &subset.open_charge_samples,
                     routes: &subset.routes,
                     unrouted: &subset.unrouted,
                     positions_changed: &subset.positions_changed,

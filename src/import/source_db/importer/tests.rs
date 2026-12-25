@@ -2742,6 +2742,7 @@ include!("vehicle_identity_tests.rs");
 include!("publication_tests.rs");
 include!("refresh_basis_tests.rs");
 include!("refresh_view_tests.rs");
+include!("refresh_retirement_tests.rs");
 include!("refresh_tail_tests.rs");
 include!("refresh_route_tests.rs");
 include!("live_wire_tests.rs");
