@@ -11,7 +11,7 @@ the narrowest owning domain; `src/lib.rs` is the only Rust file permitted at the
 | API | `src/api/` | HTTP service, provider clients, transport, and sync protocol |
 | Application | `src/application/` | CLI entry point, service control, migration, and pairing commands |
 | Authentication | `src/auth/` | Credential custody, encryption, recovery, and refresh inputs |
-| Collection | `src/collection/` | Discovery, polling, streaming, scheduling, and the reader of telemetry state stored by an older Hub |
+| Collection | `src/collection/` | Discovery, polling, streaming, scheduling, offline Fleet Telemetry replay, and the reader of telemetry state stored by an older Hub |
 | Geography | `src/geo/` | Location enrichment, terrain, geofences, and GPX export |
 | Import | `src/import/source_db/` | source capture, schema compatibility and import projection |
 | Platform | `src/platform/` | macOS launchd, Linux systemd, and process ownership |

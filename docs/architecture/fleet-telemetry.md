@@ -1,0 +1,245 @@
+# Fleet Telemetry
+
+The Hub does not record through Tesla Fleet Telemetry. A configuration with a
+`[collector.fleet_telemetry]` table does not load. This page describes the first
+step towards it, which works offline.
+
+## What is there
+
+A library function, `fleet_telemetry::replay`, takes recorded or synthetic
+messages in the [`receiver-v1`](../../protocol/profiles/receiver-v1/1.0.0/)
+envelope and a data directory. It stores drives, positions, charges and charge
+samples through the same lifecycle that judges the Hub's own readings.
+
+- Every envelope is validated against the profile's schema before anything is
+  written. A malformed one stops the whole replay. Alert and error records are
+  skipped, and so are signals that the Hub does not use.
+- A value that cannot be read empties its own signal and nothing else. A
+  negative speed, range, energy, odometer or pressure, and a heading outside 0
+  to 360, cannot be read.
+- Messages are sorted by their time. All messages of one time make one
+  observation, stored as a sparse Fleet row (`provider_feed` `fleet_telemetry`),
+  so the order of arrival does not matter.
+- A car sends a signal when it changes, so the state is merged: a value stays
+  until the car reports another, the charge it belongs to ends, or the
+  connection is lost.
+- A value that the car states as empty is no value. An empty gear, which a car
+  sends while it sleeps or has just woken, neither ends nor begins a drive.
+- Position and heading belong to the message that carried them. A later message
+  without them does not store them again under its own time.
+- A signal reported as invalid empties its value. The gear is the exception: it
+  stays, so that a stop does not lose it.
+- A connected car whose gear is still Drive, Reverse or Neutral is still in its
+  drive, also while only other signals change. This stops once the car reports
+  its gear as invalid, because it may then be parked, or that it is plugged in,
+  and starts again when it states a gear.
+- A plugged-in car whose last gear was not Park was parked unseen. That gear and
+  the last speed are forgotten, so that the pack current of the charge does not
+  show the car moving.
+- `Soc` is the usable battery level and `BatteryLevel` the battery level. A
+  missing signal leaves its value empty.
+- `PackCurrent` is negative while the car uses energy and positive while it
+  recuperates. Drive power is positive while energy is used, so it is minus pack
+  voltage times pack current, when both were reported within 30 seconds. Charger
+  power is the AC or DC charging power signal.
+- A charge takes its place from the parked position only when the odometer
+  shows that the car has not moved, as for the Hub's own readings.
+- A replay starts from an empty state. Give it a recording from its start. A
+  repeated replay, or one that completes a shorter one, stores nothing
+  twice. A replay adds nothing older than the newest observation already stored.
+  To include an earlier message that was missing, replay the full recording into
+  an empty directory.
+- Do not cut a recording between two messages of the same time or within
+  30 seconds after a charge or a connection ends: the second part cannot change
+  what the first one stored. The same holds after more than ten minutes of
+  silence for a reading that comes up to 30 seconds before its connection opens:
+  do not cut between the two. Without the new connection the reading is added to
+  the state of before, which can stretch a charge across the silence.
+- The time of each value of the newest row is kept, so the current summary shows
+  speed, drive power and charger power while they are fresh. It hides them once
+  they are old, as for any source, so a recording that finished some time ago
+  shows none. When that row says the car is unplugged, the kept state holds no
+  cable or fast-charger facts.
+
+## Charges
+
+- `DetailedChargeState` decides the charging state. `ChargeState` is not read,
+  because its values are a different set.
+- The counter, AC and DC power, voltage, current and phases belong to one
+  charge. `Complete` or `Disconnected` ends them. The cable and fast-charger
+  facts stay while the car is plugged in and end with `Disconnected`.
+- A car can report a last counter just after the state that ends a charge. The
+  replay looks 30 seconds ahead and puts that counter, and the battery level and
+  ranges, into the ending. It stops looking if the car starts another charge,
+  drives or loses the connection.
+- A car that states a drive gear or a speed above zero is not plugged in. Unless
+  it has stated `Disconnected`, and if that message states no charging state, the
+  unplug was not received. The charging state and the readings of that charge and
+  plug-in are forgotten, as at `Disconnected`. This also applies when no state is
+  known, as after a loss: an old counter that was sent again is forgotten too.
+- A reading of one charge that arrives while none runs goes to the next charge
+  if that begins within 30 seconds, and is otherwise dropped. It never makes a
+  charge by itself. What is lost: a last counter that arrives more than
+  30 seconds after the ending, so that charge shows a little less energy.
+
+## Connections
+
+One real car was observed:
+
+- After a real gap, where every connection had ended for at least 14 minutes,
+  the first message restated every configured signal within two seconds, empty
+  ones included: the charging state, the gear and both charge counters.
+- When a new connection replaced one that was still open, or opened within a
+  second of its end, the car restated nothing and sent only later changes.
+- A connection that changed while the car was awake restated neither the gear
+  nor the charging state, also after a hole of up to eight seconds. Only after a
+  real sleep did the car bring everything again.
+- A new connection during a charge, and a hole between eight seconds and
+  14 minutes, were not seen.
+
+So the replay follows the open connections by their `ConnectionId`:
+
+- The end of one connection loses nothing while another is open.
+- The end of the last one loses nothing when a connection opens again within
+  30 seconds. Otherwise the car was lost at the time of that end.
+- A status without a `ConnectionId` is taken as it stands: its disconnection
+  loses the car at once.
+- A connection whose end was never reported, for example because the receiver
+  stopped, is dropped when a new connection opens after more than ten minutes
+  without any message, and what the car stated before is forgotten. The new
+  connection may open up to 30 seconds after the first message that follows the
+  silence. Without such a silence the old one counts as open for the rest of the
+  replay, and a later loss of the car goes unnoticed.
+- A recording whose signals come more than 30 seconds before its first status
+  began inside a connection. That one counts as open until an end arrives for a
+  connection that was never seen to open, a status without an ID ends them all,
+  or the silence above. With a shorter lead the signals are taken for those of
+  the first connection named: an older one would then not be known, and the end
+  of a newer one could forget the gear of a running drive.
+
+## A lost connection
+
+A lost car forgets everything it reported, the gear and the charging state
+included. After it, only what the car reports again is known, and what a later
+reading confirms of the three things below. A drive or a charge that was open is
+then judged as for a gap in the Hub's own readings:
+
+- A connection that is back within 30 seconds, as after a short tunnel, loses
+  nothing. After a slightly longer loss a drive goes on once the car reports a
+  speed or its gear, and a charge goes on with its next state or a risen counter.
+- After a long one, such as ten hours, an open drive ends at its last reading
+  before the loss. A charge ends at its last reading when the car drives, when
+  the counter has restarted, or when nothing shows that it is the same charge.
+  It goes on if a risen counter confirms it, as below, or if a state, a counter
+  that has not fallen and an unchanged odometer arrive in one message time.
+
+What a later reading confirms:
+
+- **The gear.** A Drive, Reverse or Neutral stated before the loss comes back
+  with the first speed above zero, because a moving car is not parked. A zero or
+  missing speed confirms nothing. It is dropped when the car states a gear or
+  that it is plugged in.
+- **A charge.** If a charge was running or paused (`Starting`, `Charging`,
+  `Stopped` or `NoPower`) at a loss, and after it the car has neither driven nor
+  stated a charging state in an earlier message, a counter above the last one
+  shows that it is the same charge. A state stated after a loss does not discard
+  the last counter, which the car does not send again while it is unchanged: a
+  further loss keeps the charge or the ended counter with it. The replay then
+  reads a risen counter as `Charging`, unless the same message states another state, also one that ends the charge. A
+  repeated counter shows nothing. A counter that has fallen by more than
+  0.05 kWh is another charge's, as for the Hub's own readings, and what was kept
+  of the old charge is forgotten.
+- **The odometer.** With that counter the odometer of the loss comes back,
+  unless the car has stated another, so the charge stays in one row with its
+  place. A charging state stated between two losses drops that odometer, unless
+  the car states it again: after a long second loss a risen counter then starts a
+  second row without a place, and the energy of both rows stays right.
+
+The counter of a charge that had ended before a loss, with `Complete` or
+`Disconnected`, or because the car has driven away from it, is ignored when the
+car sends it again, until it states another. A car can send it before it says that it is charging once more. This is the last
+counter it stated, also one that came too late for the ending. If a completed
+charge goes on from that value, its energy is empty until the counter changes.
+
+## Limits
+
+- When the end of a connection is never reported and a Park stated in a hole
+  does not arrive, the drive goes on until the car has been silent for more than
+  ten minutes, which can be hours later.
+- An unplug that does not arrive leaves the car plugged in until it states a
+  drive gear or a speed above zero. If neither is received, later readings can
+  stretch the charge in the same way; its energy stays right.
+- A drive and a new charge elsewhere that both fall wholly into one loss, with
+  a counter above the old one and no new odometer, are taken for the old charge,
+  with its place.
+- After a long loss, a new charging state without a counter in its message, such
+  as `Charging` after `Stopped`, ends the old charge, also when the counter rises
+  just after. The row is judged when the state arrives.
+- A last counter that the car never stated before a loss, but sends after it,
+  cannot be told from a new one. A later `Charging` without a counter starts
+  with it.
+- One low counter reading after a loss is enough to forget the kept charge, so a
+  charge whose counter comes back can be split.
+- With no message at all for more than ten minutes, a drive ends at its last
+  reading, also if the car stayed in Drive.
+- The whole recording is held in memory, so memory grows with it. Time grows
+  with the number of message times. All of them are stored in one transaction: a
+  replay that fails or is stopped stores nothing, and has to be run again.
+- A recording that starts after a charge began, and never states the charging
+  state, stores no charge.
+- AC and DC charging are told apart by the signals the car sends; `ChargeAmps`
+  and `ChargerVoltage` are those of the AC charger only.
+- The height of a position and the pilot current stay empty: the car sends no
+  signal for them.
+
+## Signals
+
+The names and units were checked against Tesla's Fleet Telemetry list of
+available data and `vehicle_data.proto`. The sign of the current and overlapping
+connections were also checked against recorded signals. The sample contained
+neither `EstBatteryRange` nor `ChargeState`.
+`VehicleSpeed` is in mph, `Odometer` and the ranges in miles, temperatures in
+degrees Celsius, tyre pressures in bar and `DCChargingEnergyIn` in kWh at the
+battery, for AC and DC charging. `ACChargingPower` is the input power of the AC
+charger. The Hub estimates energy used from power readings with the same rules
+as for its own readings. It does not read `ACChargingEnergyIn`, so the estimate
+can differ from the charger's counter.
+
+Enum values are read with or without their type name, and
+`ChargingCableType` and `FastChargerType` are stored in the words of the Hub's
+own readings, such as `IEC` and `Supercharger`. `ChargeRateMilePerHour` is not
+read, because nothing stores it.
+
+## What a live source has to do differently
+
+The decoder, the merge rules and the counter memory can be used again. These
+parts of the replay cannot:
+
+- It looks up to 30 seconds ahead, for a connection that opens again and for the
+  last readings of a charge. A live source has to wait 30 seconds or correct
+  afterwards.
+- It sorts the whole recording first. A live message that arrives late, or a
+  second one with a time already stored, would be ignored by the lifecycle, and
+  a Park could be lost that way.
+- It saves no merged state. What is kept across a loss, held readings, whether
+  the gear is stated and the open connections have to be saved with the state,
+  or a restart of the Hub loses them.
+- It stores the recording in one transaction and marks its directory, which
+  `serve` refuses. Live recording needs a commit for each message time and a
+  directory that a service accepts.
+
+## What is not there
+
+- No listener, command, configuration, network access or login.
+- No saved merged state between replays, so a later part of a recording cannot
+  be replayed on its own.
+- Doors, windows, software updates, firmware version and vehicle configuration
+  signals are not read.
+
+## Data directory and login
+
+Telemetry keeps its own data directory. The replay accepts an absent or empty
+directory or one that an earlier replay made, and one vehicle in it. It never
+shares the store of a Hub that records with another login. `serve` and `observe`
+refuse to start on a replay's directory, so no legacy login is used on it. Do not copy a
+login into it.

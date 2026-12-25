@@ -140,6 +140,42 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   have charged back to it. A low reading that comes with a higher battery level does
   not wait: it takes effect at once, even when the fall is small. So does a low reading
   of a charge taken over from an import whose newest reading was already a low one.
+- A library function now turns recorded or synthetic Fleet Telemetry messages
+  into drives and charges in a data directory of its own. It is a first step: the
+  Hub still has no telemetry listener, command or setting. See
+  [Fleet Telemetry](../architecture/fleet-telemetry.md).
+- That replay now follows Tesla's published signal names, keeps one charge's
+  readings out of the next, forgets everything at a lost connection, keeps a
+  connected car in Drive in one drive, and stores what the current summary needs.
+  An unreadable value empties one signal instead of stopping the replay, and
+  `serve` refuses to start on a replay's data directory.
+- The replay no longer loses the gear, and with it the rest of a drive, when a
+  car replaces its connection. Only the end of the last open connection, with no
+  new one within 30 seconds, loses what the car reported.
+- The replay now keeps a charge in one piece after a Park that was never
+  received, forgets an unreported connection after a long silence, keeps the
+  energy of a charge that goes on after a loss, and no longer counts the old
+  counter of an unplugged charge again. It registers the car and stores the
+  recording in one transaction. A failed first replay leaves the directory
+  available for another car. Like `serve`, `observe` refuses a replay's data directory.
+- A car that replaces its connection without restating anything now keeps its
+  drive and its charge whole. After a loss, a speed above zero confirms the gear
+  of before, and a risen counter confirms a charge, also a paused one, with its
+  odometer and so its place, also when the same message ends the charge.
+- After a loss, that replay no longer gives a new charge the odometer, and so the
+  place, of the old one once its counter passes the old figure: a counter that has
+  fallen by more than 0.05 kWh forgets the old charge. A charging state in the
+  same message as a risen counter no longer splits a charge after a long loss.
+- After a lost connection, the replay no longer starts a new charge with the last
+  counter of a charge that had completed, when the car sends that value again.
+- Repeating or extending a recording that ends in a lost connection no longer
+  stores earlier readings twice. Use an empty directory to fill earlier gaps.
+- When the replay misses an unplug, a car that drives off now ends the charge
+  and plug-in, so their readings no longer make a second charge at a later park.
+  Repeated lost connections no longer turn the old counter of an ended charge
+  into a new charge, and a charge stated again between two losses goes on. The
+  drive also ends the charge when no charging state is known after a loss, so a
+  counter sent again before the drive is not counted twice.
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in

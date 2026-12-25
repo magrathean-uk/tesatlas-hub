@@ -1983,6 +1983,14 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Err("serve requires a Unix platform".into());
     }
 
+    // A replay's directory never collects, so no login is ever used on it.
+    #[cfg(unix)]
+    if matches!(&cli.command, Command::Serve | Command::Observe { .. })
+        && tesatlas_hub::fleet_telemetry::replay::is_replay_store(&HubConfig::load(&config_path)?.data_dir)
+    {
+        return Err("the data directory belongs to a Fleet Telemetry replay; serve and observe do not start on it".into());
+    }
+
     // Long-lived service, import, credential, and recovery commands take the
     // local instance lock. `control` uses short SQLite transactions so it can
     // intentionally operate while the collector is running.
