@@ -201,11 +201,11 @@ impl RlBed {
 async fn a_probe_that_was_sent_and_answered_401_waits_the_whole_period() {
     let mut bed = RlBed::refused(503, "").await;
     bed.answer_lists_with(401);
-    bed.run_until(50).await;
-    assert_eq!(bed.lists(), 1, "nothing before the hour");
-    bed.run_until(70).await;
+    bed.run_until(8).await;
+    assert_eq!(bed.lists(), 1, "nothing before ten minutes");
+    bed.run_until(15).await;
     assert_eq!(bed.lists(), 2, "the first probe");
-    bed.run_until(90).await;
+    bed.run_until(30).await;
     assert_eq!(bed.lists(), 2, "not asked again after five minutes");
     bed.store
         .insert_collector_owner_action(
@@ -214,13 +214,15 @@ async fn a_probe_that_was_sent_and_answered_401_waits_the_whole_period() {
             bed.clock.wall_now_ms().expect("clock"),
         )
         .expect("owner retry");
-    bed.run_until(110).await;
+    bed.run_until(65).await;
     assert_eq!(bed.lists(), 2, "no retry within the hour of a list");
-    let tick = bed.run_until(6 * 60 + 50).await;
-    assert_eq!(bed.lists(), 2, "one list in six hours");
+    bed.run_until(80).await;
+    assert_eq!(bed.lists(), 3, "the second probe, an hour after the first");
+    let tick = bed.run_until(7 * 60).await;
+    assert_eq!(bed.lists(), 3, "none in six hours");
     assert_eq!(tick.account, "owner_api_refused");
-    bed.run_until(7 * 60 + 15).await;
-    assert_eq!(bed.lists(), 3, "the next period's list");
+    bed.run_until(7 * 60 + 25).await;
+    assert_eq!(bed.lists(), 4, "the next period's list");
     bed.stop().await;
 }
 
@@ -230,20 +232,24 @@ async fn a_probe_that_was_sent_and_answered_401_waits_the_whole_period() {
 async fn a_failed_tick_commit_after_a_refusal_probe_keeps_the_probe_period() {
     let mut bed = RlBed::refused(503, "").await;
     bed.answer_lists_with(503);
-    bed.run_until(50).await;
-    bed.seam.set_tick_commit_fault(true);
-    let attempts = bed.seam.tick_commit_attempts.load(Ordering::SeqCst);
-    bed.run_until(70).await;
-    assert_eq!(bed.lists(), 2, "one probe");
-    assert!(
-        bed.seam.tick_commit_attempts.load(Ordering::SeqCst) > attempts,
-        "a commit was attempted and failed"
-    );
-    bed.seam.set_tick_commit_fault(false);
-    bed.run_until(6 * 60 + 50).await;
-    assert_eq!(bed.lists(), 2, "no probe at the end of the store's wait");
-    bed.run_until(7 * 60 + 15).await;
-    assert_eq!(bed.lists(), 3, "the next period's list");
+    // Both short steps, each with a failed commit: (before, after, lists then).
+    for (before, after, lists) in [(8, 15, 2), (65, 80, 3)] {
+        bed.run_until(before).await;
+        assert_eq!(bed.lists(), lists - 1, "no probe at the end of the store's wait");
+        bed.seam.set_tick_commit_fault(true);
+        let attempts = bed.seam.tick_commit_attempts.load(Ordering::SeqCst);
+        bed.run_until(after).await;
+        assert_eq!(bed.lists(), lists, "one probe");
+        assert!(
+            bed.seam.tick_commit_attempts.load(Ordering::SeqCst) > attempts,
+            "a commit was attempted and failed"
+        );
+        bed.seam.set_tick_commit_fault(false);
+    }
+    bed.run_until(7 * 60).await;
+    assert_eq!(bed.lists(), 3, "no probe at the end of the store's wait");
+    bed.run_until(7 * 60 + 25).await;
+    assert_eq!(bed.lists(), 4, "the next period's list");
     bed.stop().await;
 }
 
@@ -261,13 +267,13 @@ async fn a_refused_account_that_must_sign_in_again_is_asked_with_its_working_tok
         .expect("a stored state");
     assert_eq!(state.state, "sign_in_required");
     bed.answer_lists_with(200);
-    bed.run_until(50).await;
-    assert_eq!(bed.lists(), 1, "nothing before the hour");
+    bed.run_until(8).await;
+    assert_eq!(bed.lists(), 1, "nothing before ten minutes");
     // Stop at the first collecting tick: from there the lists follow the cadence.
     step_the_controlled_loop_to_a_tick_within(
         &bed.control,
         bed.origin,
-        Duration::from_secs(70 * 60),
+        Duration::from_secs(15 * 60),
         |tick| tick.account == "collecting",
     )
     .await;

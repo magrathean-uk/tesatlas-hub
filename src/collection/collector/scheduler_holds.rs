@@ -150,7 +150,7 @@ impl AccountState {
             // text offers none; an ordinary retry does not lift it, only a fresh
             // sign-in or a change of the collection settings does.
             Self::OwnerApiRefused => {
-                "Tesla has refused the Owner API. Collection is stopped and no other source is started. The Hub asks again after an hour and then every six hours, unless the sign-in itself was refused. You can also sign in to Tesla again or change the collection settings."
+                "Tesla has refused the Owner API. Collection is stopped and no other source is started. The Hub asks again after ten minutes, an hour later and then every six hours, unless the sign-in itself was refused. You can also sign in to Tesla again or change the collection settings."
             }
             Self::ProviderRefused => {
                 "The data provider has refused the Hub (a subscription or authorisation matter at the provider). Collection is stopped until it is resolved there and collection is retried."

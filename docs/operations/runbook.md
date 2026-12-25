@@ -291,9 +291,25 @@ command as `tesatlas` instead and alarm on two non-zero exits in a row.
 ### A refused Owner API
 
 `collector_api_refused` means that Tesla refused the Owner API. The Hub checks again
-by itself, with one car list after an hour and then every 6 hours, and resumes
-collection when Tesla answers it. `tesatlas-hub collector retry` asks at once, at
-most once an hour. If the sign-in service itself refused, or the account is signed
+by itself, with one car list after 10 minutes, another an hour after that and then
+one every 6 hours, and resumes collection when Tesla answers. If the first check goes
+out 4 hours or more after the refusal, the next one is 6 hours later. A short fault
+therefore costs minutes of recording, and there is nothing to do but wait.
+
+`tesatlas-hub collector retry` asks at once, unless the Hub asked for the list in the
+last hour, so it does nothing for the hour after the 10-minute check. A retry made
+before that check takes its place, and the next check is then an hour later: during
+a brief fault, waiting is quicker.
+
+A refusal that comes back within 6 hours of a recovery waits 6 hours for its first
+check, which is at most 4 checks a day once that rhythm has set in (5 in the first
+24 hours). The most comes from a refusal that returns just after those 6 hours,
+with Tesla refusing the 10-minute check and accepting the next one each time: 8
+checks in 24 hours. Your own retries are not in these numbers. A check that is
+answered 401 may be sent once more after the sign-in is renewed, and a check repeated
+because of a store failure or a crash is outside the numbers too.
+
+If the sign-in service itself refused, or the account is signed
 out, nothing is asked: sign in again. While `status` asks you to sign in again but
 the access token still works, the checks go on with that token. The log line
 `owner_api_resumed` marks the recovery. See

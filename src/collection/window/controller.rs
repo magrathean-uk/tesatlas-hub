@@ -1620,8 +1620,8 @@ impl WindowController {
         open == Some(true)
     }
 
-    /// Operator or service close (`operator_close`, `relogin_needed`,
-    /// `owner_api_refused`). A no-op unless Pending or Open.
+    /// Operator or service close: `operator_close` today. `relogin_needed` and
+    /// `owner_api_refused` are reserved. A no-op unless Pending or Open.
     pub fn close(&self, reason: CloseReason) {
         if self.always_on {
             // No window to close: the collector's own stop and the

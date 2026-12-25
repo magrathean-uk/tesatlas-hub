@@ -601,6 +601,7 @@ impl VehicleScheduler {
                 self.account.wait = self.retained_wait(now);
                 self.account.next_account_probe = next_probe;
                 self.restore_refusal_relapse(now, wall);
+                self.restore_refusal_step(row.since_ms, row.next_probe_ms);
             } else if state != AccountState::Collecting {
                 self.account.state = AccountState::Collecting;
                 self.account.state_reason = "config_changed";

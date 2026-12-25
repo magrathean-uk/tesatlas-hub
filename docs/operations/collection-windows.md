@@ -229,8 +229,9 @@ recorder handover before starting it again. Removing the mode key (or setting
   number against its consumption anchor and the length against the code ceiling
   (four hours). A grant cannot be extended; a longer window needs a new grant.
 - States: Closed, Pending (before the start time), Open, Closing, Closed.
-  Close reasons are `expired`, `operator_close`, `relogin_needed`,
-  `owner_api_refused`, `clock_invalid`, `reboot` and `state_unverifiable`.
+  Close reasons are `expired`, `operator_close`, `clock_invalid`, `reboot`,
+  `state_unverifiable` and `claim_lost`. `relogin_needed` and `owner_api_refused`
+  are reserved: nothing closes a window with them.
 - Inside a window the service's supervisor starts the collector, restarts it
   with backoff after a failure (the gap is recorded) and stops it at the hard
   expiry without an operator. The local API keeps serving throughout.
@@ -539,10 +540,15 @@ These refusals send nothing to Tesla:
   record and moves to Closed.
 - *Early:* run `tesatlas-hub window close`. The same closing sequence
   applies with reason `operator_close`.
-- Hub also closes itself on `relogin_needed`, `owner_api_refused`,
-  `clock_invalid`, `reboot` and `state_unverifiable`. After `relogin_needed`
-  the account stays signed out, and no retry happens until a new window and a
-  fresh sign-in.
+- Hub also closes itself on `clock_invalid`, `reboot`, `state_unverifiable` and
+  `claim_lost` (at a service restart it could not take the host claim back).
+- A refused Owner API does not close a window. Hub reads no car and asks for the
+  car list 10 minutes after the refusal, an hour after that and then every 6 hours,
+  only while a window is open; see
+  [A refused Owner API](runbook.md#a-refused-owner-api). A check that fell due
+  with no window open is made when the next one collects. If the first check goes
+  out 4 hours or more after the refusal, the next one is 6 hours later. A signed-out account
+  sends nothing until a fresh sign-in.
 
 ## Roll back to the other logger
 

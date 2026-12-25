@@ -173,7 +173,7 @@ async fn ct42_a_fleet_named_403_on_the_list_refuses_the_owner_api_at_once() {
             );
             assert_eq!(bed.scheduler.account.state, AccountState::OwnerApiRefused);
             // No further request over ten minutes.
-            k6_assert_silent_for(&mut bed, 10);
+            k6_assert_silent_for(&mut bed, 9);
             // The streams stopped, one gap opened and readiness says so.
             assert_eq!(
                 bed.scheduler.streams_to_stop(),
@@ -472,7 +472,7 @@ async fn ct43_a_410_refuses_the_owner_api_stores_its_row_and_survives_a_restart(
                 Some(crate::db::CollectionAttentionCode::CollectorApiRefused)
             );
             assert_eq!(bed.k6_open_gap_kinds(), vec!["owner_api_refused"]);
-            k6_assert_silent_for(&mut bed, 10);
+            k6_assert_silent_for(&mut bed, 9);
             // A reload: still refused, nothing due.
             let wall = bed.wall();
             let (mut reloaded, _clock, t) =

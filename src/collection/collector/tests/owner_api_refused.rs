@@ -26,7 +26,7 @@ fn owner_api_refused_is_its_own_state_and_starts_no_other_source() {
         "not the re-login state"
     );
     // No polling and no stream, now or just before the first probe.
-    let later = at + Duration::from_secs(3_599);
+    let later = at + Duration::from_secs(599);
     ep_sync_clock(&core, later);
     assert!(!core.scheduler.requests_allowed(later));
     assert!(!core.scheduler.discovery_due(later));
