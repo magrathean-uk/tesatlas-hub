@@ -1,10 +1,16 @@
-# Tesatlas handover · 21 December 2026
+# Tesatlas handover · 25 December 2026
 
-**Keep TeslaMate as the only live recorder.** Start with RAM and disk space. CPU is secondary. Preserve the observation rate and account for every saved or missed point. The [release sequence](roadmap-20261217.md) of 17 December is headed “paused”. This page and the plan are newer. See the [plan](master-plan.md), [current results](linux-recorder-20261220.md), [original measurements](recorder-benchmark-20261220.md) and [product contract](ARCHITECTURE.md).
+**Keep TeslaMate as the only live recorder until G approves a switch.** On 24 December G set the order of the aims:
+
+1. The Hub records with the legacy login, and that works.
+2. After that, the Hub records through Fleet Telemetry, with collection similar to TeslaMate, for at most about 10 dollars a month.
+3. The legacy login is never used at two endpoints.
+
+RAM and disk space come before CPU. Preserve the observation rate and account for every saved or missed point. The [release sequence](roadmap-20261217.md) of 17 December is headed “paused”. This page and the plan are newer. See the [plan](master-plan.md), the [results of 25 December](linux-recorder-20261225.md), the [results of 21 December](linux-recorder-20261220.md), the [original measurements](recorder-benchmark-20261220.md) and the [product contract](ARCHITECTURE.md).
 
 ## Which checkout to use
 
-Change the Hub in this repository, whose root is two levels above this file, and the App in its own private repository. Verify the Git root, pending edits, revision and product instructions. Keep local Linux work separate from the maintained main branches. The revisions below are those of the 21 December evaluation. Hub main has since taken fixes, up to 23 December, that none of the measurements cover.
+Change the Hub in this repository, whose root is two levels above this file, and the App in its own private repository. Verify the Git root, pending edits, revision and product instructions. Keep local Linux work separate from the maintained main branches. Rows two to five are the revisions of the 21 December evaluation, kept to read its results.
 
 | Repository | Revision | Meaning |
 | --- | --- | --- |
@@ -13,7 +19,7 @@ Change the Hub in this repository, whose root is two levels above this file, and
 | Hub Linux candidate | `6500f914137c44a8a1118f8ad9e8f21447f64710` | [Pushed development branch](https://github.com/magrathean-uk/tesatlas-hub/tree/dev/linux-recorder-dec21), lab package 2509 |
 | Hub storage candidate | `b424e16c74ee8f98d583232920ac0563853cc146` | [Separate development branch](https://github.com/magrathean-uk/tesatlas-hub/tree/dev/linux-storage-dec21), [index change](linux-recorder-20261220.md#storage-follow-up-after-2509) awaiting package measurements |
 | Hub follow-up work | `80686d93a825325e0c28013d04d66fcefd62390e` and `86d28edf46c06aac676fd688350fa31a01dcbfdf` | Continue from the storage candidate. The [joined branch](https://github.com/magrathean-uk/tesatlas-hub/tree/local/recorder-joined-20261221-2100) adds earlier removal of displaced and expired packs, a shorter path for same-size corrections and a diagnostic wake change that is not for integration yet. The [tail branch](https://github.com/magrathean-uk/tesatlas-hub/tree/local/recorder-tail-20261221-1500) leaves out the wake change and keeps the clean-up moving past a refused receipt. This folder holds no package measurements of them |
-| **Hub join, start here** | Hub main, from the pull request of branch `recorder-join-20261224` | Joined on 24 December 2026: main at `fc5442c2` with `86d28edf`. It replaces the four Hub rows above as the base for Linux work. The wake change of `80686d93` is not in it. No memory, disk or capture measurement covers it |
+| **Hub main, start here** | The current commit of main, `ae6f9c68` or later | The join of 24 December (`bc47b600`, #406) and always-on recording made ready for a real car (`ae6f9c68`, #407). It replaces the four Hub rows above as the base for all work. The wake change of `80686d93` is not in it. Measured in part: see the [results of 25 December](linux-recorder-20261225.md) |
 | [App](https://github.com/magrathean-uk/tesatlas/commit/383e368e1c05f719609f71bda0e200c6d0c91006) | `383e368e1c05f719609f71bda0e200c6d0c91006` | Maintained main. Includes local recovery when the saved source is missing |
 | App recovery bundle | `54d96a47616feefdc495638ab81c3dfbfe60de88` | 28 further commits kept privately. In the [paired fixture](linux-recorder-20261220.md#two-car-history-and-the-app-reader) only this revision read a fresh 2509 history through sync profile 1.9. Combined Swift validation outstanding |
 | Older nested `hub/` and `app/` clones | `9328fc1301c8c00f2480670f540b91f0785f29f1` and `29cfcd6f0ec3251608f7b2fdda84c2ccaabbdc07` | Historical, not part of this repository. Do not work in them. Preserve their local material |
@@ -39,7 +45,7 @@ See the [open holds](DECISIONS.md#open-holds) and ask G which still apply.
 
 ## Work that remains
 
-1. **Linux recorder.** Start from the join in the table above. Use the [live work order](master-plan.md). The [Linux engineering gate](master-plan.md#linux-engineering-gate) lists what must hold before the App work starts. Confirm complete delivery of closed sessions, restore and rollback with the same installed package. Test sustained recording at realistic household scale. Track RAM and storage before CPU. Compare native and imported records separately.
+1. **Linux recorder.** Start from current main. Use the [live work order](master-plan.md). The [Linux engineering gate](master-plan.md#linux-engineering-gate) lists what must hold before the App work starts. Confirm complete delivery of closed sessions, restore and rollback with the same installed package. Test sustained recording at realistic household scale. Track RAM and storage before CPU. Compare native and imported records separately.
 2. **App #1503.** The [paired fixture](linux-recorder-20261220.md#two-car-history-and-the-app-reader) traced point 1303 to open drive 1102. The 2171 history retained it standalone. A fresh 2509 import excluded it until close. Both cars then had exact links on both App revisions. On a fresh 2509 history App main was refused at 1.8 and fell back to 1.5, while the saved revision used 1.9. Bring the saved commits to App main first. Then prove the installed upgrade on one continuing pairing and compare with the direct reader.
 3. **App and release holds.** #1501 covers upgrade and purchase recovery, #1521 intermittent iPad search focus, #1508 physical route rendering, #1405 proof isolation and #1504 the final archive and device evidence. #21 and #866 remain owner tasks. Keep the shipping direct reader available.
 4. **App onboarding fixture.** Its drive leaves the 30-day window on **8 January 2027** ([backlog](BACKLOG.md), [release checks](release-reconciliation-20261215.md#programme-decisions-and-earlier-schedules)). Make fixture dates relative.
