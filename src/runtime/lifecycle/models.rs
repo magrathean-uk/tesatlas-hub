@@ -1161,6 +1161,8 @@ pub struct LifecycleDelta {
     pub charge_start_coordinates: Vec<(i64, f64, f64)>,
     pub open_drive_positions: Vec<ProjectionPosition>,
     pub open_charge_samples: Vec<ProjectionChargeSample>,
+    /// Charges this step opened or closed, for the store to log.
+    pub charge_transitions: Vec<ChargeTransition>,
 }
 
 /// One geofence as the labelling rule reads it (C1 R57, R58).

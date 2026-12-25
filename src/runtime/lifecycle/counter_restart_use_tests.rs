@@ -322,3 +322,45 @@ fn c1_st110_replug() {
     assert_eq!(parked.delta.charges.len(), 1);
     assert!(parked.state.parked_snapshot.expect("snapshot").unplugged);
 }
+
+/// A night as recorded: a paused charge whose counter falls slowly, with gaps
+/// of 11, 22 and 12 minutes, is one charge.
+fn paused_night(paused: &str) {
+    // (seconds, state, counter, kW)
+    let mut rows = vec![
+        (-60, "Charging", 37.31, 2),
+        (-30, "Charging", 37.32, 2),
+        (0, paused, 37.32, 0),
+        (60, paused, 37.32, 0),
+        (120, paused, 37.32, 0),
+    ];
+    rows.extend((3..=11).map(|minute| (minute * 60, paused, 37.30, 0)));
+    rows.extend([1344, 1404, 1464, 1524].map(|at| (at, paused, 37.28, 0)));
+    rows.extend([
+        (1584, paused, 37.26, 0),
+        (2904, paused, 37.22, 0),
+        (3624, "Charging", 37.20, 1),
+        (12624, "Complete", 38.84, 0),
+    ]);
+    let samples = rows
+        .iter()
+        .zip(1..)
+        .map(|(&(at, state, energy, kw), id)| {
+            powered(v(id, T0 + at * SEC, state, energy, None), kw)
+        })
+        .collect::<Vec<_>>();
+    let result = run(&samples);
+    assert_eq!(
+        spans(&result.delta),
+        vec![(T0 - 60 * SEC, Some(T0 + 12624 * SEC))],
+        "{paused}"
+    );
+    assert_eq!(energies(&result.delta), vec![Some(38.84)], "{paused}");
+    assert_eq!(result.delta.open_charge_samples.len(), rows.len(), "{paused}");
+}
+
+#[test]
+fn a_paused_night_with_a_slowly_falling_counter_is_one_charge() {
+    paused_night("Stopped");
+    paused_night("NoPower");
+}

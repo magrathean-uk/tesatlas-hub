@@ -2357,6 +2357,53 @@ fn startup_accepts_interrupted_empty_spool_creation_and_cleanup() {
     }
 }
 
+/// The start check of an import counts the spool and the unfinished packs of a
+/// killed one as room, and the next opening frees exactly those files.
+#[cfg(unix)]
+#[test]
+fn the_room_an_interrupted_import_holds_is_what_the_next_opening_frees() {
+    use crate::source_db_import::interrupted_import_bytes;
+    let allocated = |path: &Path| fs::metadata(path).expect("file").blocks() * 512;
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (run, _) = begin_projection_state_recovery_generation(&store);
+    let (directory, spool) = write_owned_test_v1_run(&store, run);
+    fs::write(&spool, vec![7_u8; 1 << 16]).expect("spool bytes");
+    let staging = store.packs_dir().join(".staging");
+    if !staging.exists() {
+        fs::create_dir(&staging).expect("pack staging");
+    }
+    set_test_private_mode(&staging, 0o700);
+    let write = |name: &str| {
+        let path = staging.join(name);
+        fs::write(&path, vec![7_u8; 1 << 16]).expect("staged pack");
+        set_test_private_mode(&path, 0o600);
+        path
+    };
+    let unfinished = write("physical-delta-Ab3dE6.sqlite");
+    // Its published name keeps these bytes, so removing the staged name frees none.
+    let linked = write("physical-delta-Ab3dE7.zst");
+    fs::hard_link(&linked, temporary.path().join("published")).expect("second name");
+    let foreign = write("not-ours");
+    drop(store);
+
+    let owner = directory.join("owner.json");
+    let expected = allocated(&spool) + allocated(&owner) + allocated(&unfinished);
+    assert_eq!(interrupted_import_bytes(temporary.path()), expected);
+    assert!(spool.exists() && unfinished.exists(), "counting removes nothing");
+    drop(HubStore::initialize(temporary.path()).expect("next opening"));
+    assert!(!directory.exists() && !unfinished.exists() && !linked.exists());
+    assert!(foreign.exists());
+    assert_eq!(interrupted_import_bytes(temporary.path()), 0);
+
+    // The opening refuses a linked staging folder, so nothing behind it counts.
+    let elsewhere = temporary.path().join("elsewhere");
+    fs::rename(&staging, &elsewhere).expect("move the staging folder");
+    fs::write(elsewhere.join("physical-delta-Ab3dE8.sqlite"), vec![7_u8; 1 << 16]).expect("file");
+    std::os::unix::fs::symlink(&elsewhere, &staging).expect("link");
+    assert_eq!(interrupted_import_bytes(temporary.path()), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn startup_retries_every_interrupted_stale_spool_removal() {

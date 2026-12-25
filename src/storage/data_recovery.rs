@@ -956,7 +956,7 @@ impl Write for VolumeFile {
     }
 }
 
-fn available_bytes(path: &Path) -> Result<u64, DataRecoveryError> {
+pub(crate) fn available_bytes(path: &Path) -> Result<u64, DataRecoveryError> {
     #[cfg(test)]
     if let Some(available) = space_seam::available(path) {
         return Ok(available);
@@ -2642,7 +2642,7 @@ use kept_archive::{
 
 pub use archive_crypto::generate_recovery_password;
 pub use recovery_password::{
-    RECOVERY_PASSWORD_MAX_BYTES, read_recovery_password, recovery_password_from,
+    RECOVERY_PASSWORD_MAX_BYTES, read_hidden_line, read_recovery_password, recovery_password_from,
 };
 pub(crate) use encrypted_backup::live_backup_pack_pins;
 pub(crate) use backup_admission::{FolderRepair, dedicated_folder_fix, folder_repair};

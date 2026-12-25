@@ -116,6 +116,63 @@ impl std::fmt::Display for MigrationSecretReadError {
 #[cfg(unix)]
 impl std::error::Error for MigrationSecretReadError {}
 
+#[cfg(all(unix, test))]
+thread_local! {
+    /// The source's rows and the volume's free bytes, in place of reading
+    /// either; the source is then not contacted before the store.
+    static INJECTED_MIGRATION_ROOM: std::cell::Cell<
+        Option<(tesatlas_hub::runtime::history_rebuild::LiveSourceRows, u64)>,
+    > = const { std::cell::Cell::new(None) };
+}
+
+/// Refuses an import that cannot fit, before a store or key is created. Only
+/// the selected car's exact count may refuse: the catalogue estimate counts
+/// every car, and a source that answers neither is reported by the import
+/// itself. `Ok` carries the warning of an import that starts with less than
+/// its full figure. Each step of the import still checks its own room.
+#[cfg(unix)]
+fn migration_room_refusal(
+    rows: tesatlas_hub::runtime::history_rebuild::LiveSourceRows,
+    history_only: bool,
+    repeat: bool,
+    minimum_free_bytes: u64,
+    data_dir: &Path,
+    probe: impl FnOnce(&Path) -> Option<u64>,
+) -> Result<Option<String>, tesatlas_hub::runtime::operator::admission::OperatorRefusal> {
+    use tesatlas_hub::runtime::{
+        history_rebuild::{LiveSourceRows, check_start_room},
+        history_refresh::HistoryRefreshReason,
+        import_room::import_space_need,
+    };
+    let Some(count) = rows.rows() else {
+        return Ok(None);
+    };
+    let need = import_space_need(count, history_only, repeat, minimum_free_bytes);
+    let available = match check_start_room(probe, data_dir, need.refuse_below_bytes) {
+        Ok(available) if available < need.full_bytes => {
+            return Ok(Some(format!(
+                "the import of {count} source rows starts with {available} bytes free: it needs at least {} and can need up to {} if the history changed; running short then publishes nothing and keeps the published history",
+                need.refuse_below_bytes, need.full_bytes
+            )));
+        }
+        Ok(_) => return Ok(None),
+        Err(available) => available,
+    };
+    let required = need.refuse_below_bytes;
+    if let LiveSourceRows::Estimated(_) = rows {
+        return Ok(Some(format!(
+            "the selected car's rows could not be counted; PostgreSQL's estimate of every car's rows ({count}) needs {required} bytes and {available} are available, so the import starts and checks its room again as it runs"
+        )));
+    }
+    Err(tesatlas_hub::runtime::operator::admission::OperatorRefusal::new(
+        HistoryRefreshReason::InsufficientFreeSpace.as_str(),
+        format!(
+            "the import of {count} source rows needs {required} bytes free in {} and {available} are available; no store or key was created and no history was changed. Make room and run it again",
+            data_dir.display()
+        ),
+    ))
+}
+
 #[cfg(unix)]
 #[cfg(test)]
 async fn run_macos_migration(
@@ -199,14 +256,49 @@ async fn run_macos_migration_prepared(
         &config.data_dir,
     )?;
     limits.parallel_copy_lanes = profile.parallel_copy_lanes;
+    #[cfg(test)]
+    let injected = INJECTED_MIGRATION_ROOM.take();
+    #[cfg(not(test))]
+    let injected: Option<(tesatlas_hub::runtime::history_rebuild::LiveSourceRows, u64)> = None;
     // Admit the source and the selected car before any Hub target state
     // exists: a refused source leaves no store, credential vault or cursor
     // key behind. The capture admits the source again in its own snapshot.
-    let compatibility = check_source_history_compatibility(&source, &postgres_password, car_id, limits).await;
-    if config.is_history_only() {
-        compatibility.map_err(|error| format!("history source {import_source_key}: {error}"))?;
-    } else {
-        compatibility?;
+    if injected.is_none() {
+        let compatibility = check_source_history_compatibility(&source, &postgres_password, car_id, limits).await;
+        if config.is_history_only() {
+            compatibility.map_err(|error| format!("history source {import_source_key}: {error}"))?;
+        } else {
+            compatibility?;
+        }
+    }
+    // The room for the whole import, also before any Hub target state.
+    let repeat = config.is_history_only()
+        && HubStore::has_committed_import_head(&config.data_dir, import_source_key, car_id)?;
+    let rows = match injected {
+        Some((rows, _)) => rows,
+        None => {
+            tesatlas_hub::runtime::history_rebuild::read_import_source_rows(&source, &postgres_password, car_id, limits)
+                .await
+        }
+    };
+    // What a killed import left goes before this one stages anything.
+    let reclaimable = tesatlas_hub::source_db_import::interrupted_import_bytes(&config.data_dir);
+    let probe = |path: &Path| {
+        match injected {
+            Some((_, available)) => Some(available),
+            None => tesatlas_hub::runtime::history_rebuild::available_bytes(path),
+        }
+        .map(|available| available.saturating_add(reclaimable))
+    };
+    if let Some(warning) = migration_room_refusal(
+        rows,
+        config.is_history_only(),
+        repeat,
+        limits.minimum_free_bytes,
+        &config.data_dir,
+        probe,
+    )? {
+        tracing::warn!("{warning}");
     }
     if history_only {
         let store = HubStore::initialize(&config.data_dir)?;
@@ -805,5 +897,186 @@ mod source_admission_order_tests {
             assert!(!data_dir.join("hub.sqlite").exists());
             assert!(!tesatlas_hub::legacy_owner_credentials::cursor_key_path(&data_dir).exists());
         }
+    }
+
+    /// A volume that passes the old start check but not the import's peak:
+    /// refused by name before the store exists.
+    #[tokio::test]
+    async fn migrate_short_of_its_peak_creates_no_hub_state() {
+        const AVAILABLE: u64 = 4_500_000_000;
+        for history_only in [true, false] {
+            let temporary = tempfile::tempdir().expect("temporary directory");
+            let data_dir = temporary.path().join("data");
+            fs::create_dir(&data_dir).expect("data directory");
+            fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))
+                .expect("private data directory");
+            let config_path = temporary.path().join("config.toml");
+            fs::write(
+                &config_path,
+                format!(
+                    "data_dir = {data_dir:?}\nbind = '127.0.0.1:18443'\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n"
+                ),
+            )
+            .expect("configuration");
+            let password_path = temporary.path().join("password");
+            fs::write(&password_path, "synthetic-password").expect("password");
+            fs::set_permissions(&password_path, fs::Permissions::from_mode(0o600))
+                .expect("private password");
+            let admission = AdmittedUserHub::admit(&data_dir).expect("admission");
+            let before = listing(&data_dir);
+            INJECTED_MIGRATION_ROOM.set(Some((
+                tesatlas_hub::runtime::history_rebuild::LiveSourceRows::Counted(12_490_000),
+                AVAILABLE,
+            )));
+            let error = run_macos_migration(
+                &admission,
+                MacMigrationInput {
+                    config_path: &config_path,
+                    source_url: "postgresql://reader@127.0.0.1:9/sourcedb",
+                    car_id: 42,
+                    source_key: None,
+                    new_import_source: true,
+                    postgres_password_file: &password_path,
+                    history_only,
+                    encryption_key_file: None,
+                    access_token_file: None,
+                    refresh_token_file: None,
+                    online_snapshot: true,
+                    preserve_existing_credentials: false,
+                },
+            )
+            .await
+            .expect_err("the volume is short of the import's peak");
+            let text = error.to_string();
+            assert!(text.starts_with("insufficient_free_space: "), "{text}");
+            for named in ["35446221824", "4500000000", "no store or key was created", data_dir.to_str().expect("path")] {
+                assert!(text.contains(named), "{named}: {text}");
+            }
+            assert_eq!(listing(&data_dir), before, "history_only = {history_only}");
+        }
+    }
+}
+
+#[cfg(all(unix, test))]
+mod migration_leftover_tests {
+    use super::*;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use tesatlas_hub::runtime::{
+        history_rebuild::LiveSourceRows, import_room::import_space_need,
+    };
+
+    /// What a killed import left is cleared by the next one, so it counts as
+    /// free: the retry is not refused for the room its own leftovers hold.
+    /// The check itself removes nothing.
+    #[tokio::test]
+    async fn a_killed_imports_capture_does_not_block_its_retry() {
+        const ROWS: u64 = 12_490_000;
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let data_dir = temporary.path().join("data");
+        fs::create_dir(&data_dir).expect("data directory");
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))
+            .expect("private data directory");
+        drop(HubStore::initialize(&data_dir).expect("the killed import's store"));
+        let captures = data_dir.join("packs").join("import-publication");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&captures)
+            .expect("capture directory");
+        let leftover = captures.join(
+            "11111111-1111-4111-8111-111111111111.22222222-2222-4222-8222-222222222222.stage",
+        );
+        fs::write(&leftover, vec![7_u8; 1 << 20]).expect("leftover capture file");
+        let config_path = temporary.path().join("config.toml");
+        fs::write(
+            &config_path,
+            format!(
+                "data_dir = {data_dir:?}\nbind = '127.0.0.1:18443'\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n"
+            ),
+        )
+        .expect("configuration");
+        let password_path = temporary.path().join("password");
+        fs::write(&password_path, "synthetic-password").expect("password");
+        fs::set_permissions(&password_path, fs::Permissions::from_mode(0o600))
+            .expect("private password");
+        let admission = AdmittedUserHub::admit(&data_dir).expect("admission");
+        let required = import_space_need(ROWS, false, false, 512 << 20).refuse_below_bytes;
+        // Short by less than the leftover, then by more.
+        for (short, refused) in [(4_096, false), (2 << 20, true)] {
+            INJECTED_MIGRATION_ROOM.set(Some((LiveSourceRows::Counted(ROWS), required - short)));
+            let error = run_macos_migration(
+                &admission,
+                MacMigrationInput {
+                    config_path: &config_path,
+                    source_url: "postgresql://reader@127.0.0.1:9/sourcedb",
+                    car_id: 42,
+                    source_key: None,
+                    new_import_source: true,
+                    postgres_password_file: &password_path,
+                    history_only: true,
+                    encryption_key_file: None,
+                    access_token_file: None,
+                    refresh_token_file: None,
+                    online_snapshot: true,
+                    preserve_existing_credentials: false,
+                },
+            )
+            .await
+            .expect_err("nothing listens on the source port")
+            .to_string();
+            assert_eq!(error.starts_with("insufficient_free_space: "), refused, "{error}");
+            if refused {
+                assert!(leftover.exists(), "a refusal removes nothing");
+            }
+            fs::write(&leftover, vec![7_u8; 1 << 20]).expect("leftover capture file");
+        }
+    }
+}
+
+#[cfg(all(unix, test))]
+mod migration_room_tests {
+    use super::*;
+    use tesatlas_hub::runtime::history_rebuild::LiveSourceRows;
+
+    const FLOOR: u64 = 512 << 20;
+
+    fn decide(
+        rows: LiveSourceRows,
+        history_only: bool,
+        repeat: bool,
+        available: u64,
+    ) -> Result<Option<String>, String> {
+        migration_room_refusal(rows, history_only, repeat, FLOOR, Path::new("/synthetic"), |_| {
+            Some(available)
+        })
+        .map_err(|refusal| refusal.to_string())
+    }
+
+    /// Only the selected car's exact count may refuse: the catalogue
+    /// estimate counts every car.
+    #[test]
+    fn migration_refuses_on_the_exact_count_only() {
+        assert!(decide(LiveSourceRows::Counted(1_000), false, false, 1).is_err());
+        assert!(decide(LiveSourceRows::Estimated(12_490_000), false, false, 1).is_ok());
+        assert_eq!(decide(LiveSourceRows::Unknown, false, false, 1), Ok(None));
+    }
+
+    /// A history-only repeat builds its head before it commits, so between
+    /// the two figures it warns and starts. A repeat into a Hub that collects
+    /// commits first and keeps the full figure.
+    #[test]
+    fn only_a_history_only_repeat_starts_below_the_full_figure() {
+        let rows = LiveSourceRows::Counted(12_490_000);
+        // What a first import that started with 18 GB free leaves.
+        let between = 15_300_000_000;
+        let warning = decide(rows, true, true, between).expect("starts").expect("warns");
+        for named in ["13026870912", "35446221824", "15300000000"] {
+            assert!(warning.contains(named), "{named}: {warning}");
+        }
+        assert!(decide(rows, true, true, 13_026_870_911).is_err());
+        assert!(decide(rows, false, true, between).is_err());
+        assert!(decide(rows, false, false, between).is_err());
+        assert!(decide(rows, true, false, between).is_err());
+        assert_eq!(decide(rows, true, true, 35_446_221_824), Ok(None));
     }
 }

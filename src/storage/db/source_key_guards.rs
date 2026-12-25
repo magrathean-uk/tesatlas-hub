@@ -37,7 +37,50 @@ fn require_import_source_key_from_stored(
     Ok(())
 }
 
+/// The existing catalogue, admitted and opened read-only; `None` when there
+/// is none.
+fn open_for_import_preflight(data_dir: &Path) -> Result<Option<Connection>, StoreError> {
+    let database_path = data_dir.join("hub.sqlite");
+    let metadata = match fs::symlink_metadata(&database_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::InspectSharedSqlite(error)),
+    };
+    validate_private_store_directory(data_dir)
+        .map_err(|()| StoreError::UnsafeDataDir(data_dir.to_path_buf()))?;
+    admit_shared_sqlite_file(
+        &database_path,
+        &metadata,
+        shared_sqlite_group_id(&database_path)?,
+        false,
+    )?;
+    admit_shared_sqlite_sidecars(&database_path, false)?;
+    let connection = Connection::open_with_flags(
+        &database_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(StoreError::Open)?;
+    configure_read_only(&connection)?;
+    // This existing identity/version admission performs queries only, even
+    // though ordinary startup uses it before opening a writable catalogue.
+    admit_writable_catalogue(&connection)?;
+    Ok(Some(connection))
+}
+
 impl HubStore {
+    /// The capture files an interrupted import's successor must keep: those of
+    /// committed publications and of handback reservations. `None` when there
+    /// is no catalogue or a reservation does not read back. Reads only.
+    pub(crate) fn kept_import_files(
+        data_dir: impl AsRef<Path>,
+    ) -> Result<Option<(ImportPublicationHolds, std::collections::HashSet<PathBuf>)>, StoreError> {
+        let Some(connection) = open_for_import_preflight(data_dir.as_ref())? else {
+            return Ok(None);
+        };
+        let holds = committed_import_publication_holds_in(&connection)?;
+        Ok(handback_candidate_files_in(&connection)?.map(|candidates| (holds, candidates)))
+    }
+
     /// Refuse a changed source key before startup recovery or profile preparation.
     /// The existing catalogue is neither migrated nor repaired. SQLite may
     /// coordinate a WAL reader, as for the ordinary read-only opening contract.
@@ -46,31 +89,9 @@ impl HubStore {
         key: &str,
         new_import_source: bool,
     ) -> Result<(), StoreError> {
-        let data_dir = data_dir.as_ref();
-        let database_path = data_dir.join("hub.sqlite");
-        let metadata = match fs::symlink_metadata(&database_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(StoreError::InspectSharedSqlite(error)),
+        let Some(connection) = open_for_import_preflight(data_dir.as_ref())? else {
+            return Ok(());
         };
-        validate_private_store_directory(data_dir)
-            .map_err(|()| StoreError::UnsafeDataDir(data_dir.to_path_buf()))?;
-        admit_shared_sqlite_file(
-            &database_path,
-            &metadata,
-            shared_sqlite_group_id(&database_path)?,
-            false,
-        )?;
-        admit_shared_sqlite_sidecars(&database_path, false)?;
-        let connection = Connection::open_with_flags(
-            &database_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(StoreError::Open)?;
-        configure_read_only(&connection)?;
-        // This existing identity/version admission performs queries only, even
-        // though ordinary startup uses it before opening a writable catalogue.
-        admit_writable_catalogue(&connection)?;
         // Third always-on review: a recording Hub is not imported into; the
         // operator is told before the source is contacted.
         refuse_while_recording(&connection)?;
@@ -87,6 +108,51 @@ impl HubStore {
         }
         let keys = stored_import_source_keys(&connection)?;
         require_import_source_key_from_stored(&keys, key, new_import_source)
+    }
+
+    /// Whether an import of `car_id` under `key` has committed a history, read
+    /// without changing anything.
+    pub fn has_committed_import_head(
+        data_dir: impl AsRef<Path>,
+        key: &str,
+        car_id: i64,
+    ) -> Result<bool, StoreError> {
+        let Some(connection) = open_for_import_preflight(data_dir.as_ref())? else {
+            return Ok(false);
+        };
+        for table in [
+            crate::db::import_table_names::import_projection_heads_table!(),
+            crate::db::import_table_names::import_projection_state_heads_table!(),
+        ] {
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                    [table],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)?;
+            // A catalogue older than these tables may hold a history this
+            // cannot see, so it is not taken for a first import.
+            if !exists {
+                return Ok(schema_version(&connection)? != 0);
+            }
+            let committed: bool = connection
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM {table} AS head
+                           JOIN source_identities AS source ON source.source_id = head.source_id
+                          WHERE source.source_kind = ?1 AND source.source_key = ?2
+                            AND head.selected_car_id = ?3)"
+                    ),
+                    params![IMPORT_SOURCE_KIND, key, car_id],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)?;
+            if committed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Read-only admission before import preparation. Registration repeats the

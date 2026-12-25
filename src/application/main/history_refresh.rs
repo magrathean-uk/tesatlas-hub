@@ -496,6 +496,9 @@ async fn run_selected_history_pipeline(
 fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportError) -> bool {
     use tesatlas_hub::{
         hub_pack::ProjectionPackError,
+        import_projection_state::SourceDbProjectionStateError,
+        physical_fragments::SourceDbPhysicalFragmentError,
+        physical_publication::SourceDbPhysicalPublicationError,
         source_db_direct::SourceDbDirectError,
         source_db_import::SourceDbImportError,
         source_db_reader::SourceDbReaderError,
@@ -514,6 +517,18 @@ fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportEr
             | SourceDbImportError::Direct(SourceDbDirectError::Reader(SourceDbReaderError::Stage(
                 SourceDbStageError::InsufficientFreeSpace { .. }
             )))
+            | SourceDbImportError::PhysicalPublication(
+                SourceDbPhysicalPublicationError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+                    | SourceDbPhysicalPublicationError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
+                    | SourceDbPhysicalPublicationError::Fragment(
+                        SourceDbPhysicalFragmentError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+                            | SourceDbPhysicalFragmentError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
+                    )
+            )
+            | SourceDbImportError::ProjectionState(SourceDbProjectionStateError::InsufficientFreeSpace { .. })
+            | SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(
+                SourceDbProjectionStateError::InsufficientFreeSpace { .. }
+            ))
     )
 }
 
@@ -648,17 +663,28 @@ mod history_refresh_source_error_tests {
         use tesatlas_hub::{
             hub_pack::ProjectionPackError,
             runtime::history_refresh::HistoryRefreshReason,
+            import_projection_state::SourceDbProjectionStateError,
+            physical_fragments::SourceDbPhysicalFragmentError,
+            physical_publication::SourceDbPhysicalPublicationError,
             source_db_direct::SourceDbDirectError,
             source_db_stage::SourceDbStageError,
         };
         let pack = || ProjectionPackError::InsufficientFreeSpace { required: 2, available: 1 };
         let stage = || SourceDbStageError::InsufficientFreeSpace { required: 2, available: 1 };
+        let state = || SourceDbProjectionStateError::InsufficientFreeSpace { required: 2, available: 1 };
         for error in [
             SourceDbImportError::Pack(pack()),
             SourceDbImportError::Stage(stage()),
             SourceDbImportError::Direct(SourceDbDirectError::Pack(pack())),
             SourceDbImportError::Reader(SourceDbReaderError::Stage(stage())),
             SourceDbImportError::Direct(SourceDbDirectError::Reader(SourceDbReaderError::Stage(stage()))),
+            SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Pack(pack())),
+            SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Stage(stage())),
+            SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Fragment(
+                SourceDbPhysicalFragmentError::Pack(pack()),
+            )),
+            SourceDbImportError::ProjectionState(state()),
+            SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(state())),
         ] {
             assert_eq!(
                 history_refresh_refusal(&error),

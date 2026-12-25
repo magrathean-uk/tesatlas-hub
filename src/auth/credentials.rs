@@ -1536,6 +1536,7 @@ impl LegacyAuthManager {
     ) -> Result<(), LegacyAuthManagerError> {
         let mut now = self.env.now();
         self.adopted = false;
+        self.auth.bound_time_gates(now);
         let _ = self.settle(now);
         // R15: an exchange in flight is waited for, and its result used.
         if self.flight.is_running() {

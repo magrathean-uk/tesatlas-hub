@@ -1615,3 +1615,139 @@ fn widened_charge_changed_after_lineage_requires_restatement() {
         "{outcomes:?}"
     );
 }
+
+/// A capture that finds no room keeps the typed refusal, which a rebuild
+/// names as insufficient free space.
+#[test]
+fn a_capture_short_of_room_keeps_its_reason() {
+    use crate::source_db_stage::{STAGE_AVAILABLE, SourceDbStageError};
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let history = base_history();
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    let run_id = begin_run(&fixture, T);
+    let mut stage = history_stage(root.path(), "short", &history);
+    STAGE_AVAILABLE.set(Some(1));
+    let result = capture_import_publication(
+        &fixture.store,
+        &fixture.gate,
+        run_id,
+        &fixture.binding,
+        stage.stage_mut(),
+        &projected.snapshot.drives,
+        &projected.snapshot.charges,
+        &updates_source(),
+        None,
+    );
+    STAGE_AVAILABLE.set(None);
+    let error = result.expect_err("no room for the capture");
+    assert!(
+        matches!(error, SourceDbImportError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })),
+        "{error:?}"
+    );
+    assert!(capture_files(&fixture).is_empty());
+}
+
+/// The same when the new head of a rebuild or a repeat does not fit.
+#[test]
+fn a_successor_head_short_of_room_keeps_its_reason() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let history = base_history();
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    let (intent, stage, _packs) = commit_captured_import(&fixture, root.path(), "base", &history, T);
+    let updates = updates_source();
+    let mut input = HistoryCatchupInput {
+        intent: &intent,
+        legacy_head: (Uuid::new_v4(), 1, Sha256Digest::of_bytes(b"head")),
+        updates: &updates,
+        drives: &projected.snapshot.drives,
+        charges: &projected.snapshot.charges,
+        stage: Some(stage),
+        policy: CaptureCutoverPolicy::HistorySnapshot,
+    };
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| 0));
+    let result = prepare_history_catchup(
+        &fixture.store, &fixture.cursor_key, &fixture.gate, &mut input, None, false,
+    );
+    crate::hub_pack::TEST_PACK_SPACE.set(None);
+    let error = result.err().expect("no room for the head");
+    assert!(
+        matches!(
+            error,
+            SourceDbImportError::PhysicalPublication(
+                crate::physical_publication::SourceDbPhysicalPublicationError::Pack(
+                    crate::hub_pack::ProjectionPackError::InsufficientFreeSpace { .. }
+                )
+            )
+        ),
+        "{error:?}"
+    );
+}
+
+/// Allocated bytes of one file.
+fn allocated(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).expect("file").blocks() * 512
+}
+
+/// What a killed import left counts as room for the next one, and the settle
+/// step removes it before that import stages anything.
+#[test]
+fn a_killed_imports_files_count_as_room_and_go_first() {
+    use std::os::unix::fs::DirBuilderExt;
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let history = base_history();
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    let run_id = begin_run(&fixture, T);
+    let mut stage = history_stage(root.path(), "killed", &history);
+    // Killed between its capture and its commit.
+    capture_import_publication(
+        &fixture.store,
+        &fixture.gate,
+        run_id,
+        &fixture.binding,
+        stage.stage_mut(),
+        &projected.snapshot.drives,
+        &projected.snapshot.charges,
+        &updates_source(),
+        None,
+    )
+    .expect("capture");
+    // Killed before its intent.
+    let orphan = import_publication_dir(&fixture.store)
+        .join(format!("{}.{}.stage", Uuid::new_v4(), Uuid::new_v4()));
+    std::fs::write(&orphan, vec![7_u8; 1 << 16]).expect("orphan");
+    let staging = fixture.store.imports_dir().join(".staging");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&staging).expect("staging");
+    let staged = staging.join(format!("direct-capture-v1-{}.sqlite", Uuid::new_v4()));
+    write_private_file(&staged, &[7_u8; 1 << 16]).expect("staged capture");
+
+    let files: u64 = capture_files(&fixture)
+        .iter()
+        .map(|name| allocated(&import_publication_dir(&fixture.store).join(name)))
+        .sum::<u64>()
+        + allocated(&staged);
+    let data_dir = fixture.store.imports_dir().parent().expect("data folder").to_owned();
+    assert_eq!(interrupted_import_bytes(&data_dir), files);
+    assert!(orphan.exists() && staged.exists(), "counting removes nothing");
+
+    settle_interrupted_imports(&fixture.store, &fixture.cursor_key, &fixture.gate).expect("settled");
+    assert!(capture_files(&fixture).is_empty(), "{:?}", capture_files(&fixture));
+    assert!(!staged.exists());
+    assert_eq!(interrupted_import_bytes(&data_dir), 0);
+}
+
+/// A committed import's capture finishes its publication: it is not room.
+#[test]
+fn a_committed_imports_capture_is_not_room() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let history = base_history();
+    let (_intent, _stage, _packs) =
+        commit_captured_import(&fixture, root.path(), "base", &history, T);
+    assert!(!capture_files(&fixture).is_empty());
+    let data_dir = fixture.store.imports_dir().parent().expect("data folder").to_owned();
+    assert_eq!(interrupted_import_bytes(&data_dir), 0);
+}

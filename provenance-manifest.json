@@ -356,6 +356,8 @@
         "src/auth/credential_sign_in/messages.rs",
         "src/auth/credential_sign_in/observe.rs",
         "src/auth/credential_sign_in/owner_client.rs",
+        "src/auth/credential_sign_in/owner_session.rs",
+        "src/auth/credential_sign_in/owner_session_tests.rs",
         "src/auth/credential_sign_in/protocol.rs",
         "src/auth/credential_sign_in/scope.rs",
         "src/auth/credential_sign_in/service.rs",

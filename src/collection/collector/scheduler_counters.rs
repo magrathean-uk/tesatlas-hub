@@ -1246,7 +1246,7 @@ impl VehicleScheduler {
             // leave a probe time in the past, or the loop would send it again at loop
             // speed and spend the owner's cap on it.
             let armed = deadline_after(now, K_BILLING_PROBE);
-            self.account.next_billing_probe = Some(armed);
+            self.account.next_account_probe = Some(armed);
             self.account.probe_time_of_the_tick = Some(armed);
         }
         if admission == Admission::Withheld(Withheld::Cap) {
@@ -1254,7 +1254,7 @@ impl VehicleScheduler {
                 // The suspension is not a collecting account, so the cap cannot
                 // be entered; the probe is asked again at the next probe time
                 // (or the new month's, which makes it due at once, R50).
-                self.account.next_billing_probe = Some(deadline_after(now, K_BILLING_PROBE));
+                self.account.next_account_probe = Some(deadline_after(now, K_BILLING_PROBE));
             } else {
                 self.enter_cap_reached();
             }
@@ -1275,7 +1275,7 @@ impl VehicleScheduler {
             && self.account.wait.is_none_or(|(until, _)| now >= until)
             && self
                 .account
-                .next_billing_probe
+                .next_account_probe
                 .is_some_and(|probe| now >= probe)
     }
 
@@ -1317,7 +1317,7 @@ impl VehicleScheduler {
         if self.account.state == AccountState::BillingSuspended {
             // Admitting the list armed the next period. A withheld request
             // leaves the probe due whether the first send went out or not.
-            self.account.next_billing_probe = Some(now);
+            self.account.next_account_probe = Some(now);
             self.account.probe_time_of_the_tick = Some(now);
         }
     }

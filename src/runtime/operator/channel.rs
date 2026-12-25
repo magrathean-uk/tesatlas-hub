@@ -179,6 +179,15 @@ pub enum OperatorRequest {
         vehicle_id: Option<i64>,
         all_vehicles: bool,
     },
+    /// `setup begin`: nothing travels with it.
+    OwnerSignInBegin,
+    /// `setup complete`: the returned address, or `code` and `state`, of the
+    /// begun sign-in; wiped and encoded as a Fleet input is.
+    OwnerSignInComplete {
+        input: FleetSignInInput,
+        vehicle_id: Option<i64>,
+        all_vehicles: bool,
+    },
     /// `setup-fleet begin`: the owner's own application, no secret.
     FleetSignInBegin {
         input: FleetSignInInput,

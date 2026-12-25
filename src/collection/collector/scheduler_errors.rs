@@ -568,6 +568,7 @@ impl VehicleScheduler {
     /// refusal state of C3's own already sends nothing.
     fn enter_credential_stop(&mut self, now: Instant) {
         let _ = now;
+        self.end_refusal_probe();
         if self.account.state != AccountState::Collecting {
             return;
         }
@@ -884,6 +885,9 @@ impl VehicleScheduler {
         supervised_test_log(LoopEvent::DiscoveryFailed);
         if let Some(outcome) = self.credential_outcome_for(error) {
             let delay = self.credential_outcome(None, outcome, now);
+            if matches!(outcome, CredentialOutcome::AuthUnavailable { .. }) {
+                self.refusal_probe_failed(ErrorClass::AuthWait, now);
+            }
             return if self.account.state == AccountState::Collecting {
                 delay
             } else {
@@ -898,6 +902,7 @@ impl VehicleScheduler {
             Some(delay) => delay,
             None => self.discovery_failed(now),
         };
+        self.refusal_probe_failed(class, now);
         if self.account.state == AccountState::Collecting {
             delay
         } else {

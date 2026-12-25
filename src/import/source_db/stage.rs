@@ -52,7 +52,7 @@ impl StageFileKind {
     }
 }
 
-fn direct_capture_file(name: &str) -> bool {
+pub(crate) fn direct_capture_file(name: &str) -> bool {
     let name = name.strip_suffix("-journal").unwrap_or(name);
     let Some(id) = name
         .strip_prefix(DIRECT_CAPTURE_PREFIX)

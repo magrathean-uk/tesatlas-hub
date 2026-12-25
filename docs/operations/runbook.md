@@ -169,6 +169,125 @@ On macOS, press **Command-L** for the bounded combined log and diagnostics view.
 CLI use must run as the signed-in user with the absolute app-embedded binary path;
 see [CLI reference](../guides/cli.md#platform-invocation).
 
+## Check that recording has not stopped
+
+A sleeping car sends nothing, and `/healthz`, `/readyz` and `status` can all
+look well while the Hub records nothing. `recording-check` tells the two apart.
+It applies to continuous recording on Linux (`mode = "always_on"`). It reads the
+configuration and the database, writes nothing, needs no network and works while
+the service runs:
+
+```sh
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml recording-check
+```
+
+It prints one JSON line, with no ID, name, position, address, path or token:
+
+```json
+{"recording":"ok","reasons":[],"oldestContactAgeSeconds":240}
+```
+
+`recording` is `ok` with exit status 0. It is `failed`, or `unknown` when the
+check could not be made, with exit status 1. `oldestContactAgeSeconds` is the
+age of the last accepted contact of the car heard from longest ago. It is `null`
+when some car has no usable contact time, and when the check stopped before it
+looked at the cars.
+
+Each car is judged by itself. Cars you disabled and cars in service are not
+judged. A contact is any read of the car that the Hub stored, account list
+entries included. An unchanged car is stored again at most every 15 minutes, so
+the limit is 30 minutes plus the interval between account lists: 35 minutes with
+the default settings, and longer for Fleet polling with billed lists or with a
+longer `interval_seconds`. The check can therefore take that long to notice a
+stop.
+
+| Reason | What it means and what to do |
+|---|---|
+| `not_always_on` | `[collector]` `mode` is not `always_on`. Set it to record continuously. |
+| `collection_disabled` | `interval_seconds` is 0. Set a positive value, such as 300. |
+| `fleet_telemetry_configured` | A Fleet Telemetry table is configured, which this check cannot judge. Remove it. The configuration loader refuses the table first, so a file that has one reports `config_unreadable`. |
+| `collector_cadence_invalid` | A polling interval breaks a rule. `status` names it; correct it and restart. |
+| `collector_absent`, `collector_stale` | No collector is running, or it stopped renewing its lease. Check the service and its log. Without a stored login no collector starts: check `status` and sign in. |
+| `collector_auth_terminal`, `collector_auth_sign_in_required` | Sign in again; on a server without a screen, [with any browser](collection-windows.md#sign-in-again-on-a-server-without-a-screen). |
+| `collector_auth_waiting` | The sign-in is waiting and nothing is collected. Check `doctor`; a short wait clears by itself. |
+| `collector_auth_configuration_error`, `collector_config_error` | A sign-in or account setting is refused. Check `doctor` and the configuration. |
+| `collector_api_refused` | Tesla refused the Owner API. The Hub asks again by itself; see [A refused Owner API](#a-refused-owner-api). |
+| `collector_provider_refused`, `collector_fleet_access_refused` | Tesla or the provider refused collection. Settle the cause, then run `collector retry`. |
+| `collector_billing_suspended`, `collector_account_locked` | Settle it with Tesla. |
+| `collector_cap_reached` | The monthly Fleet request cap is reached. Raise the cap or wait for the next month. |
+| `collector_fleet_refresh_outcome_unknown` | Reconnect the Fleet credentials. |
+| `collector_stream_audit_failed` | A stream run ended on an audit failure. Check the log and free space. |
+| `credential_store_error` | The stored credentials cannot be used. Run `doctor`. |
+| `catalogue_unavailable`, `lifecycle_quarantined`, `published_content_unservable` | The database or its published data has a fault. Run `doctor`; see [Repair](#repair). |
+| `no_car_recorded` | No car is being recorded. Check the sign-in and the car selection. |
+| `car_removed` | A car is missing from the account list. Check the account. If it has left you, run `control settings --enabled false` (with `--vehicle-id` when there are several cars). |
+| `car_paused` | The collector paused a car. Settle the cause, then run `collector resume`. |
+| `contact_missing`, `contact_stale` | A car was never heard from, or not within the limit. Check the network, Tesla's service and the log. |
+| `capture_stalled` | An active car stopped sending new data. See [Continuous recorder progress](#continuous-recorder-progress). |
+| `capture_quarantined` | A car's recorded session is held aside. Run `repair` and check its report. |
+| `clock_skew` | A stored time is ahead of this machine's clock. Check time synchronisation. |
+| `low_free_space`, `free_space_unknown` | The data volume has 128 MiB or less free, or cannot be measured. Free space or expand the volume. |
+| `config_unreadable`, `store_unreadable`, `read_failed` | The check could not be made. Run it as `tesatlas`, then run `doctor`, which also says why a configuration is refused. |
+
+### Run it every five minutes
+
+Alarm after two failures in a row: a restart or a short wait can fail one check.
+Report each success to a monitor on another machine, and let that monitor raise
+the alarm when two reports are missing. It then also notices a dead machine, a
+lost network and a stopped timer.
+
+With a systemd timer, create `/etc/systemd/system/tesatlas-recording-check.service`.
+`ExecStartPost` runs only when the check exits 0. Replace the address with your
+monitor's, and install `curl`:
+
+```ini
+[Unit]
+Description=Check that Tesatlas Hub is recording
+
+[Service]
+Type=oneshot
+User=tesatlas
+ExecStart=/usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml recording-check
+ExecStartPost=/usr/bin/curl -fsS -m 20 https://monitor.example/ping/YOUR-CHECK
+```
+
+Then create `/etc/systemd/system/tesatlas-recording-check.timer`:
+
+```ini
+[Unit]
+Description=Run the Tesatlas Hub recording check
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl daemon-reload
+systemctl enable --now tesatlas-recording-check.timer
+journalctl -u tesatlas-recording-check.service -n 20 --no-pager
+```
+
+In the monitor, expect a report every five minutes and allow one to be missed.
+The reasons stay in this machine's journal. A monitoring agent can run the same
+command as `tesatlas` instead and alarm on two non-zero exits in a row.
+
+### A refused Owner API
+
+`collector_api_refused` means that Tesla refused the Owner API. The Hub checks again
+by itself, with one car list after an hour and then every 6 hours, and resumes
+collection when Tesla answers it. `tesatlas-hub collector retry` asks at once, at
+most once an hour. If the sign-in service itself refused, or the account is signed
+out, nothing is asked: sign in again. While `status` asks you to sign in again but
+the access token still works, the checks go on with that token. The log line
+`owner_api_resumed` marks the recovery. See
+[When collection stops or a car is held](../guides/configuration.md#when-collection-stops-or-a-car-is-held).
+
 ## Start, stop, and restart
 
 On Debian, service-management commands require administrator authority:

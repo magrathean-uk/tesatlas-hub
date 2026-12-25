@@ -5,6 +5,27 @@ thread_local! {
     pub(crate) static INTERRUPT_SPOOL_UNLINK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The bytes that `recover_stale_import_generation_spools` frees below `root`.
+/// Reads only, and counts nothing it cannot read.
+pub(crate) fn stale_import_generation_spool_bytes(root: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let folder = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_dir())
+            .then(|| std::fs::read_dir(path).ok())
+            .flatten()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    folder(&root.join(STAGING_DIRECTORY).join(IMPORT_GENERATION_NAMESPACE))
+        .flat_map(|run| folder(&run))
+        .filter_map(|file| std::fs::symlink_metadata(file).ok())
+        .filter(std::fs::Metadata::is_file)
+        .fold(0, |bytes, file| bytes.saturating_add(file.blocks().saturating_mul(512)))
+}
+
 /// Remove only the v1 spool runs whose ownership can be proved without
 /// following symlinks. The caller must already hold the Hub publication gate:
 /// a live direct import holds that same gate for its complete capture and

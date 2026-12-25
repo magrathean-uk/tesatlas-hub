@@ -150,7 +150,7 @@ impl AccountState {
             // text offers none; an ordinary retry does not lift it, only a fresh
             // sign-in or a change of the collection settings does.
             Self::OwnerApiRefused => {
-                "Tesla has refused the Owner API. Collection is stopped and no other source is started; a retry alone does not resume it: sign in to Tesla again or change the collection settings."
+                "Tesla has refused the Owner API. Collection is stopped and no other source is started. The Hub asks again after an hour and then every six hours, unless the sign-in itself was refused. You can also sign in to Tesla again or change the collection settings."
             }
             Self::ProviderRefused => {
                 "The data provider has refused the Hub (a subscription or authorisation matter at the provider). Collection is stopped until it is resolved there and collection is retried."
@@ -291,7 +291,8 @@ impl VehicleScheduler {
     }
 
     /// Move the account into a state that waits for the owner or for Tesla (C3
-    /// R48 to R50). One event, one row write and one gap per entry (R10, R8):
+    /// R48 to R50). A refusal answered on the wire is then given its probe by the
+    /// caller ([`Self::arm_refusal_probe`]). One event, one row write and one gap per entry (R10, R8):
     /// repeating the state emits nothing, except that a billing suspension
     /// re-arms its probe, which every further 402 answers. Only a collecting
     /// account enters a state: a request still in flight when the first refusal
@@ -304,25 +305,25 @@ impl VehicleScheduler {
         class: ErrorClass,
         http_status: Option<u16>,
         now: Instant,
-    ) {
+    ) -> bool {
         if self.account.state == state && self.account.state_reason == reason {
             if state == AccountState::BillingSuspended {
-                self.account.next_billing_probe = Some(deadline_after(now, K_BILLING_PROBE));
+                self.account.next_account_probe = Some(deadline_after(now, K_BILLING_PROBE));
             }
-            return;
+            return false;
         }
         if self.account.state != AccountState::Collecting {
-            return;
+            return false;
         }
         let wall_ms = self.wall_or_last();
         self.account.state = state;
         self.account.state_reason = reason;
         self.account.state_since_ms = wall_ms;
-        self.account.next_billing_probe =
+        self.account.next_account_probe =
             (state == AccountState::BillingSuspended).then(|| deadline_after(now, K_BILLING_PROBE));
         self.account.list_wanted = None;
         self.account.list_floor = None;
-        let next_in_ms = self.account.next_billing_probe.map(|probe| {
+        let next_in_ms = self.account.next_account_probe.map(|probe| {
             u64::try_from(probe.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
         });
         tracing::info!(
@@ -337,6 +338,7 @@ impl VehicleScheduler {
             http_status,
             "collector transition"
         );
+        true
     }
 
     /// The account's own failure of a class that changes its state (C3 R48 to
@@ -369,7 +371,15 @@ impl VehicleScheduler {
                     _ => RefusalCause::Forbidden,
                 };
                 let (state, reason) = self.refusal_for(cause);
-                self.enter_account_state(state, reason, class, status, now);
+                let entered = self.enter_account_state(state, reason, class, status, now);
+                if matches!(
+                    cause,
+                    RefusalCause::CredentialUnitOwnerApi | RefusalCause::CredentialUnitClient
+                ) {
+                    self.end_refusal_probe();
+                } else if entered {
+                    self.arm_refusal_probe(now);
+                }
                 CONTROL_SETTINGS_REFRESH
             }
             ErrorClass::FleetAccess => {
@@ -430,7 +440,9 @@ impl VehicleScheduler {
         } else {
             ErrorClass::OwnerApiRefusal
         };
-        self.enter_account_state(state, reason, class, Some(403), now);
+        if self.enter_account_state(state, reason, class, Some(403), now) {
+            self.arm_refusal_probe(now);
+        }
         CONTROL_SETTINGS_REFRESH
     }
 
@@ -477,7 +489,9 @@ impl VehicleScheduler {
         } else {
             ErrorClass::OwnerApiRefusal
         };
-        self.enter_account_state(state, reason, class, Some(403), now);
+        if self.enter_account_state(state, reason, class, Some(403), now) {
+            self.arm_refusal_probe(now);
+        }
     }
 
     /// Any successful answer to the billing probe resumes collection (C3 R50): the
@@ -494,7 +508,7 @@ impl VehicleScheduler {
         self.account.state = AccountState::Collecting;
         self.account.state_reason = "billing_resumed";
         self.account.state_since_ms = wall_ms;
-        self.account.next_billing_probe = None;
+        self.account.next_account_probe = None;
         // The tick that resumed has no probe time to keep (B2 apply, hub fix pass 2,
         // F2-2): if its commit fails, the baseline's due probe asks again once the
         // store's wait is over, as before R3C-03 (a re-arm of the answered probe would
@@ -517,7 +531,7 @@ impl VehicleScheduler {
     /// tracker of the request counter (R25) calls this once per month.
     fn note_new_month(&mut self, now: Instant) {
         if self.account.state == AccountState::BillingSuspended {
-            self.account.next_billing_probe = Some(now);
+            self.account.next_account_probe = Some(now);
             tracing::debug!(
                 target: "collector.decision",
                 vehicle = "account",
@@ -560,6 +574,7 @@ impl VehicleScheduler {
                     ErrorClass::OwnerApiRefusal
                 };
                 self.enter_account_state(state, reason, class, None, now);
+                self.end_refusal_probe();
                 if let Some(id) = id {
                     self.release_after_account_failure(id, class, now);
                 }
@@ -601,6 +616,7 @@ impl VehicleScheduler {
                     ErrorClass::OwnerApiRefusal
                 };
                 self.enter_account_state(state, reason, class, None, now);
+                self.end_refusal_probe();
             }
         }
     }
@@ -791,8 +807,14 @@ impl VehicleScheduler {
     /// a removal that one partial answer caused. At `K_REMOVE_LISTS` absences the
     /// car is `Removed`: no requests, its stream stopped, its history kept, the
     /// status saying it is not in the Tesla account.
+    ///
+    /// A car that answered since the previous list, with a successful read or a
+    /// stream frame, is not absent: the list is wrong about it and its absences
+    /// start again. A list that the car's own 404 asked for counts whatever the
+    /// car sent.
     fn note_unlisted(&mut self, present: &BTreeSet<VehicleId>, now: Instant) {
         let inventory = self.timing.inventory;
+        let previous_list = self.account.last_discovery;
         let ids: Vec<VehicleId> = self
             .vehicles
             .iter()
@@ -809,6 +831,17 @@ impl VehicleScheduler {
             let Some(vehicle) = self.vehicles.get_mut(&id) else {
                 continue;
             };
+            let answered = vehicle
+                .last_success
+                .map(|(at, _)| at)
+                .into_iter()
+                .chain(vehicle.stream.last_frame)
+                .any(|at| previous_list.is_none_or(|previous| at > previous));
+            if answered && !vehicle.not_found_check {
+                vehicle.missing_lists = 0;
+                vehicle.missing_last = None;
+                continue;
+            }
             let spaced = vehicle.not_found_check
                 || vehicle
                     .missing_last
@@ -1114,23 +1147,23 @@ impl VehicleScheduler {
 
     /// `retry_collection` (C3 R65).
     ///
-    /// Owner API refused is the exception (M04-T01, review round 2 finding 5): an
-    /// ordinary retry with the same credentials and configuration would only be
-    /// refused again, so it lifts nothing, makes no list due and sends nothing. The
-    /// action is still marked applied. Only a fresh sign-in or a configuration change
-    /// lifts the refusal, at the next start (C3 R7).
+    /// Owner API refused is the exception: a retry lifts nothing and only asks
+    /// for the probe's one list at once, at most once an hour
+    /// (`scheduler_refusal.rs`). After a stop of the credential unit it sends
+    /// nothing. The action is marked applied either way.
     fn owner_retry(&mut self, now: Instant) {
         let wall_ms = self.wall_or_last();
         let from = self.account.state;
         if self.owner_api_refused() {
+            let asked = self.ask_refusal_probe(now);
             tracing::info!(
                 target: "collector.decision",
                 vehicle = "account",
                 from = from.code(),
                 to = from.code(),
                 reason = "owner_retry",
-                gated = true,
-                "collector retry refused: Owner API refused needs a fresh sign-in or a configuration change"
+                gated = !asked,
+                "collector retry of a refused account"
             );
             return;
         }
@@ -1148,7 +1181,7 @@ impl VehicleScheduler {
             self.account.state = AccountState::Collecting;
             self.account.state_reason = "owner_retry";
             self.account.state_since_ms = wall_ms;
-            self.account.next_billing_probe = None;
+            self.account.next_account_probe = None;
         }
         self.account.wait = None;
         self.account.provider_until = None;

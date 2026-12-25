@@ -536,6 +536,12 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
     let request = match command {
         #[cfg(unix)]
         Command::Setup {
+            step: Some(step),
+            ..
+        } => return run_owner_setup_step(stream, data, step),
+        #[cfg(unix)]
+        Command::Setup {
+            step: None,
             vehicle_id,
             all_vehicles,
         } => {
@@ -813,6 +819,19 @@ fn start_window_authority(
     Ok(operator::authority::start_service_authority(data_dir, home)?)
 }
 
+/// The service's always-on authority, with the same test-build exception as
+/// [`start_window_authority`] for the folder of its claims.
+#[cfg(unix)]
+fn start_always_on_window_authority(
+    data_dir: &Path,
+) -> Result<std::sync::Arc<tesatlas_hub::collection::window::WindowController>, Box<dyn std::error::Error>> {
+    #[cfg(feature = "journey-doubles")]
+    if let Some(authority) = journey_doubles::active()?.and_then(|doubles| doubles.start_always_on(data_dir)) {
+        return Ok(authority);
+    }
+    Ok(operator::authority::start_always_on_authority(data_dir)?)
+}
+
 /// The service's trust authority (the issuer pin and the owner's
 /// confirmation), with the same test-build exception as
 /// [`start_window_authority`].
@@ -857,6 +876,8 @@ struct HubServiceBackend {
     /// nothing puts it back only if no begin or completed redeem came in
     /// between (M09-T19 R1).
     fleet_sign_in: tesatlas_hub::auth::credential_sign_in::FleetSignInSlot,
+    /// The owner sign-in `setup begin` started and `setup complete` finishes.
+    owner_sign_in: tesatlas_hub::auth::credential_sign_in::OwnerSignInSlot,
 }
 
 #[cfg(unix)]
@@ -961,17 +982,20 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
             }),
         );
         drop(material);
-        let mut report = report?;
-        // The Hub's own login is stored: this Hub is set up (finding 2).
-        let installation = self.store.installation_id().map_err(|error| {
-            OperatorRefusal::new("setup_marker_unavailable", error.to_string())
-        })?;
-        tesatlas_hub::storage::setup_marker::record(&self.data_dir, installation)
-            .map_err(|error| OperatorRefusal::new("setup_marker_unavailable", error.to_string()))?;
-        if self.admitted_idle && report["vehicleDiscovery"] == "configured" {
-            report["collectionIntervalSeconds"] = self.complete_fresh_install()?.into();
-        }
-        Ok(report)
+        self.record_owner_setup(report?)
+    }
+
+    fn owner_sign_in_begin(&self) -> Result<serde_json::Value, OperatorRefusal> {
+        self.begin_owner_setup()
+    }
+
+    fn owner_sign_in_complete(
+        &self,
+        input: FleetSignInInput,
+        vehicle_id: Option<i64>,
+        all_vehicles: bool,
+    ) -> Result<serde_json::Value, OperatorRefusal> {
+        self.complete_owner_setup(input, vehicle_id, all_vehicles)
     }
 
     /// `setup-fleet begin` (M09-T09): records the Fleet sign-in's binding in
@@ -1690,6 +1714,7 @@ impl StoreCommand {
             | Command::ServingCheck { .. }
             | Command::Doctor
             | Command::Status
+            | Command::RecordingCheck
             | Command::ConfigDataDirectory
             | Command::Control { .. }
             | Command::Collector { .. }

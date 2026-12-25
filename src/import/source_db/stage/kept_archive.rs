@@ -583,6 +583,23 @@ impl SourceDbStage {
         Self::decode_kept_archive_into(kept_dir, file_name, expected, None)
     }
 
+    /// The free-space floor the archive's header records. Reads the header
+    /// only and verifies nothing else: the decode does that.
+    pub(crate) fn kept_archive_floor(
+        kept_dir: &Path,
+        file_name: &str,
+    ) -> Result<u64, SourceDbStageError> {
+        let kept = open_private_directory(kept_dir)?;
+        let archive_path = kept.path.join(file_name);
+        let (descriptor, _) =
+            open_private_stage_file_at(&kept, file_name.as_ref(), &archive_path, false)?;
+        let mut header = [0_u8; HEADER_BYTES];
+        std::fs::File::from(descriptor).read_exact(&mut header).map_err(|_| {
+            SourceDbStageError::KeptArchiveInvalid("the kept archive's header is truncated")
+        })?;
+        Ok(KeptArchiveHeader::decode(&header)?.limits.minimum_free_bytes)
+    }
+
     /// Decode from the opened archive directly to a fresh private stage.
     /// A separate working root is only for a gate-held direct import.
     /// It lets the next import reclaim a crash-interrupted decode of the

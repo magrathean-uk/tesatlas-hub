@@ -50,6 +50,13 @@ async fn run_cli(cli: Cli) -> ExitCode {
             &mut std::io::stderr().lock(),
         ));
     }
+    // `recording-check` is answered before the journal and logging too: a
+    // monitor reads its one line and exit status, and it writes nothing.
+    #[cfg(unix)]
+    if matches!(&cli.command, Command::RecordingCheck) {
+        let config_path = cli.config.clone().unwrap_or_else(default_config_path);
+        return ExitCode::from(answer_recording_check(&config_path, &mut std::io::stdout().lock()));
+    }
     use tesatlas_hub::runtime::development_event_log as dev;
     if dev::initialize().is_err() {
         eprintln!("tesatlas-hub: development journal unavailable");
@@ -118,6 +125,17 @@ async fn run_cli(cli: Cli) -> ExitCode {
     }
     let mut stderr = std::io::stderr();
     ExitCode::from(if fleet { report_fleet_outcome(result, &mut stderr) } else { report_outcome(result, &mut stderr) })
+}
+
+/// Writes the `recording-check` line and gives its exit status: 0 only when
+/// recording is fine and the line was written.
+#[cfg(unix)]
+fn answer_recording_check(config_path: &Path, stdout: &mut impl std::io::Write) -> u8 {
+    use tesatlas_hub::runtime::recording_check;
+    let report = recording_check::check(config_path);
+    let written = serde_json::to_string(&report)
+        .is_ok_and(|line| writeln!(stdout, "{line}").is_ok());
+    u8::from(!(written && report.recording == recording_check::Verdict::Ok))
 }
 
 /// The exit status of a finished `setup-fleet` verb. A refusal is the

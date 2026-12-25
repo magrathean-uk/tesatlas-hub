@@ -7,6 +7,34 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- A new `recording-check` command tells a sleeping car from recording that has
+  stopped. It prints one JSON line without identifiers and exits 1 when something
+  is wrong or cannot be told. `status` now shows `lastContactMs` for each car in
+  `recorderProgress`. See the
+  [runbook](../operations/runbook.md#check-that-recording-has-not-stopped).
+- A passing refusal of the Owner API no longer stops collection until you act. The Hub
+  asks for the car list after an hour and then every 6 hours, also after a restart,
+  and resumes on the first answer. `collector retry` asks once at once, at most once
+  an hour. A refusal or stop from the sign-in itself is not asked again, and a
+  refusal recorded by an earlier version stays until you act.
+- A car that still answers is no longer removed because two car lists left it out.
+- A host clock that was more than about four hours ahead and is then corrected no
+  longer holds back the next sign-in renewal for as long as it was wrong. A smaller
+  lead is still waited out.
+- A server without a screen can sign in again with the Legacy (Owner API) login:
+  `setup begin` prints the address to open in any browser, and `setup complete`
+  reads the address the browser lands on from a prompt or standard input. `setup`
+  with ready-made sign-in material works as before. On Linux, set the
+  `[collector]` interval first: the sign-in does not change it, and
+  `setup complete` reports `collection_interval_unavailable` while it is 0.
+- An import that cannot fit on the disk is now refused before it creates a store or
+  key, with `insufficient_free_space`, the bytes needed, the bytes free and the folder.
+  A Hub that collects asks as much as a rebuild; a history-only Hub asks for less, and
+  warns when a repeat starts below the rebuild's figure. What an interrupted import left
+  in its staging folders counts as free, because the next one removes it. A hand-back
+  is refused before it unpacks its archive if that cannot fit, and before it builds a
+  new history if that cannot, and a rebuild that runs short keeps the reason
+  `insufficient_free_space` instead of `import_failed`.
 - A stop no longer cuts off a token exchange with Tesla, which could cost the
   sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
   that was cut off on one sign-in no longer blocks the other one after a restart.
@@ -82,6 +110,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Collection
 
+- The log has one line when a charge starts and one when it ends, with the rule that
+  did it, the car's charging state, the kind of reading, the power and the seconds since
+  the previous sample. It names no car or place.
 - The collector rests while a parked car's stream is silent, instead of running a full
   pass ten times a second. A stream that sends one frame and then goes silent no
   longer counts as stable.
@@ -101,6 +132,10 @@ With the direct owner sign-in and always-on recording on Linux:
   healthy, not every 60, and an active fast charge is read every five seconds. This
   sends more requests to Tesla. Set `driving_stream_poll_seconds = 60` and
   `charging_poll_seconds = 10` to keep the earlier intervals.
+- While every car sleeps, the vehicle list is asked for every 30 seconds, not every two:
+  2,880 requests a day at most instead of 43,200. A drive that begins right after a
+  wake can lose its first 30 seconds. Set `sleeping_poll_seconds` for another interval;
+  a value that is already in the configuration stays.
 - Positions that arrive late from the stream fill the gap they belong to in the same
   drive, also when a full reading came in between. They never move the end of the drive
   or the car's current position.

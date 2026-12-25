@@ -197,7 +197,8 @@ async fn ct42_a_fleet_named_403_on_the_list_refuses_the_owner_api_at_once() {
                 restarted_scheduler(crate::config::CollectorMode::Legacy, wall);
             reloaded.load(&snapshot_of(&bed.store, hub, DS_FP_A), t);
             assert_eq!(reloaded.account.state, AccountState::OwnerApiRefused);
-            assert!(!reloaded.discovery_due(t + Duration::from_secs(3_600)));
+            assert!(!reloaded.discovery_due(t), "a restart asks nothing early");
+            assert!(reloaded.discovery_due(t + Duration::from_secs(3_600)));
             assert!(reloaded.due_vehicles(t).is_empty());
             let stored = bed.k6_account_row().expect("row after reload");
             assert_eq!(stored.state, "owner_api_refused");
@@ -479,13 +480,14 @@ async fn ct43_a_410_refuses_the_owner_api_stores_its_row_and_survives_a_restart(
             reloaded.load(&snapshot_of(&bed.store, hub, DS_FP_A), t);
             assert_eq!(reloaded.account.state, AccountState::OwnerApiRefused);
             assert_eq!(reloaded.account.state_reason, "owner_api_gone");
-            assert!(!reloaded.discovery_due(t + Duration::from_secs(3_600)));
+            assert!(!reloaded.discovery_due(t), "a restart asks nothing early");
+            assert!(reloaded.discovery_due(t + Duration::from_secs(3_600)));
         })
         .await;
 }
 
 #[tokio::test]
-async fn ct45_a_mode_change_resets_the_refusal_and_an_owner_retry_does_not() {
+async fn ct45_a_mode_change_resets_the_refusal_and_an_owner_retry_lifts_nothing() {
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam.clone(), async {
@@ -527,8 +529,8 @@ async fn ct45_a_mode_change_resets_the_refusal_and_an_owner_retry_does_not() {
             fleet.load(&snapshot_of(&bed.store, hub, DS_FP_B), t);
             assert_eq!(fleet.account.state, AccountState::Collecting);
 
-            // An ordinary owner retry (same login, same configuration) lifts nothing
-            // and makes no list due (M04-T01, review round 2 finding 5).
+            // An ordinary owner retry (same login, same configuration) lifts nothing;
+            // it only asks for the probe's one list.
             let mut bed = TickBed::k6_online_bed(crate::config::CollectorMode::Legacy, 1).await;
             bed.advance(Duration::from_secs(60));
             bed.transition_tick(|scheduler, now| {
@@ -548,8 +550,8 @@ async fn ct45_a_mode_change_resets_the_refusal_and_an_owner_retry_does_not() {
             );
             assert_eq!(bed.scheduler.account.state, AccountState::OwnerApiRefused);
             assert_eq!(bed.scheduler.account.state_reason, "owner_api_gone");
-            assert!(!bed.scheduler.discovery_due(now), "no list is due");
-            assert!(!bed.scheduler.discovery_due(now + Duration::from_secs(60)));
+            assert!(bed.scheduler.discovery_due(now), "one list is asked for");
+            assert!(!bed.scheduler.requests_allowed(now));
         })
         .await;
 }
@@ -1004,8 +1006,20 @@ async fn ct72_f_an_external_pair_write_resets_a_stored_refusal_before_c5_starts(
             })
             .await;
             assert_eq!(bed.k6_account_row().expect("row").state, "owner_api_refused");
-            // The same credentials: the refusal stands, and the unit restores its
+            // The same credentials: the refusal stands. It is Tesla's answer on the
+            // wire with a probe to come, so the unit is not stopped by it.
+            let wire = ct72_start(&bed, &config);
+            let mut unit = ct72_unit(&bed.store, &dir, crate::legacy_auth::AuthMode::Tesla, &token_url);
+            unit.apply_collector_start(&wire.credential_view());
+            assert_eq!(ct72_state_of(&unit), "ready");
+            drop(unit);
+            // Without a probe time (the sign-in's own refusal) the unit restores its
             // `api_refused` from the row.
+            bed.store
+                .open()
+                .expect("catalogue")
+                .execute("UPDATE collector_account_state SET next_probe_ms = NULL", [])
+                .expect("no probe time");
             let same = ct72_start(&bed, &config);
             assert!(!same.account_reset);
             assert_eq!(bed.k6_account_row().expect("row").state, "owner_api_refused");
@@ -1876,7 +1890,7 @@ async fn k6_wait_for(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ct66_the_owner_loop_refuses_after_a_repeated_403_and_an_owner_retry_sends_nothing() {
+async fn ct66_the_owner_loop_refuses_after_a_repeated_403_and_an_owner_retry_asks_once() {
     use crate::{
         credentials::{LegacyAuthManager, OwnerTokens},
         owner_api::OwnerApi,
@@ -2021,8 +2035,8 @@ async fn ct66_the_owner_loop_refuses_after_a_repeated_403_and_an_owner_retry_sen
         "no request while refused"
     );
     // The owner's ordinary retry (same login, same configuration) is applied within a
-    // settings refresh and marked applied, but lifts nothing and sends nothing (M04-T01,
-    // review round 2 finding 5): only a fresh sign-in or a configuration change does.
+    // settings refresh and marked applied. It lifts nothing and asks for one list,
+    // without a refresh.
     let lists_before = wire.calls.load(Ordering::SeqCst);
     let tokens_before = wire.token_calls.load(Ordering::SeqCst);
     store
@@ -2050,7 +2064,7 @@ async fn ct66_the_owner_loop_refuses_after_a_repeated_403_and_an_owner_retry_sen
         )
         .expect("applied actions");
     assert_eq!(applied, 1, "the retry row is applied");
-    assert_eq!(wire.calls.load(Ordering::SeqCst), lists_before, "no list after the retry");
+    assert_eq!(wire.calls.load(Ordering::SeqCst), lists_before + 1, "one list for the retry");
     assert_eq!(wire.token_calls.load(Ordering::SeqCst), tokens_before, "no token request");
     assert_eq!(after.account, "owner_api_refused", "still refused");
     shutdown_tx.send(()).expect("shutdown");

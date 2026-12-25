@@ -14,8 +14,11 @@ use uuid::Uuid;
 use super::{
     LegacyAuth, LegacyAuthError,
     attempt::{BeginFailure, ExchangeKind, ExchangeResult, PendingClose, SuccessorPair},
-    rejection::HolderKind,
-    schedule::{CLIENT_REFUSAL_LIMIT, RetryPlan, plan_for_reason, refreshed_form_due, retry_delay},
+    rejection::{HolderKind, REJECTION_PAUSE_SECONDS},
+    schedule::{
+        CLIENT_REFUSAL_LIMIT, RETRY_AFTER_MAX_SECONDS, RetryPlan, SLOW_RETRY_SECONDS,
+        plan_for_reason, refreshed_form_due, retry_delay,
+    },
     state::{
         AuthState, AuthStatus, AuthStop, CLOCK_RECHECK_SECONDS, FuseSnapshot,
         MIN_REFRESH_INTERVAL_SECONDS, ObserverReason, PERSISTENCE_RETRY_SECONDS, StatusReason,
@@ -59,6 +62,24 @@ pub(crate) enum Applied {
     Adopt { external: bool },
 }
 
+/// How much further ahead than its own longest wait a time gate must lie before
+/// it is taken for a clock that was corrected backwards. A gate is a wall time, so
+/// pulling it in after a backwards step would let it open early once the clock came
+/// forward again. Steps up to this size therefore change nothing. The limit: a
+/// clock that ran ahead by less than this is still waited out.
+const CLOCK_STEP_MARGIN_SECONDS: i64 = 3 * 3_600;
+
+/// `time`, or `now + longest` when it lies further ahead than that by more than
+/// the margin.
+pub(crate) fn bound_time_gate(time: i64, now: i64, longest: i64) -> i64 {
+    let bound = now.saturating_add(longest);
+    if time > bound.saturating_add(CLOCK_STEP_MARGIN_SECONDS) {
+        bound
+    } else {
+        time
+    }
+}
+
 impl LegacyAuth {
     /// R29: the access token is sent only while `usable_until` is unknown or has
     /// not passed.
@@ -99,8 +120,43 @@ impl LegacyAuth {
         self.retry_at.is_some() || self.startup_refresh_pending || self.pending_successor.is_some()
     }
 
+    /// Pull back every time gate that lies far further ahead than its own longest
+    /// wait ([`bound_time_gate`]), which a corrected clock causes: a server
+    /// that ran a day ahead must not hold the next refresh for a day while its
+    /// token dies. The value is stored, so the wait then runs out. It moves only
+    /// times; a stop, an exchange in flight and a pending write are untouched.
+    pub(crate) fn bound_time_gates(&mut self, now: i64) {
+        // The floor of R38: with a clock that reads before it, nothing is moved.
+        if !clock_is_valid(now) {
+            return;
+        }
+        let bound = |time: &mut Option<i64>, longest: i64| {
+            if let Some(time) = time {
+                *time = bound_time_gate(*time, now, longest);
+            }
+        };
+        let longest_persist = PERSISTENCE_RETRY_SECONDS[PERSISTENCE_RETRY_SECONDS.len() - 1];
+        let longest_persist = i64::try_from(longest_persist).unwrap_or(i64::MAX);
+        bound(&mut self.retry_at, RETRY_AFTER_MAX_SECONDS.max(SLOW_RETRY_SECONDS));
+        // The gate is the interval after this time, which is then at most one
+        // interval from now.
+        bound(&mut self.last_success_at, 0);
+        bound(&mut self.hold_until, REJECTION_PAUSE_SECONDS);
+        // These two guard writes to the Hub's own store, never a request: opening
+        // early costs nothing, while waiting keeps a rotated token in memory only.
+        for time in [&mut self.persist_retry_at, &mut self.close_retry_at] {
+            *time = time.map(|time| time.min(now.saturating_add(longest_persist)));
+        }
+        self.token_requests_not_before = bound_time_gate(
+            self.token_requests_not_before,
+            now,
+            MIN_REFRESH_INTERVAL_SECONDS,
+        );
+    }
+
     /// R16: why a token request may not start now, or `None` when it may.
-    pub(crate) fn gate(&self, now: i64, in_flight: bool) -> Option<Block> {
+    pub(crate) fn gate(&mut self, now: i64, in_flight: bool) -> Option<Block> {
+        self.bound_time_gates(now);
         if in_flight {
             return Some(Block::InFlight);
         }

@@ -668,6 +668,23 @@ fn publication_gate_rejects_an_incompatible_existing_lock_inode() {
 }
 
 #[test]
+fn a_copy_of_the_descriptor_does_not_keep_the_publication_gate_busy() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store initializes");
+    let gate = store.try_acquire_publication_gate().expect("first gate");
+    let copy = gate._file.try_clone().expect("the copy a starting child holds");
+    assert!(matches!(
+        store.try_acquire_publication_gate(),
+        Err(StoreError::PublicationGateBusy)
+    ));
+    drop(gate);
+    store
+        .try_acquire_publication_gate()
+        .expect("the gate is free once its holder has let go");
+    drop(copy);
+}
+
+#[test]
 fn a_busy_heartbeat_leaves_time_for_scheduled_reads_and_can_renew_after_release() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");

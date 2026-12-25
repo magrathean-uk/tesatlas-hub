@@ -7,3 +7,4 @@ include!("credential_sign_in_entry_tests.rs");
 include!("credential_service_pause_tests.rs");
 include!("credential_sign_in_exchange_tests.rs");
 include!("operator_window_tests.rs");
+include!("owner_sign_in_cli_tests.rs");

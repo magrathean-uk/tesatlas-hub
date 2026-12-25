@@ -19,11 +19,11 @@ use crate::{
 
 const VERIFIER: &str = "synthetic-verifier-0001-abcdefghijklmnopqrstuvwxyz-0123456789";
 const OTHER_VERIFIER: &str = "synthetic-verifier-0002-abcdefghijklmnopqrstuvwxyz-0123456789";
-const ACCESS: &str = "exchange-access-0001";
-const REFRESH: &str = "exchange-refresh-0001";
+pub(in crate::auth::credential_sign_in) const ACCESS: &str = "exchange-access-0001";
+pub(in crate::auth::credential_sign_in) const REFRESH: &str = "exchange-refresh-0001";
 const ID_TOKEN: &str = "exchange-id-0001";
 
-fn valid_answer() -> String {
+pub(in crate::auth::credential_sign_in) fn valid_answer() -> String {
     format!(r#"{{"access_token":"{ACCESS}","refresh_token":"{REFRESH}","id_token":"{ID_TOKEN}","expires_in":28800,"token_type":"Bearer"}}"#)
 }
 
@@ -54,7 +54,7 @@ fn owner_code_request_body_is_built_at_its_exact_length() {
 
 /// How the stub answers one request.
 #[derive(Clone)]
-enum Reply {
+pub(in crate::auth::credential_sign_in) enum Reply {
     /// A fixed status and JSON body.
     Json(u16, String),
     /// The issuer's own checks: the verifier must be `VERIFIER` and the
@@ -67,10 +67,10 @@ enum Reply {
 }
 
 /// A loopback token endpoint that counts connections and keeps each request.
-struct Stub {
-    url: String,
+pub(in crate::auth::credential_sign_in) struct Stub {
+    pub(in crate::auth::credential_sign_in) url: String,
     accepted: Arc<AtomicUsize>,
-    requests: Arc<Mutex<Vec<Zeroizing<Vec<u8>>>>>,
+    pub(in crate::auth::credential_sign_in) requests: Arc<Mutex<Vec<Zeroizing<Vec<u8>>>>>,
     task: JoinHandle<()>,
 }
 
@@ -88,7 +88,7 @@ fn content_length(head: &[u8]) -> usize {
 }
 
 impl Stub {
-    async fn spawn(reply: Reply) -> Self {
+    pub(in crate::auth::credential_sign_in) async fn spawn(reply: Reply) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("loopback stub");
         let url = format!("http://{}/oauth2/v3/token", listener.local_addr().expect("stub address"));
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -135,14 +135,14 @@ impl Stub {
         Self { url, accepted, requests, task }
     }
 
-    fn accepted(&self) -> usize { self.accepted.load(Ordering::SeqCst) }
+    pub(in crate::auth::credential_sign_in) fn accepted(&self) -> usize { self.accepted.load(Ordering::SeqCst) }
 }
 
 fn json_response(status: u16, json: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status} Synthetic\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len()).into_bytes()
 }
 
-fn fixture() -> (tempfile::TempDir, HubStore, CredentialVaultEntry) {
+pub(in crate::auth::credential_sign_in) fn fixture() -> (tempfile::TempDir, HubStore, CredentialVaultEntry) {
     let root = crate::private_tempdir().expect("synthetic root");
     let store = HubStore::initialize(root.path()).expect("store");
     let entry = CredentialVaultEntry::for_test(open_fixture_vault(store.clone(), root.path()));

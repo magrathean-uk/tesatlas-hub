@@ -25,8 +25,8 @@ fn owner_api_refused_is_its_own_state_and_starts_no_other_source() {
         AccountState::CredentialStop.code(),
         "not the re-login state"
     );
-    // No polling and no stream, now or an hour later.
-    let later = at + Duration::from_secs(3_600);
+    // No polling and no stream, now or just before the first probe.
+    let later = at + Duration::from_secs(3_599);
     ep_sync_clock(&core, later);
     assert!(!core.scheduler.requests_allowed(later));
     assert!(!core.scheduler.discovery_due(later));
@@ -59,12 +59,12 @@ fn owner_api_refused_is_its_own_state_and_starts_no_other_source() {
     assert!(text.contains("change the collection settings"), "{text}");
 }
 
-/// Review finding 5 (round 2): an ordinary retry with the same credentials and
-/// configuration does not lift Owner API refused. The action is applied (so it is not
-/// read again), but the account stays refused under its reason, no list is due and
-/// nothing may be sent; pauses and waits are left as they were.
+/// An ordinary retry with the same credentials and configuration does not lift
+/// Owner API refused. The action is applied (so it is not read again), the account
+/// stays refused under its reason and only the probe's one list is due; pauses and
+/// waits are left as they were.
 #[test]
-fn owner_api_refused_an_ordinary_retry_lifts_nothing_and_sends_nothing() {
+fn owner_api_refused_an_ordinary_retry_lifts_nothing_and_asks_for_one_list() {
     let mut core = ep_online_core(1);
     let at = core.at(60);
     ep_sync_clock(&core, at);
@@ -86,9 +86,11 @@ fn owner_api_refused_an_ordinary_retry_lifts_nothing_and_sends_nothing() {
     assert_eq!(applied, vec![41], "the action is applied");
     assert_eq!(core.scheduler.account.state, AccountState::OwnerApiRefused);
     assert_eq!(core.scheduler.account.state_reason, "owner_api_refused");
-    assert!(!core.scheduler.discovery_due(retry_at), "no list is due");
-    assert!(!core.scheduler.requests_allowed(retry_at), "nothing may be sent");
-    let later = retry_at + Duration::from_secs(3_600);
+    assert!(core.scheduler.discovery_due(retry_at), "one list is asked for");
+    assert!(!core.scheduler.requests_allowed(retry_at), "no other request");
+    core.scheduler
+        .discovery_failed_for_error(&ep_forbidden(true), retry_at);
+    let later = retry_at + Duration::from_secs(3_599);
     ep_sync_clock(&core, later);
     assert!(!core.scheduler.discovery_due(later));
     let tick = core.scheduler.take_tick();
@@ -336,9 +338,9 @@ async fn owner_api_refused_never_switches_on_polling_or_another_source_across_a_
         attention(),
         Some(crate::db::CollectionAttentionCode::CollectorApiRefused)
     );
-    // Review finding 5 (round 2): the owner's ordinary retry, with the same login and
-    // configuration, goes through the loop and the credential unit as in production.
-    // It is applied, and lifts nothing: no list, no token request, still refused.
+    // The owner's ordinary retry, with the same login and configuration, goes through
+    // the loop and the credential unit as in production. It is applied and lifts
+    // nothing: one list, no token request, still refused.
     store
         .insert_collector_owner_action("retry_collection", None, current_epoch_millis().expect("clock"))
         .expect("retry row");
@@ -356,7 +358,7 @@ async fn owner_api_refused_never_switches_on_polling_or_another_source_across_a_
         "the retry is applied"
     );
     assert_eq!(after_retry.account, "owner_api_refused", "still refused");
-    assert_eq!(wire.calls.load(Ordering::SeqCst), 1, "no list after the retry");
+    assert_eq!(wire.calls.load(Ordering::SeqCst), 2, "one list for the retry");
     assert_eq!(others.load(Ordering::SeqCst), 0);
     assert_eq!(stream.accepted.load(Ordering::SeqCst), 0);
     assert_eq!(wire.token_calls.load(Ordering::SeqCst), tokens, "no token request after the retry");

@@ -38,7 +38,7 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/healthz` | Process and store health. |
+| `GET` | `/healthz` | Process health. Answers `ok` without checking the store. |
 | `GET` | `/readyz` | Service readiness: `{"status":"ready"}` or `{"status":"not_ready","reason":"<reason>"}` with one of six reasons. Collection attention never appears here. |
 | `GET` | `/.well-known/teslatlas-hub` | Stable Hub identity, API versions, capabilities, build, sync protocol, and configured source route. |
 | `POST` | `/v1/pairings/{pairing_id}/claim` | Claim one pairing invitation. |

@@ -941,6 +941,21 @@ pub fn rebuild_space_need(sizing: RebuildSizing, minimum_free_bytes: u64) -> Reb
     }
 }
 
+/// The start check of a rebuild and of an import: the volume holding
+/// `data_dir` has `required_bytes` free. Returns the free bytes found
+/// (`u64::MAX` when they cannot be read, which refuses nothing), or as the
+/// error the free bytes that are too few.
+pub fn check_start_room(
+    probe: impl FnOnce(&Path) -> Option<u64>,
+    data_dir: &Path,
+    required_bytes: u64,
+) -> Result<u64, u64> {
+    match probe(data_dir) {
+        Some(available) if available < required_bytes => Err(available),
+        available => Ok(available.unwrap_or(u64::MAX)),
+    }
+}
+
 /// A rebuild refused at its start for want of room. Kept for the log and
 /// the failure text only: the stored rebuild record stays in the shape an
 /// earlier Hub reads.
@@ -1061,11 +1076,9 @@ fn rebuild_start_preflight(
     let checkpoint_rows = store.history_rebuild_source_rows(vehicle_id).ok().flatten();
     let sizing = RebuildSizing::from_counts(live_rows, checkpoint_rows, || footprint_bytes(data_dir));
     let need = rebuild_space_need(sizing, minimum_free_bytes);
-    match probe(data_dir) {
-        Some(available) if available < need.required_bytes() => {
-            Err(RebuildSpaceRefusal { sizing, need, available_bytes: available })
-        }
-        available => Ok(RebuildStartRoom { sizing, need, available_bytes: available.unwrap_or(u64::MAX) }),
+    match check_start_room(probe, data_dir, need.required_bytes()) {
+        Ok(available_bytes) => Ok(RebuildStartRoom { sizing, need, available_bytes }),
+        Err(available_bytes) => Err(RebuildSpaceRefusal { sizing, need, available_bytes }),
     }
 }
 
@@ -1144,6 +1157,27 @@ pub async fn read_live_source_rows(
     .await
 }
 
+/// [`read_live_source_rows`] for an import run by hand. Nothing waits on it,
+/// so the exact count has the import's own statement limit instead of the
+/// service's short one.
+pub async fn read_import_source_rows(
+    source: &crate::source_db_connection::ReadOnlySource,
+    password: &crate::credentials::SourceDbPassword,
+    selected_car_id: i64,
+    limits: crate::source_db_reader::SourceDbReadLimits,
+) -> LiveSourceRows {
+    read_live_source_rows_within(
+        source,
+        password,
+        selected_car_id,
+        limits,
+        &CancellationToken::new(),
+        limits.copy_statement_timeout,
+        limits.copy_statement_timeout.saturating_add(LIVE_COUNT_BUDGET),
+    )
+    .await
+}
+
 async fn read_live_source_rows_within(
     source: &crate::source_db_connection::ReadOnlySource,
     password: &crate::credentials::SourceDbPassword,
@@ -1205,11 +1239,11 @@ async fn read_live_source_rows_within(
     };
     match estimate {
         Some(rows) => {
-            tracing::warn!(%error, rows, "history rebuild sized from the catalogue estimate: the exact count did not finish");
+            tracing::warn!(%error, rows, "source rows taken from the catalogue estimate: the exact count did not finish");
             LiveSourceRows::Estimated(rows)
         }
         None => {
-            tracing::warn!(%error, "history rebuild could not read the source's rows; sizing from the checkpoint");
+            tracing::warn!(%error, "could not read the source's rows for the free-space check");
             LiveSourceRows::Unknown
         }
     }

@@ -1976,13 +1976,21 @@ fn start_collector_run_with_identity(
     // the loops, so the start load leaves them in the store.
     let configured = store.configured_tesla_vehicles()?;
     let rows = store.load_collector_state_rows()?;
-    let account_row = rows.account.as_ref().map(|account| {
-        (
-            account.mode.clone(),
-            account.state.clone(),
-            account.reason_code.clone(),
-        )
-    });
+    // A refusal with a probe time is Tesla's answer on the wire, not a stop of the
+    // credential unit: the unit is not told, or it would refuse to send the probe.
+    let account_row = rows
+        .account
+        .as_ref()
+        .filter(|account| {
+            account.state != "owner_api_refused" || account.next_probe_ms.is_none()
+        })
+        .map(|account| {
+            (
+                account.mode.clone(),
+                account.state.clone(),
+                account.reason_code.clone(),
+            )
+        });
     Ok(CollectorStart {
         mode,
         snapshot: CollectorStateSnapshot::from_rows(rows, fingerprint, &configured),

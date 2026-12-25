@@ -1300,7 +1300,7 @@ fn an_owner_action_state_sends_nothing_but_a_probe() {
         core.scheduler.delay_until_next_action(core.at(1)),
         K_MAX_IDLE_WAIT
     );
-    core.scheduler.account.next_billing_probe = Some(core.at(100));
+    core.scheduler.account.next_account_probe = Some(core.at(100));
     assert!(core.scheduler.discovery_due(core.at(100)));
     assert_eq!(
         core.scheduler.delay_until_next_action(core.at(98)),
@@ -2020,6 +2020,13 @@ async fn astra_p06_unchanged_discovery_advances_durable_presence() {
             assert_eq!(second - first, crate::db::DISCOVERY_PRESENCE_REFRESH_MS);
             assert_eq!(received(&bed), second);
             assert_eq!(seam.tick_commits(), 2);
+            // That commit is what `recording-check` reads as the last contact.
+            let timing = crate::db::RecorderTiming {
+                cadence: core_cadence(),
+                owner_wire: true,
+            };
+            let progress = bed.store.read_recorder_progress(timing, second, false).unwrap();
+            assert_eq!(progress.vehicles[0].last_contact_ms, Some(second));
             // And the next repeat inside the bound writes nothing again.
             bed.advance(Duration::from_secs(30));
             bed.list(car()).await;

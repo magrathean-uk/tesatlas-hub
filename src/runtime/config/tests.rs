@@ -2347,7 +2347,7 @@ fn continuous_recorder_samples_short_charges_only_on_the_direct_owner_defaults()
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fleet_policy() {
+fn continuous_recorder_checks_a_sleeping_car_at_the_ordinary_rate_unless_told_otherwise() {
     let parse = |keys: &str| {
         let text = format!(
             "{}[collector]\ninterval_seconds = 300\n{keys}\n",
@@ -2362,8 +2362,8 @@ fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fle
     let timing = owner.cadence().unwrap();
     assert_eq!(
         timing.sleeping,
-        secs(2),
-        "a five-second inventory interval missed three- and four-second drives at wake"
+        secs(30),
+        "two seconds asked the owner's only login for up to 43,200 lists a day"
     );
     assert_eq!(timing.suspended, secs(30));
     assert_eq!(timing.inventory, secs(300));
@@ -2376,7 +2376,7 @@ fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fle
         parse(&format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'")).sleeping_poll_seconds,
         30
     );
-    for seconds in [1, 5, 15, 30, 90] {
+    for seconds in [1, 2, 5, 15, 30, 90] {
         let requested = parse(&format!("{key}\nsleeping_poll_seconds={seconds}"));
         assert_eq!(requested.sleeping_poll_seconds, seconds);
     }
@@ -2404,7 +2404,7 @@ fn continuous_recorder_refreshes_driving_details_only_on_the_direct_owner_defaul
     let timing = owner.cadence().unwrap();
     assert_eq!(timing.driving_stream, secs(15));
     assert_eq!(timing.driving, secs(10));
-    assert_eq!(timing.sleeping, secs(2));
+    assert_eq!(timing.sleeping, secs(30));
     assert_eq!(timing.charging, secs(10));
     assert_eq!(timing.online, secs(10));
     for other in [

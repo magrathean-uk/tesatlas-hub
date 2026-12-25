@@ -241,15 +241,40 @@ fn prompt_on_terminal(confirm: bool) -> Result<Zeroizing<String>, DataRecoveryEr
     restored.and(read)
 }
 
+/// One line typed with echo off, for another secret than the recovery
+/// password (the returned address of `setup complete`): the same terminal
+/// handling and editing keys, at most `max` bytes. The line is returned as
+/// typed, without its end.
+pub fn read_hidden_line(prompt: &str, max: usize) -> Result<Zeroizing<Vec<u8>>, DataRecoveryError> {
+    let terminal = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(TERMINAL)
+        .map_err(|_| refused("the terminal cannot be used for the prompt"))?;
+    let mode = PromptMode::engage(&terminal)?;
+    let read = hidden_line(&terminal, prompt, max);
+    // A line read before a failed restoration is wiped, not used.
+    let restored = mode.restore();
+    let line = restored.and(read)?;
+    line.ok_or_else(|| refused("the line is too long"))
+}
+
 /// One line typed at the prompt, edited and checked; see the module
 /// documentation for the keys.
 fn prompt_line(terminal: &File, prompt: &str) -> Result<Zeroizing<String>, DataRecoveryError> {
+    let line = hidden_line(terminal, prompt, RECOVERY_PASSWORD_MAX_BYTES)?.ok_or_else(too_long)?;
+    password_from_line(&line)
+}
+
+/// The line typed at the prompt with echo off, or `None` when it was longer
+/// than `max`.
+fn hidden_line(terminal: &File, prompt: &str, max: usize) -> Result<Option<Zeroizing<Vec<u8>>>, DataRecoveryError> {
     let mut terminal = terminal;
     terminal
         .write_all(prompt.as_bytes())
         .and_then(|()| terminal.flush())
         .map_err(|_| refused("the terminal cannot be used for the password prompt"))?;
-    let mut line = Zeroizing::new(vec![0_u8; RECOVERY_PASSWORD_MAX_BYTES]);
+    let mut line = Zeroizing::new(vec![0_u8; max]);
     let mut length = 0_usize;
     let mut overlong = false;
     let mut byte = Zeroizing::new([0_u8; 1]);
@@ -275,7 +300,7 @@ fn prompt_line(terminal: &File, prompt: &str) -> Result<Zeroizing<String>, DataR
             _ if ERASE.contains(&typed) => length = erase_character(&mut line, length),
             WORD_ERASE => length = erase_word(&mut line, length),
             REPRINT => {}
-            _ if length == RECOVERY_PASSWORD_MAX_BYTES => {
+            _ if length == max => {
                 line[..].zeroize();
                 length = 0;
                 overlong = true;
@@ -290,9 +315,11 @@ fn prompt_line(terminal: &File, prompt: &str) -> Result<Zeroizing<String>, DataR
     let _ = terminal.write_all(b"\n");
     ended?;
     if overlong {
-        return Err(too_long());
+        return Ok(None);
     }
-    password_from_line(&line[..length])
+    // Shortened in place: the buffer is not copied, and is wiped whole.
+    line.truncate(length);
+    Ok(Some(line))
 }
 
 /// Removes the last UTF-8 character of `line[..length]`; the new length.

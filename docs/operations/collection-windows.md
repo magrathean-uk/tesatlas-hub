@@ -76,15 +76,17 @@ interval_seconds = 300
 ```
 
 The interval defaults to zero, which disables polling even if the collection
-window reports `open`. Fresh setup can set the interval when it configures a
-car. Check the saved configuration after a restore or upgrade. The 300 seconds
+window reports `open`. On macOS a first setup sets the interval when it
+configures a car. On Linux the sign-in never sets it: set it yourself and
+restart the service. Until then, `setup complete` reports
+`"collectionCode": "collection_interval_unavailable"`. Check the saved
+configuration after a restore or upgrade. The 300 seconds
 govern the vehicle list when no state check is due. [Vehicle data uses separate
-intervals](../guides/configuration.md). With a direct Owner login and no
-explicit `sleeping_poll_seconds`, this configuration checks the shared
-vehicle list every two seconds during sleep. To retain the previous
-30-second cadence, set `sleeping_poll_seconds = 30`. An entire short trip
-can fit between two checks. While online in the idle window and while
-charging, the same direct login defaults to a full read every ten seconds.
+intervals](../guides/configuration.md). While every car sleeps, the Hub
+checks the shared vehicle list every 30 seconds (`sleeping_poll_seconds`).
+An entire short trip can fit between two checks. While online in the idle
+window and while charging, a direct Owner login defaults to a full read
+every ten seconds.
 During an active fast charge with positive power the next read is due in
 five seconds. Set `charging_poll_seconds = 10` to keep all chargers on
 the ten-second interval. `online_poll_seconds` controls idle reads
@@ -457,6 +459,76 @@ have its own document accepted without the dialog.
    its login was committed refuses `window_closed` and leaves at most an unused
    binding, which expires; one cut off after the commit is stored with
    `"aftercare": "pending"`.
+
+## Sign in again on a server without a screen
+
+Use this when the Hub's Legacy (Owner API) login needs a new sign-in, for
+example after a refresh answer was lost on the way, and the server has no
+screen. It serves a first sign-in too. You need the server's shell and a
+browser on any computer. On Debian, run the commands as `root` with the `hub`
+function of the [install guide](../guides/install-debian.md); elsewhere, write
+`tesatlas-hub` with your `--config`, as the account the service runs as.
+
+1. Stop any other recorder that uses this login, and keep it stopped. Only one
+   recorder may hold the Legacy login. Do this first: a Hub that already holds a
+   login starts to use it as soon as step 2 switches its collection on.
+2. Make sure that the Hub will record once it is signed in. The packaged
+   configuration has no `[collector]` table, which leaves collection off. On a
+   server that is to record continuously, add these lines to `config.toml`
+   (Debian: `/etc/tesatlas-hub/config.toml`, edited as `root`), then restart the
+   service (Debian: `systemctl restart tesatlas-hub.service`; Docker:
+   `docker compose restart hub`):
+
+   ```toml
+   [collector]
+   mode = "always_on"
+   interval_seconds = 300
+   ```
+
+   A server that records in collection windows needs `interval_seconds = 300`
+   without the `mode` line, and an open window: see [Open](#open), and check that
+   `hub window status` reports `open`. An always-on Hub needs no window. A Hub
+   that already recorded with this login has these settings.
+3. Run `hub setup begin`. It prints JSON with `authorizeUrl` and `expiresAt`.
+   You have 10 minutes. Running it again replaces the address, and a restart of
+   the service drops it.
+4. Open `authorizeUrl` in the browser and sign in to the Tesla account. Check
+   in the browser that it is the right Tesla account, because a successful
+   sign-in replaces the stored login.
+5. The sign-in ends at an address that starts with `tesla://auth/callback`.
+   Copy the whole of it. A browser on a computer normally has no program for
+   `tesla://`, so it may show an error, or not show the address in its bar. In
+   that case, open the browser's developer tools before you sign in, keep the
+   network log, and copy the redirect address from the last request or from
+   the console message about `tesla://`.
+6. Run `hub setup complete`, paste the address at the prompt and press Enter.
+   Nothing shows as you paste. With several cars on the account, add
+   `--all-vehicles` or `--vehicle-id ID`. Do not put the address on the command
+   line or in a file.
+7. The report reads `"status": "signed_in"`. If it also reads
+   `"collectionState": "off"`, the login is stored but nothing is recorded:
+   set the interval as in step 2 and restart the service. With
+   `"vehicleDiscovery": "configured"` no new sign-in is needed; with `"failed"`,
+   also choose the cars as described below. Check `hub status` and that
+   observations advance.
+
+The address holds a one-time code. The Hub sends it to Tesla at most once:
+after `setup complete` has tried the exchange, run `setup begin` and sign in
+again, whatever the outcome. If the report shows
+`"vehicleDiscovery": "failed"`, the login is stored; to choose the cars, do
+steps 3 to 6 again with the choice.
+
+These refusals send nothing to Tesla:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `sign_in_not_begun` | No sign-in is waiting: none was begun, or the service restarted. | Start at step 3. |
+| `sign_in_state_missing` | The pasted text has no `state`. | Copy the whole address and run `setup complete` again. |
+| `sign_in_state_mismatch` | The address belongs to another sign-in, such as one a newer `begin` replaced. | Paste the address of the newest sign-in. |
+| `sign_in_expired` | More than 10 minutes passed. | Start at step 3. |
+| `sign_in_state_used` | That sign-in was already used. | Start at step 3. |
+| `sign_in_material_invalid` | This is not the redirect address, or it has no usable code. | Copy the address again and run `setup complete`. |
+| `window_closed` | No collection window is open. | Open one, then start at step 3. |
 
 ## Stop
 

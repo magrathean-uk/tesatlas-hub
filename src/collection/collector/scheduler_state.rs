@@ -392,6 +392,7 @@ const REASON_CODES: &[&str] = &[
     "billing_suspended",
     "billing_probe",
     "billing_resumed",
+    "owner_api_resumed",
     "config_partner_unregistered",
     "config_wrong_region",
     "account_locked",
@@ -524,7 +525,7 @@ struct AccountBaseline {
     list_floor: Option<Instant>,
     list_wanted: Option<Instant>,
     discovery_failures: u32,
-    next_billing_probe: Option<Instant>,
+    next_account_probe: Option<Instant>,
     telemetry_check_due: bool,
 }
 
@@ -598,7 +599,8 @@ impl VehicleScheduler {
                     0
                 };
                 self.account.wait = self.retained_wait(now);
-                self.account.next_billing_probe = next_probe;
+                self.account.next_account_probe = next_probe;
+                self.restore_refusal_relapse(now, wall);
             } else if state != AccountState::Collecting {
                 self.account.state = AccountState::Collecting;
                 self.account.state_reason = "config_changed";
@@ -850,7 +852,7 @@ impl VehicleScheduler {
                 list_floor: self.account.list_floor,
                 list_wanted: self.account.list_wanted,
                 discovery_failures: self.account.discovery_failures,
-                next_billing_probe: self.account.next_billing_probe,
+                next_account_probe: self.account.next_account_probe,
                 telemetry_check_due: self.account.telemetry_check_due,
             },
         }
@@ -897,7 +899,7 @@ impl VehicleScheduler {
         self.account.list_floor = account.list_floor;
         self.account.list_wanted = account.list_wanted;
         self.account.discovery_failures = account.discovery_failures;
-        self.account.next_billing_probe = account.next_billing_probe;
+        self.account.next_account_probe = account.next_account_probe;
         self.account.telemetry_check_due = account.telemetry_check_due;
     }
 
@@ -912,7 +914,7 @@ impl VehicleScheduler {
             reason: self.account.state_reason,
             since_ms: self.account.state_since_ms,
             rate_limited_until: self.provider_deadline(),
-            next_probe: self.account.next_billing_probe,
+            next_probe: self.account.next_account_probe,
             unreachable_until: self.transport_deadline(),
             consecutive_unreachable: self.account.consecutive_unreachable,
             inventory_unavailable: self.account.discovery_failures >= K_INVENTORY_FAILURES,
@@ -1224,9 +1226,12 @@ impl VehicleScheduler {
         // the account. The next probe is one period after the one that went out, not
         // at the end of the store's wait.
         if let Some(armed) = self.account.probe_time_of_the_tick.take()
-            && self.account.state == AccountState::BillingSuspended
+            && matches!(
+                self.account.state,
+                AccountState::BillingSuspended | AccountState::OwnerApiRefused
+            )
         {
-            self.account.next_billing_probe = Some(armed);
+            self.account.next_account_probe = Some(armed);
         }
         self.account.last_store_failure = Some(now);
         let first = self.account.store_failures == 0;

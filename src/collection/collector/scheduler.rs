@@ -1168,9 +1168,11 @@ struct AccountRecord {
     /// A list is wanted at or after this: a Fleet targeted check (R46), an
     /// owner retry (R65), a re-enabled car (R62).
     list_wanted: Option<Instant>,
-    /// The next list probe of a billing suspension (R50): the only owner-action
-    /// state that is probed.
-    next_billing_probe: Option<Instant>,
+    /// The next list probe of a billing suspension (R50) or of a refusal of the
+    /// Owner API (`scheduler_refusal.rs`).
+    next_account_probe: Option<Instant>,
+    /// Until then a new refusal waits the whole period: a probe resumed one lately.
+    refusal_relapse_until: Option<Instant>,
     /// What the running tick left as the probe's time: the re-arm made when the probe
     /// list was admitted, or the owed time of a probe whose resend was withheld (B2
     /// apply, R3C-03). A failed tick commit returns the account to its baseline and
@@ -1191,7 +1193,7 @@ impl AccountRecord {
             reason: self.state_reason,
             since_ms: self.state_since_ms,
             rate_limited_until: None,
-            next_probe: self.next_billing_probe,
+            next_probe: self.next_account_probe,
             unreachable_until: None,
             consecutive_unreachable: 0,
             inventory_unavailable: false,
@@ -1215,7 +1217,8 @@ impl AccountRecord {
             last_discovery: None,
             list_floor: None,
             list_wanted: None,
-            next_billing_probe: None,
+            next_account_probe: None,
+            refusal_relapse_until: None,
             probe_time_of_the_tick: None,
             reservation_commits: 0,
             telemetry_check_due: false,
@@ -1800,7 +1803,7 @@ impl VehicleScheduler {
     }
 
     /// When the next list is due, or `None` when none is. In an owner-action
-    /// state only a list probe is due (R50: the billing suspension's).
+    /// state only a list probe is due (the billing suspension's or a refusal's).
     fn list_due_at(&self) -> Option<Instant> {
         let account = &self.account;
         // A credential stop sends nothing, so no list is due, whatever probe
@@ -1810,7 +1813,7 @@ impl VehicleScheduler {
         }
         if account.state != AccountState::Collecting {
             return account
-                .next_billing_probe
+                .next_account_probe
                 .map(|probe| self.after_wait(probe));
         }
         let routine = account.last_discovery.map_or(self.created_at, |last| {
@@ -2034,6 +2037,7 @@ impl VehicleScheduler {
         self.note_unlisted(&present, now);
         self.note_success(now);
         self.resume_from_billing();
+        self.resume_from_refusal(now);
         self.account.last_discovery = Some(now);
         self.account.list_floor = None;
         self.account.list_wanted = None;

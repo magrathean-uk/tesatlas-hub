@@ -550,6 +550,32 @@ pub(crate) fn import_publication_holds_in(
     Ok(holds)
 }
 
+/// The holds that remain once a restart has dropped every uncommitted intent:
+/// an intent that never committed holds only the committed one it superseded.
+fn committed_import_publication_holds_in(
+    connection: &Connection,
+) -> Result<ImportPublicationHolds, StoreError> {
+    // A row that names no vehicle holds every file, as in the sweep.
+    let mut holds = ImportPublicationHolds {
+        all: import_publication_holds_in(connection)?.all,
+        ..Default::default()
+    };
+    for (vehicle_id, intent) in import_publication_intents_in(connection)? {
+        match intent {
+            None => {
+                holds.vehicles.insert(vehicle_id);
+            }
+            Some(intent) if intent.committed => holds.hold(vehicle_id, &intent),
+            Some(intent) => {
+                if let Some(previous) = intent.superseding.as_ref().filter(|previous| previous.committed) {
+                    holds.hold(vehicle_id, previous);
+                }
+            }
+        }
+    }
+    Ok(holds)
+}
+
 /// Refuses a new backup while an import's publication is pending (issue #60):
 /// an intent its commit made current, or one that does not read back, names
 /// a capture under `packs/import-publication` that no backup carries, so a
@@ -1068,18 +1094,29 @@ impl HubStore {
 // Each key ends with the vehicle and source UUIDs, separated by a colon.
 const RECORDER_OBSERVATION_PREFIX: &str = "recorder_source_observation:";
 
+// The record types only the Hub's own Tesla reads and stream write, as an SQL
+// list. `recorder_progress` reads the same rows.
+macro_rules! hub_record_types_sql {
+    () => {
+        "('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1', \
+          'owner_api_discovery_v1', 'fleet_api_discovery_v1')"
+    };
+}
+
 fn hub_recorder_observation_in(
     connection: &Connection,
     vehicle_id: Option<Uuid>,
     latest_ms: i64,
 ) -> Result<Option<i64>, StoreError> {
     connection.query_row(
-        "SELECT MAX(o.observed_at_ms) FROM current_observations o
-         JOIN vehicles v ON v.vehicle_id = o.vehicle_id
-         WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
-           AND o.observed_at_ms <= ?2
-           AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1',
-                                 'owner_api_discovery_v1', 'fleet_api_discovery_v1')",
+        concat!(
+            "SELECT MAX(o.observed_at_ms) FROM current_observations o
+             JOIN vehicles v ON v.vehicle_id = o.vehicle_id
+             WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
+               AND o.observed_at_ms <= ?2
+               AND o.record_type IN ",
+            hub_record_types_sql!()
+        ),
         params![vehicle_id.map(|id| id.to_string()), latest_ms],
         |row| row.get(0),
     ).map_err(StoreError::Query)

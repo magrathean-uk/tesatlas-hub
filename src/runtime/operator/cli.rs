@@ -397,8 +397,15 @@ pub enum Command {
     /// bounded {"code","codeVerifier","redirectUri"} JSON object from stdin and
     /// forwards it to the running service, which performs the code exchange and
     /// vehicle discovery inside an open collection window. Never accepts tokens.
+    ///
+    /// On a server without a screen, `setup begin` prints the address to open
+    /// in any browser and `setup complete` reads the address the browser
+    /// landed on, from a prompt or standard input.
     #[cfg(unix)]
+    #[command(args_conflicts_with_subcommands = true)]
     Setup {
+        #[command(subcommand)]
+        step: Option<OwnerSetupStep>,
         /// Tesla Owner API vehicle id. Required only when discovery finds multiple vehicles.
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "all_vehicles")]
         vehicle_id: Option<i64>,
@@ -444,6 +451,10 @@ pub enum Command {
     Doctor,
     /// Print the local status, which the native control app reads. It names the car and the database path.
     Status,
+    /// Say whether continuous recording is working, as one JSON line without identifiers. Exit status 0 means it is; 1 means it is not, or that this cannot be told. Reads only, without the network.
+    #[cfg(unix)]
+    #[command(name = "recording-check")]
+    RecordingCheck,
     /// Print the data directory selected by the service configuration.
     #[command(hide = true)]
     ConfigDataDirectory,
@@ -882,6 +893,26 @@ pub enum BackupPasswordAction {
     Create,
     Compare,
     Status,
+}
+
+/// The two steps of a sign-in the running service begins itself.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum OwnerSetupStep {
+    /// Start a sign-in: print the address to open in a browser. The service
+    /// keeps the matching secret for 10 minutes; a newer `begin` replaces it.
+    Begin,
+    /// Finish it. Reads one line, at a prompt with echo off or from standard
+    /// input: the full address of the page the browser landed on, or
+    /// {"code","state"}. Never an argument.
+    Complete {
+        /// Tesla Owner API vehicle id. Required only when discovery finds multiple vehicles.
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "all_vehicles")]
+        vehicle_id: Option<i64>,
+        /// Configure every vehicle returned by the Tesla account.
+        #[arg(long)]
+        all_vehicles: bool,
+    },
 }
 
 /// The Fleet steps before the redeem: the sign-in's begin (M09-T09) and the

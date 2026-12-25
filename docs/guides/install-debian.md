@@ -222,22 +222,45 @@ hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
 ```
 
 The import needs free space on the data volume that follows the size of the history.
-Allow 1 GiB, plus about 2.5 KiB for each position and charge sample in the recorder:
+Before it creates anything, `migrate` counts the car's positions and charge samples in
+the recorder and works out what it needs:
 
-| Source rows | Free space |
-|---|---|
-| A few thousand | A little over 1 GiB (the fixed reserve, worked out from the program) |
-| 12.6 million | About 33 GB (12.0 GB in use before publishing, then a reserve of about 20.5 GB, from a measured history rebuild, which is the same import) |
+- **A first import into a history-only Hub** (no imported history of this car yet):
+  1,350 bytes for each row, plus the 512 MiB floor that the import always leaves free
+  (`import_source.minimum_free_bytes`), and never less than 1 GiB.
+- **A repeat import into a history-only Hub:** it refuses only below 1,000 bytes for
+  each row plus the same floor. Below the full figure it logs a warning that names both
+  figures, and starts. It builds the new history before it replaces the published one, so a repeat
+  that then runs short costs time and keeps the published history. An unchanged repeat
+  needs far less than a changed one, and `migrate` cannot tell which it has beforehand.
+- **Any import into a Hub that also collects, and the rebuild the service runs itself:**
+  the full figure, about 2.75 KiB for each row plus 1 GiB. Such an import records its
+  history before it builds the new packs, so it does not start on less, also the first
+  time.
+
+| Source rows | First import (history-only) | Least for a repeat (history-only) | Full figure |
+|---|---|---|---|
+| 1.3 million | About 2.3 GB (2.1 GiB) | About 1.8 GB (1.7 GiB) | About 4.7 GB (4.3 GiB) |
+| 12.6 million | About 18 GB (16 GiB) | About 13 GB (12 GiB) | About 36 GB (33 GiB) |
+
+Above about 17 million rows the full figure grows more slowly than the table suggests.
 
 Check `df -h /var/lib/tesatlas-hub` first, and add room for PostgreSQL and backups if
-they share the volume. The final data folder is much smaller than the peak.
+they share the volume. A measured first import of 12.4 million positions peaked at
+15.3 GB, the same import again at 14.5 GB, and a repeat with two changed rows at
+19.1 GB, all counted with the data folder, temporary files and files held open;
+earlier releases needed about 21 GB for the first. The data folder was 2.7 GB after the
+first import and 3.3 GB after the changed repeat.
 
-The import checks the space again at each step, always above a floor of 512 MiB that it
-leaves free. With less room than the table asks for, a first import can still finish: it
-measures the compressed archive before it writes it, which adds a compression pass, and
-then admits its packs one at a time. A later step can still refuse. The import then names
-the required and the available bytes and publishes nothing. Make room and run it again;
-leave the Hub's staging and recovery files where they are.
+With too little room, `migrate` refuses with `insufficient_free_space` and names the
+bytes needed, the bytes free and the folder. It creates no store or key and changes no
+history; on a new host the data folder and its lock file can already be there. What an
+interrupted import left in its staging and spool folders counts as free, because the
+next import removes it first.
+If `migrate` cannot count the car's rows and has only PostgreSQL's estimate for all
+cars, it logs a warning and starts. The import checks the space again at each step. A
+later step that refuses publishes nothing of a first import. Make room and run it
+again; leave the Hub's staging and recovery files where they are.
 
 A later refresh of the history can also run with less temporary space for changed rows.
 If the changes do not fit, the refresh stops and the earlier history stays visible. Make
@@ -246,8 +269,7 @@ room, then check that the newest drives and charges appear on the reader.
 The time depends on the number of position rows and, above all, on the disk.
 As a guide, a history of about 12 million positions from a PostgreSQL on the
 same machine took about 25 minutes on 32 vCPUs with fast local storage, using
-four copy lanes; the data folder peaked at about 21 GB during the import and
-was about 2 GB afterwards. A
+four copy lanes (the peak and the final size are above). A
 small machine whose disk is slow at random reads can need more than an hour for
 the same history, and the command prints nothing for most of that time. Run it
 where a dropped terminal cannot stop it, such as `tmux`, or as a transient unit
@@ -540,15 +562,31 @@ an open [collection window](../operations/collection-windows.md#open).
 [Always-on Linux](../operations/collection-windows.md#always-on-collection-linux)
 can start collecting at service start with a stored login.
 
+The packaged configuration does not record. Continuous recording needs
+`mode = "always_on"` and a positive `interval_seconds`, such as 300, under
+`[collector]`. Once it records, watch it with
+[`recording-check`](../operations/runbook.md#check-that-recording-has-not-stopped).
+
 Inspect the installed interface without signing in:
 
 ```sh
 hub setup --help
+hub setup complete --help
 hub setup-fleet --help
 hub window status --help
 ```
 
-- For a new Legacy sign-in, `hub setup` forwards one bounded JSON object
+- For a Legacy sign-in on this server, first stop any other recorder that uses
+  this login, because only one may hold it. Then set the `[collector]` table of
+  `/etc/tesatlas-hub/config.toml` as `root`, since the packaged configuration
+  leaves collection off: `mode = "always_on"` and `interval_seconds = 300` to
+  record continuously. Run `systemctl restart tesatlas-hub.service`. Run
+  `hub setup begin`, sign in with any browser at the address it prints, check
+  that it is the right Tesla account, then run `hub setup complete` and paste
+  the address the browser landed on at its prompt. The exact steps are under
+  [Sign in again on a server without a screen](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen);
+  they serve a first sign-in too.
+- With ready-made sign-in material, `hub setup` forwards one bounded JSON object
   with `code`, `codeVerifier` and `redirectUri` from standard input to the
   running service. It accepts no token files. With multiple cars, select
   one with `--vehicle-id ID` or explicitly select `--all-vehicles`.

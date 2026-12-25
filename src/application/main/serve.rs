@@ -123,7 +123,7 @@ async fn run_serve(
         // configuration refuses it on macOS): no window authority
         // is needed, the collector runs from service start.
         (
-            operator::authority::start_always_on_authority(&config.data_dir)?,
+            start_always_on_window_authority(&config.data_dir)?,
             None,
         )
     } else {
@@ -195,6 +195,7 @@ async fn run_serve(
                 admitted_idle,
                 collector: collector_slot,
                 fleet_sign_in: Default::default(),
+                owner_sign_in: Default::default(),
             }),
             supervisor.kicker(),
             window_trust_authority(authority.host_id())?,

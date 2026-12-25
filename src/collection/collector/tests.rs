@@ -112,3 +112,6 @@ include!("tests/write_guard.rs");
 include!("tests/write_guard_f3.rs");
 include!("tests/optional_work_faults.rs");
 include!("tests/billing_probe_and_downtime.rs");
+include!("tests/refusal_probe.rs");
+include!("tests/unlisted_evidence.rs");
+include!("tests/refusal_probe_loop.rs");

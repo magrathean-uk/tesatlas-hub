@@ -321,7 +321,7 @@ async fn source_credential_disabled_raw_token_setup_is_refused_by_the_dispatcher
         .expect_err("Fleet telemetry is refused").to_string();
     assert_eq!(error, "provider_parked: Fleet telemetry push is not offered");
     for command in [
-        Command::Setup { vehicle_id: Some(7), all_vehicles: false },
+        Command::Setup { step: None, vehicle_id: Some(7), all_vehicles: false },
         Command::SetupFleet { step: None, vehicle_id: None, all_vehicles: true },
         Command::SetupFleet { step: Some(tesatlas_hub::runtime::operator::cli::FleetSetupStep::Begin), vehicle_id: None, all_vehicles: false },
     ] {
@@ -1878,10 +1878,10 @@ fn observe_command_requires_positive_duration() {
 #[test]
 fn setup_command_takes_only_a_positive_optional_vehicle() {
     let cli = Cli::try_parse_from(["tesatlas-hub", "setup", "--vehicle-id", "70"]).expect("setup CLI");
-    assert!(matches!(cli.command, Command::Setup { vehicle_id: Some(70), all_vehicles: false }));
+    assert!(matches!(cli.command, Command::Setup { step: None, vehicle_id: Some(70), all_vehicles: false }));
     assert!(matches!(
         Cli::try_parse_from(["tesatlas-hub", "setup"]).expect("setup CLI").command,
-        Command::Setup { vehicle_id: None, all_vehicles: false }
+        Command::Setup { step: None, vehicle_id: None, all_vehicles: false }
     ));
     assert!(Cli::try_parse_from(["tesatlas-hub", "setup", "--vehicle-id", "0"]).is_err());
     assert!(Cli::try_parse_from(["tesatlas-hub", "setup", "--all-vehicles", "--vehicle-id", "70"]).is_err());
@@ -2012,7 +2012,7 @@ fn long_lived_and_sensitive_commands_require_the_instance_lock() {
     // Setup and credential recovery are forwarded to the running service and
     // never take the lifetime lock themselves (ruling R5); Fleet is refused.
     for command in [
-        Command::Setup { vehicle_id: None, all_vehicles: false },
+        Command::Setup { step: None, vehicle_id: None, all_vehicles: false },
         Command::SetupFleet { step: None, vehicle_id: None, all_vehicles: false },
         Command::ExportRecoveryCredentials {
             destination: PathBuf::from("credentials.tthcr"),
