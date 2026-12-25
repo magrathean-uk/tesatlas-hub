@@ -813,6 +813,13 @@ const LEDGER: &[Pin] = &[
             "One more read for the recorder's progress report, the time of the last accepted contact of a car, and one shared list of record types. No import, projection or publication reads it.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "cf4433fa2010f73c811b7ae24a9b257bc06420183547c2997dbe33018772cc3e",
+        decision: Decision::NoOutputChange(
+            "The lifecycle steps note which rule opened or closed a charge and the store logs one line for each when it commits. The close step moved to a file of its own. No rule, row, sample or publication changes",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -913,6 +920,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6c595c7fbde74aa2a4e0bb291c2594c36d16dfa3c4464eaac2015ecca0d3b158",
     "a5b37ef43a53ff99bf536692725a2a9e46214878082eace2e7f7ef779d000890",
     "7b036dcbf84dbbb2f47e3d33bf9e210f1309e94b9719a2152de332c0f7b61b7a",
+    "f259e1e976134584eb679e77354a69baceb936c5a8f5a17b31b250678b3beb18",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

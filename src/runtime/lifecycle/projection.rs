@@ -849,6 +849,7 @@ fn apply_lifecycle_steps(
     // DESIGN-CHARGE-CONTINUITY 2.3: an older blob's ledger is seeded once,
     // before any close writes to it.
     seed_charge_ledger(state);
+    let last_sample_ms = last_sample_ms(state);
 
     // Step 3: vehicle facts. The metadata (name, firmware and configuration)
     // is read from the vehicle group, so it is merged only when that group is
@@ -896,6 +897,7 @@ fn apply_lifecycle_steps(
     drive_fold_step(state, observation, delta)?;
     charge_sample_step(state, observation, delta)?;
     charge_ledger_unplug(state, observation);
+    describe_charge_transitions(observation, last_sample_ms, delta);
 
     // Step 8: standalone position, parked snapshot.
     standalone_position_step(state, observation, delta)?;
@@ -1184,7 +1186,9 @@ pub(crate) fn merge_step_delta(total: &mut LifecycleDelta, step: LifecycleDelta)
         charge_start_coordinates,
         open_drive_positions,
         open_charge_samples,
+        charge_transitions,
     } = step;
+    total.charge_transitions.extend(charge_transitions);
     total.open_drive_positions.extend(open_drive_positions);
     if !drives.is_empty() || !discarded_drive_ids.is_empty() {
         let placed = std::mem::take(&mut total.open_drive_positions);

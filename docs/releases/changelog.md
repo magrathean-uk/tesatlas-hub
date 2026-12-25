@@ -87,6 +87,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Collection
 
+- The log has one line when a charge starts and one when it ends, with the rule that
+  did it, the car's charging state, the kind of reading, the power and the seconds since
+  the previous sample. It names no car or place.
 - The collector rests while a parked car's stream is silent, instead of running a full
   pass ten times a second. A stream that sends one frame and then goes silent no
   longer counts as stable.

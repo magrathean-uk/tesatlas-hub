@@ -575,6 +575,13 @@ impl HubStore {
         enqueue_address_jobs(transaction, commit.vehicle_id, &delta)?;
         prune_processed_observations(transaction, commit.vehicle_id, commit.last_observation_id)?;
 
+        // Said here, after the writes above, and not by the pure steps. The
+        // caller can still write more and commit later: if that fails, the
+        // replay says the line again.
+        for transition in &delta.charge_transitions {
+            transition.log();
+        }
+
         Ok((positions_written, samples_written))
     }
 
