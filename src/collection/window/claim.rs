@@ -26,7 +26,16 @@ pub enum LockMode {
 /// like one from another process.
 #[derive(Debug)]
 pub struct FileLock {
-    _fd: OwnedFd,
+    fd: OwnedFd,
+}
+
+impl Drop for FileLock {
+    /// Releases the lock itself instead of only closing the file. A child that
+    /// another thread is starting holds a copy of the descriptor until it runs
+    /// its own program, and would keep the lock busy for that moment.
+    fn drop(&mut self) {
+        let _ = flock(&self.fd, FlockOperation::Unlock);
+    }
 }
 
 impl FileLock {
@@ -51,7 +60,7 @@ impl FileLock {
             (LockMode::Exclusive, false) => FlockOperation::NonBlockingLockExclusive,
         };
         match flock(&fd, operation) {
-            Ok(()) => Ok(Some(Self { _fd: fd })),
+            Ok(()) => Ok(Some(Self { fd })),
             Err(Errno::WOULDBLOCK) => Ok(None),
             Err(_) => Err(Refusal::Io),
         }
@@ -149,6 +158,20 @@ mod tests {
         assert!(FileLock::acquire(&current, LockMode::Exclusive, false).unwrap().is_some());
         drop(old);
         assert!(HostClaim::acquire(&current).is_ok());
+    }
+
+    /// A child that is just starting still holds a copy of the descriptor: the
+    /// lock is free all the same once its holder lets it go.
+    #[test]
+    fn a_released_claim_is_free_while_a_copy_of_its_descriptor_lives() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(CURRENT).join(LOCK);
+        let claim = HostClaim::acquire(&path).unwrap();
+        let copies: Vec<_> = claim._locks.iter().map(|lock| lock.fd.try_clone().unwrap()).collect();
+        assert!(matches!(HostClaim::acquire(&path), Err(Refusal::CollectorBusy)));
+        drop(claim);
+        assert!(HostClaim::acquire(&path).is_ok());
+        drop(copies);
     }
 
     /// A Linux service user's home is the Hub data directory: the claim must
