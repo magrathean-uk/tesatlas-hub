@@ -21,7 +21,8 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use uuid::Uuid;
 
 use super::{
-    state::{FUSE_LIMIT, FuseSnapshot, rejection_window_open},
+    authority::bound_time_gate,
+    state::{FUSE_LIMIT, FuseSnapshot, clock_is_valid, rejection_window_open},
     vocabulary::SignOutReason,
 };
 use crate::owner_api::{OwnerApiError, VehicleId};
@@ -285,6 +286,15 @@ impl LegacyAuthFuse {
     #[cfg(test)]
     pub(crate) fn consecutive(&self) -> u8 {
         self.consecutive
+    }
+
+    /// Bound a pause that a clock set backwards left far ahead.
+    pub(crate) fn bound_pause(&mut self, now: i64) {
+        if clock_is_valid(now) {
+            self.pause_until = self
+                .pause_until
+                .map(|until| bound_time_gate(until, now, REJECTION_PAUSE_SECONDS));
+        }
     }
 
     /// The pause has been spent: the forced refresh that follows it began (R41,

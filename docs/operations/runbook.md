@@ -276,6 +276,17 @@ In the monitor, expect a report every five minutes and allow one to be missed.
 The reasons stay in this machine's journal. A monitoring agent can run the same
 command as `tesatlas` instead and alarm on two non-zero exits in a row.
 
+### A refused Owner API
+
+`collector_api_refused` means that Tesla refused the Owner API. The Hub checks again
+by itself, with one car list after an hour and then every 6 hours, and resumes
+collection when Tesla answers it. `tesatlas-hub collector retry` asks at once, at
+most once an hour. If the sign-in service itself refused, or the account is signed
+out, nothing is asked: sign in again. While `status` asks you to sign in again but
+the access token still works, the checks go on with that token. The log line
+`owner_api_resumed` marks the recovery. See
+[When collection stops or a car is held](../guides/configuration.md#when-collection-stops-or-a-car-is-held).
+
 ## Start, stop, and restart
 
 On Debian, service-management commands require administrator authority:

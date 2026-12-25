@@ -213,7 +213,7 @@ fn r8a_an_access_token_only_pair_has_no_refresh_path() {
         token_url: None,
         allow_loopback_http: false,
     };
-    let auth = LegacyAuth::from_persisted_state("opaque-access-0001", "", 0, 0, &config).unwrap();
+    let mut auth = LegacyAuth::from_persisted_state("opaque-access-0001", "", 0, 0, &config).unwrap();
     assert_eq!(auth.gate(T0, false), Some(Block::NoRefreshPath));
     assert!(!auth.startup_refresh_pending);
 }
@@ -759,4 +759,109 @@ fn r53_nothing_secret_is_shown_by_the_debug_text_of_the_authority_or_a_successor
         assert!(!rendered.contains(secret), "{secret} appears in {rendered}");
     }
     assert!(!rendered.contains(&jg()));
+}
+
+/// The clock was a day ahead when a refresh succeeded and was then corrected: the
+/// gates wait no longer than they could ever legitimately have waited, and open as
+/// time goes on.
+#[test]
+fn a_clock_corrected_backwards_does_not_hold_the_gates_for_a_day() {
+    let day = 86_400;
+    let opens_within = |auth: &mut LegacyAuth, from: i64, longest: i64| {
+        let open = (0..=longest).find(|seconds| auth.gate(from + seconds, false).is_none());
+        assert!(open.is_some(), "still {:?}", auth.gate(from + longest, false));
+    };
+    // The interval after a success, and the restart floor.
+    let mut auth = stored();
+    auth.last_success_at = Some(T0 + day);
+    auth.token_requests_not_before = T0 + day + 60;
+    opens_within(&mut auth, T0, 60);
+    // A retry, the confirmation pause and the write of a successor.
+    let mut auth = stored();
+    auth.schedule_retry(
+        RetryReason::Network,
+        schedule::RetryPlan::Slow,
+        T0 + day,
+        0.0,
+    );
+    opens_within(&mut auth, T0, 3_600);
+    let mut auth = stored();
+    auth.hold_until = Some(T0 + day + 300);
+    opens_within(&mut auth, T0, 300);
+
+    // With a steady clock a legitimate delay and pause are waited for in full.
+    let mut auth = stored();
+    auth.schedule_retry(RetryReason::Network, schedule::RetryPlan::Slow, T0, 0.0);
+    for now in [T0, T0 + 1, T0 + 3_599] {
+        assert_eq!(auth.gate(now, false), Some(Block::Until(T0 + 3_600)), "{now}");
+    }
+    assert_eq!(auth.gate(T0 + 3_600, false), None);
+    let mut auth = stored();
+    auth.hold_until = Some(T0 + 300);
+    for now in [T0, T0 + 299] {
+        assert_eq!(auth.gate(now, false), Some(Block::Until(T0 + 300)), "{now}");
+    }
+    assert_eq!(auth.gate(T0 + 300, false), None);
+}
+
+/// A corrected clock never holds back the store of a rotated pair, not even by
+/// less than the margin: until that write the only copy is in memory.
+#[test]
+fn a_clock_corrected_backwards_within_the_margin_does_not_hold_back_a_local_write() {
+    let ahead = 10_200;
+    let mut auth = stored();
+    auth.persist_retry_at = Some(T0 + ahead + 300);
+    auth.close_retry_at = Some(T0 + ahead + 300);
+    auth.bound_time_gates(T0);
+    assert_eq!(auth.persist_retry_at, Some(T0 + 300));
+    assert_eq!(auth.close_retry_at, Some(T0 + 300));
+    // A steady clock shortens neither.
+    auth.persist_retry_at = Some(T0 + 5);
+    auth.close_retry_at = Some(T0 + 300);
+    auth.bound_time_gates(T0);
+    assert_eq!((auth.persist_retry_at, auth.close_retry_at), (Some(T0 + 5), Some(T0 + 300)));
+}
+
+/// The confirmation pause the fuse holds is bounded the same way, or the next
+/// synchronisation would put the day back.
+#[test]
+fn a_clock_corrected_backwards_does_not_hold_the_fuse_pause_for_a_day() {
+    let mut fuse = super::super::rejection::LegacyAuthFuse::from_snapshot(FuseSnapshot {
+        consecutive: 2,
+        pause_until: Some(T0 + 86_400),
+        ..FuseSnapshot::default()
+    });
+    fuse.bound_pause(T0);
+    assert_eq!(fuse.snapshot().pause_until, Some(T0 + 300));
+    fuse.bound_pause(T0 + 100);
+    assert_eq!(fuse.snapshot().pause_until, Some(T0 + 300), "a steady clock changes nothing");
+}
+
+/// A clock that steps back and forward again within the margin leaves every gate
+/// as it was set: nothing is pulled in that the clock's return would then open early.
+#[test]
+fn a_clock_that_steps_back_and_forward_again_does_not_shorten_a_wait() {
+    let mut auth = stored();
+    auth.schedule_retry(RetryReason::Network, schedule::RetryPlan::Slow, T0, 0.0);
+    assert_eq!(auth.gate(T0 - 7_200, false), Some(Block::Until(T0 + 3_600)));
+    assert_eq!(auth.gate(T0 + 60, false), Some(Block::Until(T0 + 3_600)));
+
+    let mut auth = stored();
+    auth.hold_until = Some(T0 + 300);
+    assert_eq!(auth.gate(T0 - 7_200, false), Some(Block::Until(T0 + 300)));
+    assert_eq!(auth.gate(T0 + 60, false), Some(Block::Until(T0 + 300)));
+
+    let mut auth = stored();
+    auth.last_success_at = Some(T0);
+    auth.token_requests_not_before = T0 + 60;
+    assert_eq!(auth.gate(T0 - 7_200, false), Some(Block::Until(T0 + 60)));
+    assert_eq!(auth.gate(T0 + 1, false), Some(Block::Until(T0 + 60)));
+
+    let mut fuse = super::super::rejection::LegacyAuthFuse::from_snapshot(FuseSnapshot {
+        consecutive: 2,
+        pause_until: Some(T0 + 300),
+        ..FuseSnapshot::default()
+    });
+    fuse.bound_pause(T0 - 7_200);
+    assert_eq!(fuse.snapshot().pause_until, Some(T0 + 300));
 }

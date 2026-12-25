@@ -511,7 +511,11 @@ where
                         requests_sent = true;
                         // C3 R48 (c): a plain 403 on the list asks for one refresh and
                         // resends the list once; a 403 to the resent list refuses.
-                        let owner_wire = run.scheduler.mode.is_owner_wire();
+                        // The probe of a refused account asks for no check of
+                        // a plain 403. A 401 to it can still cause the
+                        // credential unit's one forced refresh and resend.
+                        let owner_wire = run.scheduler.mode.is_owner_wire()
+                            && !run.scheduler.owner_api_refused();
                         let list_log = RequestLog::for_account(run.scheduler);
                         let list_started = list_log.clock.mono_now();
                         // C3 R11, C4 R56 g: the stream queues are drained while the
@@ -533,6 +537,9 @@ where
                         .await?;
                         list_log.emit("list", RequestKind::List, list_started, &checked.result);
                         let refused_after_check = checked.refused_after_check;
+                        if checked.sent {
+                            run.scheduler.refusal_probe_sent(clock.mono_now());
+                        }
                         match checked.result {
                             Ok(vehicles) => {
                                 // The list is stored in this tick's transaction, and

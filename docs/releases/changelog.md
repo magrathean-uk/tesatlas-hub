@@ -12,6 +12,15 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in
   `recorderProgress`. See the
   [runbook](../operations/runbook.md#check-that-recording-has-not-stopped).
+- A passing refusal of the Owner API no longer stops collection until you act. The Hub
+  asks for the car list after an hour and then every 6 hours, also after a restart,
+  and resumes on the first answer. `collector retry` asks once at once, at most once
+  an hour. A refusal or stop from the sign-in itself is not asked again, and a
+  refusal recorded by an earlier version stays until you act.
+- A car that still answers is no longer removed because two car lists left it out.
+- A host clock that was more than about four hours ahead and is then corrected no
+  longer holds back the next sign-in renewal for as long as it was wrong. A smaller
+  lead is still waited out.
 - A stop no longer cuts off a token exchange with Tesla, which could cost the
   sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
   that was cut off on one sign-in no longer blocks the other one after a restart.

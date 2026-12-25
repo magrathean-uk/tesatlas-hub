@@ -1361,6 +1361,8 @@ struct RequestAccounting<'a> {
 struct CountedFuse<'a> {
     fuse: tokio::sync::MutexGuard<'a, LegacyAuthFuse>,
     counted: Option<(RequestLedger, RequestCategory)>,
+    /// Set when the guard ends, if a request left the machine while it was armed.
+    went_out: Option<&'a AtomicBool>,
 }
 
 impl<'a> CountedFuse<'a> {
@@ -1376,7 +1378,11 @@ impl<'a> CountedFuse<'a> {
                 let _ = ledger.start(category);
             }));
         }
-        Self { fuse, counted }
+        Self {
+            fuse,
+            counted,
+            went_out: None,
+        }
     }
 }
 
@@ -1397,6 +1403,9 @@ impl std::ops::DerefMut for CountedFuse<'_> {
 impl Drop for CountedFuse<'_> {
     fn drop(&mut self) {
         let sent = self.fuse.disarm_send_counter();
+        if let Some(went_out) = self.went_out.filter(|_| sent > 0) {
+            went_out.store(true, Ordering::SeqCst);
+        }
         if let Some((ledger, category)) = &self.counted {
             for _ in 0..sent {
                 ledger.complete(*category, false);
@@ -1591,13 +1600,25 @@ async fn list_vehicles_for_auth(
     list_vehicles_counted(client, auth, None).await
 }
 
-/// One list of the account. `accounting` counts each request the unit really
-/// sends, the resend after a refresh included, as one `state` request (C3 R24,
-/// R25).
+/// One counted list, for tests that do not ask whether it left the machine.
+#[cfg(test)]
 async fn list_vehicles_counted(
     client: &OwnerApi,
     auth: &CollectionAuth,
     accounting: Option<RequestAccounting<'_>>,
+) -> Result<Vec<Vehicle>, CollectorError> {
+    list_vehicles_reporting(client, auth, accounting, None).await
+}
+
+/// One list of the account. `accounting` counts each request the unit really
+/// sends, the resend after a refresh included, as one `state` request (C3 R24,
+/// R25). `went_out` is set when such a request left the machine, whatever its
+/// answer.
+async fn list_vehicles_reporting(
+    client: &OwnerApi,
+    auth: &CollectionAuth,
+    accounting: Option<RequestAccounting<'_>>,
+    went_out: Option<&AtomicBool>,
 ) -> Result<Vec<Vehicle>, CollectorError> {
     wait_for_legacy_refresh_before_owner(auth).await?;
     if let Some(error) = legacy_auth_gate(auth) {
@@ -1606,6 +1627,7 @@ async fn list_vehicles_counted(
     let CollectionAuth::Legacy { manager, fuse, .. } = auth;
     let vehicles = {
         let mut fuse = CountedFuse::arm(fuse.lock().await, accounting);
+        fuse.went_out = went_out;
         let mut manager = manager.lock().await;
         // R39 again at the request's own start, now that it holds the unit: a pause
         // or a stop that began while it queued leaves it unsent and uncounted.
@@ -1679,6 +1701,8 @@ async fn refusal_check_refresh_for_auth(client: &OwnerApi, auth: &CollectionAuth
 struct CheckedList {
     result: Result<Vec<Vehicle>, CollectorError>,
     refused_after_check: bool,
+    /// A list left the machine, whatever `result` says.
+    sent: bool,
 }
 
 /// List the account's cars with the refusal check of C3 R48 (c) through the
@@ -1698,25 +1722,30 @@ async fn list_vehicles_with_refusal_check(
         return CheckedList {
             result: Err(error),
             refused_after_check: false,
+            sent: false,
         };
     }
-    list_with_refusal_check_using(
+    let went_out = AtomicBool::new(false);
+    let mut checked = list_with_refusal_check_using(
         owner_wire,
         // Each list sent, the resend after a refresh included, is one request of
         // category `state` (C3 R24, R25), counted when it is really sent.
         || {
-            list_vehicles_counted(
+            list_vehicles_reporting(
                 client,
                 auth,
                 Some(RequestAccounting {
                     ledger: counter,
                     category: RequestCategory::State,
                 }),
+                Some(&went_out),
             )
         },
         || refusal_check_refresh_for_auth(client, auth),
     )
-    .await
+    .await;
+    checked.sent = went_out.load(Ordering::SeqCst);
+    checked
 }
 
 /// The rule of C3 R48 (c), with the list request and the credential unit's refresh
@@ -1743,6 +1772,7 @@ where
         return CheckedList {
             result: first,
             refused_after_check: false,
+            sent: false,
         };
     }
     match check().await {
@@ -1753,15 +1783,18 @@ where
             CheckedList {
                 result: second,
                 refused_after_check,
+                sent: false,
             }
         }
         RefusalCheck::ObserverRefreshDisabled | RefusalCheck::RefreshNotPossible => CheckedList {
             result: first,
             refused_after_check: false,
+            sent: false,
         },
         RefusalCheck::Failed(error) => CheckedList {
             result: Err(error),
             refused_after_check: false,
+            sent: false,
         },
     }
 }

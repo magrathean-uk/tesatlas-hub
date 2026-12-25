@@ -119,6 +119,7 @@ include!("collector/scheduler_sleep.rs");
 include!("collector/scheduler_state.rs");
 include!("collector/scheduler_errors.rs");
 include!("collector/scheduler_holds.rs");
+include!("collector/scheduler_refusal.rs");
 include!("collector/scheduler_counters.rs");
 include!("collector/tick.rs");
 include!("collector/projection.rs");

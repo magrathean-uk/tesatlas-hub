@@ -59,7 +59,7 @@ async fn r3_one_probe_period(bed: &mut FleetBed, answer: R3ProbeAnswer, first: b
     let probe_still_owed = |bed: &FleetBed| {
         bed.scheduler
             .account
-            .next_billing_probe
+            .next_account_probe
             .is_some_and(|probe| probe <= bed.clock.mono_now())
     };
     if matches!(answer, R3ProbeAnswer::UnauthorisedAfterRefresh) && probe_still_owed(bed) {
@@ -180,7 +180,7 @@ async fn c3_r3_01_r3c_03_a_failed_tick_commit_after_a_probe_keeps_the_probe_peri
             assert!(
                 bed.scheduler
                     .account
-                    .next_billing_probe
+                    .next_account_probe
                     .is_some_and(|next| next > probed_at),
                 "the probe is not due again after the rollback"
             );
@@ -246,7 +246,7 @@ async fn c3_r3_01_f2_2_a_successful_probe_whose_commit_failed_is_probed_again_af
             assert!(
                 bed.scheduler
                     .account
-                    .next_billing_probe
+                    .next_account_probe
                     .is_some_and(|next| next <= bed.clock.mono_now()),
                 "the probe is still due: the answer that lifted the suspension was not committed"
             );

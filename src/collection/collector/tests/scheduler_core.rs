@@ -1300,7 +1300,7 @@ fn an_owner_action_state_sends_nothing_but_a_probe() {
         core.scheduler.delay_until_next_action(core.at(1)),
         K_MAX_IDLE_WAIT
     );
-    core.scheduler.account.next_billing_probe = Some(core.at(100));
+    core.scheduler.account.next_account_probe = Some(core.at(100));
     assert!(core.scheduler.discovery_due(core.at(100)));
     assert_eq!(
         core.scheduler.delay_until_next_action(core.at(98)),

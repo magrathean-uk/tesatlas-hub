@@ -788,7 +788,8 @@ Owner-visible changes in this release:
 ### When collection stops or a car is held
 
 When Tesla or a provider refuses a request that is not a one-off fault, the Hub stops
-asking, records the reason and waits for you. `status` and `doctor` report it as the
+asking, records the reason and waits for you. Two states also check for themselves,
+slowly: a refused Owner API and a suspended billing account. `status` and `doctor` report it as the
 collection attention code (`collector_api_refused`, `collector_provider_refused`,
 `collector_fleet_access_refused`, `collector_billing_suspended`, `collector_cap_reached`,
 `collector_config_error` or `collector_account_locked`), and the Mac app shows it in plain
@@ -797,7 +798,7 @@ keep working.
 
 | Account state | What caused it | What ends it |
 |---|---|---|
-| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | Choose consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart; `collector retry` does not lift it |
+| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | The Hub asks for the car list an hour after the refusal and then every 6 hours, and resumes on the first answer; `collector retry` asks once at once. A refusal by the sign-in service is not asked again (see below). You can also choose consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart |
 | Provider refused | The provider answered 402, 410 or 403 as above | Resolve it with the provider, then `collector retry`, or change the provider settings |
 | Billing suspended (Fleet) | Tesla answered 402 | The Hub asks for the car list every 6 hours and at the start of each month, and resumes on the first answer |
 | Fleet access refused | 403 on the car list | Re-consent in Tesla's console, then `collector retry` |
@@ -806,6 +807,22 @@ keep working.
 
 Changing the mode, the provider URL, the stream URL or the stored credentials also
 ends a refusal at the next start.
+
+A refused Owner API can be a passing fault at Tesla, so the Hub asks again with one
+car list: after an hour, then every 6 hours, counted from the refusal and kept
+across a restart. While refused it reads no car and opens no stream; apart from
+that list it only renews the sign-in when that falls due. When every collected car had
+been refused, their pauses end with the first accepted list. A refusal that returns
+within 6 hours of such a recovery waits 6 hours for its first check, also across a
+restart. A check that could not be sent, because no token was available, is tried
+again after 5 minutes; one that was sent counts, whatever Tesla answered. `collector retry`
+asks for the list at once, unless one was asked within the last hour. None of this
+applies when the refusal or the stop came from the sign-in itself (the token
+endpoint, or a spent or dead refresh token): sending those again can end your
+sign-in, so only you can lift it. When Hub asks you to sign in again while the
+access token still works, the checks go on with that token and no renewal is sent;
+they end once the account is signed out. A refusal recorded by an earlier
+version of the Hub carries no time to ask again and also stays until you act.
 
 A Fleet token renewal whose outcome is unknown, because the Hub stopped or lost the answer
 while Tesla may have rotated the refresh token, stops Fleet collection the same way until
@@ -831,13 +848,15 @@ A single car can be held without stopping the others:
 - Service: Tesla refused a read as "in service". Open drives and charges end at their
   last evidence. The Hub checks every 15 minutes and resumes when the car leaves
   service.
-- Removed: the car was missing from two consecutive car lists. Its history is kept
-  and it comes back when a later list names it again.
+- Removed: the car was missing from two consecutive car lists. A list does not count
+  against a car that had a successful read or a stream frame since the previous list,
+  unless a read of that car answered "not found". Its history is kept and it comes
+  back when a later list names it again.
 
 Three commands act on a running Hub. Each records a request that the collector
 applies within a few seconds. A recorded request never contacts Tesla by itself and never
 bypasses the collector's own policy (the cap, a refusal that still stands, a fenced
-refresh):
+refresh); for a refused Owner API it only brings the next car list forward, as above:
 
 ```sh
 tesatlas-hub collector retry                 # clear refusals, waits and pauses; check the account once

@@ -165,6 +165,15 @@ impl LegacyAuthManager {
             fuse.clear_pause();
             self.fuse_pause_spent = false;
         }
+        // A clock that was corrected backwards must not keep the pause, or the
+        // wait for the owed refresh, far ahead.
+        let now = self.env.now();
+        fuse.bound_pause(now);
+        self.owed_refresh_not_before = crate::legacy_auth::authority::bound_time_gate(
+            self.owed_refresh_not_before,
+            now,
+            crate::legacy_auth::state::MIN_REFRESH_INTERVAL_SECONDS,
+        );
         fuse.note_stop(self.auth.stop.is_some());
         let snapshot = fuse.snapshot();
         let changed = snapshot != self.fuse;
@@ -397,6 +406,8 @@ impl LegacyAuthManager {
         if carried.is_some_and(|carried| carried != before) {
             return RefusalRefresh::Refreshed(before);
         }
+        // Bounded first: the refresh bounds it too, and that is not a success.
+        self.auth.bound_time_gates(self.env.now());
         let succeeded_before = self.auth.last_success_at;
         match self.refresh(client, true).await {
             Ok(()) => {
