@@ -176,6 +176,18 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   into a new charge, and a charge stated again between two losses goes on. The
   drive also ends the charge when no charging state is known after a loss, so a
   counter sent again before the drive is not counted twice.
+- `status` now says for each car whether its newest closed drives and charges can
+  be fetched, since when not and why. `recording-check` prints this as a separate
+  `delivery` field. Once any device is paired it judges every car that is not
+  disabled, and exits 1 when one has not been fetchable for more than 90 minutes
+  since the running service noticed it, not counting time in which the service
+  did not look, such as an outage. A charge that is still running starts no such
+  wait in a car that was never published. This covers a refused or damaged physical head, a full or
+  repeatedly failing 1.x publication and a car that was never published. A failed
+  publication of recorded data is logged with the class of its error, and
+  `status` writes no log lines unless `RUST_LOG` is set, so that its output is
+  one JSON document. See
+  [delivery to the phone](../operations/runbook.md#delivery-to-the-phone).
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in

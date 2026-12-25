@@ -1667,6 +1667,9 @@ include!("db/geofence_models.rs");
 include!("db/geofence_storage.rs");
 include!("db/geofence_relabel.rs");
 include!("db/v2_lineage_rebase.rs");
+#[path = "db/delivery_state.rs"]
+mod delivery_state;
+pub use delivery_state::{CarDelivery, DELIVERY_STALL_LIMIT_MS};
 
 #[cfg(test)]
 #[path = "db/errors_display_tests.rs"]

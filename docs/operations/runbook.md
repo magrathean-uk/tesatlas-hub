@@ -185,6 +185,8 @@ see [CLI reference](../guides/cli.md#platform-invocation).
 
 A sleeping car sends nothing, and `/healthz`, `/readyz` and `status` can all
 look well while the Hub records nothing. `recording-check` tells the two apart.
+It also says, separately, when drives that are recorded no longer reach the
+paired phone.
 It applies to continuous recording on Linux (`mode = "always_on"`). It reads the
 configuration and the database, writes nothing, needs no network and works while
 the service runs:
@@ -197,11 +199,13 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 It prints one JSON line, with no ID, name, position, address, path or token:
 
 ```json
-{"recording":"ok","reasons":[],"oldestContactAgeSeconds":240}
+{"recording":"ok","reasons":[],"oldestContactAgeSeconds":240,"delivery":"ok","deliveryReasons":[]}
 ```
 
-`recording` is `ok` with exit status 0. It is `failed`, or `unknown` when the
-check could not be made, with exit status 1. `oldestContactAgeSeconds` is the
+The exit status is 0 when `recording` is `ok` and `delivery` is neither
+`stalled` nor `unknown`. It is 1 otherwise: `recording` is `failed`, or
+`unknown` when the check could not be made, or delivery has stalled or cannot be
+read. `oldestContactAgeSeconds` is the
 age of the last accepted contact of the car heard from longest ago. It is `null`
 when some car has no usable contact time, and when the check stopped before it
 looked at the cars.
@@ -250,6 +254,75 @@ therefore take that long to notice a stop.
 | `low_free_space`, `free_space_unknown` | The data volume has 128 MiB or less free, or cannot be measured. Free space or expand the volume. |
 | `config_unreadable`, `store_unreadable`, `read_failed` | The check could not be made. Run it as `tesatlas`, then run `doctor`, which also says why a configuration is refused. |
 
+### Delivery to the phone
+
+`delivery` says whether the newest closed drives and charges of every car that
+is not disabled can be fetched, including a car with closed drives or charges
+that was never published. It never changes `recording`. Once any device is
+paired, every such car is judged, also one that no device may fetch.
+
+| `delivery` | What it means | Exit status |
+|---|---|---|
+| `ok` | The Hub has detected no delivery delay. See the limits below. | 0 |
+| `waiting` | A car cannot be fetched now, and not yet for more than 90 minutes. A publication under way looks like this. | 0 |
+| `stalled` | A car has not been fetchable for more than 90 minutes, longer than the retries take. `deliveryReasons` holds `delivery_stalled`. | 1 |
+| `no_paired_device` | No phone or other client is paired, so no car is read. | 0 |
+| `unknown` | The check stopped before it looked, for a reason in `reasons`, or delivery could not be read: `deliveryReasons` then holds `delivery_unreadable`; run `doctor`. A car that is known to have stalled is still reported as `stalled`, with both reasons. | 1 |
+
+`status` answers for each car, in `vehicles[].delivery`, also without a paired
+device: `fetchable`, `reason` and `notSinceMs`, since when. A car with closed
+drives or charges that was never published is not in `vehicles`; `status` lists
+it under `unpublishedCars`.
+
+A wait starts when the running service first notices it, never at the time a
+drive or charge ended, which can be hours before it is sealed. It notices when a
+publication ends or fails, and with continuous recording also after each seal of
+new drives and charges and every five minutes. The physical head and the older (1.x) history each
+keep their own start; when both wait, the answer is the older one. Until the
+service has noticed a wait, `notSinceMs` is `null` and `delivery` is `waiting`.
+A wait ends when the car is found fetchable. A lost pack file does not restart
+the wait of a head that was already refused.
+
+Only time that the service observed counts. When more than 15 minutes pass
+between two looks, for example because the Hub was off or the clock was changed,
+the start moves by that time. Without continuous recording the service looks
+only when a publication ends or fails, so `notSinceMs` then moves forward.
+A check made before the service's next look, just after an outage or a change of
+the clock, can still count that time, so wait for the second failure.
+
+A car can read as fetchable while a phone still lacks data. The check reads the
+local history. It does not connect from the phone or check that the phone
+accepts the certificate. Check `certificateWarning` even when `delivery` is
+`ok`. If `status` shows `null` for `tlsCertificateExpiresAtMs`, the Hub could
+not read the expiry date and cannot warn about it.
+
+A closed drive or charge
+that the Hub has not sealed yet, for example while the seal keeps failing, is
+missing from the served head without being reported. In collection windows mode,
+`status` can report a car as fetchable while the service refuses its head
+because a window's handback has not reached the store. While any car streams, the
+Hub puts off compacting an older (1.x) history that has many packs, so another
+car's closed drive can be missing from that history until every stream stops;
+the physical head is not affected.
+
+The delivery check can also overlook a lost or truncated pack in the older
+history, or damage that leaves a pack the same size in either history. If the
+phone cannot fetch a car that reads as fetchable, run `doctor` and check the
+service log for pack errors.
+
+| `reason` | What it means and what to do |
+|---|---|
+| `head_refused` | The newest physical head is not served. A publication plans it, usually within minutes. If it stays, check the log for `physical 1.4 head refused` or for a missing or truncated pack file, then run `doctor`. |
+| `head_not_planned` | A publication could not plan the head. It is tried again by itself. Check the log for the `handback publication` lines; free space and `doctor` come first. |
+| `plan_restates_import` | A plan would change a drive or charge that came from an import, for example after you named a place where an imported drive began. Trying again gives the same answer. If the imported drive or charge had no place name, delete the new place; the next publication, for example after a service restart, then plans the head. Otherwise only a new import clears it, and a Hub that records the car itself takes none: report it. |
+| `lineage_full` | The older (1.x) history of the car can take no more changes. They stay queued until a fresh base is published, which the service tries by itself. |
+| `publication_failed` | Publishing the changes to the older (1.x) history keeps failing. They stay queued and are tried again. Check the log for `error_class`, check free space, then run `doctor`. |
+| `not_published` | The car has closed drives or charges and no published history yet. Check the log for `publication of a vehicle failed` or `the first publication of a car failed`, then run `doctor`. |
+| `fresh_base_refused` | That fresh base was refused: too large, or the stored history does not check. Run `doctor`; see [Repair](#repair). |
+
+The service notes a failed or refused publication only while it runs. A Hub
+whose service is stopped fails `recording` anyway.
+
 ### Run it every five minutes
 
 Alarm after two failures in a row: a restart or a short wait can fail one check.
@@ -263,7 +336,7 @@ monitor's, and install `curl`:
 
 ```ini
 [Unit]
-Description=Check that Tesatlas Hub is recording
+Description=Check that Tesatlas Hub is recording and delivering
 
 [Service]
 Type=oneshot

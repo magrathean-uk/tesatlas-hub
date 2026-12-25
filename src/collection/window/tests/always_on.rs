@@ -42,7 +42,7 @@ impl OffsetProbe for UnusedProbe {
     }
 }
 
-fn always_on(rig: &Rig) -> Arc<WindowController> {
+pub(super) fn always_on(rig: &Rig) -> Arc<WindowController> {
     Arc::new(WindowController::start_always_on(
         WindowConfig {
             dir: rig.window_dir(),
@@ -494,7 +494,7 @@ fn always_on_gate_stays_shut_on_macos() {
     }
 }
 
-fn hub_drive(connection: &rusqlite::Connection, vehicle: &str, offset: i64, start_ms: i64, end_ms: i64) {
+pub(super) fn hub_drive(connection: &rusqlite::Connection, vehicle: &str, offset: i64, start_ms: i64, end_ms: i64) {
     connection
         .execute(
             "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, ?2, 1, ?3)",
@@ -537,7 +537,7 @@ fn hub_position(connection: &rusqlite::Connection, vehicle: &str, offset: i64, d
 }
 
 /// The always-on seals in the store, oldest first: (vehicle, since, until).
-fn seals(connection: &rusqlite::Connection) -> Vec<(String, i64, i64)> {
+pub(super) fn seals(connection: &rusqlite::Connection) -> Vec<(String, i64, i64)> {
     let mut statement = connection
         .prepare(
             "SELECT vehicle_ends_json, opened_at_ms, closed_at_ms FROM collection_coverage

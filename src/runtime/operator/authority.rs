@@ -1162,7 +1162,12 @@ fn publish_window_after_handback_until(
     if let Err(error) = run_handback_requests(data_dir, stop, |run| {
         #[cfg(test)]
         window_build_tests::observe_pass();
-        completed = Some(publish_handback_once(data_dir, stop, run));
+        let mut refusals = None;
+        let done = publish_handback_once(data_dir, stop, run, &mut refusals);
+        completed = Some(done);
+        if !stop.load(Ordering::Relaxed) {
+            mark_delivery_after_pass(data_dir, refusals.as_deref(), done);
+        }
     }) {
         tracing::warn!(%error, "handback publication: the run lock or rerun request failed");
         completed = Some(false);
@@ -1212,9 +1217,30 @@ fn run_handback_requests(
     Ok(())
 }
 
+/// Notes which cars a publication pass left unable to be fetched, for `status`
+/// and `recording-check`.
+fn mark_delivery_after_pass(
+    data_dir: &Path,
+    refusals: Option<&[(uuid::Uuid, &'static str)]>,
+    completed: bool,
+) {
+    let marked = crate::db::HubStore::open_existing(data_dir).and_then(|store| {
+        store.record_delivery_marks_after_pass(refusals, completed, wall_clock_ms())
+    });
+    if marked.is_err() {
+        tracing::warn!("delivery state was not noted; the next publication notes it");
+    }
+}
+
 /// One publication pass; `false` when it did not complete (see
-/// [`PublicationOutcome`]).
-fn publish_handback_once(data_dir: &Path, stop: &Arc<AtomicBool>, run: &HandbackRunGuard<'_>) -> bool {
+/// [`PublicationOutcome`]). The cars whose head it could not plan go into
+/// `refusals`, which stays `None` when the pass planned no head.
+fn publish_handback_once(
+    data_dir: &Path,
+    stop: &Arc<AtomicBool>,
+    run: &HandbackRunGuard<'_>,
+    refusals: &mut Option<Vec<(uuid::Uuid, &'static str)>>,
+) -> bool {
     let present = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
     let key_present = present(crate::legacy_owner_credentials::cursor_key_path(data_dir));
     let store = match crate::db::HubStore::open_existing(data_dir) {
@@ -1283,8 +1309,15 @@ fn publish_handback_once(data_dir: &Path, stop: &Arc<AtomicBool>, run: &Handback
             ) {
                 _ if clock.stopped() => return true,
                 Ok(outcomes) => {
+                    let refused = refusals.insert(Vec::new());
                     for (vehicle_id, outcome) in outcomes {
                         tracing::info!(%vehicle_id, ?outcome, "handback publication of the 1.4 head");
+                        use crate::import::source_db::importer::HandbackPhysicalOutcome as Outcome;
+                        match outcome {
+                            Outcome::Restates => refused.push((vehicle_id, "plan_restates_import")),
+                            Outcome::Withheld(_) => refused.push((vehicle_id, "head_not_planned")),
+                            _ => {}
+                        }
                         if matches!(
                             outcome,
                             crate::import::source_db::importer::HandbackPhysicalOutcome::Withheld(_)

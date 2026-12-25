@@ -5,7 +5,8 @@
 //! [`evaluate`] is the whole decision and reads neither a clock nor a database.
 //! [`read`] gathers its facts from the store, without writing or using the
 //! network. The output holds fixed words and one age, never anything that
-//! identifies a car, a place or this machine.
+//! identifies a car, a place or this machine. Recording and delivery to a paired
+//! device are answered in separate fields.
 
 use std::{
     path::Path,
@@ -16,7 +17,7 @@ use serde::Serialize;
 
 use crate::{
     config::{CollectionMode, CollectorProvider, HubConfig, collector_mode},
-    db::{DISCOVERY_PRESENCE_REFRESH_MS, HubStore, ReadinessContext, RecorderTiming, StoreError},
+    db::{CarDelivery, DISCOVERY_PRESENCE_REFRESH_MS, HubStore, ReadinessContext, RecorderTiming, StoreError},
 };
 
 /// The free space the runbook names for the data volume. This much or less fails.
@@ -35,6 +36,19 @@ pub enum Verdict {
     Unknown,
 }
 
+/// Whether the recorded sessions can be fetched. Never part of `recording`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Ok,
+    /// A car cannot be fetched now, not yet for longer than the retries take.
+    Waiting,
+    Stalled,
+    NoPairedDevice,
+    /// The check did not look.
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -43,6 +57,8 @@ pub struct Report {
     /// `null` unless every judged car has a contact time that is not ahead of
     /// the clock.
     pub oldest_contact_age_seconds: Option<i64>,
+    pub delivery: Delivery,
+    pub delivery_reasons: Vec<&'static str>,
     /// `ends_soon`, `ended` or `not_yet_valid` for the certificate phones pin.
     /// It never changes `recording`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,11 +66,21 @@ pub struct Report {
 }
 
 impl Report {
+    /// 0 only when recording is fine and delivery is known not to have stalled.
+    pub fn exit_status(&self) -> u8 {
+        u8::from(
+            self.recording != Verdict::Ok
+                || matches!(self.delivery, Delivery::Stalled | Delivery::Unknown),
+        )
+    }
+
     pub fn unknown(reason: &'static str) -> Self {
         Self {
             recording: Verdict::Unknown,
             reasons: vec![reason],
             oldest_contact_age_seconds: None,
+            delivery: Delivery::Unknown,
+            delivery_reasons: Vec::new(),
             certificate_warning: None,
         }
     }
@@ -81,6 +107,9 @@ pub struct Facts<'a> {
     /// with its credential slot.
     pub stored_login_missing: bool,
     pub cars: &'a [CarFacts<'a>],
+    /// One entry for each car that is judged.
+    pub deliveries: &'a [CarDelivery],
+    pub paired: bool,
     pub available_bytes: Option<u64>,
     pub now_ms: i64,
     pub contact_limit_ms: i64,
@@ -196,10 +225,28 @@ pub fn evaluate(facts: &Facts<'_>) -> Report {
         Some(bytes) if bytes <= LOW_FREE_SPACE_BYTES => add("low_free_space"),
         Some(_) => {}
     }
+    let (delivery, delivery_reasons) = delivery(facts);
     Report {
+        delivery,
+        delivery_reasons,
         oldest_contact_age_seconds: oldest.filter(|_| !age_unknown).map(|age| age / 1_000),
         ..failed(reasons)
     }
+}
+
+/// The delivery half of the answer, judged apart from recording. A Hub without
+/// a paired device has nobody to deliver to.
+fn delivery(facts: &Facts<'_>) -> (Delivery, Vec<&'static str>) {
+    if !facts.paired {
+        return (Delivery::NoPairedDevice, Vec::new());
+    }
+    if facts.deliveries.iter().any(|car| car.stalled(facts.now_ms)) {
+        return (Delivery::Stalled, vec!["delivery_stalled"]);
+    }
+    if facts.deliveries.iter().any(|car| !car.fetchable) {
+        return (Delivery::Waiting, Vec::new());
+    }
+    (Delivery::Ok, Vec::new())
 }
 
 /// `Failed` with these reasons, or `Ok` when there are none.
@@ -212,6 +259,8 @@ fn failed(reasons: Vec<&'static str>) -> Report {
         },
         reasons,
         oldest_contact_age_seconds: None,
+        delivery: Delivery::Unknown,
+        delivery_reasons: Vec::new(),
         certificate_warning: None,
     }
 }
@@ -312,7 +361,41 @@ pub fn read(store: &HubStore, config: &HubConfig, now_ms: i64) -> Result<Report,
             last_contact_ms: car.last_contact_ms,
         })
         .collect();
-    Ok(evaluate(&Facts {
+    // A failed delivery read says nothing about recording. Without a paired
+    // device there is nothing to read; one car's fault does not hide another.
+    let mut deliveries = Vec::new();
+    let mut unreadable = false;
+    let paired = store.has_paired_device(now_ms).unwrap_or_else(|_| {
+        unreadable = true;
+        false
+    });
+    if paired {
+        // The cars `status` lists: the published ones, and those with closed
+        // sessions that never got that far.
+        let mut judged = Vec::new();
+        match store.published_vehicles() {
+            Ok(published) => judged.extend(published.iter().map(|car| car.vehicle_id)),
+            Err(_) => unreadable = true,
+        }
+        match store.unpublished_cars_with_sessions() {
+            Ok(unpublished) => judged.extend(unpublished),
+            Err(_) => unreadable = true,
+        }
+        for vehicle_id in judged {
+            let disabled = progress
+                .vehicles
+                .iter()
+                .any(|car| car.vehicle_id == vehicle_id && car.hold == "disabled");
+            if disabled {
+                continue;
+            }
+            match store.car_delivery(vehicle_id) {
+                Ok(delivery) => deliveries.push(delivery),
+                Err(_) => unreadable = true,
+            }
+        }
+    }
+    let report = evaluate(&Facts {
         mode: collector.mode,
         interval_seconds: collector.interval_seconds,
         fleet_telemetry: collector.fleet_telemetry.is_some(),
@@ -324,10 +407,22 @@ pub fn read(store: &HubStore, config: &HubConfig, now_ms: i64) -> Result<Report,
         attention: view.attention.map(|attention| attention.code()),
         stored_login_missing,
         cars: &cars,
+        deliveries: &deliveries,
+        paired,
         available_bytes: progress.available_bytes,
         now_ms,
         contact_limit_ms: contact_limit_ms(inventory),
-    }))
+    });
+    let mut report = report;
+    if unreadable {
+        // A car that is known to have stalled stays reported as such.
+        if report.delivery != Delivery::Stalled {
+            report.delivery = Delivery::Unknown;
+            report.delivery_reasons.clear();
+        }
+        report.delivery_reasons.push("delivery_unreadable");
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -351,6 +446,8 @@ mod tests {
             attention: None,
             stored_login_missing: false,
             cars,
+            deliveries: &[],
+            paired: true,
             available_bytes: Some(LOW_FREE_SPACE_BYTES * 8),
             now_ms: NOW,
             contact_limit_ms: LIMIT,
@@ -375,7 +472,7 @@ mod tests {
         let report = evaluate(&facts(&cars));
         assert_eq!(
             serde_json::to_string(&report).unwrap(),
-            r#"{"recording":"ok","reasons":[],"oldestContactAgeSeconds":600}"#,
+            r#"{"recording":"ok","reasons":[],"oldestContactAgeSeconds":600,"delivery":"ok","deliveryReasons":[]}"#,
         );
     }
 
@@ -506,5 +603,69 @@ mod tests {
         assert_eq!(reasons(&above), Vec::<&str>::new());
         let unreadable = Facts { available_bytes: None, ..facts(&cars) };
         assert_eq!(reasons(&unreadable), ["free_space_unknown"]);
+    }
+
+    fn blocked(minutes: Option<i64>) -> CarDelivery {
+        CarDelivery {
+            fetchable: false,
+            reason: Some("lineage_full"),
+            not_since_ms: minutes.map(|minutes| NOW - minutes * MINUTE),
+        }
+    }
+
+    const FETCHABLE: CarDelivery = CarDelivery { fetchable: true, reason: None, not_since_ms: None };
+
+    fn delivery_line(deliveries: &[CarDelivery], paired: bool) -> (String, u8) {
+        let cars = [car(1), car(1)];
+        let report = evaluate(&Facts { deliveries, paired, ..facts(&cars) });
+        (serde_json::to_string(&report).unwrap(), report.exit_status())
+    }
+
+    fn line(delivery: &str, reasons: &str) -> String {
+        format!(
+            r#"{{"recording":"ok","reasons":[],"oldestContactAgeSeconds":60,"delivery":"{delivery}","deliveryReasons":[{reasons}]}}"#
+        )
+    }
+
+    #[test]
+    fn delivery_one_stalled_car_of_two_fails_and_leaves_recording_ok() {
+        for cars in [[blocked(Some(91)), FETCHABLE], [FETCHABLE, blocked(Some(91))]] {
+            assert_eq!(delivery_line(&cars, true), (line("stalled", r#""delivery_stalled""#), 1));
+        }
+    }
+
+    #[test]
+    fn delivery_a_wait_within_the_retries_passes() {
+        for wait in [None, Some(0), Some(90)] {
+            assert_eq!(delivery_line(&[blocked(wait), FETCHABLE], true), (line("waiting", ""), 0));
+        }
+        assert_eq!(delivery_line(&[FETCHABLE, FETCHABLE], true), (line("ok", ""), 0));
+    }
+
+    #[test]
+    fn delivery_and_a_certificate_warning_are_reported_together() {
+        let cars = [car(1), car(1)];
+        for (deliveries, delivery, reasons, exit_status) in [
+            ([FETCHABLE, FETCHABLE], "ok", "", 0),
+            ([blocked(Some(91)), FETCHABLE], "stalled", r#""delivery_stalled""#, 1),
+        ] {
+            for word in ["ends_soon", "ended", "not_yet_valid"] {
+                let mut report = evaluate(&Facts { deliveries: &deliveries, ..facts(&cars) });
+                // As `check` adds it, after the decision.
+                report.certificate_warning = Some(word);
+                let both = line(delivery, reasons).replace('}', &format!(r#","certificateWarning":"{word}"}}"#));
+                assert_eq!(serde_json::to_string(&report).unwrap(), both);
+                assert_eq!(report.recording, Verdict::Ok);
+                assert_eq!(report.exit_status(), exit_status);
+            }
+        }
+    }
+
+    #[test]
+    fn delivery_without_a_paired_device_nothing_fails() {
+        assert_eq!(
+            delivery_line(&[blocked(Some(10_000))], false),
+            (line("no_paired_device", ""), 0),
+        );
     }
 }

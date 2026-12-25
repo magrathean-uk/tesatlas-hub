@@ -7,6 +7,7 @@
 
 mod always_on;
 mod collection_window;
+mod delivery_note;
 mod drive_grace;
 mod import_seam_coverage;
 mod seam_repair_handback;

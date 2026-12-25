@@ -501,6 +501,8 @@ fn publish_planned_physical_route_with_stored_rows(
             );
         }
     }
+    // An import runs no publication pass: end a wait it has just ended.
+    store.settle_delivery_mark(vehicle_id);
     Ok(Some(publication))
 }
 

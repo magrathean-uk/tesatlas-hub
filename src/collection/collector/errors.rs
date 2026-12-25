@@ -130,3 +130,44 @@ pub enum CollectorError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+impl CollectorError {
+    /// A fixed word for a log line: the kind of failure, never its text.
+    fn class(&self) -> &'static str {
+        match self {
+            Self::Store(StoreError::LineageCapacityExhausted) => "lineage_capacity",
+            Self::Store(
+                StoreError::LineageCatalogConflict | StoreError::ImportGenerationConflict,
+            ) => "store_conflict",
+            Self::Store(
+                StoreError::Query(_) | StoreError::Begin(_) | StoreError::LifecycleWrite(_),
+            ) => "database",
+            Self::Store(_) => "store",
+            Self::Projection(_) | Self::SerializeSnapshot(_) => "projection",
+            Self::SensitiveAccessUnavailable => "access",
+            Self::SystemClockBeforeEpoch | Self::SystemClockOutOfRange => "clock",
+            _ => "other",
+        }
+    }
+}
+
+#[cfg(test)]
+mod failure_class_tests {
+    use super::*;
+
+    #[test]
+    fn a_publication_failure_is_logged_by_its_class() {
+        for (error, class) in [
+            (CollectorError::Store(StoreError::LineageCapacityExhausted), "lineage_capacity"),
+            (CollectorError::Store(StoreError::LineageCatalogConflict), "store_conflict"),
+            (
+                CollectorError::Store(StoreError::Query(rusqlite::Error::QueryReturnedNoRows)),
+                "database",
+            ),
+            (CollectorError::SensitiveAccessUnavailable, "access"),
+            (CollectorError::SystemClockOutOfRange, "clock"),
+        ] {
+            assert_eq!(error.class(), class);
+        }
+    }
+}

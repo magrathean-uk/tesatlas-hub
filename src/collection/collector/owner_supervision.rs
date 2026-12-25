@@ -2096,11 +2096,12 @@ async fn replay_export_outbox_guarded(
     // outbox can retry even if a pack, the gate or the retry write failed.
     // Direct replays still return the original error to their caller.
     match outcome {
-        Err(CollectorError::Store(_) | CollectorError::Projection(_)) if guard.is_some() => {
+        Err(error @ (CollectorError::Store(_) | CollectorError::Projection(_))) if guard.is_some() => {
             check_optional_write(guard, "export-deferred")?;
             tracing::warn!(
                 target: "collector.publication",
                 reason = "publication_failed",
+                error_class = error.class(),
                 "export replay failed; outstanding work stays queued"
             );
             Ok(Some(0))
@@ -2261,9 +2262,14 @@ fn replay_export_outbox_blocking(
         }
         // The loss of the run is the run's result, not a failed publication.
         Err(error) if ends_the_run(&error) => Err(error),
-        Err(_) => {
+        Err(error) => {
             check_optional_write(guard, "export-failure-publication")?;
             store.fail_export_outbox(&claim, "publication_failed", now_ms)?;
+            tracing::warn!(
+                target: "collector.publication",
+                error_class = error.class(),
+                "the first publication of a car failed; the work is retained"
+            );
             Ok(0)
         }
     }
@@ -2665,6 +2671,7 @@ fn note_vehicle_failure(
         target: "collector.publication",
         vehicle_id = %vehicle_id,
         reason,
+        error_class = error.class(),
         "publication of a vehicle failed; the work is retained"
     );
     Ok(())
@@ -2766,6 +2773,7 @@ async fn drain_pending_publication_pass(
                     }
                     Err(error) => {
                         note_vehicle_failure(*vehicle_id, "publication_failed", error)?;
+                        store.note_publication_failure(*vehicle_id, now_ms);
                         failed = true;
                         break;
                     }
