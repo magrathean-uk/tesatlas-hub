@@ -550,6 +550,32 @@ pub(crate) fn import_publication_holds_in(
     Ok(holds)
 }
 
+/// The holds that remain once a restart has dropped every uncommitted intent:
+/// an intent that never committed holds only the committed one it superseded.
+fn committed_import_publication_holds_in(
+    connection: &Connection,
+) -> Result<ImportPublicationHolds, StoreError> {
+    // A row that names no vehicle holds every file, as in the sweep.
+    let mut holds = ImportPublicationHolds {
+        all: import_publication_holds_in(connection)?.all,
+        ..Default::default()
+    };
+    for (vehicle_id, intent) in import_publication_intents_in(connection)? {
+        match intent {
+            None => {
+                holds.vehicles.insert(vehicle_id);
+            }
+            Some(intent) if intent.committed => holds.hold(vehicle_id, &intent),
+            Some(intent) => {
+                if let Some(previous) = intent.superseding.as_ref().filter(|previous| previous.committed) {
+                    holds.hold(vehicle_id, previous);
+                }
+            }
+        }
+    }
+    Ok(holds)
+}
+
 /// Refuses a new backup while an import's publication is pending (issue #60):
 /// an intent its commit made current, or one that does not read back, names
 /// a capture under `packs/import-publication` that no backup carries, so a

@@ -320,13 +320,23 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   installed, and the log line "history rebuild running the full import pipeline"
   says which of the two took effect). Memory stays bounded by the import's own
   staging and page limits. Other platforms run it at normal priority.
-- **Room.** Before it reads a row the rebuild needs about 2.5 KiB per source row
-  (counted from the stored checkpoint; 24 times the data directory when there is
-  none) plus `minimum_free_bytes` free on the data volume. That is about 10 GB at
-  3.9 million rows and 30 GiB at 12.2 million positions, measured on the
-  synthetic scenario-B history and in line with the import's own reserve, which
-  is then checked again. Short of either, it records `insufficient_free_space`
-  and waits for the next interval.
+- **Room.** Before it reads a row the rebuild needs about 2.75 KiB per source row
+  plus 1 GiB free on the data volume (the 1 GiB is `minimum_free_bytes`, 512 MiB
+  by default, and 512 MiB for the packs in flight). The rows are the car's
+  positions and charge samples: the larger of the count in the recorder now and
+  the count in the stored checkpoint. If the exact count does not finish in time,
+  PostgreSQL's estimate for all cars stands in for it. With neither count, the
+  rebuild sizes itself from the data folder: about 72 times its size plus 1 GiB,
+  less for a folder over about 600 MB. That is about 4.7 GB (4.3 GiB) at
+  1.3 million rows and 36 GB (33 GiB) at 12.6 million, and the pack writers check
+  their own room again. Short of it, the rebuild records
+  `insufficient_free_space` and waits for the next interval.
+  `migrate` checks before it creates a store, from the count in the recorder now.
+  Into a Hub that collects it asks the same as the rebuild, also the first time.
+  Into a history-only Hub it refuses a first import below 1,350 bytes per row plus
+  `minimum_free_bytes` (at least 1 GiB), about 18 GB (16 GiB) at 12.6 million rows,
+  and a repeat below 1,000 bytes per row plus the same, about 13 GB (12 GiB); a repeat
+  that starts below the rebuild's figure logs a warning.
 - **Failure.** A failed rebuild keeps the previous history, logs the named reason
   (`insufficient_free_space`, `source_refused`, `import_failed`, and the earlier
   reasons) and waits for the next interval; a source that cannot be reached is

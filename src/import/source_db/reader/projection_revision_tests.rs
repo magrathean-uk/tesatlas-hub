@@ -820,6 +820,13 @@ const LEDGER: &[Pin] = &[
             "The lifecycle steps note which rule opened or closed a charge and the store logs one line for each when it commits. The close step moved to a file of its own. No rule, row, sample or publication changes",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "4ae8bc8d2a74f5b966628cd5b5ce16081e952a2ceae57061ad149d4eba32896f",
+        decision: Decision::NoOutputChange(
+            "Free-space checks only. A hand-back checks its room before it decodes a kept archive and again before it builds a new head, a short capture or new head keeps its typed error, and migrate reads the committed import heads and counts a killed import's files before it creates a store. A run that has the room reads, projects and writes the same rows and packs",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -921,6 +928,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a5b37ef43a53ff99bf536692725a2a9e46214878082eace2e7f7ef779d000890",
     "7b036dcbf84dbbb2f47e3d33bf9e210f1309e94b9719a2152de332c0f7b61b7a",
     "f259e1e976134584eb679e77354a69baceb936c5a8f5a17b31b250678b3beb18",
+    "f1bc53818be94d7e68f954cbab36ef54149e698ef9ce05f57bfb86f779fd4e73",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

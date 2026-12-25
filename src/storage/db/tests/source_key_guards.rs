@@ -207,3 +207,30 @@ fn long_source_keys_preserve_scope_and_require_an_exact_binding() {
         Some(b)
     );
 }
+
+/// A store folder is not proof of an earlier import: only a committed head
+/// of this source key and car is.
+#[test]
+fn a_committed_import_head_tells_a_repeat_from_a_first_import() {
+    let temporary = crate::private_tempdir().unwrap();
+    let data_dir = temporary.path().join("hub");
+    let head = |key: &str, car| HubStore::has_committed_import_head(&data_dir, key, car).unwrap();
+    assert!(!head("home-source", 7), "no store");
+    let store = HubStore::initialize(&data_dir).unwrap();
+    let source = store.register_import_source("home-source", 1, true).unwrap();
+    assert!(!head("home-source", 7), "a failed first import leaves a store and a source");
+    let connection = store.open().unwrap();
+    connection.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    connection
+        .execute(
+            "INSERT INTO import_projection_heads
+                 (vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
+             VALUES ('vehicle', ?1, 'snapshot', 7, 0)",
+            [source.source_id.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    assert!(head("home-source", 7));
+    assert!(!head("home-source", 8), "another car");
+    assert!(!head("other-source", 7), "another source");
+}

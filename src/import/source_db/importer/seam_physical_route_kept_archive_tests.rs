@@ -739,3 +739,80 @@ fn seam_physical_route_handback_kept_decode_space_retries_without_import() {
     assert_eq!(scratch(), before, "no scratch remains");
     PhysicalClient::bootstrap(&env, &fixture).expect("1.4 client fetches the new head");
 }
+
+/// Free bytes that hold a copy of the archive and its decoded stage above
+/// the floor, and no new head.
+fn room_to_decode_only(fixture: &Fixture) -> u64 {
+    let archive = kept_record(fixture).archive.expect("an archive");
+    let floor = SourceDbStage::kept_archive_floor(
+        &physical_kept_dir(&fixture.store),
+        &kept_archive_name(fixture.binding.vehicle_id, archive.generation),
+    )
+    .expect("the archive's floor");
+    archive.bytes + archive.decoded_bytes + floor
+}
+
+fn decoded() -> bool {
+    crate::hub_pack::verifications()
+        .iter()
+        .any(|verification| verification.place == "kept-archive-decode")
+}
+
+/// A handback whose plan is the served head's needs no room for a head,
+/// also without recorded inputs (a store an earlier build last planned).
+#[test]
+fn handback_without_a_new_head_needs_only_room_to_decode() {
+    let (fixture, _root, _env) = planned_then_refused(false);
+    fixture
+        .store
+        .record_physical_v3_handback_plan(&fixture.gate, fixture.binding.vehicle_id, None)
+        .expect("no recorded inputs");
+    let head = current_snapshot(&fixture);
+    HANDBACK_ROOM_AVAILABLE.set(Some(room_to_decode_only(&fixture)));
+    let (fixture, outcome) = split_handback(fixture, || {});
+    HANDBACK_ROOM_AVAILABLE.set(None);
+    assert_eq!(outcome, published(PhysicalV3PublicationKind::Unchanged));
+    assert!(decoded(), "planned in full");
+    assert_eq!(current_snapshot(&fixture), head);
+}
+
+/// Room to decode the archive but not for the new head the plan needs:
+/// refused by name before a pack of it is built.
+#[test]
+fn handback_short_of_head_room_refuses_before_the_build() {
+    let (fixture, _root, _env) = planned_then_refused(true);
+    let head = current_snapshot(&fixture);
+    let packs = pack_count(&fixture.store);
+    HANDBACK_ROOM_AVAILABLE.set(Some(room_to_decode_only(&fixture)));
+    let (fixture, outcome) = split_handback(fixture, || {});
+    HANDBACK_ROOM_AVAILABLE.set(None);
+    match &outcome {
+        HandbackPhysicalOutcome::Withheld(reason) => {
+            assert!(reason.starts_with("insufficient_free_space: "), "{reason}");
+            assert!(reason.contains("new head"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(decoded(), "only the plan shows that a head is needed");
+    assert_eq!(pack_count(&fixture.store), packs);
+    assert_eq!(current_snapshot(&fixture), head);
+    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
+}
+
+/// Less than the decode itself needs: refused before anything is decoded.
+#[test]
+fn handback_short_of_decode_room_refuses_before_decoding() {
+    let (fixture, _root, _env) = planned_then_refused(true);
+    let head = current_snapshot(&fixture);
+    HANDBACK_ROOM_AVAILABLE.set(Some(room_to_decode_only(&fixture) - 1));
+    let (fixture, outcome) = split_handback(fixture, || {});
+    HANDBACK_ROOM_AVAILABLE.set(None);
+    match &outcome {
+        HandbackPhysicalOutcome::Withheld(reason) => {
+            assert!(reason.starts_with("insufficient_free_space: "), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!decoded(), "no decode");
+    assert_eq!(current_snapshot(&fixture), head);
+}

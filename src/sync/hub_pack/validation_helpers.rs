@@ -429,6 +429,24 @@ fn is_owned_staging_name(name: &std::ffi::OsStr) -> bool {
     })
 }
 
+/// The bytes that `cleanup_stale_pack_staging` frees: its own names that no
+/// published pack shares. Reads only, and counts nothing it cannot read and
+/// nothing behind a link, which the cleanup refuses.
+pub(crate) fn stale_pack_staging_bytes(packs_dir: &Path) -> u64 {
+    let staging = packs_dir.join(".staging");
+    if !fs::symlink_metadata(&staging).is_ok_and(|metadata| metadata.is_dir()) {
+        return 0;
+    }
+    fs::read_dir(staging)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_owned_staging_name(&entry.file_name()))
+        .filter_map(|entry| fs::symlink_metadata(entry.path()).ok())
+        .filter(|file| file.is_file() && file.nlink() == 1)
+        .fold(0, |bytes, file| bytes.saturating_add(file.blocks().saturating_mul(512)))
+}
+
 /// Remove only exact, Hub-owned projection temporary files. The caller must
 /// hold the publication gate so no active writer can still own these names.
 pub(crate) fn cleanup_stale_pack_staging(

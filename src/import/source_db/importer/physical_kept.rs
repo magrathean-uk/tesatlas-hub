@@ -718,6 +718,9 @@ use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 thread_local! {
+    /// Free bytes the handback's room checks see (tests).
+    pub(super) static HANDBACK_ROOM_AVAILABLE: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
     pub(super) static AFTER_HANDBACK_BUILD: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -1258,6 +1261,13 @@ fn build_vehicle_handback(
         {
             return Ok(HandbackBuildResult::Stale);
         }
+        // A retry decodes the whole archive again: find that the decode does
+        // not fit before the scratch folder is made.
+        if let Some(archive) = kept.and_then(|kept| kept.archive.as_ref())
+            && let Some(reason) = handback_room_refusal(store, vehicle_id, archive)
+        {
+            return refuse(reason);
+        }
         let open_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "open");
         let (mut working, legacy) = match scratch
             .create()
@@ -1296,6 +1306,13 @@ fn build_vehicle_handback(
         // pin the WAL during packing.
         drop(history);
         if planned.stale_repairs.is_empty() {
+            // Only the plan shows whether a head has to be built.
+            if let Some(archive) = kept.and_then(|kept| kept.archive.as_ref())
+                && let Some(reason) =
+                    handback_head_room_refusal(store, binding, working.stage_mut(), archive, now)?
+            {
+                return refuse(reason);
+            }
             let span = planned.facts.as_ref().and_then(|facts| facts.span);
             let inputs = planned.facts.as_ref().zip(kept).map(|(facts, kept)| {
                 handback_plan_inputs_layered(
@@ -1356,6 +1373,75 @@ fn build_vehicle_handback(
 
 fn layer_identity(layer: Option<&crate::db::PhysicalV3RepairLayer>) -> Option<&str> {
     layer.map(|layer| layer.layer.as_str())
+}
+
+/// The free bytes a handback finds, when they are fewer than `required`.
+fn handback_short_of(directory: &Path, required: u64) -> Option<u64> {
+    let available = crate::runtime::history_rebuild::available_bytes(directory);
+    #[cfg(test)]
+    let available = HANDBACK_ROOM_AVAILABLE.get().or(available);
+    crate::runtime::history_rebuild::check_start_room(|_| available, directory, required).err()
+}
+
+/// Why a changed handback of a kept archive cannot be decoded: it holds a
+/// copy of the archive and the decoded stage, above the floor the archive
+/// records.
+fn handback_room_refusal(
+    store: &HubStore,
+    vehicle_id: Uuid,
+    archive: &crate::db::PhysicalV3KeptArchive,
+) -> Option<String> {
+    let directory = store.packs_dir();
+    let floor = SourceDbStage::kept_archive_floor(
+        &physical_kept_dir(store),
+        &kept_archive_name(vehicle_id, archive.generation),
+    )
+    // An unreadable archive is reported by the open that follows.
+    .unwrap_or(crate::import_projection_state::DEFAULT_MINIMUM_FREE_BYTES);
+    let required = archive.bytes.saturating_add(archive.decoded_bytes).saturating_add(floor);
+    let available = handback_short_of(directory, required)?;
+    Some(format!(
+        "insufficient_free_space: the handback needs {required} bytes free in {} and {available} are available; the kept archive was not decoded",
+        directory.display()
+    ))
+}
+
+/// Why the planned head cannot be built: its full snapshot's admission for
+/// the decoded stage, above the floor. `None` also when the plan is the
+/// served head's, or the head is blocked, so that nothing is built. The
+/// stage is digested for that only when the room is short.
+fn handback_head_room_refusal(
+    store: &HubStore,
+    binding: &ProjectionBinding,
+    stage: &SourceDbStage,
+    archive: &crate::db::PhysicalV3KeptArchive,
+    now_ms: i64,
+) -> Result<Option<String>, SourceDbImportError> {
+    use crate::db::PhysicalV3PublicationState as State;
+    let directory = store.packs_dir();
+    let required = crate::runtime::history_rebuild::projection_snapshot_admission_bytes(
+        archive.decoded_bytes,
+    )
+    .saturating_add(stage.stats()?.limits.minimum_free_bytes);
+    let Some(available) = handback_short_of(directory, required) else {
+        return Ok(None);
+    };
+    let snapshot_id = crate::physical_publication::physical_v3_snapshot_id(
+        stage.sealed_content_digest()?,
+        binding,
+    );
+    let base = store.physical_v3_publication_base_for_vehicle_at(binding.vehicle_id, now_ms)?;
+    let builds = match base.state {
+        State::Empty => true,
+        State::Public(current) => current.snapshot_id != snapshot_id || !base.intact,
+        State::Blocked { .. } => false,
+    };
+    Ok(builds.then(|| {
+        format!(
+            "insufficient_free_space: the handback's new head needs {required} bytes free in {} and {available} are available; it was not built",
+            directory.display()
+        )
+    }))
 }
 
 fn open_kept_working_in_scratch(

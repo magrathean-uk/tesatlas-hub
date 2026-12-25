@@ -11,6 +11,7 @@ pub mod fleet_figures;
 pub mod history_rebuild;
 #[cfg(unix)]
 pub mod history_refresh;
+pub mod import_room;
 #[cfg(unix)]
 pub mod live_overlay;
 pub mod lifecycle;

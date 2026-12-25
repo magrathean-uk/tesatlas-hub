@@ -27,6 +27,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   with ready-made sign-in material works as before. On Linux, set the
   `[collector]` interval first: the sign-in does not change it, and
   `setup complete` reports `collection_interval_unavailable` while it is 0.
+- An import that cannot fit on the disk is now refused before it creates a store or
+  key, with `insufficient_free_space`, the bytes needed, the bytes free and the folder.
+  A Hub that collects asks as much as a rebuild; a history-only Hub asks for less, and
+  warns when a repeat starts below the rebuild's figure. What an interrupted import left
+  in its staging folders counts as free, because the next one removes it. A hand-back
+  is refused before it unpacks its archive if that cannot fit, and before it builds a
+  new history if that cannot, and a rebuild that runs short keeps the reason
+  `insufficient_free_space` instead of `import_failed`.
 - A stop no longer cuts off a token exchange with Tesla, which could cost the
   sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
   that was cut off on one sign-in no longer blocks the other one after a restart.

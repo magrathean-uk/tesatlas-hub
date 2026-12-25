@@ -157,6 +157,8 @@ impl Drop for ImportGenerationGuard<'_> {
     }
 }
 
+include!("interrupted_import_room.rs");
+
 /// The directory under the packs directory that holds import captures.
 const IMPORT_PUBLICATION_DIRECTORY: &str = "import-publication";
 
@@ -319,10 +321,7 @@ fn sweep_capture_staging(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let candidate = crate::db::sqlite_base_name(&name)
-            .strip_suffix(".sqlite")
-            .is_some_and(|id| id.len() == 36 && Uuid::parse_str(id).is_ok());
-        if candidate
+        if capture_candidate(&name)
             && !candidates.contains(&relative.join(&name))
             && entry.file_type().is_ok_and(|kind| kind.is_file())
             && std::fs::remove_file(entry.path()).is_ok()
@@ -333,6 +332,13 @@ fn sweep_capture_staging(
     if removed {
         let _ = sync_directory(staging);
     }
+}
+
+/// Whether `name` is a compacted candidate or one of SQLite's side files.
+fn capture_candidate(name: &str) -> bool {
+    crate::db::sqlite_base_name(name)
+        .strip_suffix(".sqlite")
+        .is_some_and(|id| id.len() == 36 && Uuid::parse_str(id).is_ok())
 }
 
 /// Names the scratch folder in which earlier versions opened an archived
@@ -407,6 +413,8 @@ fn capture_import_publication(
     }
     let directory = import_publication_dir(store);
     let generation = Uuid::new_v4();
+    // A refusal for lack of room keeps its type, so it keeps its reason.
+    let mut short_of_room = None;
     let written = (|| -> Result<crate::db::ImportPublicationIntent, String> {
         let source = serde_json::to_vec(&KeptPhysicalSource {
             binding: binding.clone(),
@@ -422,7 +430,13 @@ fn capture_import_publication(
                 &kept_archive_name(vehicle_id, generation),
                 kept_archive_identity(binding),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                let reason = error.to_string();
+                if matches!(error, crate::source_db_stage::SourceDbStageError::InsufficientFreeSpace { .. }) {
+                    short_of_room = Some(error);
+                }
+                reason
+            })?;
         write_private_file(
             &directory.join(kept_generation_source_name(vehicle_id, generation)),
             &source,
@@ -468,7 +482,7 @@ fn capture_import_publication(
         }
         Err(reason) => {
             sweep_import_publication_files(store);
-            Err(SourceDbImportError::PublicationCapture { vehicle_id, reason })
+            Err(short_of_room.map_or(SourceDbImportError::PublicationCapture { vehicle_id, reason }, Into::into))
         }
     }
 }
@@ -874,6 +888,8 @@ struct ResumeImportSeam {
 enum ResumeImportPhysicalError {
     Unplannable(String),
     Refused(String),
+    /// Refused for lack of room, with the typed error that names it.
+    ShortOfRoom(Box<SourceDbImportError>),
 }
 
 struct ResumeImportPhysical {
@@ -1196,7 +1212,7 @@ fn build_resumed_import_physical(
     active: Option<crate::db::ActiveDriveRepairLayer>,
     captured_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
 ) -> Result<ResumeImportPhysical, ResumeImportPhysicalError> {
-    use ResumeImportPhysicalError::{Refused, Unplannable};
+    use ResumeImportPhysicalError::{Refused, ShortOfRoom, Unplannable};
 
     let mut working = if let Some(mut stage) = captured_stage {
         let digest = stage.stage_mut().sealed_content_digest()
@@ -1231,6 +1247,9 @@ fn build_resumed_import_physical(
     )
     .map_err(|error| match error {
         PhysicalPlanError::Unplannable(reason) => Unplannable(reason),
+        PhysicalPlanError::Stage(error @ crate::source_db_stage::SourceDbStageError::InsufficientFreeSpace { .. }) => {
+            ShortOfRoom(Box::new(error.into()))
+        }
         error => Refused(format!("the captured stage plan: {error:?}")),
     })?;
     let head = if planned.stale_repairs.is_empty() {
@@ -1243,7 +1262,7 @@ fn build_resumed_import_physical(
                 scratch,
                 now,
             )
-            .map_err(|error| Refused(error.to_string()))?,
+            .map_err(head_build_refusal)?,
         )
     } else {
         None
@@ -1254,6 +1273,24 @@ fn build_resumed_import_physical(
         working,
         month_for: None,
     })
+}
+
+fn head_build_refusal(
+    error: crate::physical_publication::SourceDbPhysicalPublicationError,
+) -> ResumeImportPhysicalError {
+    use crate::hub_pack::ProjectionPackError;
+    use crate::physical_fragments::SourceDbPhysicalFragmentError;
+    use crate::physical_publication::SourceDbPhysicalPublicationError as Publication;
+    use crate::source_db_stage::SourceDbStageError;
+    match error {
+        Publication::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+        | Publication::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
+        | Publication::Fragment(
+            SourceDbPhysicalFragmentError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+            | SourceDbPhysicalFragmentError::Stage(SourceDbStageError::InsufficientFreeSpace { .. }),
+        ) => ResumeImportPhysicalError::ShortOfRoom(Box::new(error.into())),
+        error => ResumeImportPhysicalError::Refused(error.to_string()),
+    }
 }
 
 /// M03-T26: keep the repair candidate index captured with a published or
@@ -1580,6 +1617,7 @@ fn prepare_history_catchup<'a>(
         store, cursor_key, intent, &basis, scratch.path(), now_ms, packs, &stored, active,
         input.stage.take(),
     ).map_err(|error| match error {
+        ResumeImportPhysicalError::ShortOfRoom(error) => *error,
         ResumeImportPhysicalError::Unplannable(reason) | ResumeImportPhysicalError::Refused(reason) => failure(reason),
     })?;
     let head = physical.head.ok_or_else(|| failure("the physical import plan no longer matches the active repair".into()))?;
@@ -1713,6 +1751,9 @@ fn finish_resumed_import(
         Ok(physical) => physical,
         Err(ResumeImportPhysicalError::Refused(reason)) => {
             return Ok(Some(ImportPublicationOutcome::Refused(reason.clone())));
+        }
+        Err(ResumeImportPhysicalError::ShortOfRoom(error)) => {
+            return Ok(Some(ImportPublicationOutcome::Refused(error.to_string())));
         }
         Err(ResumeImportPhysicalError::Unplannable(reason)) => {
             tracing::warn!(%vehicle, %reason, "the recovered import's physical 1.4 head is unplannable");
