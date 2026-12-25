@@ -344,6 +344,29 @@ pub enum ControlCommand {
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         drive_id: i64,
     },
+    /// Write the drives and charges of one period into a new folder, as CSV and
+    /// GPX files with a summary and a manifest.
+    #[command(name = "export-history")]
+    ExportHistory {
+        /// Start of the period, for example 2026-01-01T00:00:00Z.
+        #[arg(long, value_name = "TIME", value_parser = parse_export_time)]
+        from: i64,
+        /// End of the period. The period stops just before this time.
+        #[arg(long, value_name = "TIME", value_parser = parse_export_time)]
+        to: i64,
+        /// The folder to make. It must not exist.
+        #[arg(long, value_name = "NEW_FOLDER")]
+        output: PathBuf,
+    },
+}
+
+/// A time of `export-history`: an RFC 3339 date and time with `Z` or an offset,
+/// as UTC milliseconds.
+pub fn parse_export_time(value: &str) -> Result<i64, String> {
+    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .and_then(|time| i64::try_from(time.unix_timestamp_nanos() / 1_000_000).ok())
+        .ok_or_else(|| "expected a time such as 2026-01-31T00:00:00Z or with +01:00".to_owned())
 }
 
 /// Actions on the collector (C3 R65, R66). Each records a request in the Hub's

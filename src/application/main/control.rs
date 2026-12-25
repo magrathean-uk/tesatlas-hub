@@ -898,6 +898,9 @@ async fn run_control(
             export_drive_gpx(&store, vehicle_id, *drive_id, &mut writer)?;
             writer.flush()?;
         }
+        ControlCommand::ExportHistory { from, to, output } => {
+            history_export::run(&store, vehicle_id, *from, *to, output, &mut std::io::stdout())?;
+        }
     }
     Ok(())
 }

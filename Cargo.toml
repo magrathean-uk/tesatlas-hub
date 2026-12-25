@@ -96,7 +96,7 @@ tracing = "0.1"
 # directive can lift it; `tesla_stream/session.rs` fails the build if it goes.
 log = { version = "0.4", features = ["max_level_info"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-time = { version = "0.3.55", features = ["formatting"] }
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["serde", "v4", "v5"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

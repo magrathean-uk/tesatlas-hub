@@ -25,6 +25,16 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   finished row. A row that was already overwritten is not put back by this change.
   A car whose stored session cannot be read at that start is left as it is, and
   does not stop recording from starting for the others.
+- A new `control export-history` command writes the drives and charges of a
+  chosen period into a folder of CSV and GPX files, with a summary and a
+  manifest of checksums, readable without any other program. It reads only and
+  works while the service runs. It names every drive whose track the database
+  does not wholly hold, stops before free space falls below 512 MiB, and
+  removes what it made when it fails. See the
+  [command-line guide](../guides/cli.md#export-a-period-of-history).
+- `control export-gpx` now reads the stored routes of imported drives. It no
+  longer prints an empty track with exit status 0 for a drive whose positions
+  it does not hold: it exits 1 when the database does not hold the whole track.
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in

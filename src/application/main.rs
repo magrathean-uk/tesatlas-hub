@@ -88,6 +88,8 @@ include!("main/pack_maintenance.rs");
 include!("main/migration.rs");
 include!("main/pairing.rs");
 include!("main/history_lan.rs");
+#[path = "main/history_export.rs"]
+mod history_export;
 include!("main/owner_sign_in.rs");
 
 #[cfg(test)]
