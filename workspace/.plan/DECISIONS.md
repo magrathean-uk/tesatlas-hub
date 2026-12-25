@@ -6,8 +6,10 @@ This page is an index of the rulings that the files in this folder state, each w
 
 | Subject | Ruling | Recorded in |
 | --- | --- | --- |
+| Order of the aims | First the Hub records with the legacy login, and that works. Then it records through Fleet Telemetry, similar to TeslaMate, for at most about 10 dollars a month (G, 24 December 2026). | [Handover](STATE.md) |
+| One recorder per login | The legacy login is never used at two endpoints (G, 24 December 2026). | [Handover](STATE.md) |
 | Live recorder | TeslaMate alone records and refreshes. A live switch needs G's approval. | [Release contract](roadmap-20261217.md#w02-read-only-release-contract), [plan, section 6](master-plan.md#6--decide-whether-to-switch) |
-| Take-over of a sign-in | Suspended, together with the issue of collection windows to users. | [Release contract](roadmap-20261217.md#w02-read-only-release-contract) |
+| Take-over of a sign-in | Suspended, together with the issue of collection windows to users. The program can do it, and it is tested with stand-ins only. Its use on a real login waits for G. | [Release contract](roadmap-20261217.md#w02-read-only-release-contract) |
 | Vehicle commands | None are sent. | [Release contract](roadmap-20261217.md#w02-read-only-release-contract), [security](../SECURITY.md) |
 | Own code | No TeslaMate source is opened, copied, translated or adapted (`DEC-070`, rule 1). | [M05](milestones/M05-independence.md), [conventions of 1 December](archive/architecture-2026-12-01-v2.md), [AGENTS.md](../AGENTS.md) |
 | Order of work | Linux first, then the Mac package of the same core. | [Linux-first core](roadmap-20261217.md#linux-first-core-active-from-7-december-2026) |
@@ -52,6 +54,17 @@ G adopted the December roadmap and its work items W01 to W19. Its contract is th
 ## 7 December 2026 · Linux-first core
 
 G: "I want a fully working version done for Linux first, this will be our core." The [seven conditions](roadmap-20261217.md#linux-first-core-active-from-7-december-2026) define done.
+
+## 24 December 2026 · Order of the aims, one recorder per login
+
+G set the order of the aims for the Hub:
+
+1. The Hub records with the legacy login, and that works.
+2. After that, the Hub records through Fleet Telemetry, with collection similar to TeslaMate, for at most about 10 dollars a month.
+
+G also ruled that the legacy login is never used at two endpoints. Fleet Telemetry has its own login and may run beside it.
+
+This replaces no earlier ruling. TeslaMate stays the only live recorder, and a take-over of a real login still waits for G.
 
 ## Adding a decision
 

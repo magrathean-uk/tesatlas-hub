@@ -6,7 +6,7 @@ It was moved here in December 2026 from a separate private repository. Its older
 
 Start here:
 
-1. [Handover](.plan/STATE.md): the state on 21 December 2026.
+1. [Handover](.plan/STATE.md): the state on 25 December 2026.
 2. [Master plan](.plan/master-plan.md) and [architecture](.plan/ARCHITECTURE.md): the current work and the product contract.
 3. [Decisions](.plan/DECISIONS.md): the rulings in force, the open holds and what is reserved for the owner.
 4. [Release sequence](.plan/roadmap-20261217.md), [milestones](.plan/milestones/) and [backlog](.plan/BACKLOG.md): dated, each with a note on what still applies.
