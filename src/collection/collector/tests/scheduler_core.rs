@@ -1182,8 +1182,12 @@ fn ct51_a_forward_wall_jump_is_a_host_suspended_gap() {
             alert: true,
         }]
     );
-    // The divergence froze the month anchor of the request counter (C3 R25).
-    assert!(core.scheduler.ledger.lock().frozen);
+    // The request counter's month clock did not take the step (C3 R25).
+    {
+        let ledger = core.scheduler.ledger.lock();
+        let wall = w_prev + 7_200_000;
+        assert!(ledger.fleet_now(core.clock.continuous_now(), wall) < wall);
+    }
     // No due time moved (none is skipped twice), and nothing more is reported.
     assert_eq!(core.scheduler.vehicles[&id].next_read_due, due);
     assert_eq!(core.scheduler.observe_clock(core.at(1)), None);

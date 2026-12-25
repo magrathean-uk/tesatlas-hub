@@ -226,7 +226,7 @@ stop.
 | `collector_api_refused` | Tesla refused the Owner API. The Hub asks again by itself; see [A refused Owner API](#a-refused-owner-api). |
 | `collector_provider_refused`, `collector_fleet_access_refused` | Tesla or the provider refused collection. Settle the cause, then run `collector retry`. |
 | `collector_billing_suspended`, `collector_account_locked` | Settle it with Tesla. |
-| `collector_cap_reached` | The monthly Fleet request cap is reached. Raise the cap or wait for the next month. |
+| `collector_cap_reached` | The monthly Fleet request cap is reached. Raise the cap or wait for the next month. If the host's date was corrected or the machine was paused, restart the Hub once the date is right: see [the Fleet month](../guides/configuration.md#fleet-polling-cadence-cost-and-cap). |
 | `collector_fleet_refresh_outcome_unknown` | Reconnect the Fleet credentials. |
 | `collector_stream_audit_failed` | A stream run ended on an audit failure. Check the log and free space. |
 | `credential_store_error` | The stored credentials cannot be used. Run `doctor`. |

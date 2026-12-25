@@ -149,73 +149,8 @@ fn deadline_after(now: Instant, delay: Duration) -> Instant {
 }
 
 // ---------------------------------------------------------------------------
-// Seams (C3 R2, R44).
+// Seams (C3 R2, R44). The clocks are in `scheduler_clock.rs`.
 // ---------------------------------------------------------------------------
-
-/// The only source of time for scheduling (C3 R2). Monotonic instants drive
-/// every due time; wall time is read only for stored values. Tests step the two
-/// apart.
-trait CollectorClock: Send + Sync {
-    fn mono_now(&self) -> Instant;
-    fn wall_now_ms(&self) -> Result<i64, CollectorError>;
-}
-
-/// The production clock: `tokio::time::Instant::now()` and the system wall
-/// clock through `current_epoch_millis`.
-struct SystemCollectorClock;
-
-impl CollectorClock for SystemCollectorClock {
-    fn mono_now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn wall_now_ms(&self) -> Result<i64, CollectorError> {
-        current_epoch_millis()
-    }
-}
-
-/// A test clock whose wall time can be stepped apart from its monotonic time.
-#[cfg(test)]
-struct ManualClock {
-    state: std::sync::Mutex<(Instant, i64)>,
-}
-
-#[cfg(test)]
-impl ManualClock {
-    fn new(mono: Instant, wall_ms: i64) -> Arc<Self> {
-        Arc::new(Self {
-            state: std::sync::Mutex::new((mono, wall_ms)),
-        })
-    }
-
-    /// Advance both clocks together, as real time does.
-    fn advance(&self, by: Duration) {
-        let mut state = self.state.lock().expect("clock lock");
-        state.0 += by;
-        state.1 += i64::try_from(by.as_millis()).expect("test duration");
-    }
-
-    /// Advance only the monotonic clock.
-    fn advance_mono(&self, by: Duration) {
-        self.state.lock().expect("clock lock").0 += by;
-    }
-
-    /// Step the wall clock, forward or back, leaving the monotonic clock alone.
-    fn step_wall_ms(&self, delta_ms: i64) {
-        self.state.lock().expect("clock lock").1 += delta_ms;
-    }
-}
-
-#[cfg(test)]
-impl CollectorClock for ManualClock {
-    fn mono_now(&self) -> Instant {
-        self.state.lock().expect("clock lock").0
-    }
-
-    fn wall_now_ms(&self) -> Result<i64, CollectorError> {
-        Ok(self.state.lock().expect("clock lock").1)
-    }
-}
 
 /// Source of the jitter fraction of the back-off function (C3 R44). `draw`
 /// returns a value in `[0, 1)`.
@@ -1703,8 +1638,7 @@ impl VehicleScheduler {
     /// backward step loses no data.
     fn observe_clock(&mut self, now: Instant) -> Option<ClockEvent> {
         let event = self.observe_clock_drift(now);
-        // The month follows the clocks in the same iteration (C3 R25), after the
-        // watch has seen a divergence and frozen the Fleet month anchor.
+        // The month follows the clocks in the same iteration (C3 R25).
         self.refresh_month(now);
         event
     }
@@ -1719,7 +1653,6 @@ impl VehicleScheduler {
             .unwrap_or(i128::MAX);
         let drift = wall_delta - mono_delta;
         if drift > i128::from(K_CLOCK_DIVERGENCE_MS) {
-            self.ledger.freeze_month_anchor();
             let length = Duration::from_millis(u64::try_from(wall_delta).unwrap_or(u64::MAX));
             let alert = self.any_car_awake(None) || length >= self.timing.offline_drive_timeout;
             self.pending.gaps.push(GapRecord {

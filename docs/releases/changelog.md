@@ -15,6 +15,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   sends such a request again by itself. The Owner API on Tesla's own hosts needs TLS 1.3 too. The Fleet
   sign-in and Fleet API connections are unchanged. See
   [Sign-in endpoint and region](../guides/configuration.md#sign-in-endpoint-and-region).
+- In Fleet polling, a host clock that jumps over a month no longer opens the month
+  after it early, which could let the Hub spend a second monthly cap inside one
+  calendar month. Time asleep now counts towards the month, so it changes on time on
+  a host that sleeps. After a paused virtual machine, or a start with an old date, the
+  Hub can now stay in an earlier month until the second change of month rather than
+  the first; restart it once the date is right, and again after further pauses. The expected month's cost is no longer
+  shown below the cost already counted. See
+  [configuration](../guides/configuration.md).
 - A Hub restored from a backup no longer takes over the source application's
   login: `take-over-source-token` answers `fresh_sign_in_required`, because the
   backup cannot show whether that login has been used since. Sign in with Tesla
