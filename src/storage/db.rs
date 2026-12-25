@@ -1616,6 +1616,7 @@ include!("db/stream_unresolved.rs");
 include!("db/source_key_guards.rs");
 include!("db/device_credentials.rs");
 include!("db/observations_and_lifecycle.rs");
+include!("db/address_lookup_counts.rs");
 include!("db/collector_state.rs");
 include!("db/recorder_progress.rs");
 include!("db/auth_state.rs");

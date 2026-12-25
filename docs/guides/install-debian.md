@@ -608,6 +608,38 @@ Check `hub window status` and `hub status`. Verify that observations advance
 while the car is active and that the next closed session reaches the reader.
 A ready service alone cannot tell you that.
 
+### Address lookup
+
+Address lookup is off in the packaged configuration. It gives the drives and
+charges that this Hub records their addresses; a history-only Hub looks nothing
+up and serves the addresses that its recorder holds. **Switched on, it sends the
+exact position of each start and end to the service that you name**, with this
+machine's IP address.
+
+To switch it on, replace the `[geocoder]` table in `/etc/tesatlas-hub/config.toml`
+with this one, uncommented, and run `systemctl restart tesatlas-hub.service`. The
+package installs the same commented lines in
+`/usr/share/doc/tesatlas-hub/config.address-lookup.example.toml`:
+
+```toml
+# [geocoder]
+# enabled = true
+# endpoint = "https://nominatim.openstreetmap.org/"
+# language = "en"
+# timeout_seconds = 30
+```
+
+It needs both `enabled = true` and an https `endpoint`: with `enabled = true`
+alone the configuration does not load. The address shown is the public
+OpenStreetMap service; you can name your own Nominatim-compatible service
+instead. The public server's
+[usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at
+most one request a second, and the Hub sends it at most one every 15 seconds.
+Drives and charges recorded while lookup was off are filled in afterwards.
+`hub doctor` shows how many lookups wait, are being retried or were closed without
+an address. See
+[Geocoding and terrain](configuration.md#geocoding-and-terrain).
+
 ### Sign out, or rotate the credential key
 
 Both commands need the service stopped and must run as the service user, because

@@ -360,6 +360,8 @@ install -D -m 0644 "$root/packaging/linux/config.toml" \
     "$package_root/etc/tesatlas-hub/config.toml"
 install -D -m 0644 "$root/packaging/linux/config.history-only.example.toml" \
     "$package_root/usr/share/doc/tesatlas-hub/config.history-only.example.toml"
+install -D -m 0644 "$root/packaging/linux/config.address-lookup.example.toml" \
+    "$package_root/usr/share/doc/tesatlas-hub/config.address-lookup.example.toml"
 install -D -m 0644 "$root/LICENSE" "$package_root/usr/share/doc/tesatlas-hub/copyright"
 install -D -m 0644 "$root/NOTICE" "$package_root/usr/share/doc/tesatlas-hub/NOTICE"
 install -D -m 0644 "$root/docs/legal/third-party-notices.md" \

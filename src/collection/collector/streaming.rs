@@ -73,10 +73,14 @@ async fn run_address_enrichment_once_guarded(
     let Some(job) = store.claim_address_enrichment_job(now_ms)? else {
         return Ok(false);
     };
+    let mut from_cache = false;
     let result = match Geocoder::new(&config.geocoder) {
         Ok(geocoder) => {
             let point = Wgs84Point::new(job.latitude, job.longitude)
                 .map_err(|_| GeocoderError::MalformedResponse)?;
+            from_cache = store
+                .cached_address(geocoder.lookup_binding(), point)
+                .is_ok_and(|cached| cached.is_some());
             if let Some(write_guard) = write_guard {
                 // The geocoder consults the guard before it sends and before it
                 // caches the answer.
@@ -113,6 +117,7 @@ async fn run_address_enrichment_once_guarded(
         }
         Err(error) => Err(error),
     };
+    crate::geocoder::note_lookup(&result, from_cache);
     match result {
         Ok(address) => {
             check_optional_write(write_guard, "enrichment-complete")?;

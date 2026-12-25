@@ -27,10 +27,14 @@ use crate::{
     location::Wgs84Point,
 };
 
+mod lookup_health;
 mod provider_state;
 mod request;
 mod response_mapping;
 
+pub(crate) use lookup_health::{note_lookup, stored_error_class};
+#[cfg(test)]
+pub(crate) use lookup_health::{isolate_lookup_health_for_test, script_body_for_test};
 pub(crate) use provider_state::{LookupGate, POLICY_URL, lookup_gate, provider_status};
 #[cfg(test)]
 use provider_state::{backoff_pause, lookup_gate_with};
@@ -290,6 +294,11 @@ impl Geocoder {
                 error: GeocoderError::HttpStatus(status),
                 retry_after_seconds,
             });
+        }
+
+        #[cfg(test)]
+        if let Some(body) = lookup_health::take_scripted_body() {
+            return Ok(parse_response(body.as_bytes())?);
         }
 
         // C7 R1 step 5: one GET with exactly three headers (R13, R14).

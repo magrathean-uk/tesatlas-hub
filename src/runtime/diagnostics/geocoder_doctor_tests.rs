@@ -16,6 +16,11 @@ fn public_record(since_ms: i64, until_ms: i64) -> String {
     )
 }
 
+/// The queue of a store without jobs.
+fn no_lookups() -> Value {
+    json!({"waiting": 0, "retrying": 0, "closedWithoutAddress": 0, "lastError": null})
+}
+
 fn geocoder_member(report: &HubDoctorReport) -> Value {
     serde_json::to_value(&report.collector.geocoder).expect("JSON")
 }
@@ -51,6 +56,7 @@ fn c7_t73_doctor() {
             "refusals": null,
             "backingOffSinceMs": null,
             "retryAtMs": null,
+            "lookups": no_lookups(),
         })
     );
     let whole = serde_json::to_value(&plain).expect("JSON");
@@ -77,6 +83,7 @@ fn c7_t73_doctor() {
             "refusals": 2,
             "backingOffSinceMs": now - 60_000,
             "retryAtMs": now + 3_600_000,
+            "lookups": no_lookups(),
         })
     );
     // The back-off changes neither the success of the report, nor its checks,
@@ -131,6 +138,7 @@ fn c7_t73_doctor() {
             "refusals": null,
             "backingOffSinceMs": null,
             "retryAtMs": null,
+            "lookups": no_lookups(),
         })
     );
     assert_eq!(report.status, plain.status);
@@ -167,4 +175,84 @@ fn c7_t73_doctor() {
 /// The stored provider-state text.
 fn stored(store: &HubStore) -> Option<String> {
     store.geocoder_provider_state().expect("the row reads")
+}
+
+#[test]
+fn doctor_counts_address_lookups_without_naming_any() {
+    use crate::db::{SourceDescriptor, VehicleDescriptor};
+
+    let temporary = crate::private_tempdir().expect("temporary Hub");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let config = doctor_config(temporary.path(), "interval_seconds = 0", "");
+    let lookups = |store: &HubStore| {
+        geocoder_member(&inspect_hub(store, &config).expect("doctor report"))["lookups"].clone()
+    };
+    assert_eq!(
+        lookups(&store),
+        json!({"waiting": 0, "retrying": 0, "closedWithoutAddress": 0, "lastError": null})
+    );
+
+    let source = store
+        .register_source(&SourceDescriptor::new("test", "geocoder-doctor"), 1_000)
+        .expect("source");
+    let vehicle = store
+        .register_vehicle(&VehicleDescriptor::new(source.source_id, "vehicle"), 1_000)
+        .expect("vehicle")
+        .vehicle_id
+        .to_string();
+    let database = store.open().expect("database");
+    for (table, id_column, json_column, id, json) in [
+        ("materialised_drives", "drive_id", "drive_json", 1, r#"{}"#),
+        ("materialised_drives", "drive_id", "drive_json", 2, r#"{"start_address":"Synthetic Street"}"#),
+        ("materialised_charges", "charge_id", "charge_json", 1, r#"{"address":null}"#),
+        ("materialised_charges", "charge_id", "charge_json", 2, r#"{"address":"Synthetic Square"}"#),
+    ] {
+        database
+            .execute(
+                &format!("INSERT INTO {table}(vehicle_id, {id_column}, car_id, {json_column}) VALUES (?1, ?2, 1, ?3)"),
+                rusqlite::params![vehicle, id, json],
+            )
+            .expect("row");
+    }
+    // Of the two jobs in 'retry', the one that failed last (at 2 000 000) is due
+    // long before the other one.
+    for (target_type, id, field, status, attempts, next_attempt_ms, error) in [
+        ("drive", 1, "start_address", "pending", 0, 0, None),
+        ("drive", 1, "end_address", "pending", 0, 0, None),
+        ("drive", 3, "start_address", "running", 1, 0, None),
+        ("drive", 3, "end_address", "retry", 10, 6_120_000, Some("geocoder request timed out")),
+        ("drive", 4, "start_address", "retry", 1, 2_010_000, Some("geocoder returned HTTP status 500")),
+        // Claimed again after its tenth failure, at 3 000 000: the claim has
+        // raised `attempts` to 11. This failure is now the most recent one.
+        ("drive", 4, "end_address", "running", 11, 8_120_000, Some("geocoder request timed out")),
+        ("drive", 2, "start_address", "complete", 1, 0, None),
+        ("drive", 2, "end_address", "complete", 1, 0, None),
+        ("charge", 1, "address", "complete", 1, 0, None),
+        ("charge", 2, "address", "complete", 1, 0, None),
+    ] {
+        database
+            .execute(
+                "INSERT INTO address_enrichment_jobs(
+                    job_key, vehicle_id, target_type, target_id, field, latitude,
+                    longitude, status, attempts, next_attempt_ms, lease_until_ms, last_error
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 12.5, 34.5, ?6, ?7, ?8, 0, ?9)",
+                rusqlite::params![
+                    format!("{target_type}:{id}:{field}"),
+                    vehicle, target_type, id, field, status, attempts, next_attempt_ms, error
+                ],
+            )
+            .expect("job");
+    }
+    drop(database);
+
+    let found = lookups(&store);
+    assert_eq!(
+        found,
+        json!({"waiting": 3, "retrying": 3, "closedWithoutAddress": 2, "lastError": "timeout"})
+    );
+    let report = inspect_hub(&store, &config).expect("doctor report");
+    let text = serde_json::to_string(&report.collector.geocoder).expect("JSON");
+    for private in ["12.5", "34.5", "Synthetic", vehicle.as_str()] {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
 }

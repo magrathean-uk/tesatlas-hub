@@ -24,7 +24,7 @@ use crate::{
         CatalogueInventory, HubStore, ReadinessContext, SCHEMA_VERSION, StoreError,
         StreamAuditSummary, SupervisedCollectorLeaseStatus,
     },
-    geocoder::{POLICY_URL, provider_status},
+    geocoder::{POLICY_URL, provider_status, stored_error_class},
     
 };
 
@@ -135,6 +135,17 @@ fn terrain_diagnostics(store: &HubStore, now_ms: i64) -> TerrainDiagnostics {
     }
 }
 
+/// The address lookup queue as counts, with no position, address or car.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressLookupDiagnostics {
+    pub waiting: u64,
+    pub retrying: u64,
+    pub closed_without_address: u64,
+    /// The kind of the most recent failure among the jobs being retried.
+    pub last_error: Option<&'static str>,
+}
+
 /// C7 R63: the geocoder's status. A back-off is shown here and nowhere else: it
 /// never changes `readiness`, the checks or the report's `status`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -153,6 +164,8 @@ pub struct GeocoderDiagnostics {
     pub refusals: Option<u32>,
     pub backing_off_since_ms: Option<i64>,
     pub retry_at_ms: Option<i64>,
+    /// `None` when the store cannot be read.
+    pub lookups: Option<AddressLookupDiagnostics>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -711,6 +724,15 @@ fn geocoder_diagnostics(store: &HubStore, config: &HubConfig, now_ms: i64) -> Ge
         refusals: status.refusal.as_ref().map(|record| record.refusals),
         backing_off_since_ms: status.refusal.as_ref().map(|record| record.since_ms),
         retry_at_ms: status.refusal.as_ref().map(|record| record.until_ms),
+        lookups: store
+            .address_lookup_counts()
+            .ok()
+            .map(|counts| AddressLookupDiagnostics {
+                waiting: counts.waiting,
+                retrying: counts.retrying,
+                closed_without_address: counts.closed_without_address,
+                last_error: counts.last_error.as_deref().map(stored_error_class),
+            }),
     }
 }
 
