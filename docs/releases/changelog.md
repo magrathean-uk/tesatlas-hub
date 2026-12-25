@@ -51,10 +51,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   or a refusal shows also when that is the only car. It reports `no_stored_login`
   instead of `collector_absent` or `collector_stale` when the Hub has no login.
 - A passing refusal of the Owner API no longer stops collection until you act. The Hub
-  asks for the car list after an hour and then every 6 hours, also after a restart,
-  and resumes on the first answer. `collector retry` asks once at once, at most once
-  an hour. A refusal or stop from the sign-in itself is not asked again, and a
-  refusal recorded by an earlier version stays until you act.
+  asks for the car list after 10 minutes, again an hour later and then every 6 hours,
+  also after a restart, and resumes on the first answer. `collector retry` asks once
+  at once, at most once an hour. If the first check goes out 4 hours or more after the
+  refusal, the next one is 6 hours later. A restart during a sign-in outage, or after
+  the host clock was set back, keeps the step. A refusal or stop from the sign-in
+  itself is not asked again, and a refusal recorded by an earlier version stays until
+  you act.
 - A car that still answers is no longer removed because two car lists left it out.
 - A host clock that was more than about four hours ahead and is then corrected no
   longer holds back the next sign-in renewal for as long as it was wrong. A smaller

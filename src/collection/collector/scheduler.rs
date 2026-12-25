@@ -1171,6 +1171,10 @@ struct AccountRecord {
     /// The next list probe of a billing suspension (R50) or of a refusal of the
     /// Owner API (`scheduler_refusal.rs`).
     next_account_probe: Option<Instant>,
+    /// The wait of a refusal that the probe time ends (`scheduler_refusal.rs`).
+    refusal_step: RefusalStep,
+    /// No list before then: the last one could not be sent.
+    refusal_unsent_until: Option<Instant>,
     /// Until then a new refusal waits the whole period: a probe resumed one lately.
     refusal_relapse_until: Option<Instant>,
     /// What the running tick left as the probe's time: the re-arm made when the probe
@@ -1218,6 +1222,8 @@ impl AccountRecord {
             list_floor: None,
             list_wanted: None,
             next_account_probe: None,
+            refusal_step: RefusalStep::default(),
+            refusal_unsent_until: None,
             refusal_relapse_until: None,
             probe_time_of_the_tick: None,
             reservation_commits: 0,
@@ -1812,9 +1818,10 @@ impl VehicleScheduler {
             return None;
         }
         if account.state != AccountState::Collecting {
-            return account
-                .next_account_probe
-                .map(|probe| self.after_wait(probe));
+            return account.next_account_probe.map(|probe| {
+                let unsent = account.refusal_unsent_until;
+                self.after_wait(unsent.map_or(probe, |until| probe.max(until)))
+            });
         }
         let routine = account.last_discovery.map_or(self.created_at, |last| {
             deadline_after(last, self.list_interval())

@@ -824,7 +824,7 @@ keep working.
 
 | Account state | What caused it | What ends it |
 |---|---|---|
-| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | The Hub asks for the car list an hour after the refusal and then every 6 hours, and resumes on the first answer; `collector retry` asks once at once. A refusal by the sign-in service is not asked again (see below). You can also choose consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart |
+| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | The Hub asks for the car list 10 minutes after the refusal, again an hour later and then every 6 hours, and resumes on the first answer; `collector retry` asks once at once. A refusal by the sign-in service is not asked again (see below). You can also choose consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart |
 | Provider refused | The provider answered 402, 410 or 403 as above | Resolve it with the provider, then `collector retry`, or change the provider settings |
 | Billing suspended (Fleet) | Tesla answered 402 | The Hub asks for the car list every 6 hours and at the start of each month, and resumes on the first answer |
 | Fleet access refused | 403 on the car list | Re-consent in Tesla's console, then `collector retry` |
@@ -835,14 +835,17 @@ Changing the mode, the provider URL, the stream URL or the stored credentials al
 ends a refusal at the next start.
 
 A refused Owner API can be a passing fault at Tesla, so the Hub asks again with one
-car list: after an hour, then every 6 hours, counted from the refusal and kept
-across a restart. While refused it reads no car and opens no stream; apart from
+car list: after 10 minutes, then after a further hour, then every 6 hours, with the
+plan and its step kept across a restart. A check that fell due while the Hub was
+stopped is made when it starts. If the first check goes out 4 hours or more after
+the refusal, the next one is 6 hours later. While refused it reads no car and opens no stream; apart from
 that list it only renews the sign-in when that falls due. When every collected car had
 been refused, their pauses end with the first accepted list. A refusal that returns
 within 6 hours of such a recovery waits 6 hours for its first check, also across a
 restart. A check that could not be sent, because no token was available, is tried
 again after 5 minutes; one that was sent counts, whatever Tesla answered. `collector retry`
-asks for the list at once, unless one was asked within the last hour. None of this
+asks for the list at once, unless one was asked within the last hour; before the
+first check it takes that check's place. None of this
 applies when the refusal or the stop came from the sign-in itself (the token
 endpoint, or a spent or dead refresh token): sending those again can end your
 sign-in, so only you can lift it. When Hub asks you to sign in again while the
