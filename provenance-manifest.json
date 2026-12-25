@@ -364,6 +364,7 @@
         "src/auth/credential_sign_in/status.rs",
         "src/auth/credential_sign_in/status_fixtures.rs",
         "src/auth/credential_sign_in/supplied.rs",
+        "src/auth/credential_sign_in/takeover_abort_tests.rs",
         "src/auth/credential_sign_in/tests.rs",
         "tests/support/service_recording.rs",
         "tests/support/serve_child.rs",

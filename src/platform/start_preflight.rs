@@ -11,15 +11,18 @@ use std::{
     path::Path,
 };
 
+mod leftover_keyring;
+
 /// Admit an explicit history-only installation without opening provider keys,
 /// resuming a window or touching collector settings. An empty installation may
 /// start on loopback so that onboarding can import its first vehicle.
 ///
 /// A store that collected always-on (the owner's daily hand-back) is admitted
 /// with the Hub's own login, its keyring and its closed window files left in
-/// place and unread; an open window or a held grant is still refused. Any
-/// other store holding provider credentials, a keyring or window files is
-/// refused.
+/// place. Any other store is admitted only when its catalogue proves both
+/// credential slots empty, whether or not a keyring is there; a keyring, as
+/// sign-out leaves it, must read, and closed window files stay. An open window
+/// or a held grant is refused in every store.
 ///
 /// Outside macOS the stored and the supported schema versions are reported too
 /// (see [`schema_versions`]): in the text of a refusal, and on standard error
@@ -162,24 +165,45 @@ fn history_only_checks(config: &crate::config::HubConfig) -> io::Result<usize> {
         Some(_) => store_collected_always_on(&config.database_path())?,
         None => false,
     };
+    // Outside an always-on era the catalogue has to show that no login is
+    // stored. A store older than the credential format cannot.
+    let shows_logins = match &store {
+        Some(store) if !collected_always_on => {
+            store.credential_format_state().map_err(io::Error::other)?.is_some()
+        }
+        _ => false,
+    };
     let window = WindowStore::new(&window_dir(&config.data_dir));
+    let mut window_files = false;
     for path in [window.trust_path(), window.state_path(), window.ledger_path()] {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
-            Ok(_) if collected_always_on => {}
-            Ok(_) => return Err(invalid("history-only Hub cannot hold collection permission")),
+            Ok(_) => window_files = true,
         }
     }
-    if collected_always_on {
-        window_permits_no_collection(&window)?;
+    if window_files && !collected_always_on && !shows_logins {
+        return Err(invalid("history-only Hub cannot hold collection permission"));
+    }
+    if window_files || collected_always_on {
+        window_permits_no_collection(&window).map_err(|error| {
+            if collected_always_on || error.kind() != io::ErrorKind::InvalidData {
+                error
+            } else {
+                invalid(leftover_keyring::WINDOW_OPEN)
+            }
+        })?;
     }
     let keyring = config.data_dir.join("secrets").join(crate::auth::credential_keys::KEYRING_NAME);
-    match fs::symlink_metadata(keyring) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    // Sign-out keeps the keyring. Outside an always-on era it is admitted
+    // below, once it reads and the catalogue shows that no login is stored.
+    let leftover_keyring = match fs::symlink_metadata(keyring) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
-        Ok(_) if collected_always_on => {}
-        Ok(_) => return Err(invalid("history-only Hub cannot hold a provider credential keyring")),
+        Ok(_) => !collected_always_on,
+    };
+    if leftover_keyring && store.is_none() {
+        return Err(invalid(leftover_keyring::NO_CATALOGUE));
     }
     let store = match (database, store) {
         (_, Some(store)) => store,
@@ -195,12 +219,19 @@ fn history_only_checks(config: &crate::config::HubConfig) -> io::Result<usize> {
     {
         return Err(invalid("history-only Hub catalogue does not match its installation"));
     }
-    if !collected_always_on {
+    if leftover_keyring {
+        leftover_keyring::require_readable_keyring(&config.data_dir)?;
+    } else if !collected_always_on {
         for slot in [CredentialSlot::OwnerApi, CredentialSlot::FleetApi] {
             if store.credential_pair_presence(slot).map_err(io::Error::other)?.is_some() {
-                return Err(invalid("history-only Hub cannot hold provider credentials"));
+                return Err(invalid(leftover_keyring::PAIR_WITHOUT_KEYRING));
             }
         }
+    }
+    // A blocked or unconverted slot of an older format leaves no pair to find,
+    // so this is asked also when the keyring was moved away.
+    if leftover_keyring || shows_logins {
+        leftover_keyring::require_no_login(&store)?;
     }
     store.published_vehicles().map(|vehicles| vehicles.len()).map_err(io::Error::other)
 }
@@ -595,7 +626,7 @@ mod tests {
         let window = crate::runtime::operator::window_dir(&data);
         fs::DirBuilder::new().mode(0o700).create(&window).expect("window directory");
         fs::write(window.join("trust.json"), b"synthetic retained trust").expect("trust");
-        assert!(refused().contains("collection permission"), "{}", refused());
+        assert!(refused().contains("while a login is stored"), "{}", refused());
 
         // The store collected always-on: its login, keyring and closed window
         // files stay, untouched.

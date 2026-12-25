@@ -12,6 +12,12 @@ pub struct SignOutResult {
     pub fleet_api: Option<&'static str>,
     pub rows_remain: bool,
     pub scrub_pending: bool,
+    /// Present only when the Owner login came from the take-over and is no
+    /// longer proved stored: `not_refreshed`, or `may_be_spent` when a refresh
+    /// of it may have been sent. Read before the clear; nothing keeps it
+    /// afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_login: Option<&'static str>,
 }
 
 impl SignOutResult {
@@ -26,6 +32,7 @@ impl SignOutResult {
 /// the public key stays, because the owner's domain still names it.
 pub fn sign_out(entry: &CredentialVaultEntry) -> SignOutResult {
     let vault = entry.vault();
+    let source_login = vault.taken_over_login_state();
     let mut committed = false;
     let mut clear = |slot| {
         let before = vault.credential_pair_presence(slot).ok().flatten().is_some();
@@ -47,7 +54,11 @@ pub fn sign_out(entry: &CredentialVaultEntry) -> SignOutResult {
     if let Err(error) = crate::fleet_api::partner::keys::drop_stored_private_half(vault.data_dir()) {
         tracing::warn!(operation = "fleet_private_key_removal", code = %error, "credential clean-up");
     }
-    SignOutResult { owner_api, fleet_api, rows_remain, scrub_pending }
+    // A clear can commit and then fail its barrier, so ask the store, not the
+    // clear: a pair that is gone cannot be reported by a later sign-out.
+    let source_login = source_login
+        .filter(|_| !matches!(vault.credential_pair_presence(CredentialSlot::OwnerApi), Ok(Some(_))));
+    SignOutResult { owner_api, fleet_api, rows_remain, scrub_pending, source_login }
 }
 
 #[derive(Debug, Serialize)]

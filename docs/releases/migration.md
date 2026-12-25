@@ -171,6 +171,70 @@ windows. Hub never writes a replacement login into the source database or
 exports a token. If refresh progress is unavailable, keep the source stopped
 until you can establish the outcome; do not infer that no refresh was sent.
 
+### Going back to a history-only Hub
+
+After a take-over you can return the Hub to history-only. Work out how far you
+got, then do the steps in this order. `control sign-out` is refused while the
+configuration says `[import_source] mode = "history-only"`, so run it before you
+change the configuration, or change it back for that one command.
+
+| How far you got | What to do |
+| --- | --- |
+| Taken over, and always-on recording never started (collection windows included) | If a collection window is open, run `window close` first. Stop the Hub. Run `control sign-out` with the configuration you took the login over with. Make the configuration [history-only](#history-only-settings) and start the Hub. |
+| Always-on recording started, and you give the login back to the source application | Stop the Hub. Run `control sign-out` with the always-on configuration. Switch to history-only and start the Hub. The service log says `always-on recording handed back`. |
+| Always-on recording started, and the Hub keeps the login for later | Stop the Hub, switch to history-only and start it. No sign-out is needed: the Hub keeps its login and does not use it. Keep the source application stopped. |
+
+Start the source application only after the Hub is history-only or signed out.
+
+For a take-over's login, `control sign-out` answers with `sourceLogin` and the
+next step in `next`. `not_refreshed` means that the Hub did not refresh the
+source application's stored login. `may_be_spent` means that a refresh may have
+been sent: sign in to Tesla again in the source application. Note the answer. It
+is given once, and the Hub's status does not keep it. A login that you replaced
+by signing in to the Hub gets no `sourceLogin`; treat the source copy by what
+`refreshProgress` showed before that sign-in. If sign-out fails after it has
+removed the login, its error carries `sourceLogin` and the next step.
+
+The Mac app does not show this answer. Before you sign out in the app, read the
+refresh status on its account line or on the setup finish page, and follow the
+[table above](#going-back-to-the-source-application). On the command line,
+`status` shows the same fact as `legacyCredentials.refreshProgress`.
+
+#### History-only settings
+
+A history-only start requires all of these:
+
+- `[import_source] mode = "history-only"`, and no `[import_source.current]`;
+- `[collector] interval_seconds = 0`;
+- no `[collector]` `mode` or `provider`, or `mode = "windows"` and
+  `provider = "legacy"`;
+- `[collector.legacy_auth] enabled = false`, and no `token_url`;
+- no `[collector.fleet_telemetry]`, `fleet_command_proxy_url` or
+  `fleet_command_proxy_root_certificate_path`;
+- `bind` on loopback without `[tls]`, or on a private IPv4 address with a `[tls]`
+  whose `public_url` is that address and port and whose certificate names that
+  address (see the
+  [private LAN listener](../guides/configuration.md#private-lan-listener-for-a-history-only-hub)).
+  The certificate of `lan-tls --host` does not:
+  `lan-tls --listen-ip <address> --renew` makes one that does.
+
+If always-on recording never started, a history-only start checks the catalogue
+for a login, with or without the credential key file. It accepts the key file
+that sign-out leaves, and the files of closed collection windows, once neither
+login slot holds anything. Otherwise it refuses:
+
+- **A login is stored, or a token refresh has no known outcome.** Sign out as
+  above.
+- **A sign-in was started and not finished.** Start again when it has expired,
+  10 minutes after it began.
+- **A collection window is open or holds a grant.** Start the Hub with a
+  configuration that is not history-only, run `window close`, stop the Hub and
+  sign out. If it is refused again, the window state cannot be read: install a
+  trust document of a newer epoch with `window trust`, then close and sign out.
+- **The credential key file cannot be read.** Stop the Hub, move
+  `secrets/credential-keys` to another folder without deleting it, and start
+  again. If a login is still stored, the next refusal says so; sign out as above.
+
 ### Command-line take-over
 
 Use the source application's database role for take-over. Unlike the

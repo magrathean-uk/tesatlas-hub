@@ -610,6 +610,16 @@ impl CredentialVault {
         let _state = self.lock()?;
         self.store.credential_pair_presence(slot).map_err(Into::into)
     }
+    /// For sign-out: `None` unless the stored Owner login is the take-over's.
+    /// `may_be_spent` unless it is proved that no refresh of it was sent.
+    pub(in crate::auth) fn taken_over_login_state(&self) -> Option<&'static str> {
+        let row = self.credential_pair_presence(CredentialSlot::OwnerApi).ok().flatten()?;
+        if row.origin != Some(CredentialOrigin::SourceToken) { return None; }
+        Some(match self.store.owner_refresh_progress() {
+            Ok(Some(crate::db::OwnerRefreshProgress::NoneSent)) => "not_refreshed",
+            _ => "may_be_spent",
+        })
+    }
     pub(crate) fn load(&self, slot: CredentialSlot) -> Result<Option<CredentialPlain>, CredentialStoreError> {
         let mut state = self.lock()?;
         self.guard_read(&mut state)?;

@@ -276,7 +276,7 @@ fn validate_streaming_setting(
 
 fn clear_provider_credentials(
     entry: &tesatlas_hub::CredentialVaultEntry,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<&'static str>, Box<dyn std::error::Error>> {
     let result = tesatlas_hub::auth::credential_sign_in::sign_out(entry);
     if result.scrub_pending { tracing::warn!(operation = "post_clear_scrub", outcome = "pending", "credential scrub"); }
     let mut failures = Vec::new();
@@ -287,7 +287,44 @@ fn clear_provider_credentials(
         }
     }
     if result.rows_remain { failures.push("credential_rows_remain".to_owned()); }
-    if failures.is_empty() { Ok(()) } else { Err(std::io::Error::other(failures.join("; ")).into()) }
+    // A cleared take-over is reported once: a failure must not lose it.
+    if !failures.is_empty() && let Some(state) = result.source_login {
+        failures.push(cleared_source_login(state));
+    }
+    if failures.is_empty() { Ok(result.source_login) } else { Err(std::io::Error::other(failures.join("; ")).into()) }
+}
+
+/// The state of a removed take-over login, for the error of a command that
+/// failed after removing it: no later command can tell.
+fn cleared_source_login(state: &str) -> String {
+    format!("sourceLogin: {state}. {}", source_login_next_step(state))
+}
+
+/// Every setting that the history-only start check requires.
+macro_rules! make_history_only {
+    () => {
+        "To go back, make this configuration history-only: set [import_source] mode = \"history-only\" \
+         and remove [import_source.current]; set [collector] interval_seconds = 0; remove [collector] \
+         mode and provider (or set them to \"windows\" and \"legacy\"); set [collector.legacy_auth] \
+         enabled = false and remove its token_url; remove [collector.fleet_telemetry], \
+         fleet_command_proxy_url and fleet_command_proxy_root_certificate_path; keep bind on loopback \
+         without [tls], or on a private IPv4 address with a [tls] whose public_url and certificate are for \
+         that address (`lan-tls --listen-ip ADDRESS --renew` makes one). Then start \
+         this Hub, then start the other recorder"
+    };
+}
+
+/// What to do after signing out a login that the take-over copied in.
+fn source_login_next_step(state: &str) -> &'static str {
+    if state == "not_refreshed" {
+        concat!("This Hub did not refresh the other recorder's stored login. ", make_history_only!(), ".")
+    } else {
+        concat!(
+            "A token refresh may have been sent, so the other recorder's stored login may no longer work. ",
+            make_history_only!(),
+            " and sign in to Tesla again there."
+        )
+    }
 }
 
 #[cfg(unix)]
@@ -620,9 +657,19 @@ fn run_credential_control_with(
     match command {
         ControlCommand::SignOut => {
             let mut checkpoint = CatalogueCheckpointGuard::new(store);
-            clear_provider_credentials(&entry)?;
-            checkpoint.finish()?;
-            Ok(serde_json::json!({"status":"signed_out","service":"stopped"}))
+            let source_login = clear_provider_credentials(&entry)?;
+            checkpoint.finish().map_err(|error| -> Box<dyn std::error::Error> {
+                match source_login {
+                    Some(state) => format!("{error}; {}", cleared_source_login(state)).into(),
+                    None => error.into(),
+                }
+            })?;
+            let mut document = serde_json::json!({"status":"signed_out","service":"stopped"});
+            if let Some(state) = source_login {
+                document["sourceLogin"] = state.into();
+                document["next"] = source_login_next_step(state).into();
+            }
+            Ok(document)
         }
         ControlCommand::RotateCredentialKey => Ok(serde_json::to_value(tesatlas_hub::auth::credential_sign_in::rotate_credential_key(&entry)?)?),
         _ => unreachable!("credential controls are selected before this boundary"),
@@ -647,6 +694,13 @@ async fn run_control(
         .into());
     }
     let config = HubConfig::load(config_path)?;
+    if config.is_history_only() && matches!(command, ControlCommand::SignOut) {
+        return Err(OperatorRefusal::new(
+            "history_only_hub",
+            "this Hub reads imported history and has no provider sign-in authority. To remove a stored login, run control sign-out with a configuration for this data folder whose [import_source] mode is not \"history-only\", then start history-only again",
+        )
+        .into());
+    }
     if config.is_history_only()
         && matches!(command, ControlCommand::SignOut | ControlCommand::RotateCredentialKey | ControlCommand::Resume)
     {

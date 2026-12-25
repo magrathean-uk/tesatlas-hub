@@ -7,6 +7,16 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- After `take-over-source-token` you can go back to history-only. Sign out under
+  the configuration you took the login over with, then switch: the history-only
+  start no longer refuses the key file that sign-out leaves, or the files of
+  closed collection windows, once neither login slot holds anything. It checks
+  this also when the key file has been moved away, so a login of an older format
+  is no longer missed. A sign-out that fails after removing the login still says
+  whether the source application's copy may be spent. Its refusals and the refused `control sign-out` in
+  history-only mode now name the way out, and `control sign-out` says whether the
+  source application's copy of the login may be spent. See
+  [Going back to a history-only Hub](migration.md#going-back-to-a-history-only-hub).
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in
