@@ -17,6 +17,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   history-only mode now name the way out, and `control sign-out` says whether the
   source application's copy of the login may be spent. See
   [Going back to a history-only Hub](migration.md#going-back-to-a-history-only-hub).
+- A Hub that changes from history only to recording no longer overwrites a finished
+  drive or charge. A large history that was first imported while a drive or charge
+  was running kept it as open after the recorder had finished it, and recording
+  later closed it again from the older rows. A history refresh now retires it, and
+  so does the start of always-on recording when the history already holds the
+  finished row. A row that was already overwritten is not put back by this change.
+  A car whose stored session cannot be read at that start is left as it is, and
+  does not stop recording from starting for the others.
 - A new `recording-check` command tells a sleeping car from recording that has
   stopped. It prints one JSON line without identifiers and exits 1 when something
   is wrong or cannot be told. `status` now shows `lastContactMs` for each car in

@@ -481,6 +481,12 @@ impl SourceDbPositionCheckpoint {
         })
     }
 
+    /// Whether the source had this drive when the checkpoint was read. A
+    /// checkpoint without the session digests cannot say, and says it had.
+    pub(crate) fn lists_drive(&self, id: i64) -> bool {
+        self.basis.as_ref().is_none_or(|basis| basis.drives.iter().any(|row| row.id == id))
+    }
+
     pub(crate) fn has_refresh_basis(&self) -> bool {
         self.basis.is_some()
     }

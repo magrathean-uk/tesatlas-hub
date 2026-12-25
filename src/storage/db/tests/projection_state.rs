@@ -2765,7 +2765,7 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
         crate::source_db_import::commit_history_view_change(&store, &gate, &changes.drives, HistoryViewCommit {
             vehicle_id, compared: &compared, current: &current, car: &car,
             drive_ids: &changes.drives, drives, charge_ids: &[], charges: &[], charge_samples: &[],
-            routes, unrouted: &[], positions_changed: &changes.drives,
+            routes, unrouted: &[], positions_changed: &changes.drives, open_charges: &[], open_charge_samples: &[],
         }).unwrap()
     };
     let refused = Err(HistoryViewRefused::Refused("import_seam"));
@@ -2800,7 +2800,7 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     let edit = HistoryViewCommit {
         vehicle_id, compared: &current, current: &compared, car: &car,
         drive_ids: &changes.drives, drives: &clash, charge_ids: &[], charges: &[], charge_samples: &[],
-        routes: &routes, unrouted: &[], positions_changed: &[1001],
+        routes: &routes, unrouted: &[], positions_changed: &[1001], open_charges: &[], open_charge_samples: &[],
     };
     assert_eq!(crate::source_db_import::commit_history_view_change(&store, &gate, &[1001], edit).unwrap(), refused);
     assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (2, 2));
@@ -2834,7 +2834,7 @@ fn handback_view_checks_removed_sessions_and_source_charges_extended_by_the_hub(
     let mut change = HistoryViewCommit {
         vehicle_id, compared: &compared, current: &current, car: &car, drive_ids: &[], drives: &[],
         charge_ids: &[6], charges: std::slice::from_ref(&charge), charge_samples: &[],
-        routes: &[], unrouted: &[], positions_changed: &[],
+        routes: &[], unrouted: &[], positions_changed: &[], open_charges: &[], open_charge_samples: &[],
     };
     assert!(!history_view_touches_seam(&connection, &change).unwrap());
     connection.execute(

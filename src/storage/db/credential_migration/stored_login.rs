@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use super::*;
+
 /// What the catalogue holds of a provider login in either slot, for the
 /// history-only start beside a credential keyring. A refresh fence alone is
 /// none of these: it records a spent token and protects no stored one.

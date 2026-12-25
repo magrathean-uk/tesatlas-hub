@@ -260,6 +260,22 @@ the limits. The bounded full read reports `history_too_large` above
 250,000 source rows. The checkpoint row count measures summaries and does
 not give the source row count.
 
+An import keeps the recorder's open drive or charge as the Hub's own open
+session, so that recording can continue it. When the incremental view shows
+that the recorder has since finished or deleted it, the same update retires it
+from the Hub's open session. A charge that is still open takes the newer
+samples. A drive that is still open keeps the positions of its import until it
+is finished.
+
+When always-on recording starts, the Hub also retires an inherited session
+whose finished row its history already holds. That row must have the start that
+an import gives the session, and must end no earlier than the newest inherited
+position or sample. A collection window does not run this check on a store of an
+earlier version. A store that an earlier version refreshed should get a full import
+before recording starts: this check cannot see every row that such a refresh left. Neither check retires or rewrites a session that holds rows the
+Hub collected. If one car's session cannot be checked at the start, the Hub logs
+a warning, leaves that session as it was and goes on with the other cars.
+
 ### Background full rebuild
 
 A history-only Hub that the bounded refresh cannot catch up (`history_too_large`,

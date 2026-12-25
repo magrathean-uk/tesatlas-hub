@@ -32,6 +32,7 @@ include!("tests/drive_lifecycle.rs");
 include!("tests/close_paging.rs");
 include!("tests/charge_lifecycle.rs");
 include!("tests/cost_close.rs");
+include!("tests/imported_retirement.rs");
 include!("tests/seed_noop.rs");
 include!("tests/cost_fill.rs");
 include!("tests/efficiency.rs");

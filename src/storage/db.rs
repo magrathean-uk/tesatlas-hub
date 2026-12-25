@@ -1591,6 +1591,9 @@ pub(crate) use geocoder_provider_state::GEOCODER_PROVIDER_STATE_KEY;
 include!("db/store_opening.rs");
 include!("db/credential_pairs.rs");
 include!("db/credential_migration.rs");
+#[path = "db/credential_migration/stored_login.rs"]
+mod stored_login;
+pub(crate) use stored_login::StoredLogin;
 
 
 include!("db/maintenance.rs");
@@ -1632,6 +1635,9 @@ include!("db/catalogue_helpers.rs");
 include!("db/receiver_state.rs");
 #[path = "db/import_table_names.rs"]
 pub(crate) mod import_table_names;
+#[path = "db/imported_session_retirement.rs"]
+mod imported_session_retirement;
+use imported_session_retirement::{RefreshedSessions, retire_finished_inherited_sessions_in, settle_inherited_sessions_in};
 #[path = "db/hub_ids.rs"]
 pub mod hub_ids;
 include!("db/seam_links.rs");
