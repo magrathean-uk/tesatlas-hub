@@ -80,6 +80,7 @@ include!("main/cli.rs");
 include!("main/healthcheck.rs");
 include!("main/history_refresh.rs");
 include!("main/control.rs");
+include!("main/core_limit.rs");
 include!("main/source_check.rs");
 include!("main/dispatch.rs");
 include!("main/serve.rs");

@@ -138,9 +138,15 @@ window alone cannot establish that the car is being recorded.
   login first. Another Hub of that user with a copy of the login (two
   take-overs of the same source login, or a copied data directory) reports
   phase `closed` and sends nothing to Tesla, also after the first Hub
-  stopped or crashed, so a copied refresh token is never used twice. To move
-  a login to another data directory, stop the old Hub and remove its data
-  directory, or delete its `login-*.owner` file. A fresh sign-in starts a
+  stopped or crashed, for as long as the first data directory still has its
+  store. A path that cannot be read keeps the claim, but an unmounted volume
+  that looks empty counts as removed. The claim does not stop every used
+  token from being sent again: an older copy of the data, restored in place
+  or by restoring files, or started after the first store has gone, can send
+  one. Before you start such a copy, sign it out while the service is stopped
+  (`control sign-out`), then sign in again. To move a login
+  to another data directory, stop the old Hub and remove its data directory,
+  or delete its `login-*.owner` file. A fresh sign-in starts a
   login of its own and needs neither. These claims are local to a user on
   one host. Never share the refresh login across users or hosts. Before
   handing over, stop the old recorder and prevent automatic restarts,

@@ -20,7 +20,9 @@
 //! - `login-<key>.owner` names the data directory that took the login first.
 //!   Another data directory is refused while that directory still holds a
 //!   store, also after its Hub stopped or crashed, so a waiting Hub never
-//!   replays a token the owner may already have spent.
+//!   replays a token the owner may already have spent. A path that cannot be
+//!   read keeps the claim; an unmounted volume that looks empty counts as
+//!   removed.
 //!
 //! Rule: one Hub per Tesla login on a host, run by one OS user. To move a
 //! login to another data directory, stop the old Hub and remove its data
@@ -49,6 +51,9 @@ pub enum LoginClaimRefusal {
     Busy,
     /// The login belongs to the Hub of another data directory.
     Taken,
+    /// The login belongs to the Hub of another data directory, which cannot
+    /// be read, so nobody knows whether its store is gone.
+    Unreadable,
     /// The claim directory or its files cannot be used safely.
     Unusable,
 }
@@ -58,6 +63,7 @@ impl LoginClaimRefusal {
         match self {
             Self::Busy => "login_claim_busy",
             Self::Taken => "login_taken_by_another_hub",
+            Self::Unreadable => "login_claim_owner_unreadable",
             Self::Unusable => "login_claim_unusable",
         }
     }
@@ -233,8 +239,13 @@ impl LoginClaim {
                 if owner == me {
                     return Ok(());
                 }
-                if owner.join("hub.sqlite").exists() {
-                    return Err(LoginClaimRefusal::Taken);
+                // Only a store known to be gone passes the login on. There is
+                // none below a path of which a part is a file.
+                match owner.join("hub.sqlite").try_exists() {
+                    Ok(false) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {}
+                    Ok(true) => return Err(LoginClaimRefusal::Taken),
+                    Err(_) => return Err(LoginClaimRefusal::Unreadable),
                 }
                 tracing::warn!(
                     "login claim: the Hub that held this login has no store any more; this Hub takes it"
@@ -309,6 +320,28 @@ mod tests {
             LoginClaim::acquire(&claims, &LOGIN, &first).unwrap_err(),
             LoginClaimRefusal::Taken
         );
+    }
+
+    /// A first directory whose store cannot be looked at keeps its login: only
+    /// a store known to be gone passes it on. A link to itself gives an error
+    /// for every user, root included.
+    #[test]
+    fn a_data_directory_that_cannot_be_read_keeps_its_login() {
+        let root = tempfile::tempdir().unwrap();
+        let claims = root.path().join("logins");
+        let (first, second) = (data(root.path(), "first"), data(root.path(), "second"));
+        drop(LoginClaim::acquire(&claims, &LOGIN, &first).unwrap());
+        fs::remove_dir_all(&first).unwrap();
+        std::os::unix::fs::symlink(&first, &first).unwrap();
+        assert!(first.join("hub.sqlite").try_exists().is_err());
+        assert_eq!(
+            LoginClaim::acquire(&claims, &LOGIN, &second).unwrap_err(),
+            LoginClaimRefusal::Unreadable
+        );
+        // A file in its place holds no store, so the login passes on.
+        fs::remove_file(&first).unwrap();
+        fs::write(&first, b"").unwrap();
+        assert!(LoginClaim::acquire(&claims, &LOGIN, &second).is_ok());
     }
 
     /// A child that is just starting still holds a copy of the descriptor: the

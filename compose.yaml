@@ -22,6 +22,9 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    # A crash leaves no memory image in the data volume.
+    ulimits:
+      core: 0
     # The image user has no home directory and the root filesystem is read-only,
     # so HOME=/ made history imports fail with "window_io: window storage failed".
     environment:
@@ -90,6 +93,9 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    # A crash leaves no memory image in the data volume.
+    ulimits:
+      core: 0
     environment:
       HOME: /var/lib/tesatlas-hub
     tmpfs:
