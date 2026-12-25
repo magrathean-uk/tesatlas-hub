@@ -209,10 +209,11 @@ stop.
 | `fleet_telemetry_configured` | A Fleet Telemetry table is configured, which this check cannot judge. Remove it. The configuration loader refuses the table first, so a file that has one reports `config_unreadable`. |
 | `collector_cadence_invalid` | A polling interval breaks a rule. `status` names it; correct it and restart. |
 | `collector_absent`, `collector_stale` | No collector is running, or it stopped renewing its lease. Check the service and its log. Without a stored login no collector starts: check `status` and sign in. |
-| `collector_auth_terminal`, `collector_auth_sign_in_required` | Sign in again. |
+| `collector_auth_terminal`, `collector_auth_sign_in_required` | Sign in again; on a server without a screen, [with any browser](collection-windows.md#sign-in-again-on-a-server-without-a-screen). |
 | `collector_auth_waiting` | The sign-in is waiting and nothing is collected. Check `doctor`; a short wait clears by itself. |
 | `collector_auth_configuration_error`, `collector_config_error` | A sign-in or account setting is refused. Check `doctor` and the configuration. |
-| `collector_api_refused`, `collector_provider_refused`, `collector_fleet_access_refused` | Tesla or the provider refused collection. Settle the cause, then run `collector retry`. |
+| `collector_api_refused` | Tesla refused the Owner API. The Hub asks again by itself; see [A refused Owner API](#a-refused-owner-api). |
+| `collector_provider_refused`, `collector_fleet_access_refused` | Tesla or the provider refused collection. Settle the cause, then run `collector retry`. |
 | `collector_billing_suspended`, `collector_account_locked` | Settle it with Tesla. |
 | `collector_cap_reached` | The monthly Fleet request cap is reached. Raise the cap or wait for the next month. |
 | `collector_fleet_refresh_outcome_unknown` | Reconnect the Fleet credentials. |
