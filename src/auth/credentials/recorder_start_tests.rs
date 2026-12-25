@@ -163,3 +163,61 @@ async fn always_on_first_start_rechecks_authority_before_the_first_seal() {
     assert_eq!(role(&second), None);
     assert!(first.backend.token_posts().is_empty() && second.backend.token_posts().is_empty());
 }
+
+/// The waiting Hub says each reason once for a login and not at every check:
+/// again when the login is replaced, and again when the reason changes.
+#[tokio::test]
+async fn always_on_a_blocked_login_logs_each_reason_once() {
+    use crate::collection::window::{
+        EgressGate, LoginClaim, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, Phase,
+        WindowConfig, WindowController, WindowDeps, owner_login_key,
+    };
+    let home = crate::private_tempdir().unwrap();
+    let claims = home.path().join("logins");
+    let owner = home.path().join("owner");
+    std::fs::create_dir(&owner).unwrap();
+    std::fs::write(owner.join("hub.sqlite"), b"").unwrap();
+    let rig = new_rig().await;
+    let store_a_login_of_the_owner = |refresh: &str| {
+        let pair = OwnerTokens::from_secret_parts(jg(), refresh.into()).unwrap();
+        rig.vault().store_source_takeover(&pair).unwrap();
+        let login = owner_login_key(&rig.store.open().unwrap()).unwrap().expect("a stored login");
+        drop(LoginClaim::acquire(&claims, &login, &owner).unwrap());
+    };
+    store_a_login_of_the_owner("refresh-0");
+
+    crate::test_log_capture::arm();
+    let clock = Arc::new(ManualClock::new(T0));
+    let waiting = WindowController::start_always_on_with_login_claims(
+        WindowConfig {
+            dir: rig.directory.path().join("window"),
+            claim_path: home.path().join("host-claim.lock"),
+            host_id: "test-waiting".to_owned(),
+        },
+        WindowDeps {
+            clock: clock.clone(),
+            anchor: Arc::new(MemoryAnchor::new()),
+            probe: Arc::new(ManualProbe::new(0.0)),
+            gate: EgressGate::new(clock.clone()),
+            handback: Arc::new(NoHighWater),
+        },
+        Some(claims.clone()),
+    );
+    let checks = || {
+        for _ in 0..3 {
+            clock.advance(120);
+            assert_eq!(waiting.tick(), Ok(Phase::Closed));
+        }
+    };
+    checks();
+    rig.vault().clear_credential_pair(CredentialSlot::OwnerApi).unwrap();
+    store_a_login_of_the_owner("refresh-other");
+    checks();
+    std::fs::remove_dir_all(&owner).unwrap();
+    std::os::unix::fs::symlink(&owner, &owner).unwrap();
+    checks();
+    let log = crate::test_log_capture::disarm();
+    assert_eq!(log.matches("login_taken_by_another_hub").count(), 2, "once for each login: {log}");
+    assert_eq!(log.matches("login_claim_owner_unreadable").count(), 1, "{log}");
+    assert!(!log.contains(&owner.display().to_string()), "a path in the log: {log}");
+}

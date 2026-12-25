@@ -17,6 +17,7 @@ RestartMode=direct
 RestartSec=5
 TimeoutStopSec=90
 UMask=0077
+LimitCORE=0
 CapabilityBoundingSet=
 NoNewPrivileges=true
 PrivateDevices=true

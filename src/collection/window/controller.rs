@@ -223,6 +223,9 @@ struct AlwaysOnState {
     login: Option<super::LoginClaim>,
     /// Another Hub holds or owns the stored login: the gate stays shut.
     login_blocked: bool,
+    /// The login and the reason that were last logged: each reason is logged
+    /// once for a login, not every minute.
+    login_refusal: Option<([u8; 32], super::LoginClaimRefusal)>,
     /// When (monotonic) the login claim was last checked.
     login_checked_mono: Option<u64>,
 }
@@ -587,6 +590,7 @@ impl WindowController {
         let Some(login) = login else {
             inner.always_on.login = None;
             inner.always_on.login_blocked = false;
+            inner.always_on.login_refusal = None;
             return true;
         };
         let checked = match inner.always_on.login.take() {
@@ -600,10 +604,20 @@ impl WindowController {
                 }
                 inner.always_on.login = Some(claim);
                 inner.always_on.login_blocked = false;
+                inner.always_on.login_refusal = None;
                 true
             }
             Err(refusal) => {
-                if !inner.always_on.login_blocked {
+                let refused = Some((login, refusal.clone()));
+                let said = inner.always_on.login_refusal == refused;
+                if !said && refusal == super::LoginClaimRefusal::Unreadable {
+                    tracing::warn!(
+                        code = refusal.code(),
+                        "always-on collection: this Tesla login belongs to a Hub whose data directory \
+                         cannot be read; this Hub neither collects nor refreshes. If that Hub is gone \
+                         for good, delete the login's .owner file in the logins folder"
+                    );
+                } else if !said {
                     tracing::warn!(
                         code = refusal.code(),
                         "always-on collection: another Hub on this host holds or owns this Tesla \
@@ -611,6 +625,7 @@ impl WindowController {
                     );
                 }
                 inner.always_on.login_blocked = true;
+                inner.always_on.login_refusal = refused;
                 false
             }
         }

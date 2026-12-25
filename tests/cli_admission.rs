@@ -2028,3 +2028,34 @@ fn non_unicode_cli_paths_reach_the_normal_parser_and_bad_migration_flags_are_usa
     assert!(report.to_string().contains("usage: migrate-names"));
     assert!(!String::from_utf8_lossy(&invalid.stderr).contains("panicked"));
 }
+
+/// A crash leaves no memory image on the disk: the program sets its core limit
+/// to zero before it does anything else. `backup-config-check` waits for its
+/// standard input, which holds the process open while its limits are read.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_running_program_has_a_core_limit_of_zero() {
+    let home = TempDir::new().unwrap();
+    let mut child = ServeChild(
+        Command::new(BIN)
+            .arg("backup-config-check")
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let limits = format!("/proc/{}/limits", child.0.id());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = fs::read_to_string(&limits).unwrap();
+        let line = text.lines().find_map(|line| line.strip_prefix("Max core file size")).unwrap();
+        if line.split_whitespace().take(2).eq(["0", "0"]) {
+            break;
+        }
+        assert!(child.try_wait().unwrap().is_none(), "the program ended first");
+        assert!(std::time::Instant::now() < deadline, "the core limit is still {line}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

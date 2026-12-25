@@ -15,6 +15,17 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   left no such mark, and a new, empty data directory cannot know of an earlier
   use. See
   [Restore](../operations/backup-and-recovery.md#restore).
+- So that a crash leaves no memory image on the disk, the program sets its core
+  file size limit to zero when it starts, and the systemd unit and
+  `compose.yaml` set it too. A host that pipes core dumps to a handler program
+  may ignore the limit. To debug a crash from a core file you now need your own
+  build without this limit.
+- A second data directory no longer takes over a Tesla login while the first
+  one cannot be read, for example after a permission or disk error. It takes it
+  over only when the first store is gone. The
+  [collection guide](../operations/collection-windows.md) now also says that an
+  older copy of the data can still send a used refresh token, so sign in again
+  after a restore.
 - After `take-over-source-token` you can go back to history-only. Sign out under
   the configuration you took the login over with, then switch: the history-only
   start no longer refuses the key file that sign-out leaves, or the files of

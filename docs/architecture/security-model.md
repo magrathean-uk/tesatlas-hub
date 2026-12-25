@@ -95,6 +95,20 @@ fails or is declined and no login is stored, **Sign in with Tesla Instead**
 starts Hub awaiting ordinary sign-in, with collection off. After sign-in in
 an open window, collection starts without restarting Hub.
 
+## A refused token refresh
+
+A refresh token is single use, and Tesla does not say whether it consumed one
+when it answers with an error. For the Legacy and Provider token endpoint, the
+Hub assumes that a complete error answer issued no new pair, including 408,
+425, 429 and 5xx answers. The exception is a 400 or 401 that says
+`invalid_grant` or `login_required`: the token is then treated as dead. After
+other error answers the same refresh token stays usable and may be sent again.
+This keeps a passing Tesla outage from ending the sign-in. The assumption is
+not proven. If Tesla had consumed the token, the new pair is lost and the owner
+must sign in again; if Tesla also withdrew the whole grant on the second use,
+the current access token could stop working before it expires. Fleet takes the
+opposite rule: after any HTTP answer it does not send that refresh token again.
+
 ## Defensive defaults
 
 - configuration rejects unknown fields and unsafe paths;
@@ -105,6 +119,10 @@ an open window, collection starts without restarting Hub.
 - secrets enter through protected files or bounded standard input, not argv;
 - log display, copy, and save redact credentials and identifying telemetry;
 - service units use dedicated accounts and operating-system sandboxing;
+- the program, the systemd unit and the Compose services set the core file size
+  limit to zero, so that a crash leaves no memory image on the disk; a host
+  that pipes core dumps to a handler program may ignore this limit, so check
+  how that handler treats it;
 - fake/development sources are unavailable in release operation; and
 - migration and schema admission fail closed.
 

@@ -59,6 +59,7 @@ grep -Fqx 'StartLimitBurst=5' "$root/packaging/linux/tesatlas-hub.service" \
     || { echo 'test-linux-packaging: missing service restart burst limit' >&2; exit 1; }
 for setting in \
     'UMask=0077' \
+    'LimitCORE=0' \
     'CapabilityBoundingSet=' \
     'NoNewPrivileges=true' \
     'PrivateDevices=true' \
