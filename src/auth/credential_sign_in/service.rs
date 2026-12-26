@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#[cfg(debug_assertions)]
 use std::{cell::{Cell, RefCell}, panic::{AssertUnwindSafe, catch_unwind}, path::Path, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
+#[cfg(debug_assertions)]
 use crate::{CredentialVaultEntry, CredentialVaultEntryError, db::HubStore, hub_user_process::AdmittedUserHub,
-    platform::service_coordination::{Completion, PrimaryFailure, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure, Stage, with_transient_pause}};
-use super::{CredentialCommandError, SignInScope};
+    platform::service_coordination::{PrimaryFailure, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure, Stage, with_transient_pause}};
+use crate::platform::service_coordination::Completion;
+use super::CredentialCommandError;
+#[cfg(debug_assertions)]
+use super::SignInScope;
 
 #[derive(Debug)]
 pub enum SignInServiceError<E> { Backend(E), AdmissionNotReleased, Panicked }
 #[derive(Debug)]
 pub enum SignInWorkError<W> { Open(CredentialCommandError), Work(W), AdmissionNotReleased, Panicked }
 
+#[cfg(debug_assertions)]
 struct Resources {
     admission: Option<Arc<AdmittedUserHub>>,
     scope: Option<SignInScope>,
     release_failed: Arc<AtomicBool>,
 }
+#[cfg(debug_assertions)]
 impl Resources {
     fn release(&mut self) {
         if let Some(scope) = self.scope.take()
@@ -27,15 +34,19 @@ impl Resources {
         }
     }
 }
+#[cfg(debug_assertions)]
 struct Release(Rc<RefCell<Resources>>);
+#[cfg(debug_assertions)]
 impl Drop for Release { fn drop(&mut self) { self.0.borrow_mut().release(); } }
 
+#[cfg(debug_assertions)]
 fn effect<T, E>(call: impl FnOnce() -> Result<T, E>) -> Result<T, SignInServiceError<E>> {
     match catch_unwind(AssertUnwindSafe(call)) {
         Ok(result) => result.map_err(SignInServiceError::Backend),
         Err(_) => Err(SignInServiceError::Panicked),
     }
 }
+#[cfg(debug_assertions)]
 struct Effects<'a, E: ServiceEffects> {
     backend: &'a mut E,
     resources: Rc<RefCell<Resources>>,
@@ -45,6 +56,7 @@ struct Effects<'a, E: ServiceEffects> {
     stage: Rc<Cell<Stage>>,
     unwind_failure: Rc<RefCell<Option<ServiceFailure<SignInServiceError<E::Error>>>>>,
 }
+#[cfg(debug_assertions)]
 impl<E: ServiceEffects<Admission = Arc<AdmittedUserHub>>> ServiceEffects for Effects<'_, E> {
     type Admission = Release;
     type Error = SignInServiceError<E::Error>;
@@ -75,6 +87,7 @@ impl<E: ServiceEffects<Admission = Arc<AdmittedUserHub>>> ServiceEffects for Eff
 
 pub type SignInCompletion<T, E, W> = Completion<T, SignInServiceError<E>, SignInWorkError<W>>;
 
+#[cfg(debug_assertions)]
 fn run<E, T, W>(
     backend: &mut E, budgets: ServiceBudgets, data_dir: &Path,
     open: impl FnOnce(HubStore, Arc<AdmittedUserHub>, &Path) -> Result<CredentialVaultEntry, CredentialVaultEntryError>,
