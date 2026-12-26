@@ -956,12 +956,36 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
     fn held(rows: &[(i64, Option<i64>, [u8; 32])], id: i64) -> Vec<(Option<i64>, [u8; 32])> {
         rows.iter().filter(|row| row.0 == id).map(|row| (row.1, row.2)).collect()
     }
-    /// Two imports of the same source: both equal a fresh one.
+    /// A full import with source pages smaller than the parked block, so it
+    /// takes the staged history reader.
+    async fn import_staged(fixture: &ViewFixture) {
+        let limits = SourceDbReadLimits { page_size: 100, ..view_import_limits() };
+        Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+            limits, Default::default(),
+        ))
+        .await
+        .expect("staged full import");
+        // A staged capture holds only the newest parked position with the open
+        // session; an unstaged one holds them all.
+        let held: i64 = fixture
+            .store
+            .open()
+            .expect("catalogue")
+            .query_row(
+                "SELECT COUNT(*) FROM lifecycle_open_rows WHERE vehicle_id = ?1 AND domain = 'standalone_position'",
+                rusqlite::params![fixture.vehicle.to_string()],
+                |row| row.get(0),
+            )
+            .expect("held parked positions");
+        assert_eq!(held, 1, "the import staged the parked history");
+    }
+    /// Two staged imports of the same source: both equal a fresh unstaged one.
     async fn import_twice(fixture: &ViewFixture, label: &str) -> serde_json::Value {
-        Box::pin(full_import_now(fixture)).await;
+        Box::pin(import_staged(fixture)).await;
         let first = Box::pin(fixture.assert_equals_fresh_import(label)).await;
         let head = head_positions(fixture);
-        Box::pin(full_import_now(fixture)).await;
+        Box::pin(import_staged(fixture)).await;
         let second = Box::pin(fixture.assert_equals_fresh_import(label)).await;
         assert_eq!(second, first, "{label}: a repeated import changes no row");
         assert_eq!(head_positions(fixture), head, "{label}: a repeated import changes no served position");
