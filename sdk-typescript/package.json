@@ -85,15 +85,13 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
     "@types/node": "26.6.12",
+    "ajv": "8.21.0",
+    "ajv-formats": "3.0.1",
     "openapi-typescript": "7.13.0",
     "typescript": "6.0.3",
     "typescript-7": "npm:typescript@7.1.2",
     "vite": "8.4.6",
     "vitest": "5.1.2"
-  },
-  "dependencies": {
-    "ajv": "8.21.0",
-    "ajv-formats": "3.0.1"
   },
   "overrides": {
     "openapi-typescript": {

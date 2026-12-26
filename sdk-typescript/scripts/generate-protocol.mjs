@@ -80,20 +80,20 @@ async function generateHubValidators(sourceRoot) {
   ]) {
     ajv.addSchema(withExactIntegers(await readJson(join(sourceRoot, file))));
   }
+  // Ajv names its helpers by module. The client brings its own instead.
   const standalone = standaloneCode(ajv, hubValidatorRefs)
-    .replaceAll('require("ajv-formats/dist/formats").fullFormats', "ajvFormats.fullFormats")
-    .replaceAll('require("ajv/dist/runtime/equal").default', "ajvEqualRuntime")
-    .replaceAll('require("ajv/dist/runtime/ucs2length").default', "ajvUcs2LengthRuntime");
+    .replaceAll('require("ajv-formats/dist/formats").fullFormats.uri', "isUri")
+    .replaceAll('require("ajv-formats/dist/formats").fullFormats.int64', "int64Format")
+    .replaceAll('require("ajv/dist/runtime/equal").default', "isSameJson")
+    .replaceAll('require("ajv/dist/runtime/ucs2length").default', "codePointLength");
   if (standalone.includes("require(")) {
-    throw new Error("Generated Hub validators must not contain CommonJS runtime helpers");
+    throw new Error(
+      "Generated Hub validators need a helper that src/http/schema-checks.ts does not have",
+    );
   }
   return `// @generated
 import { isExactJsonInteger } from "../http/bounded-json.js";
-import ajvFormats from "ajv-formats/dist/formats.js";
-import ajvEqual from "ajv/dist/runtime/equal.js";
-import ajvUcs2Length from "ajv/dist/runtime/ucs2length.js";
-const ajvEqualRuntime = typeof ajvEqual === "function" ? ajvEqual : ajvEqual.default;
-const ajvUcs2LengthRuntime = typeof ajvUcs2Length === "function" ? ajvUcs2Length : ajvUcs2Length.default;
+import { codePointLength, int64Format, isSameJson, isUri } from "../http/schema-checks.js";
 ${standalone}`;
 }
 
