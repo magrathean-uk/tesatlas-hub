@@ -235,7 +235,7 @@ impl ChargeGateFold {
     pub(crate) fn finish(&self) -> ChargeGateFacts {
         let mut facts = self.facts.clone();
         facts.outside_temp_mean_c =
-            (self.temp_count > 0).then(|| self.temp_sum / self.temp_count as f64);
+            (self.temp_count > 0).then_some(self.temp_sum / self.temp_count as f64);
         facts.tesla_brand = self.cost_facts.tesla_brand;
         facts.other_brand = self.cost_facts.other_brand;
         facts.is_dc = self.scratch.is_dc;

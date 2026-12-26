@@ -1,6 +1,6 @@
 # Home Assistant Container
 
-[compose.yaml](../../compose.yaml) is a minimal Linux Container example. It pins `ghcr.io/home-assistant/home-assistant:2026.8.3`, persists `ha-config`, mounts the component read-only and allows 60 seconds for shutdown. It is intended for isolated evaluation of this candidate.
+[compose.yaml](../../compose.yaml) is a minimal Linux Container example. It pins `ghcr.io/home-assistant/home-assistant:2026.12.3`, persists `ha-config`, mounts the component read-only and allows 60 seconds for shutdown. It is intended for isolated evaluation of this candidate.
 
 The example was written for the selected Debian 13 ARM64 lane. That is not a general support claim, and no acceptance record for a Container installation is kept here.
 

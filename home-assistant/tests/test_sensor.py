@@ -24,7 +24,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tesatlas_hub.const import (
     CONF_ACCESS_TOKEN,
@@ -40,6 +39,7 @@ from custom_components.tesatlas_hub.sensor import (
     HUB_SENSOR_DESCRIPTIONS,
     VEHICLE_SENSOR_DESCRIPTIONS,
 )
+from tests.ha_common import MockConfigEntry
 from tests.helpers import FIXTURE_ACCESS_TOKEN, FixtureHubClient, vehicle_update
 
 HTTP_HUB_ID = "11111111-1111-4111-8111-111111111111"

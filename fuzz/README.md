@@ -2,7 +2,7 @@
 
 cargo-fuzz (libFuzzer + AddressSanitizer + debug assertions) targets for the Hub crate. The fuzz crate is
 its own workspace (`fuzz/Cargo.toml`), depends on `tesatlas-hub` by path and builds with the pinned
-toolchain `nightly-2026-12-01` (rustc 1.102.0-nightly, 2026-11-30, with the `rust-src` component).
+toolchain `nightly-2026-12-26` (rustc 1.103.0-nightly, 2026-12-25, with the `rust-src` component).
 The Hub crate forbids unsafe code, so findings are panics, aborts, out-of-memory, hangs or a failed oracle.
 
 ## Targets
@@ -80,15 +80,15 @@ Local run from a checkout (needs `cargo install cargo-fuzz --locked` and the pin
 
 ```sh
 python3 -I fuzz/tools/gen_seeds.py && cd fuzz
-rustup run nightly-2026-12-01 cargo-fuzz fuzz run text_parsers corpus/text_parsers seeds/text_parsers
+rustup run nightly-2026-12-26 cargo-fuzz fuzz run text_parsers corpus/text_parsers seeds/text_parsers
 ```
 
 ## Reproducing a crash
 
 ```sh
 $FZ/bin/<target> path/to/crash-<hash>          # prints the panic and the oracle message
-cargo +nightly-2026-12-01 fuzz run <target> path/to/crash-<hash>   # local, with symbolised stack
-cargo +nightly-2026-12-01 fuzz fmt <target> path/to/crash-<hash>   # decode the structured input
+cargo +nightly-2026-12-26 fuzz run <target> path/to/crash-<hash>   # local, with symbolised stack
+cargo +nightly-2026-12-26 fuzz fmt <target> path/to/crash-<hash>   # decode the structured input
 ```
 
 Minimise with `-minimize_crash=1 -runs=100000`. For `transport_pack_verify` and `updates_logical` the first
@@ -97,7 +97,7 @@ bytes are selectors and lengths; see the header comment of each file in `fuzz_ta
 ## Container and aarch64
 
 Nothing in the harnesses or the script is architecture specific; the host triple is read from `rustc`.
-`fuzz/Containerfile` builds an Ubuntu 24.04 image (multi-arch) with rustup, the pinned nightly with `rust-src`
+`fuzz/Containerfile` builds an Ubuntu 26.10 image (multi-arch) with rustup, the pinned nightly with `rust-src`
 and cargo-fuzz 0.13.2. The checkout is mounted read-only and the campaign folder read-write:
 
 ```sh

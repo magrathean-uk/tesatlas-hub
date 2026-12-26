@@ -9,7 +9,6 @@ from unittest.mock import patch
 from homeassistant.const import CONF_HOST, CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.redact import REDACTED
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tesatlas_hub.const import (
     CONF_ACCESS_TOKEN,
@@ -23,6 +22,7 @@ from custom_components.tesatlas_hub.coordinator import TesatlasDataCoordinator
 from custom_components.tesatlas_hub.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from tests.ha_common import MockConfigEntry
 from tests.helpers import FixtureHubClient
 
 

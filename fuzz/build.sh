@@ -7,7 +7,7 @@
 #
 # Environment (all optional):
 #   FZ                  campaign directory, default target/fuzz-campaign in this checkout
-#   RUSTUP_TOOLCHAIN    nightly to use, default $PINNED_NIGHTLY (nightly-2026-12-01, rustc 1.102.0-nightly 2026-11-30)
+#   RUSTUP_TOOLCHAIN    nightly to use, default $PINNED_NIGHTLY (nightly-2026-12-26, rustc 1.103.0-nightly 2026-12-25)
 #   FUZZ_JOBS           build parallelism, default half of the processors (minimum 1)
 #   CARGO_FUZZ          path of an existing cargo-fuzz binary (default: cargo-fuzz on PATH, else built into $FZ/tools)
 #
@@ -15,7 +15,7 @@
 # Idempotent: re-running syncs the source again and rebuilds only what changed (build trees live in $FZ/build).
 set -euo pipefail
 
-PINNED_NIGHTLY=nightly-2026-12-01
+PINNED_NIGHTLY=nightly-2026-12-26
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 FZ=${FZ:-$REPO/target/fuzz-campaign}

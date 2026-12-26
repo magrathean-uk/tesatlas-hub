@@ -13,7 +13,6 @@ from aiohttp import web
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tesatlas_hub import revocation
 from custom_components.tesatlas_hub.config_flow import APPROVE_NEW_TLS_PIN
@@ -31,6 +30,7 @@ from custom_components.tesatlas_hub.const import (
     DOMAIN,
 )
 from custom_components.tesatlas_hub.models import HubEndpoint
+from tests.ha_common import MockConfigEntry
 from tests.helpers import (
     FIXTURE_ACCESS_TOKEN,
     FIXTURE_DEVICE_ID,

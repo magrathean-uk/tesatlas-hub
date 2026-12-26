@@ -38,7 +38,7 @@ def test_container_candidate_and_manual_install_boundaries_stay_explicit() -> No
     docker = _read("docs/guides/docker.md")
     readme = _read("README.md")
 
-    assert "ghcr.io/home-assistant/home-assistant:2026.8.3" in compose
+    assert "ghcr.io/home-assistant/home-assistant:2026.12.3" in compose
     assert "stop_grace_period: 60s" in compose
     assert (
         "custom_components/tesatlas_hub:/config/custom_components/tesatlas_hub:ro"
