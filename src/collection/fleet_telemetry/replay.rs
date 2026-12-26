@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -26,6 +28,8 @@ const SOURCE_KEY: &str = "fleet-telemetry";
 const MARKER: &str = "fleet-telemetry-store";
 /// A replay store holds one car.
 const CAR_ID: i64 = 1;
+/// The `hub_metadata` key that pins the export given to [`replay_settled`].
+const EXPORT_KEY: &str = "fleet_telemetry_replay_export_v1";
 /// How far behind the newest message [`replay_settled`] stores. It allows 30
 /// seconds for the last readings of a charge and then 30 for a connection to
 /// open again.
@@ -42,6 +46,8 @@ pub enum ReplayError {
     Vehicle,
     #[error("the data directory was not made for Fleet Telemetry")]
     DataDirectory,
+    #[error("the export or its store cannot be verified against earlier settled replays")]
+    ChangedExport,
     #[error("the data directory could not be prepared")]
     Prepare(#[source] std::io::Error),
     #[error(transparent)]
@@ -64,6 +70,18 @@ pub struct ReplayReport {
     pub observations_inserted: usize,
     pub drives_closed: usize,
     pub charges_closed: usize,
+}
+
+/// What a store keeps of a growing export, to know it again.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ExportMark {
+    /// All envelopes of the latest accepted call.
+    count: u64,
+    /// SHA-256 of them, each after its length as a big-endian `u64`.
+    sha256: String,
+    /// [`replay`] has finished the export, so nothing may be added.
+    finished: bool,
 }
 
 /// Why [`count_signals`] failed.
@@ -208,11 +226,17 @@ pub fn count_signals<T: AsRef<[u8]>>(
 /// The whole recording is held in memory. The vehicle and its observations are
 /// stored in one transaction: a replay that fails or is stopped stores none of
 /// them.
+///
+/// In a store made by [`replay_settled`], give the whole export: its earlier
+/// envelopes must be unchanged and the kept times in order, or the call fails
+/// with [`ReplayError::ChangedExport`]. It finishes the export, so later calls
+/// of either function accept only the identical envelopes.
 pub fn replay<T: AsRef<[u8]>>(
     envelopes: &[T],
     data_dir: &Path,
 ) -> Result<ReplayReport, ReplayError> {
-    apply(parse_all(envelopes, data_dir)?, data_dir, false)
+    let envelopes: Vec<&[u8]> = envelopes.iter().map(AsRef::as_ref).collect();
+    apply(parse_all(&envelopes, data_dir)?, &envelopes, data_dir, false)
 }
 
 /// Store the settled part of an export that is still growing. This is for trying
@@ -230,34 +254,38 @@ pub fn replay<T: AsRef<[u8]>>(
 /// are stored. The wait for the last readings of a charge and the wait for a new
 /// connection, 30 seconds each, can add up to almost that. Later messages are
 /// only read ahead. If nothing is old enough, the report is the default one and
-/// no store is created or opened. The check against a stored car waits until
-/// there is something to write.
+/// no store is created.
 ///
-/// An edit of what an earlier call was given is not detected, and nothing shows
-/// that the export holds every message. Silence does not move the limit. When
-/// the capture has truly ended, call [`replay`] once. For a message that came
-/// late, replay the whole export in another empty directory.
+/// The store keeps a count and digest of every envelope of the latest accepted
+/// call, skipped and unsettled ones included. A later call must begin with the
+/// same bytes in the same order, and a store that holds a car without them is
+/// refused, both with [`ReplayError::ChangedExport`]. Nothing shows that the
+/// first call began at the start of the capture or that the export holds every
+/// message. Silence does not move the limit. When the capture has truly ended,
+/// call [`replay`] once. For a message that came late, replay the whole export
+/// in another empty directory.
 pub fn replay_settled<T: AsRef<[u8]>>(
     envelopes: &[T],
     data_dir: &Path,
 ) -> Result<ReplayReport, SettledReplayError> {
-    let parsed = parse_all(envelopes, data_dir)?;
+    let envelopes: Vec<&[u8]> = envelopes.iter().map(AsRef::as_ref).collect();
+    let parsed = parse_all(&envelopes, data_dir)?;
     // Judged in the order given, which the sort would hide.
     if !parsed.is_sorted_by_key(|envelope| envelope.timestamp_ms) {
         return Err(SettledReplayError::Order);
     }
-    Ok(apply(parsed, data_dir, true)?)
+    Ok(apply(parsed, &envelopes, data_dir, true)?)
 }
 
 /// Every envelope the parser keeps, in the order given, once all of them and the
 /// directory have passed their checks. Nothing is written.
-fn parse_all<T: AsRef<[u8]>>(
-    envelopes: &[T],
+fn parse_all(
+    envelopes: &[&[u8]],
     data_dir: &Path,
 ) -> Result<Vec<Envelope>, ReplayError> {
     let mut parsed: Vec<Envelope> = Vec::with_capacity(envelopes.len());
     for envelope in envelopes {
-        parsed.extend(decoder::parse(envelope.as_ref())?);
+        parsed.extend(decoder::parse(envelope)?);
     }
     // Checked for a recording that states nothing too.
     check_own_directory(data_dir)?;
@@ -272,12 +300,12 @@ fn parse_all<T: AsRef<[u8]>>(
 /// Store what [`parse_all`] returned, all of it or only the settled part.
 fn apply(
     mut parsed: Vec<Envelope>,
+    envelopes: &[&[u8]],
     data_dir: &Path,
     settled: bool,
 ) -> Result<ReplayReport, ReplayError> {
-    let Some(vin) = parsed.first().map(|first| first.vin.clone()) else {
-        return Ok(ReplayReport::default());
-    };
+    // Judged before the sort, for a store that pins its export.
+    let ordered = parsed.is_sorted_by_key(|envelope| envelope.timestamp_ms);
     // The content breaks a tie, so the order of arrival never matters.
     parsed.sort_by(|a, b| {
         (a.timestamp_ms, &a.record, &a.txid).cmp(&(b.timestamp_ms, &b.record, &b.txid))
@@ -288,19 +316,27 @@ fn apply(
         .last()
         .filter(|_| settled)
         .map(|newest| newest.timestamp_ms.saturating_sub(SETTLE_MS));
+    let first = parsed
+        .first()
+        .filter(|first| limit_ms.is_none_or(|limit| first.timestamp_ms < limit));
     // There is nothing to store yet, so no store is made and no car is pinned.
-    if limit_ms.is_some_and(|limit| parsed[0].timestamp_ms >= limit) {
+    // An existing store must still agree with its export.
+    if first.is_none() && !is_replay_store(data_dir) {
         return Ok(ReplayReport::default());
     }
 
     let store = open_own_store(data_dir)?;
-    let first_received_at_ms = parsed[0].received_at_ms;
     // One commit for the recording and for the car it registers: a failed replay
     // leaves no vehicle behind that would refuse the next one.
     let mut connection = store.open()?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StoreError::Begin)?;
+    let mark = check_export(&transaction, envelopes, ordered, settled)?;
+    let Some(first) = first else {
+        return Ok(ReplayReport::default());
+    };
+    let (vin, first_received_at_ms) = (first.vin.clone(), first.received_at_ms);
     let (source, _) = HubStore::register_source_in_transaction(
         &transaction,
         &SourceDescriptor::new(SOURCE_KIND, SOURCE_KEY),
@@ -397,8 +433,79 @@ fn apply(
         let clocks = accumulator.clocks();
         keep_signal_times(&transaction, vehicle.vehicle_id, &vin, time_ms, response, clocks)?;
     }
+    if let Some(mark) = mark {
+        let value = serde_json::to_string(&mark).map_err(StoreError::SerializeObservation)?;
+        transaction
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)
+                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [EXPORT_KEY, value.as_str()],
+            )
+            .map_err(StoreError::LifecycleWrite)?;
+    }
     transaction.commit().map_err(StoreError::LifecycleWrite)?;
     Ok(report)
+}
+
+/// Verify `envelopes` against the store's pinned export and return the mark to
+/// write, if any. [`replay`] pins nothing in a store that has none.
+fn check_export(
+    transaction: &Transaction<'_>,
+    envelopes: &[&[u8]],
+    ordered: bool,
+    settled: bool,
+) -> Result<Option<ExportMark>, ReplayError> {
+    // The inner `None` is a mark that cannot be read.
+    let stored: Option<Option<ExportMark>> = transaction
+        .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [EXPORT_KEY], |row| {
+            Ok(row.get_ref(0)?.as_str().ok().and_then(|value| serde_json::from_str(value).ok()))
+        })
+        .optional()
+        .map_err(StoreError::Query)?;
+    let mut hash = Sha256::new();
+    let (old, added) = match stored {
+        None if !settled => return Ok(None),
+        None => {
+            // Without a mark, what a stored car came from cannot be verified.
+            let held: bool = transaction
+                .query_row("SELECT EXISTS(SELECT 1 FROM vehicles)", [], |row| row.get(0))
+                .map_err(StoreError::Query)?;
+            if held {
+                return Err(ReplayError::ChangedExport);
+            }
+            (None, envelopes)
+        }
+        Some(mark) => {
+            let mark = mark.ok_or(ReplayError::ChangedExport)?;
+            let (prefix, added) = usize::try_from(mark.count)
+                .ok()
+                .and_then(|count| envelopes.split_at_checked(count))
+                .ok_or(ReplayError::ChangedExport)?;
+            hash_framed(&mut hash, prefix);
+            if !ordered
+                || hex::encode(hash.clone().finalize()) != mark.sha256
+                || (mark.finished && !added.is_empty())
+            {
+                return Err(ReplayError::ChangedExport);
+            }
+            (Some(mark), added)
+        }
+    };
+    hash_framed(&mut hash, added);
+    let new = ExportMark {
+        count: envelopes.len() as u64,
+        sha256: hex::encode(hash.finalize()),
+        finished: !settled || old.as_ref().is_some_and(|mark| mark.finished),
+    };
+    Ok((old.as_ref() != Some(&new)).then_some(new))
+}
+
+/// Each envelope after its length, so that moving a boundary changes the digest.
+fn hash_framed(hash: &mut Sha256, envelopes: &[&[u8]]) {
+    for envelope in envelopes {
+        hash.update((envelope.len() as u64).to_be_bytes());
+        hash.update(envelope);
+    }
 }
 
 /// Keep when each value of the newest row was stated, in the form the current

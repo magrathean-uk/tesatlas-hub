@@ -172,6 +172,20 @@ in a private replay directory. Each call takes the whole export again,
 from the same unedited start, with new messages appended in time order. Equal
 times are allowed.
 
+The first call that stores settled rows marks the directory. Every later call
+there, to `replay_settled` or `replay`, must supply the whole earlier envelope
+sequence first, in the same order and with the exact same bytes. This includes
+skipped envelopes, read-ahead and all ties. Only new envelopes may follow. The
+store keeps only a count and a digest for this check, updated atomically with
+each replay. A verified longer export is remembered in full, even when no further
+observation is ready.
+
+Losing the beginning to receiver retention, reserialising, editing or omitting
+envelopes makes the check fail. Preserve a private copy of the export. Replay a
+changed export into a fresh empty directory. `replay_settled` rejects a populated
+store without the mark. Older binaries do not check it and must stay out of a
+marked directory.
+
 Every envelope is validated. Order and time are then judged on the data and
 connectivity envelopes that the parser keeps, including a data record with an
 empty `data` or only unknown signals. Alerts, errors and a data record whose
@@ -182,14 +196,15 @@ empty `data` or only unknown signals. Alerts, errors and a data record whose
 With the newest kept time at M, it stores only times strictly before M minus 60
 seconds and reads the rest ahead. This covers the two waits of 30 seconds, for
 the last readings of a charge and for a new connection, which can add up to
-almost 60 seconds. Silence does not move that limit. When nothing is before it,
-the call returns an empty report without opening or creating a store. The
-check against a stored car therefore waits until there is something to write.
+almost 60 seconds. Silence does not move that limit. On first use, an export with
+no settled group returns an empty report and creates no directory or mark.
 
-It is not a live receiver. It does not detect an edited start, mark a result as
-provisional, correct what is stored for a message that arrives late, or show
-that the export is complete. When the capture has truly ended, finish once with
-`replay`. For late changes, replay the whole export in another empty directory.
+It is not a live receiver. It does not mark a result as provisional, correct what
+is stored for a message that arrives late, or show that the export is complete.
+When the capture has truly ended, finish with `replay`. In a marked directory,
+data and connectivity times must still not go backwards. This final call refuses
+further appends, and an identical full repeat changes nothing. Without the mark,
+`replay` on its own works as before.
 
 ## Counting what was supplied
 

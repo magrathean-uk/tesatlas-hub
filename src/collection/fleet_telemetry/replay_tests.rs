@@ -726,6 +726,130 @@ fn replay_settled_recovers_after_a_failed_extension() {
     assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
 }
 
+/// Both modes refuse `recording` and change no row.
+fn assert_refused(recording: &[Vec<u8>], data_dir: &Path, case: &str) {
+    let before = everything(data_dir);
+    assert!(replay_settled(recording, data_dir).is_err(), "settled: {case}");
+    assert_eq!(everything(data_dir), before, "settled: {case}");
+    assert!(replay(recording, data_dir).is_err(), "final: {case}");
+    assert_eq!(everything(data_dir), before, "final: {case}");
+}
+
+#[test]
+fn replay_settled_refuses_a_changed_prefix_and_then_takes_an_extension() {
+    let mut given = drive(T0)[..6].to_vec();
+    given.insert(1, envelope(T0 + MINUTE, "alerts", json!({})));
+    // Two messages of the newest time, both only read ahead.
+    given.push(signals(T0 + 5 * MINUTE, json!({"InsideTemp": number(21.0)})));
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    assert!(replay_settled(&given, &data_dir).unwrap().observations_inserted > 0);
+
+    let changed = |index: usize, bytes: Vec<u8>| {
+        let mut changed = given.clone();
+        changed[index] = bytes;
+        changed
+    };
+    let mut spaced = given[0].clone();
+    spaced.push(b' ');
+    let edited = changed(2, signals(T0 + MINUTE, json!({"Soc": number(1.0)})));
+    let mut edited_and_longer = edited.clone();
+    edited_and_longer.push(drive(T0)[6].clone());
+    let mut reordered = given.clone();
+    reordered.swap(6, 7);
+    let mut without_alert = given.clone();
+    without_alert.remove(1);
+    let refused = [
+        ("empty", Vec::new()),
+        ("shorter", given[..7].to_vec()),
+        ("first pruned", given[1..].to_vec()),
+        ("alert pruned", without_alert),
+        ("alert edited", changed(1, envelope(T0 + MINUTE + 1, "alerts", json!({})))),
+        ("bytes edited", changed(0, spaced)),
+        ("earlier field edited", edited),
+        ("edited and longer", edited_and_longer),
+        ("lookahead edited", changed(5, signals(T0 + 4 * MINUTE, json!({"Soc": number(1.0)})))),
+        ("tie reordered", reordered),
+    ];
+    // Every call opens the store afresh.
+    for _ in 0..2 {
+        for (case, recording) in &refused {
+            assert_refused(recording, &data_dir, case);
+        }
+    }
+
+    // Additions that commit no row are held to as well.
+    for added in [
+        envelope(T0 + 5 * MINUTE, "alerts", json!({})),
+        signals(T0 + 5 * MINUTE, json!({"OutsideTemp": number(11.0)})),
+    ] {
+        let shorter = given.clone();
+        given.push(added);
+        let before = everything(&data_dir);
+        assert_eq!(replay_settled(&given, &data_dir).unwrap().observations_inserted, 0);
+        assert_eq!(everything(&data_dir), before);
+        assert_refused(&shorter, &data_dir, "addition pruned");
+        let mut other = shorter;
+        other.push(envelope(T0 + 5 * MINUTE, "errors", json!({})));
+        assert_refused(&other, &data_dir, "addition edited");
+    }
+
+    let shorter = given.clone();
+    given.extend_from_slice(&drive(T0)[6..]);
+    assert!(replay_settled(&given, &data_dir).unwrap().observations_inserted > 0);
+    assert_refused(&shorter, &data_dir, "extension pruned");
+
+    let report = replay(&given, &data_dir).unwrap();
+    let (whole_home, _, whole) = run(&given);
+    assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
+}
+
+#[test]
+fn a_final_replay_seals_a_settled_store_against_extensions() {
+    let given = drive(T0);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    replay_settled(&given[..6], &data_dir).unwrap();
+    assert_eq!(replay(&given, &data_dir).unwrap().drives_closed, 1);
+    assert_refused(&given[..6], &data_dir, "before the final replay");
+
+    for added in [
+        envelope(T0 + 9 * MINUTE, "alerts", json!({})),
+        status(T0 + 20 * MINUTE, "DISCONNECTED"),
+    ] {
+        let mut longer = given.clone();
+        longer.push(added);
+        assert_refused(&longer, &data_dir, "extension after the final replay");
+    }
+
+    for _ in 0..2 {
+        assert_changes_nothing(&given, &data_dir);
+        let before = everything(&data_dir);
+        let report = replay_settled(&given, &data_dir).unwrap();
+        assert_eq!(
+            (report.observations_inserted, report.drives_closed, report.charges_closed),
+            (0, 0, 0)
+        );
+        assert_eq!(everything(&data_dir), before);
+    }
+}
+
+#[test]
+fn only_replay_settled_refuses_a_store_filled_by_ordinary_replay() {
+    let all = drive(T0);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    replay(&all[..6], &data_dir).unwrap();
+    let before = everything(&data_dir);
+    for recording in [&all[..6], &all[..]] {
+        assert!(replay_settled(recording, &data_dir).is_err());
+        assert_eq!(everything(&data_dir), before);
+    }
+    // Ordinary replay still extends the store and takes a shorter recording.
+    assert_eq!(replay(&all, &data_dir).unwrap().drives_closed, 1);
+    assert_changes_nothing(&all[..6], &data_dir);
+}
+
 #[path = "replay_sequence_tests.rs"]
 mod sequences;
 

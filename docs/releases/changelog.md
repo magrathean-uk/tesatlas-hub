@@ -169,8 +169,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   of a charge taken over from an import whose newest reading was already a low one.
 - A library function now turns recorded or synthetic Fleet Telemetry messages
   into drives and charges in a data directory of its own. It is a first step: the
-  Hub still has no telemetry listener, command or setting. See
-  [Fleet Telemetry](../architecture/fleet-telemetry.md).
+  Hub still has no telemetry listener, command or setting. A growing export must
+  keep every earlier envelope byte for byte once its first rows are stored. See
+  [Fleet Telemetry](../architecture/fleet-telemetry.md#a-growing-export).
 - That replay now follows Tesla's published signal names, keeps one charge's
   readings out of the next, forgets everything at a lost connection, keeps a
   connected car in Drive in one drive, and stores what the current summary needs.
