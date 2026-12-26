@@ -717,6 +717,82 @@ async fn direct_import_invalid_first_identity_does_not_pin_the_source() {
     assert_eq!(identity_registry_image(&store), after);
 }
 
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn physical_capture_keeps_every_state_across_page_ends() {
+    let fixture = view_fixture("state-page-ends").await;
+    let limits = SourceDbReadLimits {
+        page_size: 3,
+        ..view_import_limits()
+    };
+    // Car 202's IDs lie before, between and after those of car 101.
+    for (label, sql, expected) in [
+        (
+            "one page",
+            "INSERT INTO public.states (id, car_id, state, start_date, end_date) VALUES
+                (1500, 202, 'online', '2026-12-01 01:00', '2026-12-01 02:00'),
+                (1501, 101, 'online', '2026-12-01 01:00', '2026-12-01 02:00'),
+                (1502, 202, 'asleep', '2026-12-01 02:00', '2026-12-01 03:00'),
+                (1503, 101, 'asleep', '2026-12-01 02:00', '2026-12-01 03:00')",
+            vec![1501, 1503],
+        ),
+        (
+            "two full pages",
+            "INSERT INTO public.states (id, car_id, state, start_date, end_date) VALUES
+                (1504, 202, 'online', '2026-12-01 03:00', '2026-12-01 04:00'),
+                (1505, 101, 'online', '2026-12-01 03:00', '2026-12-01 04:00'),
+                (1506, 202, 'asleep', '2026-12-01 04:00', '2026-12-01 05:00'),
+                (1507, 101, 'asleep', '2026-12-01 04:00', '2026-12-01 05:00'),
+                (1508, 202, 'online', '2026-12-01 05:00', '2026-12-01 06:00'),
+                (1509, 101, 'online', '2026-12-01 05:00', '2026-12-01 06:00'),
+                (1510, 202, 'asleep', '2026-12-01 06:00', '2026-12-01 07:00'),
+                (1511, 101, 'asleep', '2026-12-01 06:00', '2026-12-01 07:00')",
+            vec![1501, 1503, 1505, 1507, 1509, 1511],
+        ),
+        (
+            "short final page",
+            "INSERT INTO public.states (id, car_id, state, start_date, end_date) VALUES
+                (1512, 202, 'offline', '2026-12-01 13:00', '2026-12-01 13:00'),
+                (1513, 101, 'offline', '2026-12-01 13:00', '2026-12-01 13:00'),
+                (1514, 202, 'online', '2026-12-01 14:00', NULL)",
+            vec![1501, 1503, 1505, 1507, 1509, 1511, 1513],
+        ),
+    ] {
+        fixture.change(label, sql).await;
+        let stage = crate::source_db_reader::capture_physical_v3_to_stage(
+            &fixture.source,
+            &fixture.password,
+            101,
+            limits,
+            &fixture.store.imports_dir(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let states = stage
+            .page::<crate::source_db_projection::SourceDbStatePhysicalV2_2>(SourceDbStageTable::States, 0, 100)
+            .unwrap();
+        assert_eq!(states.next_after_id, None, "{label}");
+        assert_eq!(states.rows.iter().map(|row| row.value.id).collect::<Vec<_>>(), expected, "{label}");
+        assert!(states.rows.iter().all(|row| row.value.car_id == 101), "{label}");
+        let positions = stage
+            .page::<crate::source_db_projection::SourceDbPositionPhysicalV2_2>(SourceDbStageTable::Positions, 0, 100)
+            .unwrap();
+        assert_eq!(positions.next_after_id, None, "{label}");
+        assert_eq!(
+            positions.rows.iter().map(|row| (row.value.id, row.value.car_id)).collect::<Vec<_>>(),
+            [(1301, 101), (1302, 101), (1303, 101)],
+            "{label}"
+        );
+        if let Some(row) = states.rows.iter().find(|row| row.value.id == 1513) {
+            // PostgreSQL microseconds: 9,831 days after 2000-01-01, at 13:00.
+            let instant = (9_831 * 86_400 + 13 * 3_600) * 1_000_000_i64;
+            assert_eq!(row.value.state, crate::hub_pack::ProjectionStateStatusV2_2::Offline);
+            assert_eq!((row.value.start_date_pg_us, row.value.end_date_pg_us), (instant, Some(instant)));
+        }
+        stage.discard().expect("discard the capture stage");
+    }
+}
+
 #[test]
 fn failing_vehicle_insert_cannot_reserve_the_first_import_key() {
     for staged in [false, true] {
