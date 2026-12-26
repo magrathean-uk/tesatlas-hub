@@ -62,3 +62,65 @@ fn a_car_without_a_positive_tesla_id_is_imported() {
         }
     }
 }
+
+/// A trim badge of digits alone is text, so its leading zeroes are part of it.
+/// Two cars that differ only in those zeroes keep their own badge through a
+/// staged import, a repeated one and a restart.
+#[test]
+fn a_digit_only_trim_badge_keeps_its_leading_zeroes() {
+    let data = crate::private_tempdir().expect("Hub data directory");
+    let imports = crate::private_tempdir().expect("staging directory");
+    let store = HubStore::initialize(data.path()).expect("Hub store");
+    let cursor_key = CursorKey::from_bytes([75; 32]);
+    let mut published = Vec::new();
+    for (car_id, eid, vin, badge) in [
+        (1, 88, "5YJTESTVIN1234567", "0050"),
+        (2, 89, "5YJTESTVIN7654321", "50"),
+    ] {
+        let request = SourceDbImportRequest {
+            new_import_source: false,
+            source_key: "digit-only-trim".into(),
+            scope: SourceDbImportScope::Selected(car_id),
+            imported_at_ms: 1_700_000_000_000,
+        };
+        let mut car = history().cars.remove(0);
+        car.id = car_id;
+        car.eid = eid;
+        car.vid = Some(eid + 100);
+        car.vin = Some(vin.into());
+        car.trim_badging = Some(badge.into());
+        let mut stage = SourceDbStage::create(
+            imports.path().join(badge),
+            SourceDbStageLimits {
+                max_rows: 16,
+                max_stage_bytes: 128 * 1024,
+                minimum_free_bytes: 0,
+            },
+        )
+        .expect("create staged source");
+        stage
+            .insert(SourceDbStageTable::Cars, car_id, &car)
+            .expect("stage selected car");
+        stage.seal().expect("seal staged source");
+        let first = publish_staged_history(&store, &cursor_key, &request, &stage)
+            .expect("the car is imported");
+        published.push((first.vehicle_id, badge, request, stage));
+    }
+    assert_ne!(published[0].0, published[1].0);
+
+    drop(store);
+    let store = HubStore::initialize(data.path()).expect("restarted Hub store");
+    for (vehicle_id, _, request, stage) in &published {
+        let repeated = publish_staged_history(&store, &cursor_key, request, stage)
+            .expect("the car is imported again after restart");
+        assert!(repeated.skipped);
+        assert_eq!(repeated.vehicle_id, *vehicle_id);
+    }
+    for (vehicle_id, badge, ..) in published {
+        let car = store
+            .materialised_car_for_vehicle(vehicle_id)
+            .expect("read the car back")
+            .expect("imported car");
+        assert_eq!(car.trim_badging.as_deref(), Some(badge));
+    }
+}
