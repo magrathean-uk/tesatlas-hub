@@ -759,7 +759,7 @@ where
                                             vehicle.as_ref().is_none_or(|vehicle| {
                                                 vehicle.settings.req_not_unlocked
                                             });
-                                        let received_at_ms = clock.wall_now_ms()?;
+                                        let received_at_ms = run.reply_received_at_ms()?;
                                         let reply = read_reply_phase(
                                             run.commit.store,
                                             run.scheduler,
@@ -800,7 +800,7 @@ where
                                             vehicle.as_ref().is_none_or(|vehicle| {
                                                 vehicle.settings.req_not_unlocked
                                             });
-                                        let received_at_ms = clock.wall_now_ms()?;
+                                        let received_at_ms = run.reply_received_at_ms()?;
                                         let reply = read_reply_phase(
                                             run.commit.store,
                                             run.scheduler,

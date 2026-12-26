@@ -222,9 +222,16 @@ checkout for `HUB_BUILD`; legal generation refuses to overwrite an existing bund
 HUB_BUILD=/absolute/path/to/new-hub-build
 HUB_SOURCE_ROOT=$(pwd -P)
 mkdir -p "$HUB_BUILD"
+CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
+case $CARGO_HOME in /*) ;; *) CARGO_HOME=$HUB_SOURCE_ROOT/$CARGO_HOME ;; esac
+export CARGO_HOME
+HUB_SEP=$(printf '\037')
+HUB_RUSTFLAGS="--remap-path-prefix=$HUB_SOURCE_ROOT=/usr/src/tesatlas-hub"
+HUB_RUSTFLAGS="$HUB_RUSTFLAGS${HUB_SEP}--remap-path-prefix=$HUB_BUILD/target=/usr/src/tesatlas-hub-build"
+HUB_RUSTFLAGS="$HUB_RUSTFLAGS${HUB_SEP}--remap-path-prefix=$CARGO_HOME=/usr/src/tesatlas-hub-cargo"
 cargo fetch --locked
 TESATLAS_HUB_SOURCE_COMMIT="$HUB_SOURCE_COMMIT" \
-  RUSTFLAGS="--remap-path-prefix=${HUB_SOURCE_ROOT}=/usr/src/tesatlas-hub" \
+  CARGO_ENCODED_RUSTFLAGS="$HUB_RUSTFLAGS" \
   cargo build --locked --release --bin tesatlas-hub --target-dir "$HUB_BUILD/target"
 python3 scripts/legal-bundle.py --repo . --output-dir "$HUB_BUILD/dependency-legal"
 HUB_VERSION=$("$HUB_BUILD/target/release/tesatlas-hub" --version | awk '{print $2}')
@@ -276,10 +283,13 @@ another strip tool. The package's own journey test is
 [`scripts/test-linux-history.sh`](../../scripts/vm/README.md).
 
 `cargo fetch --locked` supplies all locked dependency metadata for the offline
-legal gate, including target-specific dependencies. Keep the fixed source-path
-remap and the source commit timestamp for reproducibility. This package is
-core/Legacy only. Fleet also requires compatible companions and evidence;
-see [Fleet setup](fleet-setup.md). Do not replace a Fleet deployment with a
+legal gate, including target-specific dependencies. Keep the fixed path
+remaps and the source commit timestamp for reproducibility. The remaps cover
+Rust paths under the checkout, the Cargo home and the build's `target` folder.
+Paths from the C compiler or a resolved symbolic link may still appear.
+
+This package is core/Legacy only. Fleet also requires compatible companions and
+evidence. See [Fleet setup](fleet-setup.md). Do not replace a Fleet deployment with a
 core-only package. See [Debian installation](install-debian.md) for local use.
 
 ## Container candidate

@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::ActivityState;
 use crate::{
-    collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE,
+    collection::source_db_current::{SOURCE_DB_POSITION_RECORD_TYPE, SOURCE_DB_PRIOR_USABLE_KEY},
     db::{LifecycleStateRecord, ObservationRecord},
     lifecycle::{
         DEFAULT_OFFLINE_DRIVE_TIMEOUT, K_SKEW_MS, OpenSessionState, VehiclePhase, group_time,
@@ -53,8 +53,9 @@ const ROOT_GROUP: &str = "root";
 const ROOT_KEYS: [&str; 2] = ["display_name", "vin"];
 /// Keys of an import-source position row that are statements (C6 R23).
 const IMPORT_GROUP: &str = "import_position";
-const IMPORT_KEYS: [&str; 5] = [
+const IMPORT_KEYS: [&str; 6] = [
     "battery_level",
+    "usable_battery_level",
     "ideal_battery_range_km",
     "est_battery_range_km",
     "rated_battery_range_km",
@@ -237,6 +238,29 @@ impl<'a> Statements<'a> {
                             push(IMPORT_GROUP, key, value, observed);
                         }
                     }
+                    // Without its own usable level, the cached row keeps the
+                    // earlier statement at that statement's time and id.
+                    if row
+                        .root
+                        .get("usable_battery_level")
+                        .is_none_or(Value::is_null)
+                        && let Some(prior) = row.root.get(SOURCE_DB_PRIOR_USABLE_KEY)
+                        && let Some(value) = prior.get("value")
+                        && let Some(time_ms) = prior.get("observed_at_ms").and_then(Value::as_i64)
+                        && let Some(observation_id) =
+                            prior.get("observation_id").and_then(Value::as_i64)
+                    {
+                        statements.push(Statement {
+                            group: IMPORT_GROUP,
+                            key: "usable_battery_level",
+                            value,
+                            time_ms,
+                            has_measurement_time: true,
+                            row_observed_at_ms: time_ms,
+                            observation_id,
+                            full_vehicle_data: false,
+                        });
+                    }
                 }
                 RowKind::VehicleData | RowKind::Stream => {
                     let Some(data) = row.data_object() else {
@@ -252,13 +276,22 @@ impl<'a> Statements<'a> {
                             push(ROOT_GROUP, key, value, observed);
                         }
                     }
+                    let overtaken = crate::lifecycle::drive_group_overtaken(&row.record.payload);
                     for group in GROUPS {
+                        if overtaken && group == "drive_state" {
+                            continue;
+                        }
                         let Some(members) = data.get(group).and_then(Value::as_object) else {
                             continue;
                         };
                         let time_ms = group_time(Some(members), observed);
                         for (key, value) in members {
                             if !keeps_null && value.is_null() {
+                                continue;
+                            }
+                            if group == "charge_state"
+                                && crate::lifecycle::discarded_charge_key(&row.record.payload, key)
+                            {
                                 continue;
                             }
                             match value.as_object() {

@@ -1688,6 +1688,10 @@ mod credential_pairs;
 mod schema_steps;
 
 #[cfg(test)]
+#[path = "db/view_revision_tests.rs"]
+mod view_revision_tests;
+
+#[cfg(test)]
 #[path = "db/terrain_background_tests.rs"]
 mod terrain_background_tests;
 

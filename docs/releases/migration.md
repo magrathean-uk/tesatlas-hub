@@ -466,6 +466,9 @@ and a charge still open in the source, with the Hub's own copy from a collection
 window, so that they no longer appear twice. If the recorder never closed that
 charge, the Hub's charge takes the samples that only the recorder holds.
 
+Revision 9 rebuilds once to pick up earlier corrections to parked positions.
+See [upgrade](upgrade.md#upgrade) for the effect on the Hub's local copy.
+
 The first refresh from another projection revision makes one
 full pass even if the source is unchanged. Allow space for the rebuild.
 Later refreshes can reuse the new checkpoint.

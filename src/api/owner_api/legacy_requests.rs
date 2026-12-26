@@ -88,7 +88,8 @@ fn unavailable(retry_at: Option<i64>) -> OwnerApiAuthError {
 impl OwnerApi {
     /// One authenticated read of the Owner API (C5 R15, R26, R29, R30, R40, R42,
     /// R61): the pair is made ready first, the request carries the current
-    /// access token, and a 401 is handled by the rules of R40 and R41.
+    /// access token, and a 401 is handled by the rules of R40 and R41. The value
+    /// comes with the time the attempt that returned it was sent.
     pub(super) async fn get_envelope_with_legacy_auth_url_fused<T>(
         &self,
         auth: &mut LegacyAuthManager,
@@ -96,17 +97,17 @@ impl OwnerApi {
         endpoint: Url,
         scope: RequestScope,
         power_gate: Option<&StreamPowerGate>,
-    ) -> Result<T, OwnerApiAuthError>
+    ) -> Result<(T, tokio::time::Instant), OwnerApiAuthError>
     where
         T: DeserializeOwned,
     {
         let mut resent = false;
         loop {
-            let (carried, answer) = self
+            let (carried, sent_at, answer) = self
                 .send_legacy_read::<T>(auth, fuse, &endpoint, scope, power_gate)
                 .await?;
             match answer {
-                Ok(value) => return Ok(value),
+                Ok(value) => return Ok((value, sent_at)),
                 Err(OwnerApiError::HttpStatus(401)) => {
                     match self
                         .handle_unauthorised(auth, fuse, scope, &carried)
@@ -133,7 +134,7 @@ impl OwnerApi {
         endpoint: &Url,
         scope: RequestScope,
         power_gate: Option<&StreamPowerGate>,
-    ) -> Result<(Carried, Result<T, OwnerApiError>), OwnerApiAuthError>
+    ) -> Result<(Carried, tokio::time::Instant, Result<T, OwnerApiError>), OwnerApiAuthError>
     where
         T: DeserializeOwned,
     {
@@ -156,9 +157,10 @@ impl OwnerApi {
         let mut meta = AnswerMeta::default();
         // The request is counted as sent here, and only here (Codex R08).
         fuse.note_send();
+        let sent_at = tokio::time::Instant::now();
         let answer = self.execute_envelope_request_with(request, &mut meta).await;
         self.note_answer(auth, fuse, scope, &carried, &meta);
-        Ok((carried, answer))
+        Ok((carried, sent_at, answer))
     }
 
     /// R42, R55: what an answer says to the unit before the caller reads it. A
@@ -517,7 +519,8 @@ impl OwnerApi {
                 RequestScope::Account,
                 None,
             )
-            .await?;
+            .await?
+            .0;
         let mut vehicles = parse_vehicle_list(envelope).map_err(OwnerApiAuthError::Owner)?;
         ProviderSecrets::new(&[
             auth.access_token_for_scrubbing()?,
@@ -535,7 +538,7 @@ impl OwnerApi {
         power_gate: Option<&StreamPowerGate>,
     ) -> Result<VehicleData, OwnerApiAuthError> {
         let endpoint = self.vehicle_data_endpoint(vehicle_id)?;
-        let envelope: Value = self
+        let (envelope, sent_at): (Value, _) = self
             .get_envelope_with_legacy_auth_url_fused(
                 auth,
                 fuse,
@@ -550,7 +553,10 @@ impl OwnerApi {
             auth.access_token_for_scrubbing()?,
             auth.refresh_token_for_sensitive_use()?,
         ]);
-        parse_vehicle_data(vehicle_id, envelope, &secrets).map_err(OwnerApiAuthError::Owner)
+        let mut data = parse_vehicle_data(vehicle_id, envelope, &secrets)
+            .map_err(OwnerApiAuthError::Owner)?;
+        data.sent_at = Some(sent_at);
+        Ok(data)
     }
 
     pub(crate) async fn vehicle_probe_with_legacy_auth_fused(
@@ -568,7 +574,8 @@ impl OwnerApi {
                 RequestScope::Vehicle(vehicle_id),
                 None,
             )
-            .await?;
+            .await?
+            .0;
         Ok(envelope
             .response
             .get("in_service")
@@ -591,7 +598,8 @@ impl OwnerApi {
                 RequestScope::Vehicle(vehicle_id),
                 None,
             )
-            .await?;
+            .await?
+            .0;
         let state = parse_vehicle_state(envelope.response).map_err(OwnerApiAuthError::Owner)?;
         // The state is stored as the vehicle's source state and served as its
         // current state, so a credential echoed into it is replaced here, before

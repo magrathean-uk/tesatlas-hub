@@ -494,6 +494,7 @@ struct VehicleBaseline {
     next_check_due: Option<Instant>,
     next_probe_due: Option<Instant>,
     suspend_at: Option<Instant>,
+    idle_from: Option<Instant>,
     suspended_until: Option<Instant>,
     last_in_use: Option<Instant>,
     last_success: Option<(Instant, i64)>,
@@ -827,6 +828,7 @@ impl VehicleScheduler {
                             next_check_due: vehicle.next_check_due,
                             next_probe_due: vehicle.next_probe_due,
                             suspend_at: vehicle.suspend_at,
+                            idle_from: vehicle.idle_from,
                             suspended_until: vehicle.suspended_until,
                             last_in_use: vehicle.last_in_use,
                             last_success: vehicle.last_success,
@@ -877,6 +879,7 @@ impl VehicleScheduler {
             vehicle.next_check_due = base.next_check_due;
             vehicle.next_probe_due = base.next_probe_due;
             vehicle.suspend_at = base.suspend_at;
+            vehicle.idle_from = base.idle_from;
             vehicle.suspended_until = base.suspended_until;
             vehicle.last_in_use = base.last_in_use;
             vehicle.last_success = base.last_success;

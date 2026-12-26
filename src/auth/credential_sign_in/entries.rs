@@ -2,6 +2,7 @@
 
 use zeroize::Zeroizing;
 use crate::{CredentialVaultEntry, credentials::OwnerTokens};
+#[cfg(debug_assertions)]
 use super::super::credential_envelope::CredentialSlot;
 use super::messages::{CredentialCommandError, source_credential_disabled};
 

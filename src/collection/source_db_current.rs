@@ -4,7 +4,7 @@
 use crate::{
     config::ImportSourceCurrentConfig,
     credentials::SourceDbPassword,
-    db::{HubStore, ObservationInput},
+    db::{HubStore, ObservationInput, ObservationRecord},
     runtime::development_event_log::{self, Event, Kind, Outcome},
     source_db_connection::ReadOnlySource,
     source_db_reader::{SourceDbCurrentPosition, SourceDbReaderError, read_current_position},
@@ -23,6 +23,11 @@ use std::{
 /// reader and C6 Part I's identity tidy (C6 R55 (b)) read it through
 /// this constant. The import-name schema step migrates existing rows and CHECK text.
 pub(crate) const SOURCE_DB_POSITION_RECORD_TYPE: &str = "source_db_position_v1";
+
+/// The one key of the cached current row that the source row did not supply:
+/// the last usable level an older row of the same source stated for this
+/// vehicle, with that statement's own time and observation id.
+pub(crate) const SOURCE_DB_PRIOR_USABLE_KEY: &str = "prior_usable_battery_level";
 
 const MAX_AGE_MS: i64 = 300_000;
 const POLL_SECONDS: u64 = 30;
@@ -45,6 +50,9 @@ fn observation(sample: &SourceDbCurrentPosition, now_ms: i64) -> Option<serde_js
     let battery = sample
         .battery_level
         .filter(|value| (0..=100).contains(value));
+    let usable = sample
+        .usable_battery_level
+        .filter(|value| (0..=100).contains(value));
     let bounded = |value: Option<f64>, maximum: f64| {
         value.filter(|value| value.is_finite() && *value >= 0.0 && *value <= maximum)
     };
@@ -53,6 +61,7 @@ fn observation(sample: &SourceDbCurrentPosition, now_ms: i64) -> Option<serde_js
     let rated = bounded(sample.rated_range_km, 2000.0);
     let odometer = bounded(sample.odometer_km, 10_000_000.0);
     if battery.is_none()
+        && usable.is_none()
         && ideal.is_none()
         && est.is_none()
         && rated.is_none()
@@ -69,6 +78,9 @@ fn observation(sample: &SourceDbCurrentPosition, now_ms: i64) -> Option<serde_js
     if let Some(value) = battery {
         fields.insert("battery_level".into(), serde_json::json!(value));
     }
+    if let Some(value) = usable {
+        fields.insert("usable_battery_level".into(), serde_json::json!(value));
+    }
     for (key, value) in [
         ("ideal_battery_range_km", ideal),
         ("est_battery_range_km", est),
@@ -80,6 +92,47 @@ fn observation(sample: &SourceDbCurrentPosition, now_ms: i64) -> Option<serde_js
         }
     }
     Some(serde_json::Value::Object(fields))
+}
+
+/// The payload to cache for `input`: the supplied row, plus the bounded prior
+/// usable level that `current`, the cached row of this vehicle, can vouch for.
+/// Only a row of the same source counts.
+pub(crate) fn cached_payload(
+    input: &ObservationInput,
+    current: Option<ObservationRecord>,
+) -> serde_json::Value {
+    let mut cached = input.payload.clone();
+    if let Some(fields) = cached.as_object_mut() {
+        fields.remove(SOURCE_DB_PRIOR_USABLE_KEY);
+        if let Some(prior) = current
+            .filter(|current| current.source_id == input.source_id)
+            .and_then(|current| prior_usable_level(&current, input.observed_at_ms))
+        {
+            fields.insert(SOURCE_DB_PRIOR_USABLE_KEY.to_owned(), prior);
+        }
+    }
+    cached
+}
+
+/// The newest usable level stated before `incoming_at_ms`, from the cached
+/// row's own field or else from what it retained. A row of the same time is a
+/// correction, so its own field is not an earlier statement.
+fn prior_usable_level(
+    current: &ObservationRecord,
+    incoming_at_ms: i64,
+) -> Option<serde_json::Value> {
+    let own = current
+        .payload
+        .get("usable_battery_level")
+        .filter(|value| !value.is_null());
+    match own {
+        Some(value) if current.observed_at_ms < incoming_at_ms => Some(serde_json::json!({
+            "value": value,
+            "observed_at_ms": current.observed_at_ms,
+            "observation_id": current.observation_id,
+        })),
+        _ => current.payload.get(SOURCE_DB_PRIOR_USABLE_KEY).cloned(),
+    }
 }
 
 fn password(path: &std::path::Path) -> Result<SourceDbPassword, ()> {

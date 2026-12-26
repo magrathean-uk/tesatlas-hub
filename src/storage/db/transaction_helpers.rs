@@ -494,6 +494,7 @@ fn promote_imported_open_session_in_transaction(
         &coverage,
         &session.standalone_positions,
     )?;
+    retire_unlisted_standalone_positions(transaction, &vehicle, &coverage)?;
     // C2 R80 (g), C2 R80 (d), C1 R84 (b), C1 R90, C9 R58: raise-only merge,
     // all-source cursor raise, then the boundary hook for changed Positions.
     // #76: the stored drive reach is the reach the seam admitted; the raw
@@ -605,6 +606,26 @@ fn materialise_standalone_positions<'a>(
              VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
              ON CONFLICT(vehicle_id, position_id) DO NOTHING",
     ).map_err(StoreError::LifecycleWrite)?;
+    // A local terrain fill stays while its coordinates do.
+    let mut local_fill = transaction.prepare_cached(
+        "SELECT elevation_m FROM terrain_elevation_provenance WHERE vehicle_id = ?1 AND position_id = ?2
+            AND status = 'success' AND latitude = ?3 AND longitude = ?4",
+    ).map_err(StoreError::LifecycleWrite)?;
+    // A changed standalone row is replaced; a row under a drive is left alone.
+    let mut changed = transaction.prepare_cached(
+        "DELETE FROM materialised_positions WHERE vehicle_id = ?1 AND position_id = ?2
+            AND drive_id IS NULL AND (car_id IS NOT ?3 OR position_json IS NOT ?4)",
+    ).map_err(StoreError::LifecycleWrite)?;
+    let mut obsolete = transaction.prepare_cached(
+        "DELETE FROM terrain_elevation_provenance WHERE vehicle_id = ?1 AND position_id = ?2
+            AND (latitude <> ?3 OR longitude <> ?4 OR (status = 'success' AND elevation_m IS NOT ?5))",
+    ).map_err(StoreError::LifecycleWrite)?;
+    transaction
+        .execute_batch("CREATE TEMP TABLE IF NOT EXISTS import_listed_standalone (id INTEGER PRIMARY KEY)")
+        .map_err(StoreError::LifecycleWrite)?;
+    let mut listed = transaction
+        .prepare_cached("INSERT OR IGNORE INTO temp.import_listed_standalone VALUES (?1)")
+        .map_err(StoreError::LifecycleWrite)?;
     let mut standalone_positions_inserted = 0;
     for row in rows {
         if row.id <= 0
@@ -615,12 +636,22 @@ fn materialise_standalone_positions<'a>(
         {
             return Err(StoreError::InvalidImportGeneration);
         }
+        listed.execute([row.id]).map_err(StoreError::LifecycleWrite)?;
         if coverage.contains(row.date_ms) {
             continue;
         }
-        let position = crate::lifecycle::imported_position(row);
+        let mut position = crate::lifecycle::imported_position(row);
+        if position.elevation.is_none() {
+            position.elevation = local_fill
+                .query_row(params![vehicle, position.id, position.latitude, position.longitude], |fill| fill.get(0))
+                .optional()
+                .map_err(StoreError::Query)?;
+        }
         let json = serde_json::to_string(&position).map_err(StoreError::SerializeLifecycleRow)?;
-        standalone_positions_inserted += statement
+        let replaced = changed
+            .execute(params![vehicle, position.id, car_id, json])
+            .map_err(StoreError::LifecycleWrite)?;
+        let written = statement
             .execute(params![
                 vehicle,
                 position.id,
@@ -644,8 +675,57 @@ fn materialise_standalone_positions<'a>(
                 position.tpms_pressure_rr
             ])
             .map_err(StoreError::LifecycleWrite)?;
+        standalone_positions_inserted += written.saturating_sub(replaced);
+        if written > 0 {
+            obsolete
+                .execute(params![vehicle, position.id, position.latitude, position.longitude, position.elevation])
+                .map_err(StoreError::LifecycleWrite)?;
+        }
     }
     Ok(standalone_positions_inserted)
+}
+
+/// Removes unlisted source standalone rows (deleted, or now under a drive) only
+/// after a reconciliation marked the listing with ID 0; the seam keeps coverage.
+fn retire_unlisted_standalone_positions(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+    coverage: &crate::import::source_db::seam::HubCoverage,
+) -> Result<(), StoreError> {
+    let mut page = transaction
+        .prepare(
+            "SELECT rowid, position_id, CAST(json_extract(position_json, '$.date_ms') AS INTEGER)
+               FROM materialised_positions INDEXED BY materialised_positions_drive
+              WHERE vehicle_id = ?1 AND drive_id IS NULL AND rowid > ?2 AND position_id < ?3
+                AND position_id NOT IN (SELECT id FROM temp.import_listed_standalone)
+                AND EXISTS(SELECT 1 FROM temp.import_listed_standalone WHERE id = 0)
+              ORDER BY rowid LIMIT 256",
+        )
+        .map_err(StoreError::Query)?;
+    let mut position = transaction
+        .prepare("DELETE FROM materialised_positions WHERE vehicle_id = ?1 AND position_id = ?2 AND drive_id IS NULL")
+        .map_err(StoreError::LifecycleWrite)?;
+    let mut terrain = transaction
+        .prepare("DELETE FROM terrain_elevation_provenance WHERE vehicle_id = ?1 AND position_id = ?2")
+        .map_err(StoreError::LifecycleWrite)?;
+    let mut after = 0_i64;
+    loop {
+        let rows: Vec<(i64, i64, i64)> = page
+            .query_map(params![vehicle, after, crate::db::hub_ids::HUB_ID_BASE], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(StoreError::Query)?
+            .collect::<Result<_, _>>()
+            .map_err(StoreError::Query)?;
+        let Some(&(last, ..)) = rows.last() else { break };
+        after = last;
+        for (_, id, _) in rows.into_iter().filter(|(.., at_ms)| !coverage.contains(*at_ms)) {
+            if position.execute(params![vehicle, id]).map_err(StoreError::LifecycleWrite)? > 0 {
+                terrain.execute(params![vehicle, id]).map_err(StoreError::LifecycleWrite)?;
+            }
+        }
+    }
+    transaction
+        .execute_batch("DELETE FROM temp.import_listed_standalone")
+        .map_err(StoreError::LifecycleWrite)
 }
 
 /// The collection coverage of one vehicle, read inside a publication

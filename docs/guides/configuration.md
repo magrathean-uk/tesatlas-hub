@@ -257,6 +257,17 @@ both select a database named `/archive`. Older builds stripped extra
 leading slashes. Check the intended database before upgrading a URL
 that contains them.
 
+For the current view the Hub reads the battery level, usable battery level,
+three ranges and odometer from the selected car's latest recorded position.
+The reader skips values that are missing or out of range and positions more
+than five minutes old. It never searches older positions to fill gaps.
+The Hub checks the age when it reads a position. If the recorder stops, the
+last accepted values remain. `observed_at_ms` gives
+the time of the newest observation in the view, from any source. When a newer
+position has no usable battery level, the Hub keeps the last one it accepted
+from the same source, at its original time.
+The view can still show a value supplied by another source.
+
 `checkpoint_statement_timeout_seconds` under `[import_source]` (default `30`,
 from `1` to `3600`) limits each statement of the position checkpoint that a
 history import reads to detect changed positions. The checkpoint is read in
@@ -327,6 +338,16 @@ a quiet source. While no App is paired, `historyFreshness.rebuild` shows
 `deferred` with `waitingFor` set to `no_paired_app` if the view is ahead.
 A refusal such as `history_too_large` rebuilds with or without a paired
 device.
+
+An edit or removal of stored positions can also schedule fresh packs, including
+positions in a recent drive or charge. Appending positions above an unchanged
+stored prefix does not. A late insertion inside a stored ID group may.
+Live-only Apps normally keep receiving live steps, including changed drive
+elevations and charge coordinates. A change only to the elevation of a charge's
+own position can wait for the new head. With only live-only Apps, position
+corrections follow the daily limit. A paired head-only App uses the normal
+rebuild interval. A rebuild already due can start in the same refresh turn.
+It can delay later updates and use substantial disk space.
 
 ```toml
 [import_source]
@@ -691,10 +712,18 @@ checks the state of a car still reported online at the sleeping state-check
 interval. It polls that online car at least every 10 seconds while the stream
 is unavailable, subject to service holds, rate limits and request backoff.
 A faster configured poll is retained. For a 60-second idle setting this
-costs up to six data reads a minute per affected car instead of one. A healthy
-stream restores the configured cadence. An asleep or offline report stops
-these fallback reads. A trip entirely between observations can still go
-unseen. The Hub sends no wake command.
+costs up to six data reads a minute per affected car instead of one.
+
+A connection that returns only an old reading and fails within 60 seconds does
+not show that the stream works. Two such short recoveries in a row count as a
+sustained failure too, so the checks above also apply. A new reading, or a
+connection that lasts 60 seconds, restores the configured cadence. This can
+detect the next drive sooner, at the cost of more checks, data reads and car
+energy while the car stays parked and online. The Hub judges the 60 seconds
+from the stream events it has processed. A connection can close without
+reporting it, and events can be delayed, so this is an estimate. An asleep or
+offline report stops the fallback reads. A trip entirely between observations
+can still go unseen. The Hub sends no wake command.
 
 Once the Hub has seen a software install start it keeps reading the car at
 `updating_poll_seconds`, also while the list says offline or a read gets no

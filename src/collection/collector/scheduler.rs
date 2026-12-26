@@ -598,6 +598,12 @@ struct StreamView {
     /// Online cadence as if no stream existed (FIX-SUSPEND-FALLBACK). Clears when
     /// the stream is healthy again or is no longer wanted.
     unusable: bool,
+    /// When the last `Healthy` came, until a fresh sample or a transport
+    /// failure. A `Healthy` alone may rest on a replayed frame.
+    unproven_since: Option<Instant>,
+    /// Recoveries in a row that failed within `K_STREAM_STABLE` with no fresh
+    /// sample. From the second, `Healthy` alone does not end the fallback.
+    short_recoveries: u8,
 }
 
 /// The per-car settings the scheduler uses, clamped (C3 R61).
@@ -838,6 +844,9 @@ struct ScheduledVehicle {
     next_probe_due: Option<Instant>,
     /// Online only: when the idle window ends and the suspension begins (R31).
     suspend_at: Option<Instant>,
+    /// Where an ordinary idle window in `suspend_at` started; `None` for the
+    /// window a wake read starts.
+    idle_from: Option<Instant>,
     /// Suspended only: when the suspension ends (R32, R33).
     suspended_until: Option<Instant>,
     last_in_use: Option<Instant>,
@@ -927,6 +936,7 @@ impl ScheduledVehicle {
             last_stream_state_check: None,
             next_probe_due: None,
             suspend_at: None,
+            idle_from: None,
             suspended_until: None,
             last_in_use: None,
             last_read: None,
@@ -1518,6 +1528,10 @@ struct VehicleScheduler {
     /// Polled replies held after disk exhaustion or a busy BEGIN. Like the
     /// outage evidence, these survive rollback but never a change of owner.
     held_polls: Vec<HeldPoll>,
+    /// Each car's latest stored motion or gear P frame: when the Hub queued it,
+    /// if it showed motion, and its own time. It survives a rollback, since the
+    /// frame stays committed.
+    stored_motion: BTreeMap<VehicleId, (Option<Instant>, i64)>,
     /// The cars whose stream power gate the loop must revoke (C3 R36): the
     /// dispatcher's events and every transition into Suspended. The scheduler only
     /// records them; the loop owns the gates.
@@ -1602,6 +1616,7 @@ impl VehicleScheduler {
             fast_charge_default: false,
             failed_snapshots: BTreeMap::new(),
             held_polls: Vec::new(),
+            stored_motion: BTreeMap::new(),
             gate_revocations: BTreeSet::new(),
             write_guard: None,
         }
@@ -1888,7 +1903,7 @@ impl VehicleScheduler {
             }
             if old.suspend_after_idle_min != settings.suspend_after_idle_min
                 && vehicle.suspend_at.is_some()
-                && let Some(anchor) = vehicle.last_in_use
+                && let Some(anchor) = vehicle.idle_from
             {
                 vehicle.suspend_at =
                     Some(deadline_after(anchor, vehicle.settings.suspend_after_idle));
@@ -2265,6 +2280,7 @@ impl VehicleScheduler {
             };
             enter_phase(&timing, vehicle, phase, now, wall_ms, reason);
             if wake_read {
+                vehicle.idle_from = None;
                 vehicle.suspend_at = Some(if vehicle.stream.connected {
                     now
                 } else {
@@ -2272,6 +2288,7 @@ impl VehicleScheduler {
                 });
             } else if vehicle.suspend_at.is_none() {
                 let anchor = vehicle.last_in_use.unwrap_or(now);
+                vehicle.idle_from = Some(anchor);
                 vehicle.suspend_at =
                     Some(deadline_after(anchor, vehicle.settings.suspend_after_idle));
                 log_idle_window(vehicle, now);
@@ -2412,8 +2429,10 @@ impl VehicleScheduler {
         vehicle.stream.last_frame = Some(now);
         vehicle.stream.task_failures = 0;
         let audit_cleared = std::mem::take(&mut vehicle.stream.audit_failed);
-        vehicle.stream.unusable = false;
-        vehicle.stream.transport_failures = 0;
+        if vehicle.stream.short_recoveries < 2 {
+            vehicle.stream.unusable = false;
+            vehicle.stream.transport_failures = 0;
+        }
         if !vehicle.stream.outage_reported {
             if audit_cleared {
                 vehicle.reason = "stream_recovered";

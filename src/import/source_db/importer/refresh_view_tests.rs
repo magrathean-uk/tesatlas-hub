@@ -717,6 +717,82 @@ async fn direct_import_invalid_first_identity_does_not_pin_the_source() {
     assert_eq!(identity_registry_image(&store), after);
 }
 
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn physical_capture_keeps_every_state_across_page_ends() {
+    let fixture = view_fixture("state-page-ends").await;
+    let limits = SourceDbReadLimits {
+        page_size: 3,
+        ..view_import_limits()
+    };
+    // Car 202's IDs lie before, between and after those of car 101.
+    for (label, sql, expected) in [
+        (
+            "one page",
+            "INSERT INTO public.states (id, car_id, state, start_date, end_date) VALUES
+                (1500, 202, 'online', '2026-12-01 01:00', '2026-12-01 02:00'),
+                (1501, 101, 'online', '2026-12-01 01:00', '2026-12-01 02:00'),
+                (1502, 202, 'asleep', '2026-12-01 02:00', '2026-12-01 03:00'),
+                (1503, 101, 'asleep', '2026-12-01 02:00', '2026-12-01 03:00')",
+            vec![1501, 1503],
+        ),
+        (
+            "two full pages",
+            "INSERT INTO public.states (id, car_id, state, start_date, end_date) VALUES
+                (1504, 202, 'online', '2026-12-01 03:00', '2026-12-01 04:00'),
+                (1505, 101, 'online', '2026-12-01 03:00', '2026-12-01 04:00'),
+                (1506, 202, 'asleep', '2026-12-01 04:00', '2026-12-01 05:00'),
+                (1507, 101, 'asleep', '2026-12-01 04:00', '2026-12-01 05:00'),
+                (1508, 202, 'online', '2026-12-01 05:00', '2026-12-01 06:00'),
+                (1509, 101, 'online', '2026-12-01 05:00', '2026-12-01 06:00'),
+                (1510, 202, 'asleep', '2026-12-01 06:00', '2026-12-01 07:00'),
+                (1511, 101, 'asleep', '2026-12-01 06:00', '2026-12-01 07:00')",
+            vec![1501, 1503, 1505, 1507, 1509, 1511],
+        ),
+        (
+            "short final page",
+            "INSERT INTO public.states (id, car_id, state, start_date, end_date) VALUES
+                (1512, 202, 'offline', '2026-12-01 13:00', '2026-12-01 13:00'),
+                (1513, 101, 'offline', '2026-12-01 13:00', '2026-12-01 13:00'),
+                (1514, 202, 'online', '2026-12-01 14:00', NULL)",
+            vec![1501, 1503, 1505, 1507, 1509, 1511, 1513],
+        ),
+    ] {
+        fixture.change(label, sql).await;
+        let stage = crate::source_db_reader::capture_physical_v3_to_stage(
+            &fixture.source,
+            &fixture.password,
+            101,
+            limits,
+            &fixture.store.imports_dir(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let states = stage
+            .page::<crate::source_db_projection::SourceDbStatePhysicalV2_2>(SourceDbStageTable::States, 0, 100)
+            .unwrap();
+        assert_eq!(states.next_after_id, None, "{label}");
+        assert_eq!(states.rows.iter().map(|row| row.value.id).collect::<Vec<_>>(), expected, "{label}");
+        assert!(states.rows.iter().all(|row| row.value.car_id == 101), "{label}");
+        let positions = stage
+            .page::<crate::source_db_projection::SourceDbPositionPhysicalV2_2>(SourceDbStageTable::Positions, 0, 100)
+            .unwrap();
+        assert_eq!(positions.next_after_id, None, "{label}");
+        assert_eq!(
+            positions.rows.iter().map(|row| (row.value.id, row.value.car_id)).collect::<Vec<_>>(),
+            [(1301, 101), (1302, 101), (1303, 101)],
+            "{label}"
+        );
+        if let Some(row) = states.rows.iter().find(|row| row.value.id == 1513) {
+            // PostgreSQL microseconds: 9,831 days after 2000-01-01, at 13:00.
+            let instant = (9_831 * 86_400 + 13 * 3_600) * 1_000_000_i64;
+            assert_eq!(row.value.state, crate::hub_pack::ProjectionStateStatusV2_2::Offline);
+            assert_eq!((row.value.start_date_pg_us, row.value.end_date_pg_us), (instant, Some(instant)));
+        }
+        stage.discard().expect("discard the capture stage");
+    }
+}
+
 #[test]
 fn failing_vehicle_insert_cannot_reserve_the_first_import_key() {
     for staged in [false, true] {
@@ -761,4 +837,222 @@ fn failing_vehicle_insert_cannot_reserve_the_first_import_key() {
         assert!(store.check_current_import_source_key("mistyped").is_err());
         store.check_current_import_source_key("corrected").unwrap();
     }
+}
+
+/// A full block of 256 old parked positions, with no drive and no drive or
+/// charge referring to any of them.
+const VIEW_PARKED_BLOCK: &str = "
+    INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+    SELECT 1024000 + g, 101, NULL, '2024-01-01'::timestamp + g * interval '4 minutes', -38.1, -15.1, 1.0
+      FROM generate_series(0, 255) AS g";
+
+/// A correction of a parked position names no drive or charge, so no live step
+/// carries it. It must still ask for a new head, though no paired device reads
+/// only the physical head, until a full import publishes it.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn incremental_view_refresh_of_a_corrected_parked_position_needs_a_new_head() {
+    use crate::runtime::{
+        history_rebuild::{PackCatchUp, pack_catch_up},
+        live_overlay::{CatchUp, LiveOverlay, RecorderRoutes},
+    };
+    const CORRECTED: i64 = 1_024_128;
+    async fn carry(fixture: &ViewFixture, overlay: &LiveOverlay, routes: &RecorderRoutes) -> CatchUp {
+        overlay
+            .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, routes, epoch_ms_now())
+            .await
+            .expect("catch-up")
+    }
+    fn head_row(fixture: &ViewFixture) -> [u8; 32] {
+        let admission = fixture
+            .store
+            .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+            .expect("admission")
+            .expect("a published head");
+        let binding = crate::hub_pack::ProjectionBinding {
+            installation_id: admission.installation_id,
+            account_id: admission.account_id,
+            vehicle_id: admission.vehicle_id,
+            generation: admission.manifest.generation,
+            selected_car_id: admission.selected_car_id,
+        };
+        crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), "positions")
+            .expect("head positions")
+            .iter()
+            .find(|row| row.id == CORRECTED)
+            .expect("the head holds the parked position")
+            .digest()
+    }
+    let needs_head = |carried: CatchUp| {
+        matches!(carried, CatchUp::ServingSessions { .. } | CatchUp::Fold(_))
+            && pack_catch_up(carried.overlay_state(), false) != PackCatchUp::LiveOverlay
+    };
+
+    let mut fixture = Box::pin(view_fixture("view-parked-correction")).await;
+    fixture.change("a block of parked positions", VIEW_PARKED_BLOCK).await;
+    let (overlay_dir, overlay, routes, _head) = Box::pin(overlay_on_fresh_head(&fixture)).await;
+    let published = head_row(&fixture);
+
+    fixture
+        .change("correct one", &format!("UPDATE public.positions SET latitude = -38.2 WHERE id = {CORRECTED}"))
+        .await;
+    let (_, stats) = Box::pin(fixture.incremental("correction")).await;
+    assert_eq!((stats.affected_drives, stats.affected_charging_processes), (0, 0), "{stats:?}");
+    assert!(fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(needs_head(carried), "the correction needs a new head: {carried:?}");
+
+    Box::pin(fixture.assert_checkpoint_only("unchanged")).await;
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(needs_head(carried), "still needed after an unchanged refresh: {carried:?}");
+
+    drop(overlay);
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopened store");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("reopened overlay");
+    Box::pin(fixture.assert_checkpoint_only("after a restart")).await;
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(needs_head(carried), "still needed after a restart: {carried:?}");
+    assert_eq!(head_row(&fixture), published, "the old head is served until the rebuild");
+
+    Box::pin(full_import_now(&fixture)).await;
+    Box::pin(fixture.assert_equals_fresh_import("after the rebuild")).await;
+    assert_ne!(head_row(&fixture), published, "the new head's pack holds the correction");
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, .. }), "the new head ends it: {carried:?}");
+}
+
+/// Parked positions follow the recorder through repeated full imports: a
+/// correction replaces the row, a deletion removes it, and a position the
+/// recorder gives to a drive leaves the standalone store. The published head,
+/// which a paired device downloads, then serves it once, in that drive. An
+/// import keeps a drive's positions in the head's packs only.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_positions() {
+    const CORRECTED: i64 = 1_024_064;
+    const REMOVED: i64 = 1_024_128;
+    const MOVED: i64 = 1_024_192;
+    const NEWEST: i64 = 1_024_255;
+    /// The ID, drive and content digest of each position in the head's packs.
+    fn head_positions(store: &HubStore, vehicle: Uuid) -> Vec<(i64, Option<i64>, [u8; 32])> {
+        let admission = store
+            .pending_physical_v3_control_admission_for_vehicle(vehicle)
+            .expect("admission")
+            .expect("a published head");
+        let binding = crate::hub_pack::ProjectionBinding {
+            installation_id: admission.installation_id,
+            account_id: admission.account_id,
+            vehicle_id: admission.vehicle_id,
+            generation: admission.manifest.generation,
+            selected_car_id: admission.selected_car_id,
+        };
+        let mut rows: Vec<_> = crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, store.packs_dir(), "positions")
+            .expect("head positions")
+            .iter()
+            .map(|row| (row.id, row.int("drive_id"), row.digest()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+    /// How many parked positions the import holds with the open session.
+    fn held_parked(store: &HubStore, vehicle: Uuid) -> i64 {
+        store
+            .open()
+            .expect("catalogue")
+            .query_row(
+                "SELECT COUNT(*) FROM lifecycle_open_rows WHERE vehicle_id = ?1 AND domain = 'standalone_position'",
+                rusqlite::params![vehicle.to_string()],
+                |row| row.get(0),
+            )
+            .expect("held parked positions")
+    }
+    fn held(rows: &[(i64, Option<i64>, [u8; 32])], id: i64) -> Vec<(Option<i64>, [u8; 32])> {
+        rows.iter().filter(|row| row.0 == id).map(|row| (row.1, row.2)).collect()
+    }
+    /// A full import with source pages smaller than the parked block, so it
+    /// takes the staged history reader.
+    async fn import_staged(fixture: &ViewFixture) {
+        let limits = SourceDbReadLimits { page_size: 100, ..view_import_limits() };
+        Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+            limits, Default::default(),
+        ))
+        .await
+        .expect("staged full import");
+        // A staged capture holds only the newest parked position with the open
+        // session; an unstaged one holds them all.
+        assert_eq!(held_parked(&fixture.store, fixture.vehicle), 1, "the import staged the parked history");
+    }
+    /// Two staged imports of the same source: after each, the read model and
+    /// every served position equal those of one fresh unstaged import, which
+    /// are returned.
+    async fn import_twice(
+        fixture: &ViewFixture,
+        label: &str,
+    ) -> (serde_json::Value, Vec<(i64, Option<i64>, [u8; 32])>) {
+        let (_root, fresh, vehicle) =
+            Box::pin(import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request)).await;
+        assert!(held_parked(&fresh, vehicle) > 1, "{label}: the fresh import is unstaged");
+        let model = view_read_model(&fresh, vehicle);
+        let head = head_positions(&fresh, vehicle);
+        for import in ["first", "repeated"] {
+            Box::pin(import_staged(fixture)).await;
+            assert_eq!(view_read_model(&fixture.store, fixture.vehicle), model, "{label}: {import} read model");
+            assert_eq!(head_positions(&fixture.store, fixture.vehicle), head, "{label}: {import} served positions");
+        }
+        (model, head)
+    }
+
+    let fixture = Box::pin(view_fixture("view-parked-repeated")).await;
+    fixture.change("a block of parked positions", VIEW_PARKED_BLOCK).await;
+    let (before, head_before) = Box::pin(import_twice(&fixture, "parked block")).await;
+    for id in [CORRECTED, REMOVED, MOVED, NEWEST] {
+        assert!(view_ids(&before, "positions").contains(&id), "{id} is imported");
+        assert_eq!(held(&head_before, id).len(), 1, "{id} is served");
+    }
+
+    fixture
+        .change("correct one", &format!("UPDATE public.positions SET latitude = -38.2 WHERE id = {CORRECTED}"))
+        .await;
+    let (corrected, head_corrected) = Box::pin(import_twice(&fixture, "corrected")).await;
+    let row = |model: &serde_json::Value| {
+        model["positions"].as_array().unwrap().iter().find(|row| row["id"] == CORRECTED).expect("row").clone()
+    };
+    assert_ne!(row(&corrected), row(&before), "the read model holds the correction");
+    assert_ne!(held(&head_corrected, CORRECTED), held(&head_before, CORRECTED), "so does the head");
+
+    // One from the middle of the history, and the latest, which an import
+    // also holds with the open session. Nothing refers to either.
+    for (label, id) in [("removed", REMOVED), ("removed the latest", NEWEST)] {
+        fixture.change(label, &format!("DELETE FROM public.positions WHERE id = {id}")).await;
+        let (removed, head) = Box::pin(import_twice(&fixture, label)).await;
+        assert!(!view_ids(&removed, "positions").contains(&id), "{label}: gone from the read model");
+        assert!(held(&head, id).is_empty(), "{label}: gone from the head");
+    }
+
+    let standalone = view_read_model(&fixture.store, fixture.vehicle);
+    let parked: Vec<_> = standalone["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["id"] == MOVED)
+        .map(|row| row["drive_id"].as_i64())
+        .collect();
+    assert_eq!(parked, [None], "the standalone store holds it before the move");
+
+    fixture
+        .change(
+            "give one to a drive",
+            &format!(
+                "UPDATE public.positions SET drive_id = 1101, date = '2026-12-01 10:20:00',
+                        latitude = -38.013, longitude = -15.003, odometer = 107.0
+                  WHERE id = {MOVED}"
+            ),
+        )
+        .await;
+    let (moved, head) = Box::pin(import_twice(&fixture, "reassigned")).await;
+    assert!(!view_ids(&moved, "positions").contains(&MOVED), "gone from the standalone store");
+    let served: Vec<_> = held(&head, MOVED).iter().map(|row| row.0).collect();
+    assert_eq!(served, [Some(1101)], "the head serves it once, in the drive");
 }

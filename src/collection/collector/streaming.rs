@@ -217,6 +217,8 @@ struct HeldEvents {
     busy: Option<BusyFrameRetry>,
     refused: Option<(Box<crate::tesla_stream::StreamUpdate>, Instant)>,
     read_ahead: std::collections::VecDeque<StreamEvent>,
+    /// The busy error the refused frame last yielded to a poll with.
+    refusal: Option<CollectorError>,
 }
 
 // The scheduler has already accepted this frame. Persist it before
@@ -1129,6 +1131,10 @@ async fn stop_vehicle_streams(
     if selected.is_empty() {
         return Ok(());
     }
+    let now = scheduler.clock.mono_now();
+    for id in &selected {
+        scheduler.stream_session_ended(*id, now);
+    }
     // Every signal goes out before any join.
     for stream in streams
         .iter_mut()
@@ -1594,6 +1600,144 @@ impl StreamPump<'_> {
         Ok(())
     }
 
+    /// A completed read of `vehicle_id` and a frame can be ready together, and
+    /// [`Self::while_waiting`] takes the read first. Store what that car's stream
+    /// holds before the read is judged, in as many ordinary drains as those events
+    /// fill. Only a stored frame is noted, so a duplicate or late one cannot
+    /// overrule a Park. A writer that is still busy keeps its frames for a later
+    /// drain and returns its error: the reply cannot yet be judged against them.
+    async fn drain_before_reply(
+        &mut self,
+        scheduler: &mut VehicleScheduler,
+        vehicle_id: VehicleId,
+    ) -> Result<Option<CollectorError>, CollectorError> {
+        let waiting: usize = self
+            .streams
+            .iter()
+            .filter(|stream| stream.vehicle_id == vehicle_id)
+            .map(|stream| {
+                let held = stream.held_frame.as_ref().map_or(0, |held| {
+                    usize::from(held.refused.is_some()) + held.read_ahead.len()
+                });
+                held + stream.events.len()
+            })
+            .sum();
+        for _ in 0..waiting.div_ceil(MAX_STREAM_EVENTS_PER_DRAIN) {
+            // A write that yielded to a poll stops every drain until that poll is
+            // handled. Try each such head once, without spending its retries.
+            for stream in self.streams.iter_mut() {
+                if stream.busy_retry().is_none() {
+                    continue;
+                }
+                let id = stream.vehicle_id;
+                let (update, queued_at) = stream
+                    .held_frame
+                    .as_ref()
+                    .and_then(|held| held.refused.as_ref())
+                    .expect("retained busy frame");
+                match off_worker(|| {
+                    store_accepted_frame(
+                        self.store,
+                        scheduler,
+                        id,
+                        update,
+                        *queued_at,
+                        self.projection_car_ids,
+                    )
+                }) {
+                    Ok(_) => {
+                        let _ = stream.next_event();
+                    }
+                    Err(error) if busy_capture_begin(&error) => return Ok(Some(error)),
+                    Err(error) => {
+                        if !matches!(error, CollectorError::CollectionWindowClosed(_)) {
+                            let _ = stream.next_event();
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            self.drain(scheduler).await?;
+            if let Some(stream) = self.streams.iter_mut().find(|s| s.busy_retry().is_some()) {
+                return Ok(stream.held_frame.as_mut().and_then(|held| held.refusal.take()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Before an ending run commits its replies, give queued frames one ordinary
+    /// pass if a car with a reply has some. It has the stop's time (the one given,
+    /// else the default from now), so it starts no retries: a failed write ends it,
+    /// and a busy frame stays for the orderly stop. A run's end it settles is kept
+    /// in `pending`. Only a loss of sensitive access is returned: nothing may be
+    /// committed.
+    async fn store_before_last_commit(
+        &mut self,
+        scheduler: &mut VehicleScheduler,
+        replies: &[SnapshotItem],
+    ) -> Result<(), CollectorError> {
+        let lost = |pump: &Self| {
+            pump.pending.terminal_error.as_ref().is_some_and(loses_sensitive_access)
+                || pump.streams.iter().any(|stream| stream.sensitive_access_failure.load(Ordering::Acquire))
+        };
+        if lost(self) {
+            return Err(CollectorError::SensitiveAccessUnavailable);
+        }
+        let queued_for_reply = self.streams.iter().any(|stream| {
+            (stream.held_frame.is_some() || !stream.events.is_empty())
+                && (replies.iter().any(|item| item.vehicle.id == stream.vehicle_id)
+                    || scheduler.held_polls.iter().any(|held| held.item.vehicle.id == stream.vehicle_id))
+        });
+        // Another car's busy head must not prevent the pass. The stop deadline
+        // still applies, and the first failed write ends it without a retry loop.
+        if !queued_for_reply {
+            return Ok(());
+        }
+        let stop_time = self.budget.stop_time.clone().unwrap_or_else(|| {
+            StreamStopTime::begin(scheduler.clock.mono_now(), StopGrant::default())
+        });
+        self.budget.mark();
+        let drained = drain_stream_events_while_stopping(
+            self.store,
+            scheduler,
+            self.streams,
+            self.projection_car_ids,
+            &[],
+            None,
+            Some(&stop_time),
+        )
+        .await;
+        // A failed pass leaves its revocations to apply too.
+        apply_gate_revocations(scheduler, self.streams);
+        match drained {
+            Ok(drained) => {
+                self.budget.note_backlog(drained.backlog);
+                self.pending.absorb(drained);
+            }
+            Err(error) if loses_sensitive_access(&error) => return Err(error),
+            Err(error) => {
+                tracing::warn!(error = %error, "a queued frame was not stored before the last commit");
+            }
+        }
+        if lost(self) {
+            return Err(CollectorError::SensitiveAccessUnavailable);
+        }
+        Ok(())
+    }
+
+    /// While a poll is held, the cars with events still to handle: a car's own
+    /// motion may stay queued after the busy head ahead of it has cleared.
+    fn waiting_cars(&self, scheduler: &VehicleScheduler) -> Vec<VehicleId> {
+        if scheduler.held_polls.is_empty() {
+            return Vec::new();
+        }
+        self.streams
+            .iter()
+            .filter(|stream| stream.held_frame.is_some() || !stream.events.is_empty())
+            .map(|stream| stream.vehicle_id)
+            .collect()
+    }
+
     /// Waits for `work` while draining incoming telemetry and servicing the shared deadline.
     /// An expired deadline takes priority when the wait begins. If a drain leaves a
     /// backlog, poll `work` before the next batch.
@@ -1865,11 +2009,13 @@ fn process_stream_event(
             *authenticated = true;
             let recovery = scheduler.stream_healthy(vehicle_id, now);
             report_stream_recovery(scheduler, vehicle_id, recovery, now);
+            scheduler.stream_unproven(vehicle_id, now);
             #[cfg(test)]
             supervised_test_log(LoopEvent::HealthyProcessed(Instant::now()));
         }
         StreamEvent::Telemetry { update, queued_at } => {
             *authenticated = true;
+            scheduler.stream_fresh_sample(vehicle_id);
             let recovery = scheduler.stream_healthy(vehicle_id, now);
             report_stream_recovery(scheduler, vehicle_id, recovery, now);
             if let Err(error) = process_stream_telemetry_with_cache(
@@ -1885,12 +2031,14 @@ fn process_stream_event(
             }
         }
         StreamEvent::VehicleOffline => {
+            scheduler.stream_session_ended(vehicle_id, now);
             // The session has ended even when a targeted state check still
             // reports the car online. Start driving fallback immediately.
             note_stream_unhealthy(scheduler, vehicle_id, "vehicle_unavailable", now);
             schedule_stream_state_check(scheduler, vehicle_id, now);
         }
         StreamEvent::TransportUnavailable => {
+            scheduler.note_short_recovery(vehicle_id, now);
             note_stream_unhealthy(scheduler, vehicle_id, "transport_unavailable", now);
             // A single disconnect leaves sleep policy alone. After another
             // failed attempt, preserve existing polling or ask for a bounded
@@ -1910,10 +2058,12 @@ fn process_stream_event(
             }
         }
         StreamEvent::ProtocolViolation => {
+            scheduler.stream_session_ended(vehicle_id, now);
             scheduler.stream_unusable(vehicle_id);
             note_stream_unhealthy(scheduler, vehicle_id, "protocol_violation", now);
         }
         StreamEvent::AuthRejected => {
+            scheduler.stream_session_ended(vehicle_id, now);
             *authentication_rejected = true;
             scheduler.stream_unusable(vehicle_id);
             note_stream_unhealthy(scheduler, vehicle_id, "authentication_rejected", now);
@@ -1936,7 +2086,7 @@ async fn retry_busy_stream_frame(
     error: Option<CollectorError>,
     allow_poll: bool,
 ) -> Result<(), CollectorError> {
-    let mut can_yield = error.is_some();
+    let mut refusal = None;
     if let Some(first) = error {
         if !scheduler.is_direct_recorder()
             || !busy_capture_begin(&first)
@@ -1948,6 +2098,7 @@ async fn retry_busy_stream_frame(
             return Err(first);
         }
         tracing::warn!("continuous recorder waiting for a busy catalogue writer");
+        refusal = Some(first);
     }
     let mut remaining = stream.busy_retry().map_or(7, |retry| retry.remaining);
     loop {
@@ -1955,7 +2106,7 @@ async fn retry_busy_stream_frame(
         // collect a due snapshot before another five-second BEGIN. Keep
         // the same retry budget across turns and through the request pump.
         let now = scheduler.clock.mono_now();
-        if can_yield
+        if refusal.is_some()
             && allow_poll
             && let Some(retry) =
                 BusyFrameRetry::after_busy_begin(scheduler, stream.vehicle_id, now, remaining)
@@ -1963,6 +2114,7 @@ async fn retry_busy_stream_frame(
             let head = stream.held_frame.as_mut().expect("retained busy frame");
             tracing::debug!(remaining, "yielding a busy stream write to the scheduler");
             head.busy = Some(retry);
+            head.refusal = refusal;
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1996,7 +2148,7 @@ async fn retry_busy_stream_frame(
                 if remaining == 0 && !allow_poll {
                     return Err(next);
                 }
-                can_yield = true;
+                refusal = Some(next);
             }
             Err(next) => {
                 // Keep a window refusal for the orderly stop as on first intake.
@@ -2547,6 +2699,7 @@ fn store_accepted_frame(
     )?;
     if stored {
         scheduler.note_observation_stored(vehicle_id, scheduler.wall_or_last());
+        scheduler.note_stored_motion(vehicle_id, update, queued_at);
     }
     Ok(stored)
 }

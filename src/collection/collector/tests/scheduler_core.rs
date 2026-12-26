@@ -1554,6 +1554,7 @@ fn control_settings_recompute_the_suspension_timers_from_their_anchors() {
         let record = core.scheduler.vehicles.get_mut(&id).unwrap();
         record.last_in_use = Some(used);
         record.suspend_at = Some(idle_end);
+        record.idle_from = Some(used);
     }
     let shorter = crate::hub_pack::ProjectionCarSettings {
         suspend_after_idle_min: 5,
@@ -1596,6 +1597,152 @@ fn control_settings_recompute_the_suspension_timers_from_their_anchors() {
         Some(core.at(1_000)),
         "a shortened suspension never ends before now"
     );
+}
+
+#[test]
+fn control_settings_resize_a_first_idle_window_from_its_start() {
+    let mut core = Core::owner();
+    let (first, second) = (core_id(1), core_id(2));
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let idle = |minutes: i64| crate::hub_pack::ProjectionCarSettings {
+        suspend_after_idle_min: minutes,
+        ..crate::hub_pack::ProjectionCarSettings::default()
+    };
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        core.t0,
+    );
+    core.scheduler
+        .apply_control_settings(&[(a, 1, idle(15)), (b, 2, idle(15))], core.t0);
+    core.scheduler.due_vehicles(core.t0);
+    let read = core.at(10);
+    for id in [first, second] {
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, read);
+        assert_eq!(core.scheduler.vehicles[&id].last_in_use, None);
+    }
+    for (at, minutes) in [(20, 5), (30, 20), (40, 1)] {
+        core.scheduler
+            .apply_control_settings(&[(a, 1, idle(minutes)), (b, 2, idle(15))], core.at(at));
+        assert_eq!(
+            core.scheduler.vehicles[&first].suspend_at,
+            Some(core.at(10 + minutes as u64 * 60))
+        );
+        assert_eq!(
+            core.scheduler.vehicles[&second].suspend_at,
+            Some(core.at(10 + 15 * 60))
+        );
+    }
+    core.scheduler.advance_timers(core.at(70));
+    assert_eq!(core.scheduler.vehicles[&first].phase, PollPhase::Suspended);
+    assert_eq!(core.scheduler.vehicles[&second].phase, PollPhase::Online);
+    core.scheduler
+        .apply_control_settings(&[(a, 1, idle(1)), (b, 2, idle(2))], core.at(80));
+    assert_eq!(
+        core.scheduler.vehicles[&second].suspend_at,
+        Some(core.at(10 + 2 * 60))
+    );
+}
+
+#[test]
+fn control_settings_leave_a_wake_reads_idle_window_alone() {
+    // Without a stream the car is watched; with an unusable one the immediate
+    // deadline stays pending.
+    for immediate in [false, true] {
+        let mut core = Core::owner();
+        let id = core_id(1);
+        let hub = Uuid::new_v4();
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "asleep")], core.t0);
+        let woke = core.at(60);
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "online")], woke);
+        core.scheduler.due_vehicles(woke);
+        let record = core.scheduler.vehicles.get_mut(&id).unwrap();
+        record.last_in_use = Some(core.t0);
+        // A start left by an earlier window must not carry over.
+        record.idle_from = Some(core.t0);
+        record.stream.connected = immediate;
+        record.stream.unusable = immediate;
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, woke);
+        let expected = Some(if immediate { woke } else { woke + K_WAKE_WATCH });
+        assert_eq!(core.scheduler.vehicles[&id].suspend_at, expected);
+        for minutes in [1, 30] {
+            let settings = crate::hub_pack::ProjectionCarSettings {
+                suspend_after_idle_min: minutes,
+                ..crate::hub_pack::ProjectionCarSettings::default()
+            };
+            core.scheduler
+                .apply_control_settings(&[(hub, 1, settings)], core.at(70));
+            assert_eq!(
+                core.scheduler.vehicles[&id].suspend_at,
+                expected,
+                "immediate: {immediate}, idle minutes: {minutes}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rolled_back_tick_keeps_the_start_of_the_first_idle_window() {
+    let mut core = Core::owner();
+    let id = core_id(1);
+    let hub = Uuid::new_v4();
+    let idle = |minutes: i64| crate::hub_pack::ProjectionCarSettings {
+        suspend_after_idle_min: minutes,
+        ..crate::hub_pack::ProjectionCarSettings::default()
+    };
+    core.scheduler
+        .accept_discovery(vec![core_vehicle(1, "online")], core.t0);
+    core.scheduler
+        .apply_control_settings(&[(hub, 1, idle(15))], core.t0);
+    core.scheduler.begin_tick();
+    assert_eq!(core.scheduler.due_vehicles(core.t0), vec![id]);
+    core.scheduler
+        .vehicle_succeeded(id, PollPhase::Online, true, core.at(10));
+    let tick = core.scheduler.take_tick();
+    core.scheduler.commit_succeeded(tick, core.at(10));
+    let first_end = Some(core.at(10 + 15 * 60));
+    assert_eq!(core.scheduler.vehicles[&id].suspend_at, first_end);
+    assert_eq!(core.scheduler.vehicles[&id].last_in_use, None);
+
+    // The stream reports the car offline, so the next tick sends a state check
+    // beside the due read. The check answers first; the parked reply to the
+    // read then starts another idle window.
+    let due = core.at(70);
+    schedule_stream_state_check(&mut core.scheduler, id, due);
+    core.scheduler.begin_tick();
+    assert_eq!(
+        core.scheduler.due_offline_state_vehicles(core.at(70)),
+        vec![id]
+    );
+    assert_eq!(core.scheduler.due_vehicles(core.at(70)), vec![id]);
+    core.scheduler
+        .accept_vehicle_state(id, "asleep".to_owned(), core.at(71));
+    core.scheduler
+        .vehicle_succeeded(id, PollPhase::Online, true, core.at(72));
+    assert_eq!(
+        core.scheduler.vehicles[&id].suspend_at,
+        Some(core.at(72 + 15 * 60))
+    );
+    let tick = core.scheduler.take_tick();
+    core.scheduler.commit_failed(tick, core.at(72));
+    assert_eq!(core.scheduler.vehicles[&id].suspend_at, first_end);
+
+    core.scheduler
+        .apply_control_settings(&[(hub, 1, idle(15))], core.at(75));
+    assert_eq!(core.scheduler.vehicles[&id].suspend_at, first_end);
+    core.scheduler
+        .apply_control_settings(&[(hub, 1, idle(5))], core.at(80));
+    assert_eq!(
+        core.scheduler.vehicles[&id].suspend_at,
+        Some(core.at(10 + 5 * 60))
+    );
+    core.scheduler.advance_timers(core.at(10 + 5 * 60 - 1));
+    assert_eq!(core.scheduler.vehicles[&id].phase, PollPhase::Online);
+    core.scheduler.advance_timers(core.at(10 + 5 * 60));
+    assert_eq!(core.scheduler.vehicles[&id].phase, PollPhase::Suspended);
 }
 
 // ---- Targeted checks and the rest of the interface -----------------------------

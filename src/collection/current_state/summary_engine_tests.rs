@@ -934,6 +934,13 @@ fn c6_st_s20_to_s29_fields() {
     assert_eq!(s.battery_range_km, Some(300.0));
     assert_eq!(s.odometer_km, Some(1700.5));
     assert_eq!(s.ideal_battery_range_km, Some(337.96));
+    // A row without the usable level states nothing about it.
+    assert_eq!(s.usable_battery_level, Some(79));
+    let usable = |t: i64| import_position(2, t, json!({"usable_battery_level": 74}));
+    let s = summary(&[vd(1, T0, p0()), usable(T0 + 60_000)], None);
+    assert_eq!((s.battery_level, s.usable_battery_level), (Some(80), Some(74)));
+    let s = summary(&[vd(1, T0, p0()), usable(T0 - 60_000)], None);
+    assert_eq!(s.usable_battery_level, Some(79));
 
     // C6 ST-S27: rows that are not the vehicle's accepted rows change nothing,
     // also not `observed_at_ms`.

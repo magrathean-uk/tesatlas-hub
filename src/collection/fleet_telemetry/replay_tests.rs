@@ -609,6 +609,247 @@ fn a_second_message_of_the_newest_stored_time_is_still_taken() {
     assert_changes_nothing(&completed, &data_dir);
 }
 
+/// The stored observations, latest observation and receiver state, without the
+/// generated identifiers that differ between stores.
+fn history(data_dir: &Path) -> [Vec<(i64, Vec<u8>)>; 3] {
+    let store = HubStore::initialize(data_dir).unwrap();
+    let connection = store.open().unwrap();
+    [
+        "SELECT observed_at_ms, CAST(payload_json AS BLOB) FROM raw_observations ORDER BY 1, 2",
+        "SELECT observed_at_ms, CAST(payload_json AS BLOB) FROM current_observations ORDER BY 1, 2",
+        "SELECT updated_at_ms, state_json FROM fleet_telemetry_accumulator_states ORDER BY 1, 2",
+    ]
+    .map(|sql| {
+        connection
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    })
+}
+
+fn assert_same_history(data_dir: &Path, report: &ReplayReport, whole_dir: &Path, whole: &Stored) {
+    assert_eq!(history(data_dir), history(whole_dir));
+    assert_eq!(states(data_dir), states(whole_dir));
+    let completed = stored(data_dir, report);
+    assert_eq!(completed.drives, whole.drives);
+    assert_eq!(completed.positions, whole.positions);
+    assert_eq!(completed.charges, whole.charges);
+    assert_eq!(completed.samples, whole.samples);
+}
+
+#[test]
+fn replay_settled_keeps_ties_and_later_motion_out_of_stored_state() {
+    let mut eligible = drive(T0)[..5].to_vec();
+    eligible.push(signals(T0 + 4 * MINUTE, json!({"InsideTemp": number(21.0)})));
+    let mut full = eligible.clone();
+    // Both are exactly one minute before the newest message.
+    full.push(drive(T0)[5].clone());
+    full.push(signals(T0 + 5 * MINUTE, json!({"InsideTemp": number(99.0)})));
+    full.push(drive(T0)[6].clone());
+
+    let (expected_home, expected, _) = run(&eligible);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    let report = replay_settled(&full, &data_dir).unwrap();
+    assert_eq!(report.observations_inserted, expected.observations_inserted);
+    assert_eq!((report.drives_closed, report.charges_closed), (0, 0));
+    assert_eq!(history(&data_dir), history(&store_dir(&expected_home)));
+    assert_eq!(latest(&data_dir, &report)["climate_state"]["inside_temp"], 21.0);
+}
+
+#[test]
+fn replay_settled_prefixes_and_a_final_replay_match_one_replay() {
+    let all = recording();
+    let (whole_home, whole_report, whole) = run(&all);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    // The first two prefixes have no group more than a minute old.
+    for cut in [1, 2] {
+        assert_eq!(replay_settled(&all[..cut], &data_dir).unwrap(), ReplayReport::default());
+        assert!(!data_dir.exists());
+    }
+    let mut totals = (0, 0, 0);
+    let mut add = |report: &ReplayReport| {
+        totals.0 += report.observations_inserted;
+        totals.1 += report.drives_closed;
+        totals.2 += report.charges_closed;
+    };
+    for cut in [3, 10, 13, 22, 22, all.len()] {
+        let report = replay_settled(&all[..cut], &data_dir).unwrap();
+        add(&report);
+        // Raw observations can be pruned. Reopen the store and check the two
+        // saved clocks. In these cuts the last two messages are one minute apart.
+        let [_, current, receiver] = history(&data_dir);
+        let expected = serde_json::from_slice::<Value>(&all[cut - 3]).unwrap()["timestamp_ms"].as_i64();
+        assert_eq!(current.len(), 1, "cut {cut}");
+        assert_eq!(receiver.len(), 1, "cut {cut}");
+        assert_eq!(Some(current[0].0), expected, "cut {cut}");
+        assert_eq!(Some(receiver[0].0), expected, "cut {cut}");
+    }
+    let report = replay(&all, &data_dir).unwrap();
+    add(&report);
+    let ReplayReport { observations_inserted, drives_closed, charges_closed, .. } = whole_report;
+    assert_eq!(totals, (observations_inserted, drives_closed, charges_closed));
+    assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
+}
+
+#[test]
+fn replay_settled_recovers_after_a_failed_extension() {
+    let all = recording();
+    let (whole_home, _, whole) = run(&all);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    replay_settled(&all[..13], &data_dir).unwrap();
+    let execute = |sql: &str| {
+        let store = HubStore::initialize(&data_dir).unwrap();
+        store.open().unwrap().execute_batch(sql).unwrap();
+    };
+    // The receiver state is the last write, after the new rows of the charge.
+    execute(
+        "CREATE TRIGGER synthetic_failure BEFORE INSERT ON fleet_telemetry_accumulator_states
+          BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+    );
+    let before = everything(&data_dir);
+    assert!(matches!(
+        replay_settled(&all, &data_dir),
+        Err(SettledReplayError::Replay(ReplayError::Store(StoreError::LifecycleWrite(_))))
+    ));
+    assert_eq!(everything(&data_dir), before);
+    execute("DROP TRIGGER synthetic_failure");
+
+    let retried = replay_settled(&all, &data_dir).unwrap();
+    assert!(retried.observations_inserted > 0);
+    let report = replay(&all, &data_dir).unwrap();
+    assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
+}
+
+/// Both modes refuse `recording` and change no row.
+fn assert_refused(recording: &[Vec<u8>], data_dir: &Path, case: &str) {
+    let before = everything(data_dir);
+    assert!(replay_settled(recording, data_dir).is_err(), "settled: {case}");
+    assert_eq!(everything(data_dir), before, "settled: {case}");
+    assert!(replay(recording, data_dir).is_err(), "final: {case}");
+    assert_eq!(everything(data_dir), before, "final: {case}");
+}
+
+#[test]
+fn replay_settled_refuses_a_changed_prefix_and_then_takes_an_extension() {
+    let mut given = drive(T0)[..6].to_vec();
+    given.insert(1, envelope(T0 + MINUTE, "alerts", json!({})));
+    // Two messages of the newest time, both only read ahead.
+    given.push(signals(T0 + 5 * MINUTE, json!({"InsideTemp": number(21.0)})));
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    assert!(replay_settled(&given, &data_dir).unwrap().observations_inserted > 0);
+
+    let changed = |index: usize, bytes: Vec<u8>| {
+        let mut changed = given.clone();
+        changed[index] = bytes;
+        changed
+    };
+    let mut spaced = given[0].clone();
+    spaced.push(b' ');
+    let edited = changed(2, signals(T0 + MINUTE, json!({"Soc": number(1.0)})));
+    let mut edited_and_longer = edited.clone();
+    edited_and_longer.push(drive(T0)[6].clone());
+    let mut reordered = given.clone();
+    reordered.swap(6, 7);
+    let mut without_alert = given.clone();
+    without_alert.remove(1);
+    let refused = [
+        ("empty", Vec::new()),
+        ("shorter", given[..7].to_vec()),
+        ("first pruned", given[1..].to_vec()),
+        ("alert pruned", without_alert),
+        ("alert edited", changed(1, envelope(T0 + MINUTE + 1, "alerts", json!({})))),
+        ("bytes edited", changed(0, spaced)),
+        ("earlier field edited", edited),
+        ("edited and longer", edited_and_longer),
+        ("lookahead edited", changed(5, signals(T0 + 4 * MINUTE, json!({"Soc": number(1.0)})))),
+        ("tie reordered", reordered),
+    ];
+    // Every call opens the store afresh.
+    for _ in 0..2 {
+        for (case, recording) in &refused {
+            assert_refused(recording, &data_dir, case);
+        }
+    }
+
+    // Additions that commit no row are held to as well.
+    for added in [
+        envelope(T0 + 5 * MINUTE, "alerts", json!({})),
+        signals(T0 + 5 * MINUTE, json!({"OutsideTemp": number(11.0)})),
+    ] {
+        let shorter = given.clone();
+        given.push(added);
+        let before = everything(&data_dir);
+        assert_eq!(replay_settled(&given, &data_dir).unwrap().observations_inserted, 0);
+        assert_eq!(everything(&data_dir), before);
+        assert_refused(&shorter, &data_dir, "addition pruned");
+        let mut other = shorter;
+        other.push(envelope(T0 + 5 * MINUTE, "errors", json!({})));
+        assert_refused(&other, &data_dir, "addition edited");
+    }
+
+    let shorter = given.clone();
+    given.extend_from_slice(&drive(T0)[6..]);
+    assert!(replay_settled(&given, &data_dir).unwrap().observations_inserted > 0);
+    assert_refused(&shorter, &data_dir, "extension pruned");
+
+    let report = replay(&given, &data_dir).unwrap();
+    let (whole_home, _, whole) = run(&given);
+    assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
+}
+
+#[test]
+fn a_final_replay_seals_a_settled_store_against_extensions() {
+    let given = drive(T0);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    replay_settled(&given[..6], &data_dir).unwrap();
+    assert_eq!(replay(&given, &data_dir).unwrap().drives_closed, 1);
+    assert_refused(&given[..6], &data_dir, "before the final replay");
+
+    for added in [
+        envelope(T0 + 9 * MINUTE, "alerts", json!({})),
+        status(T0 + 20 * MINUTE, "DISCONNECTED"),
+    ] {
+        let mut longer = given.clone();
+        longer.push(added);
+        assert_refused(&longer, &data_dir, "extension after the final replay");
+    }
+
+    for _ in 0..2 {
+        assert_changes_nothing(&given, &data_dir);
+        let before = everything(&data_dir);
+        let report = replay_settled(&given, &data_dir).unwrap();
+        assert_eq!(
+            (report.observations_inserted, report.drives_closed, report.charges_closed),
+            (0, 0, 0)
+        );
+        assert_eq!(everything(&data_dir), before);
+    }
+}
+
+#[test]
+fn only_replay_settled_refuses_a_store_filled_by_ordinary_replay() {
+    let all = drive(T0);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    replay(&all[..6], &data_dir).unwrap();
+    let before = everything(&data_dir);
+    for recording in [&all[..6], &all[..]] {
+        assert!(replay_settled(recording, &data_dir).is_err());
+        assert_eq!(everything(&data_dir), before);
+    }
+    // Ordinary replay still extends the store and takes a shorter recording.
+    assert_eq!(replay(&all, &data_dir).unwrap().drives_closed, 1);
+    assert_changes_nothing(&all[..6], &data_dir);
+}
+
 #[path = "replay_sequence_tests.rs"]
 mod sequences;
 

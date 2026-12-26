@@ -767,6 +767,57 @@ async fn ct47_owner_wire_a_405_in_service_stores_one_event_and_holds_the_car() {
 }
 
 #[test]
+fn the_first_drive_after_service_regains_the_stream_and_its_cadence_without_sleep() {
+    let mut core = Core::owner();
+    let id = core_id(1);
+    core.scheduler
+        .accept_discovery(vec![core_vehicle(1, "online")], core.t0);
+    core.scheduler.due_vehicles(core.t0);
+    core.scheduler
+        .vehicle_succeeded(id, PollPhase::Online, false, core.t0);
+    assert!(core.scheduler.streams_to_stop().is_empty());
+    core.scheduler.enter_service_mode(id, core.t0);
+    assert!(core.scheduler.streams_to_stop().is_empty());
+
+    let exit = core.at(15 * 60);
+    ep_sync_clock(&core, exit);
+    assert_eq!(
+        core.scheduler.due_probe_vehicles(exit),
+        vec![(id, ProbeKind::ServiceRecord)]
+    );
+    core.scheduler
+        .probe_finished(id, ProbeOutcome::InService(false), exit);
+    // The loop reconciles streams before it sends the read the exit made due.
+    // Phase Unknown has no stream (R28).
+    assert_eq!(ep_record(&core, 1).phase, PollPhase::Unknown);
+    assert_eq!(core.scheduler.streams_to_stop(), vec![id]);
+
+    // That read finds the car driving: the stream is wanted again at once.
+    assert_eq!(core.scheduler.due_vehicles(exit), vec![id]);
+    core.scheduler
+        .vehicle_succeeded(id, PollPhase::Driving, false, exit);
+    assert!(core.scheduler.streams_to_stop().is_empty());
+    assert!(core.scheduler.should_start_stream(id));
+    let record = ep_record(&core, 1);
+    assert_eq!(record.phase, PollPhase::Driving);
+    assert_eq!(record.stream.restart_not_before, None);
+    let fallback = exit + core.scheduler.timing.driving;
+    assert_eq!(record.next_read_due, Some(fallback));
+
+    // Once a frame arrives, the next read takes the healthy stream's interval.
+    ep_sync_clock(&core, fallback);
+    assert!(
+        core.scheduler
+            .should_persist_stream_telemetry(id, Some(3), fallback)
+    );
+    assert_eq!(core.scheduler.due_vehicles(fallback), vec![id]);
+    core.scheduler
+        .vehicle_succeeded(id, PollPhase::Driving, false, fallback);
+    let healthy = core.scheduler.timing.driving_stream.unwrap();
+    assert_eq!(ep_record(&core, 1).next_read_due, Some(fallback + healthy));
+}
+
+#[test]
 fn ct47_fleet_polling_a_405_in_service_holds_the_car_and_probes_only_while_listed_online() {
     let mut core = Core::fleet();
     let id = core_id(1);

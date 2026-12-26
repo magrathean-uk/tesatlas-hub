@@ -13,6 +13,33 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- When the recorder edits or removes stored positions, including those in a
+  recent drive or charge, the Hub can now schedule fresh history for a paired
+  App. A correction can wait for the next full comparison and the daily
+  publication. Appending positions above unchanged ones does not cause this.
+- The history projection revision is now 9. A Hub that refreshes history from
+  the recorder rebuilds it once after the upgrade, even if the source has not
+  changed. This is meant to bring old corrections to parked positions into the
+  Hub's own copy and to a paired App. See [upgrade](upgrade.md#upgrade).
+- A stream that keeps reconnecting briefly with only an old reading now counts
+  as failing, so an idle car's next drive can be seen sooner. A car that stays
+  parked and online may then get more reads and use more energy. See
+  [configuration](../guides/configuration.md).
+- A changed `suspend_after_idle_min` now also applies to a parked car's first
+  idle window, before the Hub has seen the car in use. The new length counts
+  from when that window started. A wake read's short watch keeps its own time.
+- `status` now shows the full source revision of the program you ran in
+  `sourceCommit` so you can tell builds of the same version apart. The value
+  is `null` if the build supplied no revision. A running service may still
+  use an earlier build.
+- The current source now reads the usable battery level of the recorder's latest
+  position, as well as the battery level. Before, a current view fed only by the
+  recorder showed no usable level. A newer position without a usable level no
+  longer brings back an older value or clears the field.
+- A late Owner API reply can show Park without saying when the car stopped.
+  If the Hub has since received and stored a moving stream position, it skips
+  that Park and any plug reading without a later time. It keeps the other
+  readings, including the battery level, and the original reply.
 - The Hub now fetches every Legacy login from Tesla's sign-in service, at sign-in
   and at each renewal, over HTTP/2 and TLS 1.3. Public reports say that since
   12 June 2026 the Owner API refuses, with a 403 that names the Fleet API, access
@@ -142,8 +169,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   of a charge taken over from an import whose newest reading was already a low one.
 - A library function now turns recorded or synthetic Fleet Telemetry messages
   into drives and charges in a data directory of its own. It is a first step: the
-  Hub still has no telemetry listener, command or setting. See
-  [Fleet Telemetry](../architecture/fleet-telemetry.md).
+  Hub still has no telemetry listener, command or setting. A growing export must
+  keep every earlier envelope byte for byte once its first rows are stored. See
+  [Fleet Telemetry](../architecture/fleet-telemetry.md#a-growing-export).
 - That replay now follows Tesla's published signal names, keeps one charge's
   readings out of the next, forgets everything at a lost connection, keeps a
   connected car in Drive in one drive, and stores what the current summary needs.
@@ -176,6 +204,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   into a new charge, and a charge stated again between two losses goes on. The
   drive also ends the charge when no charging state is known after a loss, so a
   counter sent again before the drive is not counted twice.
+- A library function now counts the recorded or synthetic Fleet Telemetry
+  messages it is given, with signal entries for each UTC day, to help compare
+  export settings. It writes nothing. The counts cannot establish what was
+  billed. The Hub has no command or setting for it. See
+  [Fleet Telemetry](../architecture/fleet-telemetry.md#counting-what-was-supplied).
 - `status` now says for each car whether its newest closed drives and charges can
   be fetched, since when not and why. `recording-check` prints this as a separate
   `delivery` field. Once any device is paired it judges every car that is not

@@ -221,19 +221,28 @@ fn log_pending_fold(
 }
 
 /// The tables no live step carries that changed between the source the served
-/// head was built from and the one the history view reflects, by name. Empty
-/// while no view leads. Read from the two stored checkpoints on every turn, so
-/// a restart loses nothing, and the import that builds the next head ends it.
+/// head was built from and the one the history view reflects, by name, and
+/// `positions` when the view recorded an edit or removal of stored ones. Empty
+/// while no view leads. Read from stored records on every turn, so a restart
+/// loses nothing, and the import that builds the next head ends it.
 ///
 /// `addresses` is not listed: a published session brings the addresses it
 /// names, and nearly every new drive adds one. Checkpoints that cannot be
 /// compared are not judged here: the refresh leaves those to a full import.
 fn tables_behind_head(hub: &HubStore, vehicle_id: Uuid) -> Result<Vec<String>, OverlayError> {
-    let Some((binding, view)) = hub.history_refresh_basis(vehicle_id)? else { return Ok(Vec::new()) };
+    let Some((binding, view, rewritten)) = hub.history_refresh_basis_with_rewrites(vehicle_id)? else {
+        return Ok(Vec::new());
+    };
     let Some(head) = hub.history_position_checkpoint(&binding)? else { return Ok(Vec::new()) };
     let addresses = crate::source_db_schema::SourceTable::Addresses.name();
-    let mut tables = view.refresh_changes(&head).map_or_else(Vec::new, |changes| changes.tables);
+    let changes = view.refresh_changes(&head);
+    // An earlier build's record cannot tell an append from an edit: both count.
+    let rewritten = rewritten.unwrap_or_else(|| changes.as_ref().is_some_and(|found| found.may_rewrite_positions()));
+    let mut tables = changes.map_or_else(Vec::new, |changes| changes.tables);
     tables.retain(|table| table.as_str() != addresses);
+    if rewritten {
+        tables.push(crate::source_db_schema::SourceTable::Positions.name().to_owned());
+    }
     Ok(tables)
 }
 
@@ -1333,6 +1342,48 @@ mod table_change_tests {
         let caught_up = fixture.catch_up().await;
         assert_eq!(caught_up, CURRENT);
         assert_eq!(pack_catch_up(caught_up.overlay_state(), false), PackCatchUp::LiveOverlay);
+    }
+
+    /// An edited parked position is in no session, so no live step shows it.
+    /// The view's record keeps asking for a head, across turns and a restart,
+    /// until a full import supersedes it.
+    #[tokio::test]
+    async fn a_rewritten_position_asks_for_a_new_head_until_one_exists() {
+        let fixture = Fixture::new();
+        // The view's first stored range has gained a row.
+        let view = |rewritten: Option<bool>, superseded: bool| {
+            let mut checkpoint = fixture.checkpoint.clone();
+            let count = checkpoint["ranges"][0]["count"].as_u64().expect("row count");
+            checkpoint["ranges"][0]["count"] = json!(count + 1);
+            let mut view = json!({
+                "binding": fixture.binding, "checkpoint": checkpoint, "superseded": superseded,
+                "drives": [], "charges": [], "revision": fixture.run_id,
+                "changed": {"drives": [], "charges": [], "removed_drives": [], "removed_charges": []},
+            });
+            if let Some(rewritten) = rewritten {
+                view["positions_rewritten"] = json!(rewritten);
+            }
+            fixture.put("history_refresh_view", &view);
+        };
+        // An ordinary append.
+        view(Some(false), false);
+        assert_eq!(fixture.catch_up().await, CURRENT);
+
+        view(Some(true), false);
+        assert_eq!(fixture.catch_up().await, BEHIND);
+        let restarted = LiveOverlay::open(&fixture._temp.path().join("overlay")).expect("overlay");
+        let caught_up = restarted
+            .catch_up(&fixture.store, &fixture.key, fixture.binding.vehicle_id, &NoSessions, 2_000)
+            .await
+            .expect("catch-up");
+        assert_eq!(caught_up, BEHIND);
+
+        // An earlier build's record cannot tell an append from an edit.
+        view(None, false);
+        assert_eq!(fixture.catch_up().await, BEHIND);
+
+        view(Some(true), true);
+        assert_eq!(fixture.catch_up().await, CURRENT);
     }
 
     /// A Hub that is stopped while it builds a step leaves temporary files in the

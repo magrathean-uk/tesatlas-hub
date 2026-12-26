@@ -79,7 +79,7 @@ fn has_recorder_types(table: SourceTable) -> bool {
 /// `reader/projection_revision_tests.rs`) fails on any change to the sources
 /// that shape published or physically captured history until a ledger entry
 /// records the decision: a bump, or a reviewed same-output reason.
-pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 8;
+pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 9;
 
 /// The key records only the projection revision and basis layout. The
 /// recorder schema has its own fingerprint. Hub migrations follow I11.
@@ -182,6 +182,8 @@ pub(crate) struct SourceDbRefreshChanges {
     /// Drives with positions in a range that appeared or went: rows of them
     /// were added or removed.
     pub(crate) drives_in_new_or_removed_ranges: Vec<i64>,
+    /// A stored position range went, with or without drives in it.
+    pub(crate) removed_position_ranges: bool,
 }
 
 /// A stored position range whose rows now digest differently: its stored
@@ -202,6 +204,12 @@ impl SourceDbRefreshChanges {
     /// Whether the changed ranges are few enough for the incremental path.
     pub(crate) fn within_incremental_bounds(&self) -> bool {
         self.position_ranges <= MAX_VIEW_POSITION_RANGES && self.charge_ranges <= MAX_CHANGED_POSITION_RANGES
+    }
+
+    /// Whether stored positions may have been edited or removed, judged from
+    /// the checkpoints alone: a replaced range may only have gained rows.
+    pub(crate) fn may_rewrite_positions(&self) -> bool {
+        self.removed_position_ranges || !self.replaced_position_ranges.is_empty()
     }
 
     /// Whether a position ID lies in a changed position range.
@@ -459,8 +467,10 @@ impl SourceDbPositionCheckpoint {
                 None => drives_in_new_or_removed_ranges.extend(range.parents.iter().map(|id| i64::from(*id))),
             }
         }
+        let mut removed_position_ranges = false;
         for range in &stored.ranges {
             if find_range(&self.ranges, range.first_id).is_none() {
+                removed_position_ranges = true;
                 drives_in_new_or_removed_ranges.extend(range.parents.iter().map(|id| i64::from(*id)));
             }
         }
@@ -478,6 +488,7 @@ impl SourceDbPositionCheckpoint {
             addresses: sorted_ids(changed_rows(&current.addresses, &prior.addresses)),
             replaced_position_ranges,
             drives_in_new_or_removed_ranges: sorted_ids(drives_in_new_or_removed_ranges),
+            removed_position_ranges,
         })
     }
 
@@ -1394,25 +1405,60 @@ async fn appended_parents(
 /// other replaced range names every drive it held or holds (an edit inside
 /// it cannot be placed more exactly). Drives of a range that appeared or went
 /// are named too. Each replaced range costs one statement over at most 256
-/// rows, on the snapshot the checkpoint was read from.
+/// rows, on the snapshot the checkpoint was read from. The flag says whether
+/// a stored position was edited or removed, whether or not a drive held it.
 pub(crate) async fn read_drives_with_changed_positions(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     changes: &SourceDbRefreshChanges,
-) -> Result<Vec<i64>, SourceDbReaderError> {
-    let mut drives = changes.drives_in_new_or_removed_ranges.clone();
-    if changes.replaced_position_ranges.is_empty() {
-        return Ok(drives);
-    }
+) -> Result<(Vec<i64>, bool), SourceDbReaderError> {
     let sql = source_db_position_prefix_sql();
+    let mut appended = Vec::with_capacity(changes.replaced_position_ranges.len());
     for range in &changes.replaced_position_ranges {
-        match appended_parents(client, selected_car_id, limits, &sql, range).await? {
+        appended.push(appended_parents(client, selected_car_id, limits, &sql, range).await?);
+    }
+    Ok(position_changes(changes, appended))
+}
+
+/// `appended` holds the prefix check of each replaced range, in order: the
+/// drives of the rows above the stored ones, or `None` when those changed.
+fn position_changes(changes: &SourceDbRefreshChanges, appended: Vec<Option<Vec<i32>>>) -> (Vec<i64>, bool) {
+    let mut drives = changes.drives_in_new_or_removed_ranges.clone();
+    let mut rewritten = changes.removed_position_ranges;
+    for (range, appended) in changes.replaced_position_ranges.iter().zip(appended) {
+        match appended {
             Some(appended) => drives.extend(appended.into_iter().map(i64::from)),
-            None => drives.extend(&range.parents),
+            None => {
+                drives.extend(&range.parents);
+                rewritten = true;
+            }
         }
     }
-    Ok(sorted_ids(drives))
+    (sorted_ids(drives), rewritten)
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_edited_or_removed_stored_position_is_a_rewrite() {
+    let range = |first_id, parents| SourceDbReplacedRange {
+        first_id,
+        prior_count: 3,
+        prior_digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+        parents,
+    };
+    let changes = SourceDbRefreshChanges {
+        replaced_position_ranges: vec![range(0, vec![]), range(256, vec![1001])],
+        ..Default::default()
+    };
+    // Parked points and a new drive appended above the stored rows.
+    assert_eq!(position_changes(&changes, vec![Some(vec![]), Some(vec![1002])]), (vec![1002], false));
+    // An old parked row edited, beside the rows of a newer drive.
+    assert_eq!(position_changes(&changes, vec![None, Some(vec![1002])]), (vec![1002], true));
+    // A stored row of a drive edited, moved or removed.
+    assert_eq!(position_changes(&changes, vec![Some(vec![]), None]), (vec![1001], true));
+    let removed = SourceDbRefreshChanges { removed_position_ranges: true, ..Default::default() };
+    assert_eq!(position_changes(&removed, vec![]), (vec![], true));
 }
 
 /// Use the physical capture as the compatibility input with the same
@@ -1932,6 +1978,7 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
                 parents: vec![1199, 1200],
             }],
             drives_in_new_or_removed_ranges: vec![1200],
+            removed_position_ranges: false,
         }),
     );
 
@@ -1952,6 +1999,7 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
     gone.ranges.clear();
     let gone = gone.refresh_changes(&stored).unwrap();
     assert_eq!(gone.position_ranges, 200);
+    assert!(gone.may_rewrite_positions() && gone.removed_position_ranges);
     assert_eq!(gone.drives_in_new_or_removed_ranges.len(), 200, "the drives of removed ranges lost positions");
     // An edited, added or dropped referenced address is named by its ID.
     let mut addresses = stored.clone();
@@ -2285,6 +2333,17 @@ fn the_projector_revision_follows_the_projection_revision_not_the_build() {
     let upgraded = refresh_basis_checkpoint(5, 1);
     assert!(upgraded.refresh_changes(&stored).expect("comparable after an upgrade").is_empty());
     assert_eq!(upgraded.reusable_change_count(&stored), Some(0));
+
+    // A start from revision 8 rebuilds; an immediate repeat does not.
+    let mut revision_8 = stored.clone();
+    revision_8.basis.as_mut().unwrap().projector = "projection-8/refresh-basis-2".to_owned();
+    assert_eq!(upgraded.refresh_changes(&revision_8), None);
+    assert_eq!(upgraded.reusable_change_count(&revision_8), None);
+    assert_eq!(upgraded.basis.as_ref().unwrap().projector, "projection-9/refresh-basis-2");
+    let committed: SourceDbPositionCheckpoint =
+        serde_json::from_value(serde_json::to_value(&upgraded).unwrap()).unwrap();
+    assert!(upgraded.refresh_changes(&committed).expect("comparable on a repeat").is_empty());
+    assert_eq!(upgraded.reusable_change_count(&committed), Some(0));
 
     // A deliberate bump (either way) is no comparable basis: one full pass.
     for other in [HISTORY_PROJECTION_REVISION + 1, HISTORY_PROJECTION_REVISION - 1] {

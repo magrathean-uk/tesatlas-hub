@@ -55,6 +55,10 @@ samples through the same lifecycle that judges the Hub's own readings.
   silence for a reading that comes up to 30 seconds before its connection opens:
   do not cut between the two. Without the new connection the reading is added to
   the state of before, which can stretch a charge across the silence.
+- A final counter can arrive 30 seconds after charging ends. If the connection
+  dropped just before that counter arrived, the replay looks 30 seconds beyond
+  the drop for a new connection. It can take almost a minute after charging
+  ends to know whether to count the last reading.
 - The time of each value of the newest row is kept, so the current summary shows
   speed, drive power and charger power while they are fresh. It hides them once
   they are old, as for any source, so a recording that finished some time ago
@@ -161,6 +165,77 @@ car sends it again, until it states another. A car can send it before it says th
 counter it stated, also one that came too late for the ending. If a completed
 charge goes on from that value, its energy is empty until the counter changes.
 
+## A growing export
+
+`fleet_telemetry::replay::replay_settled` reads a growing export offline
+in a private replay directory. Each call takes the whole export again,
+from the same unedited start, with new messages appended in time order. Equal
+times are allowed.
+
+The first call that stores settled rows marks the directory. Every later call
+there, to `replay_settled` or `replay`, must supply the whole earlier envelope
+sequence first, in the same order and with the exact same bytes. This includes
+skipped envelopes, read-ahead and all ties. Only new envelopes may follow. The
+store keeps only a count and a digest for this check, updated atomically with
+each replay. A verified longer export is remembered in full, even when no further
+observation is ready.
+
+Losing the beginning to receiver retention, reserialising, editing or omitting
+envelopes makes the check fail. Preserve a private copy of the export. Replay a
+changed export into a fresh empty directory. `replay_settled` rejects a populated
+store without the mark. Older binaries do not check it and must stay out of a
+marked directory.
+
+Every envelope is validated. Order and time are then judged on the data and
+connectivity envelopes that the parser keeps, including a data record with an
+empty `data` or only unknown signals. Alerts, errors and a data record whose
+`data` is absent or null are skipped. A decreasing time is
+`SettledReplayError::Order`, and other failures are the `ReplayError` of
+`replay`, wrapped.
+
+With the newest kept time at M, it stores only times strictly before M minus 60
+seconds and reads the rest ahead. This covers the two waits of 30 seconds, for
+the last readings of a charge and for a new connection, which can add up to
+almost 60 seconds. Silence does not move that limit. On first use, an export with
+no settled group returns an empty report and creates no directory or mark.
+
+It is not a live receiver. It does not mark a result as provisional, correct what
+is stored for a message that arrives late, or show that the export is complete.
+When the capture has truly ended, finish with `replay`. In a marked directory,
+data and connectivity times must still not go backwards. This final call refuses
+further appends, and an identical full repeat changes nothing. Without the mark,
+`replay` on its own works as before.
+
+## Counting what was supplied
+
+`fleet_telemetry::replay::count_signals` helps to compare export settings with
+daily traffic. It takes the same envelopes as `replay`, needs no data directory
+and writes nothing. It counts before unused signals are discarded and repeats
+are reduced.
+
+- It counts all envelopes supplied. It also counts the skipped, connectivity and
+  data messages among them.
+- For each UTC day of the envelope time, it counts all signal entries and those
+  under names that the Hub does not use. It does not keep those names.
+- For each day and each name that the Hub uses, it counts the entries and those
+  with a value the parser can read. A name with a null or invalid value is still
+  an entry.
+
+These are entries in the parsed JSON. Parsing may already have collapsed
+duplicate keys of an object. A list that repeats a signal name is refused, as by
+`replay`. A readable value need not change what a replay stores. A repeated
+delivery counts each time. The export cannot tell us which signals were billed
+or which messages never arrived. These figures cannot establish a spending limit.
+
+Every envelope is validated, in any order. All of them must name one car,
+skipped ones included. A failure returns no counts. At most 62 distinct UTC days
+are accepted, skipped messages included. The result holds no unused names,
+values, positions, identifiers, exact times or supplied error text. Its days and
+counts still show when and how much a car reported.
+
+The counts cover one call. For a growing export, count the whole export again and
+replace the earlier counts. Adding them would count messages twice.
+
 ## Limits
 
 - When the end of a connection is never reported and a Park stated in a hole
@@ -215,8 +290,9 @@ read, because nothing stores it.
 The decoder, the merge rules and the counter memory can be used again. These
 parts of the replay cannot:
 
-- It looks up to 30 seconds ahead, for a connection that opens again and for the
-  last readings of a charge. A live source has to wait 30 seconds or correct
+- It looks up to 30 seconds ahead for a connection that opens again, and up to
+  30 seconds ahead for the last readings of a charge. The two waits can add up
+  to almost a minute. A live source has to wait for both or correct the result
   afterwards.
 - It sorts the whole recording first. A live message that arrives late, or a
   second one with a time already stored, would be ignored by the lifecycle, and

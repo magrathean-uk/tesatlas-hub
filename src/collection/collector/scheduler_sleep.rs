@@ -160,6 +160,27 @@ fn log_idle_window(vehicle: &ScheduledVehicle, now: Instant) {
     );
 }
 
+/// How long a recovery without a fresh sample must last to count as working: the
+/// transport's own stability time (C4 R37).
+const K_STREAM_STABLE: Duration = crate::tesla_stream::STABLE_AFTER_FIRST_FRAME;
+
+impl StreamView {
+    /// A fresh sample or a stable session ends the run of short recoveries.
+    fn end_short_recoveries(&mut self) {
+        if self.short_recoveries >= 2 {
+            self.unusable = false;
+            self.transport_failures = 0;
+        }
+        self.short_recoveries = 0;
+        self.unproven_since = None;
+    }
+
+    fn unproven_is_stable(&self, now: Instant) -> bool {
+        self.unproven_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= K_STREAM_STABLE)
+    }
+}
+
 /// Put a car into Suspended until `until` (C3 R31, R33, R35): no timed read, the
 /// idle window cleared. A car that is already Suspended gets a new period, which is
 /// not a transition of R10 (the phase is unchanged) and so logs at DEBUG; a car
@@ -378,6 +399,10 @@ impl VehicleScheduler {
         let timing = self.timing;
         let mut revoke = Vec::new();
         for (id, vehicle) in &mut self.vehicles {
+            // Seen at the next ordinary tick: it needs no wake-up of its own.
+            if vehicle.stream.connected && vehicle.stream.unproven_is_stable(now) {
+                vehicle.stream.end_short_recoveries();
+            }
             if vehicle.hold != VehicleHold::None {
                 continue;
             }
@@ -531,6 +556,34 @@ impl VehicleScheduler {
         now: Instant,
     ) {
         self.schedule_stream_evidence(id, shift_state, None, power, now);
+    }
+
+    /// Note a committed motion or gear P frame. A later P ends the motion note.
+    /// A late frame that fills an earlier gap is older in the car's own time and
+    /// leaves the note as it is.
+    fn note_stored_motion(
+        &mut self,
+        id: VehicleId,
+        update: &crate::tesla_stream::StreamUpdate,
+        queued_at: Instant,
+    ) {
+        let evidence =
+            FrameEvidence::from_stream(update.shift_state.as_deref(), update.speed, update.power);
+        if !evidence.motion && !evidence.parked_gear {
+            return;
+        }
+        let noted = self.stored_motion.entry(id).or_insert((None, update.timestamp_ms));
+        if update.timestamp_ms >= noted.1 {
+            *noted = (evidence.motion.then_some(queued_at), update.timestamp_ms);
+        }
+    }
+
+    /// The car's time of the noted motion frame, if the Hub queued that frame
+    /// after this read was sent.
+    fn motion_after_read(&self, id: VehicleId, snapshot: &VehicleData) -> Option<i64> {
+        let sent_at = snapshot.sent_at?;
+        let &(queued_at, frame_ms) = self.stored_motion.get(&id)?;
+        (queued_at? > sent_at).then_some(frame_ms)
     }
 
     /// Act on what a frame shows (C3 R36). A car that is Disabled or Removed is not
@@ -778,6 +831,8 @@ impl VehicleScheduler {
                 if !waiting {
                     vehicle.stream.unusable = false;
                     vehicle.stream.transport_failures = 0;
+                    vehicle.stream.unproven_since = None;
+                    vehicle.stream.short_recoveries = 0;
                     vehicle.stream.outage_reported = false;
                     vehicle.stream.outage_started = None;
                     vehicle.stream.outage_failures = 0;
@@ -797,6 +852,54 @@ impl VehicleScheduler {
         }
     }
 
+    /// `Healthy` came; only a fresh sample or time shows that the stream works.
+    fn stream_unproven(&mut self, id: VehicleId, now: Instant) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            // A stable session closes without an event: keep what it showed.
+            if vehicle.stream.unproven_is_stable(now) {
+                vehicle.stream.end_short_recoveries();
+            }
+            vehicle.stream.unproven_since = Some(now);
+        }
+    }
+
+    /// The session or its run is over, so its `Healthy` can no longer become
+    /// stable later. A session ended before that leaves the failure run as it was.
+    fn stream_session_ended(&mut self, id: VehicleId, now: Instant) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            if vehicle.stream.unproven_is_stable(now) {
+                vehicle.stream.end_short_recoveries();
+            }
+            vehicle.stream.unproven_since = None;
+        }
+    }
+
+    /// The stream delivered a sample that is not a replay.
+    fn stream_fresh_sample(&mut self, id: VehicleId) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.stream.end_short_recoveries();
+        }
+    }
+
+    /// Count a transport failure that ends a short, unproven recovery. The second
+    /// in a row stands for a sustained failure, so the caller's own count of this
+    /// failure reaches its fallback threshold. A failure with no `Healthy` before
+    /// it neither adds to the run nor ends it.
+    fn note_short_recovery(&mut self, id: VehicleId, now: Instant) {
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return;
+        };
+        let stream = &mut vehicle.stream;
+        if stream.unproven_is_stable(now) {
+            stream.end_short_recoveries();
+        } else if stream.unproven_since.take().is_some() {
+            stream.short_recoveries = stream.short_recoveries.saturating_add(1);
+            if stream.short_recoveries >= 2 {
+                stream.transport_failures = stream.transport_failures.max(1);
+            }
+        }
+    }
+
     /// A stream run ended with an error (C3 R28 run spacing; C4 R12, R56 a2, e):
     /// the car's `task_failures` counts it, and the next run is not started before
     /// `K_STREAM_RESTART_BASE x 2^min(task_failures - 1, 4)`, at most
@@ -805,6 +908,7 @@ impl VehicleScheduler {
     /// time). A run that emits `Healthy` resets the count (`stream_healthy`). A run
     /// C3 stopped itself is not an error-ended run: it counts nothing.
     fn stream_task_ended(&mut self, id: VehicleId, now: Instant) {
+        self.stream_session_ended(id, now);
         let Some(vehicle) = self.vehicles.get_mut(&id) else {
             return;
         };

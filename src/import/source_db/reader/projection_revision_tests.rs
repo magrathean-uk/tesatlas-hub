@@ -890,6 +890,39 @@ const LEDGER: &[Pin] = &[
             "Delivery marks track how long a closed session cannot be fetched, discount unobserved time and retain the last reason across a failed publication. Only the report uses these hub_metadata marks. They change no imported rows, seals or published packs.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "4b40311d9767ce929002e08687a360d3e32a771079877bac6e6ab66d5c911cdb",
+        decision: Decision::NoOutputChange(
+            "The current view reads the usable battery level on the latest recorder position and retains its original observation time across gaps. Import capture, history rows, seals and published packs are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 8,
+        sources: "29a447069b55635a2d633a90ae713ef01e5c1c6aca476657e4e06da6f404c27a",
+        decision: Decision::NoOutputChange(
+            "Only new Owner readings carry the decisions about a Park or plug report overtaken by stored motion. The recorder import does not use these marks and projects the same rows and packs.",
+        ),
+    },
+    Pin {
+        revision: 8,
+        sources: "d560c2456ea8f4e536d173019a6e99106585b55e0a6fefc57a37b23c0dec1e6e",
+        decision: Decision::NoOutputChange(
+            "An edit or removal of a stored position now tells the publisher that a new head is due. The rows, seals and packs produced from the same source have not changed.",
+        ),
+    },
+    Pin {
+        revision: 8,
+        sources: "2b9b9d4be76156b3fe2fd555f55aa025ea948b85e65fc630b3473cbc540a61f3",
+        decision: Decision::NoOutputChange(
+            "The test for appending a range now says explicitly that it removes no stored position range. Only its expected result changes.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "9eefe5b4eba75c90566f122ec1aea00100cddc41d30f0f8a86c720390d3733e0",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1001,6 +1034,11 @@ const LEDGER_CHAIN: &[&str] = &[
     "a68a25743bd84e67f0a1e59688115e82200a60f7f7246c34c49efa1acf630a52",
     "5874abf9f4b6f571387e9859d5d844b9e5dc60a3ef565ef6e365e30ede348db3",
     "784a1d1d4b7ce51456e0b65f00e4008a3d5802a68d49e3633796d40d71f51e6c",
+    "c52016b43d40ca633e89cf7f8540a04bb6112e51051b4d4eb6935a77aefc106a",
+    "46e9ed79626ef858dd57137ccd30e566d31cf687eb0361671855aae63ba05c01",
+    "cba50375461daefa890a1910fb208b72fa99ea4ffcb152b77ea69d6d7660aa50",
+    "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
+    "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

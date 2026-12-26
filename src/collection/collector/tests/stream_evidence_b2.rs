@@ -768,6 +768,23 @@ async fn a_busy_writer_outlasting_the_retry_budget_keeps_the_accepted_head_and_t
     bed._events.try_send(tail).unwrap();
     let blocked = rusqlite::Connection::open(bed.store.database_path()).unwrap();
     blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // A completed reply gets the held head one attempt and spends no retry.
+    bed.runtime.held_frame.as_mut().unwrap().busy.as_mut().unwrap().remaining = 7;
+    let mut pending = StreamDrainResult::default();
+    let mut budget = DrainBudget::new(Instant::now());
+    StreamPump {
+        store: &bed.store,
+        streams: std::slice::from_mut(&mut bed.runtime),
+        projection_car_ids: &mut bed.cache,
+        pending: &mut pending,
+        budget: &mut budget,
+    }
+    .drain_before_reply(&mut bed.core.scheduler, car)
+    .await
+    .expect("a busy writer is no fault of the reply");
+    assert_eq!(bed.runtime.busy_retry().unwrap().remaining, 7);
+    assert_eq!(bed.runtime.events.len(), 1);
+    bed.runtime.held_frame.as_mut().unwrap().busy.as_mut().unwrap().remaining = 1;
     let mut drain = drain_stream_events_with_cache(
         &bed.store,
         &mut bed.core.scheduler,
@@ -1886,4 +1903,979 @@ async fn a_busy_writer_loses_no_frame_of_a_stream_that_is_being_stopped() {
             })
             .await;
     }
+}
+
+/// How a motion frame is still unstored when the reply is already complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadyFrame {
+    Queued,
+    BehindABatch,
+    HeldForTheWriter,
+    /// A frame already stored before the read, delivered again behind a batch.
+    DuplicateBehindABatch,
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_ready_with_the_reply_overtakes_an_undated_park() {
+    for case in [
+        ReadyFrame::Queued,
+        ReadyFrame::BehindABatch,
+        ReadyFrame::HeldForTheWriter,
+        ReadyFrame::DuplicateBehindABatch,
+    ] {
+        let mut bed = PumpBed::new();
+        bed.scheduler.continuous_recording = true;
+        let (sender, receiver) = mpsc::channel(32);
+        let mut streams = vec![VehicleStreamRuntime {
+            vehicle_id: core_id(1),
+            power_gate: Arc::new(StreamPowerGate::default()),
+            sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+            events: receiver,
+            _shutdown: None,
+            quiet: None,
+            task: None,
+            held_frame: None,
+        }];
+        let t0 = current_epoch_millis().expect("clock") - 60_000;
+        let driving = json!({"drive_state": {
+            "timestamp": t0, "shift_state": "D", "speed": 30,
+            "latitude": 51.0, "longitude": -0.1
+        }});
+        park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving)).await;
+        let duplicate = case == ReadyFrame::DuplicateBehindABatch;
+        if duplicate {
+            sender
+                .try_send(park_frame(1, t0 + 10_000, Some("D")))
+                .expect("queue");
+            drain_stream_events(&bed.store, &mut bed.scheduler, &mut streams)
+                .await
+                .expect("drain");
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+
+        let sent_at = Instant::now();
+        let mut data = VehicleData::for_test(
+            1,
+            json!({"drive_state": {
+                "shift_state": "P", "speed": null, "latitude": 51.0, "longitude": -0.1
+            }}),
+        );
+        data.sent_at = Some(sent_at);
+        if case == ReadyFrame::HeldForTheWriter {
+            tokio::time::advance(Duration::from_millis(1)).await;
+            let StreamEvent::Telemetry { update, queued_at } = park_frame(1, t0 + 10_000, Some("D"))
+            else {
+                unreachable!("a frame");
+            };
+            // The write yielded to this read, which is still in flight.
+            bed.scheduler
+                .vehicles
+                .get_mut(&core_id(1))
+                .expect("car")
+                .in_flight = true;
+            streams[0].held_frame = Some(HeldEvents {
+                busy: Some(BusyFrameRetry {
+                    vehicle: core_id(1),
+                    due: sent_at,
+                    deadline: sent_at + Duration::from_secs(15),
+                    remaining: 7,
+                }),
+                refused: Some((update, queued_at)),
+                ..HeldEvents::default()
+            });
+        }
+        let frames = sender.clone();
+        let request: TickFuture<'static> = Box::pin(async move {
+            // Between two drain deadlines, so the frame and the reply are first
+            // seen together.
+            tokio::time::sleep(Duration::from_millis(1_050)).await;
+            if matches!(
+                case,
+                ReadyFrame::BehindABatch | ReadyFrame::DuplicateBehindABatch
+            ) {
+                for _ in 0..MAX_STREAM_EVENTS_PER_DRAIN {
+                    frames.try_send(StreamEvent::Healthy).expect("queue");
+                }
+            }
+            if case != ReadyFrame::HeldForTheWriter {
+                frames
+                    .try_send(park_frame(1, t0 + 10_000, Some("D")))
+                    .expect("queue");
+            }
+            (TickKey::Read(core_id(1)), Ok(TickPayload::Data(data)))
+        });
+        let store = bed.store.clone();
+        let mut projection = HashMap::new();
+        let mut pending = StreamDrainResult::default();
+        let mut budget = DrainBudget::new(Instant::now());
+        let mut run = bed.run();
+        drive_requests(
+            &mut run,
+            vec![request],
+            Some(StreamPump {
+                store: &store,
+                streams: &mut streams,
+                projection_car_ids: &mut projection,
+                pending: &mut pending,
+                budget: &mut budget,
+            }),
+            |run: &mut TickRun<'_>, _key, result, now| {
+                let TickPayload::Data(snapshot) = result? else {
+                    panic!("a read result");
+                };
+                let received_at_ms = current_epoch_millis()?;
+                let reply = read_reply_phase(
+                    run.commit.store,
+                    run.scheduler,
+                    run.commit.provider,
+                    core_id(1),
+                    &snapshot,
+                    received_at_ms,
+                    false,
+                );
+                run.scheduler.vehicle_read_succeeded(core_id(1), reply, now);
+                let vehicle = core_vehicle(1, "online");
+                run.batch.admit_snapshot(
+                    SnapshotItem { vehicle, snapshot, received_at_ms },
+                    now,
+                );
+                Ok(ReadFlow::Continue)
+            },
+        )
+        .await
+        .expect("tick");
+
+        assert_eq!(
+            bed.scheduler.vehicles[&core_id(1)].phase == PollPhase::Driving,
+            !duplicate,
+            "{case:?}"
+        );
+        assert!(streams[0].held_frame.is_none(), "{case:?}: every frame is handled");
+        assert!(streams[0].events.is_empty(), "{case:?}");
+        let hub = bed.identities.entries[&core_id(1)].registered.hub_id;
+        let observations = bed
+            .store
+            .current_observations_for_vehicle(hub)
+            .expect("current rows");
+        assert_eq!(
+            observations
+                .iter()
+                .any(|row| crate::lifecycle::drive_group_overtaken(&row.payload)),
+            !duplicate,
+            "{case:?}"
+        );
+        let record = bed
+            .store
+            .load_lifecycle_state(hub)
+            .expect("lifecycle query")
+            .expect("lifecycle state");
+        let state = OpenSessionState::decode(&record.open_session_json).expect("session");
+        assert_eq!(state.open_drive.is_some(), !duplicate, "{case:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_writer_holds_an_undated_park_until_its_motion_frame_is_stored() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            // The frame is already held, or its first write is made by the drain.
+            for held in [true, false] {
+                let mut bed = PumpBed::new();
+                bed.scheduler.continuous_recording = true;
+                let car = core_id(1);
+                let (sender, receiver) = mpsc::channel(8);
+                let mut streams = vec![VehicleStreamRuntime {
+                    vehicle_id: car,
+                    power_gate: Arc::new(StreamPowerGate::default()),
+                    sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+                    events: receiver,
+                    _shutdown: None,
+                    quiet: None,
+                    task: None,
+                    held_frame: None,
+                }];
+                let t0 = current_epoch_millis().expect("clock") - 60_000;
+                let driving = |stamp| {
+                    json!({"drive_state": {
+                        "timestamp": stamp, "shift_state": "D", "speed": 30,
+                        "latitude": 51.0, "longitude": -0.1
+                    }})
+                };
+                park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving(t0))).await;
+                let mut projection = HashMap::new();
+                sender.try_send(park_frame(1, t0 + 5_000, Some("D"))).expect("queue");
+                drain_stream_events_with_cache(
+                    &bed.store,
+                    &mut bed.scheduler,
+                    &mut streams,
+                    &mut projection,
+                )
+                .await
+                .expect("drain");
+
+                let sent_at = Instant::now();
+                let mut data = VehicleData::for_test(
+                    1,
+                    json!({"drive_state": {
+                        "shift_state": "P", "speed": null, "latitude": 51.0, "longitude": -0.1
+                    }}),
+                );
+                data.sent_at = Some(sent_at);
+                tokio::time::advance(Duration::from_millis(1)).await;
+                bed.scheduler.vehicles.get_mut(&car).expect("car").in_flight = true;
+                if !held {
+                    // The drain yields its busy write only to a due poll. Without
+                    // one it retries at once and stores the frame.
+                    let due = bed.scheduler.vehicles.get_mut(&core_id(2)).expect("car");
+                    due.phase = PollPhase::Online;
+                    due.next_read_due = Some(sent_at);
+                }
+                if held {
+                    let StreamEvent::Telemetry { update, queued_at } =
+                        park_frame(1, t0 + 10_000, Some("D"))
+                    else {
+                        unreachable!("a frame");
+                    };
+                    streams[0].held_frame = Some(HeldEvents {
+                        busy: Some(BusyFrameRetry {
+                            vehicle: car,
+                            due: sent_at,
+                            deadline: sent_at + Duration::from_secs(15),
+                            remaining: 7,
+                        }),
+                        refused: Some((update, queued_at)),
+                        ..HeldEvents::default()
+                    });
+                }
+                let frames = sender.clone();
+                let request: TickFuture<'static> = Box::pin(async move {
+                    tokio::time::sleep(Duration::from_millis(1_050)).await;
+                    if !held {
+                        frames
+                            .try_send(park_frame(1, t0 + 10_000, Some("D")))
+                            .expect("queue");
+                    }
+                    (TickKey::Read(car), Ok(TickPayload::Data(data)))
+                });
+                // The writer lets go after the frame's first attempt, before the
+                // reply's own transaction.
+                let other = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                let blocker = std::sync::Mutex::new(Some(other));
+                seam.set_stream_commit_hook(Arc::new(move || {
+                    if let Some(db) = blocker.lock().unwrap().take() {
+                        db.execute_batch("ROLLBACK").unwrap();
+                    }
+                }));
+                let store = bed.store.clone();
+                let mut pending = StreamDrainResult::default();
+                let mut budget = DrainBudget::new(Instant::now());
+                let mut run = bed.run();
+                drive_requests(
+                    &mut run,
+                    vec![request],
+                    Some(StreamPump {
+                        store: &store,
+                        streams: &mut streams,
+                        projection_car_ids: &mut projection,
+                        pending: &mut pending,
+                        budget: &mut budget,
+                    }),
+                    |run: &mut TickRun<'_>, _key, result, now| {
+                        let TickPayload::Data(snapshot) = result? else {
+                            panic!("a read result");
+                        };
+                        let received_at_ms = current_epoch_millis()?;
+                        let reply = read_reply_phase(
+                            run.commit.store,
+                            run.scheduler,
+                            run.commit.provider,
+                            car,
+                            &snapshot,
+                            received_at_ms,
+                            false,
+                        );
+                        run.scheduler.vehicle_read_succeeded(car, reply, now);
+                        let vehicle = core_vehicle(1, "online");
+                        run.batch.admit_snapshot(
+                            SnapshotItem { vehicle, snapshot, received_at_ms },
+                            now,
+                        );
+                        Ok(ReadFlow::Continue)
+                    },
+                )
+                .await
+                .expect("tick");
+
+                assert!(streams[0].held_frame.is_some(), "held {held}: the frame waits");
+                assert_eq!(
+                    streams[0].busy_retry().map(|retry| retry.vehicle),
+                    Some(if held { car } else { core_id(2) }),
+                    "held {held}: the poll the frame yielded to"
+                );
+                assert_eq!(bed.scheduler.held_polls.len(), 1, "held {held}");
+                assert_eq!(bed.scheduler.vehicles[&car].phase, PollPhase::Driving, "held {held}");
+
+                tokio::time::advance(Duration::from_secs(20)).await;
+                bed.scheduler.vehicles.get_mut(&car).expect("car").in_flight = false;
+                drain_stream_events(&bed.store, &mut bed.scheduler, &mut streams)
+                    .await
+                    .expect("drain");
+                assert!(streams[0].held_frame.is_none(), "held {held}");
+                let next = current_epoch_millis().expect("clock");
+                park_tick(
+                    &mut bed,
+                    &mut streams,
+                    &sender,
+                    Vec::new(),
+                    Some(driving(next)),
+                )
+                .await;
+
+                assert!(bed.scheduler.held_polls.is_empty(), "held {held}");
+                let hub = bed.identities.entries[&car].registered.hub_id;
+                let record = bed
+                    .store
+                    .load_lifecycle_state(hub)
+                    .expect("lifecycle query")
+                    .expect("lifecycle state");
+                let state = OpenSessionState::decode(&record.open_session_json).expect("session");
+                assert!(state.open_drive.is_some(), "held {held}");
+                // The open drive still holds its first position and the waiting one.
+                let db = bed.store.open().unwrap();
+                let kept: i64 = db
+                    .query_row(
+                        "SELECT COUNT(DISTINCT json_extract(row_json, '$.date_ms'))
+                         FROM lifecycle_open_rows WHERE source_table = 'positions'
+                           AND json_extract(row_json, '$.date_ms') IN (?1, ?2, ?3)",
+                        [t0, t0 + 10_000, next],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(kept, 3, "held {held}: one drive continues");
+            }
+        })
+        .await;
+}
+
+/// What the second car's reply meets while the first car's Park is unsettled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecondCar {
+    /// Car A's read fails; only its discovery is new when the writer is free.
+    Discovery,
+    /// The same, committed early because the reply ends the tick's requests.
+    DiscoveryEarlyCommit,
+    /// The writer lets go after car A's reply and before car B's.
+    LaterReply,
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_car_neither_releases_a_held_park_nor_settles_its_phase() {
+    for case in [
+        SecondCar::Discovery,
+        SecondCar::DiscoveryEarlyCommit,
+        SecondCar::LaterReply,
+    ] {
+        let later = case == SecondCar::LaterReply;
+        let mut bed = PumpBed::new();
+        bed.scheduler.continuous_recording = true;
+        let (car, other_car) = (core_id(1), core_id(2));
+        let (sender, receiver) = mpsc::channel(8);
+        let mut streams = vec![VehicleStreamRuntime {
+            vehicle_id: car,
+            power_gate: Arc::new(StreamPowerGate::default()),
+            sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+            events: receiver,
+            _shutdown: None,
+            quiet: None,
+            task: None,
+            held_frame: None,
+        }];
+        let t0 = current_epoch_millis().expect("clock") - 60_000;
+        let driving = |stamp| {
+            json!({"drive_state": {
+                "timestamp": stamp, "shift_state": "D", "speed": 30,
+                "latitude": 51.0, "longitude": -0.1
+            }})
+        };
+        park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving(t0))).await;
+
+        let sent_at = Instant::now();
+        let mut data = VehicleData::for_test(
+            1,
+            json!({"drive_state": {
+                "shift_state": "P", "speed": null, "latitude": 51.0, "longitude": -0.1
+            }}),
+        );
+        data.sent_at = Some(sent_at);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let StreamEvent::Telemetry { update, queued_at } = park_frame(1, t0 + 10_000, Some("D"))
+        else {
+            unreachable!("a frame");
+        };
+        // The frame yielded to car A's own read, or to car B's due read.
+        let yielded_to = if later { car } else { other_car };
+        let record = bed.scheduler.vehicles.get_mut(&yielded_to).expect("car");
+        record.in_flight = true;
+        streams[0].held_frame = Some(HeldEvents {
+            busy: Some(BusyFrameRetry {
+                vehicle: yielded_to,
+                due: sent_at,
+                deadline: sent_at + Duration::from_secs(60),
+                remaining: 7,
+            }),
+            refused: Some((update, queued_at)),
+            ..HeldEvents::default()
+        });
+        let writer = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        // Car A's Park is received and held: at once, or in the tick before.
+        let store = bed.store.clone();
+        let mut projection = HashMap::new();
+        let mut pending = StreamDrainResult::default();
+        let mut budget = DrainBudget::new(Instant::now());
+        let park: TickFuture<'static> =
+            Box::pin(async move { (TickKey::Read(car), Ok(TickPayload::Data(data))) });
+        let mut requests = vec![park];
+        let mut writer = Some(writer);
+        if later {
+            let writer = writer.take().expect("writer");
+            requests.push(Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                writer.execute_batch("ROLLBACK").unwrap();
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                let online = TickPayload::State("online".to_owned());
+                (TickKey::Check(other_car), Ok(online))
+            }));
+        }
+        let handle = |run: &mut TickRun<'_>,
+                      key: TickKey,
+                      result: Result<TickPayload, CollectorError>,
+                      now: Instant|
+         -> Result<ReadFlow, CollectorError> {
+            let received_at_ms = current_epoch_millis()?;
+            match (key, result) {
+                (TickKey::Read(id), Ok(TickPayload::Data(snapshot))) => {
+                    let reply = read_reply_phase(
+                        run.commit.store,
+                        run.scheduler,
+                        run.commit.provider,
+                        id,
+                        &snapshot,
+                        received_at_ms,
+                        false,
+                    );
+                    run.scheduler.vehicle_read_succeeded(id, reply, now);
+                    let vehicle = core_vehicle(1, "online");
+                    run.batch.admit_snapshot(
+                        SnapshotItem { vehicle, snapshot, received_at_ms },
+                        now,
+                    );
+                }
+                (TickKey::Check(_), _) => run.batch.admit_discoveries(
+                    [core_vehicle(2, "online")],
+                    received_at_ms,
+                    now,
+                ),
+                _ => {}
+            }
+            Ok(ReadFlow::Continue)
+        };
+        let mut run = bed.run();
+        drive_requests(
+            &mut run,
+            requests,
+            Some(StreamPump {
+                store: &store,
+                streams: &mut streams,
+                projection_car_ids: &mut projection,
+                pending: &mut pending,
+                budget: &mut budget,
+            }),
+            handle,
+        )
+        .await
+        .expect("tick");
+        assert_eq!(bed.scheduler.held_polls.len(), 1, "{case:?}");
+        assert_eq!(streams[0].held_frame.is_none(), later, "{case:?}");
+
+        if let Some(writer) = writer {
+            // The list names car A again, its read fails and car B's succeeds.
+            let failed: TickFuture<'static> = Box::pin(async move {
+                (TickKey::Probe(car, ProbeKind::Read), Err(ep_status(503)))
+            });
+            let other: TickFuture<'static> = Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                writer.execute_batch("ROLLBACK").unwrap();
+                let online = TickPayload::State("online".to_owned());
+                (TickKey::Check(other_car), Ok(online))
+            });
+            // The writer lets go before the next drain deadline.
+            budget = DrainBudget::new(Instant::now());
+            let mut run = bed.run();
+            run.batch.admit_discoveries(
+                [core_vehicle(1, "online")],
+                current_epoch_millis().expect("clock"),
+                Instant::now(),
+            );
+            drive_requests(
+                &mut run,
+                vec![failed, other],
+                Some(StreamPump {
+                    store: &store,
+                    streams: &mut streams,
+                    projection_car_ids: &mut projection,
+                    pending: &mut pending,
+                    budget: &mut budget,
+                }),
+                |run: &mut TickRun<'_>, key, result, now| {
+                    let early = case == SecondCar::DiscoveryEarlyCommit
+                        && matches!(key, TickKey::Check(_));
+                    handle(run, key, result, now)?;
+                    Ok(if early {
+                        ReadFlow::SignedOut
+                    } else {
+                        ReadFlow::Continue
+                    })
+                },
+            )
+            .await
+            .expect("tick");
+            assert!(streams[0].held_frame.is_some(), "{case:?}: the frame still waits");
+            assert!(bed.scheduler.failed_snapshots.contains_key(&car), "{case:?}");
+        }
+
+        let hub = bed.identities.entries[&car].registered.hub_id;
+        let drive_open = |store: &HubStore| {
+            let record = store
+                .load_lifecycle_state(hub)
+                .expect("lifecycle query")
+                .expect("lifecycle state");
+            OpenSessionState::decode(&record.open_session_json)
+                .expect("session")
+                .open_drive
+                .is_some()
+        };
+        assert_eq!(bed.scheduler.held_polls.len(), 1, "{case:?}");
+        assert_eq!(bed.scheduler.held_polls[0].item.vehicle.id, car, "{case:?}");
+        assert_eq!(bed.scheduler.vehicles[&car].phase, PollPhase::Driving, "{case:?}");
+        assert!(drive_open(&bed.store), "{case:?}");
+
+        for id in [car, other_car] {
+            bed.scheduler.vehicles.get_mut(&id).expect("car").in_flight = false;
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        drain_stream_events(&bed.store, &mut bed.scheduler, &mut streams)
+            .await
+            .expect("drain");
+        assert!(streams[0].held_frame.is_none(), "{case:?}");
+        let next = current_epoch_millis().expect("clock");
+        park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving(next))).await;
+
+        assert!(bed.scheduler.held_polls.is_empty(), "{case:?}");
+        assert!(drive_open(&bed.store), "{case:?}");
+        let db = bed.store.open().unwrap();
+        let kept: i64 = db
+            .query_row(
+                "SELECT COUNT(DISTINCT json_extract(row_json, '$.date_ms'))
+                 FROM lifecycle_open_rows WHERE source_table = 'positions'
+                   AND json_extract(row_json, '$.date_ms') IN (?1, ?2, ?3)",
+                [t0, t0 + 10_000, next],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 3, "{case:?}: one drive continues");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_frame_without_a_busy_head_keeps_a_held_poll_from_discovery() {
+    let mut bed = PumpBed::new();
+    let car = core_id(1);
+    let (sender, receiver) = mpsc::channel(8);
+    let mut streams = vec![VehicleStreamRuntime {
+        vehicle_id: car,
+        power_gate: Arc::new(StreamPowerGate::default()),
+        sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+        events: receiver,
+        _shutdown: None,
+        quiet: None,
+        task: None,
+        held_frame: None,
+    }];
+    let now_ms = current_epoch_millis().expect("clock");
+    bed.scheduler.held_polls.push(HeldPoll {
+        item: SnapshotItem {
+            vehicle: core_vehicle(1, "online"),
+            snapshot: VehicleData::for_test(1, json!({"drive_state": {"shift_state": "P"}})),
+            received_at_ms: now_ms,
+        },
+        admitted_at: None,
+    });
+    sender
+        .try_send(park_frame(1, now_ms - 1_000, Some("D")))
+        .expect("queue");
+
+    // The frame is still queued at the first commit and handled before the second.
+    for queued in [true, false] {
+        let store = bed.store.clone();
+        let mut projection = HashMap::new();
+        let mut pending = StreamDrainResult::default();
+        let mut budget = DrainBudget::new(Instant::now());
+        let request: TickFuture<'static> = Box::pin(async move {
+            let online = TickPayload::State("online".to_owned());
+            (TickKey::Check(core_id(2)), Ok(online))
+        });
+        let mut run = bed.run();
+        drive_requests(
+            &mut run,
+            vec![request],
+            Some(StreamPump {
+                store: &store,
+                streams: &mut streams,
+                projection_car_ids: &mut projection,
+                pending: &mut pending,
+                budget: &mut budget,
+            }),
+            |run: &mut TickRun<'_>, _key, _result, now| {
+                run.batch.admit_discoveries(
+                    [core_vehicle(1, "online"), core_vehicle(2, "online")],
+                    current_epoch_millis()?,
+                    now,
+                );
+                Ok(ReadFlow::Continue)
+            },
+        )
+        .await
+        .expect("tick");
+
+        assert_eq!(!streams[0].events.is_empty(), queued);
+        assert_eq!(bed.scheduler.held_polls.len(), usize::from(queued));
+        drain_stream_events(&bed.store, &mut bed.scheduler, &mut streams)
+            .await
+            .expect("drain");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_ending_error_stores_queued_motion_before_a_held_park() {
+    ending_run_with_queued_motion(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_ending_error_writes_nothing_once_a_stream_lost_sensitive_access() {
+    ending_run_with_queued_motion(true).await;
+}
+
+async fn ending_run_with_queued_motion(access_lost: bool) {
+    let mut bed = PumpBed::new();
+    bed.scheduler.continuous_recording = true;
+    let car = core_id(1);
+    let (sender, receiver) = mpsc::channel(8);
+    let mut streams = vec![VehicleStreamRuntime {
+        vehicle_id: car,
+        power_gate: Arc::new(StreamPowerGate::default()),
+        sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+        events: receiver,
+        _shutdown: None,
+        quiet: None,
+        task: None,
+        held_frame: None,
+    }];
+    let t0 = current_epoch_millis().expect("clock") - 60_000;
+    let driving = json!({"drive_state": {
+        "timestamp": t0, "shift_state": "D", "speed": 30,
+        "latitude": 51.0, "longitude": -0.1
+    }});
+    park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving)).await;
+
+    let mut data = VehicleData::for_test(
+        1,
+        json!({"drive_state": {
+            "shift_state": "P", "speed": null, "latitude": 51.0, "longitude": -0.1
+        }}),
+    );
+    data.sent_at = Some(Instant::now());
+    bed.scheduler.held_polls.push(HeldPoll {
+        item: SnapshotItem {
+            vehicle: core_vehicle(1, "online"),
+            snapshot: data,
+            received_at_ms: t0 + 20_000,
+        },
+        admitted_at: None,
+    });
+    tokio::time::advance(Duration::from_millis(1)).await;
+    sender
+        .try_send(park_frame(1, t0 + 10_000, Some("D")))
+        .expect("queue");
+    streams[0]
+        .sensitive_access_failure
+        .store(access_lost, Ordering::Release);
+
+    // The run has also ended: the same pass must keep its outcome.
+    let task = tokio::spawn(async {
+        Err(crate::tesla_stream::StreamSupervisorError::CredentialAuthorityUnavailable)
+    });
+    while !task.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    streams[0].task = Some(task);
+
+    let store = bed.store.clone();
+    let mut projection = HashMap::new();
+    let mut pending = StreamDrainResult::default();
+    let mut budget = DrainBudget::new(Instant::now());
+    let request: TickFuture<'static> = Box::pin(async move {
+        // With no budget left, the join of that finished run has to wait a turn.
+        while tokio::task::coop::has_budget_remaining() {
+            tokio::task::consume_budget().await;
+        }
+        let online = TickPayload::State("online".to_owned());
+        (TickKey::Check(core_id(2)), Ok(online))
+    });
+    let mut run = bed.run();
+    let result = drive_requests(
+        &mut run,
+        vec![request],
+        Some(StreamPump {
+            store: &store,
+            streams: &mut streams,
+            projection_car_ids: &mut projection,
+            pending: &mut pending,
+            budget: &mut budget,
+        }),
+        |run: &mut TickRun<'_>, _key, _result, now| {
+            run.batch
+                .admit_discoveries([core_vehicle(1, "online")], current_epoch_millis()?, now);
+            Err(CollectorError::SnapshotWithoutListedVehicle)
+        },
+    )
+    .await;
+
+    if access_lost {
+        assert!(matches!(result, Err(CollectorError::SensitiveAccessUnavailable)));
+        assert_eq!(streams[0].events.len(), 1, "the frame is not written");
+        assert_eq!(bed.scheduler.held_polls.len(), 1, "nor is the reply");
+        return;
+    }
+    assert!(matches!(result, Err(CollectorError::SnapshotWithoutListedVehicle)));
+    assert!(streams[0].events.is_empty(), "the frame is stored first");
+    assert!(streams[0].task.is_none());
+    assert!(
+        matches!(pending.terminal_error, Some(CollectorError::StreamTask(_))),
+        "the ended run's outcome is kept"
+    );
+    assert!(bed.scheduler.held_polls.is_empty(), "the reply is kept");
+    let hub = bed.identities.entries[&car].registered.hub_id;
+    let observations = bed
+        .store
+        .current_observations_for_vehicle(hub)
+        .expect("current rows");
+    assert!(
+        observations
+            .iter()
+            .any(|row| crate::lifecycle::drive_group_overtaken(&row.payload))
+    );
+    let record = bed
+        .store
+        .load_lifecycle_state(hub)
+        .expect("lifecycle query")
+        .expect("lifecycle state");
+    let state = OpenSessionState::decode(&record.open_session_json).expect("session");
+    assert!(state.open_drive.is_some());
+}
+
+/// Car A's frame fails to store while car B still has a busy head. The run ends,
+/// and car A's queued motion must still be stored before its held Park.
+#[tokio::test(start_paused = true)]
+async fn another_cars_busy_head_does_not_put_a_held_park_before_queued_motion() {
+    let mut bed = PumpBed::new();
+    bed.scheduler.continuous_recording = true;
+    let car = core_id(1);
+    let (mut senders, mut streams) = (Vec::new(), Vec::new());
+    for id in [car, core_id(2)] {
+        let (sender, receiver) = mpsc::channel(8);
+        senders.push(sender);
+        streams.push(VehicleStreamRuntime {
+            vehicle_id: id,
+            power_gate: Arc::new(StreamPowerGate::default()),
+            sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+            events: receiver,
+            _shutdown: None,
+            quiet: None,
+            task: None,
+            held_frame: None,
+        });
+    }
+    let t0 = current_epoch_millis().expect("clock") - 60_000;
+    let driving = |stamp| {
+        json!({"drive_state": {
+            "timestamp": stamp, "shift_state": "D", "speed": 30,
+            "latitude": 51.0, "longitude": -0.1
+        }})
+    };
+    park_tick(&mut bed, &mut streams, &senders[0], Vec::new(), Some(driving(t0))).await;
+    // Register both stream contexts while the writer is free.
+    let mut projection = HashMap::new();
+    for (sender, id) in senders.iter().zip([1, 2]) {
+        sender.try_send(park_frame(id, t0 + 1_000, Some("D"))).expect("queue");
+    }
+    drain_stream_events_with_cache(&bed.store, &mut bed.scheduler, &mut streams, &mut projection)
+        .await
+        .expect("drain");
+    // A busy head yields only to an online or charging car, and a listed car
+    // is neither until read. Car C has no stream and its read stays due.
+    let due_car = core_id(3);
+    let due = bed.scheduler.vehicles.get_mut(&due_car).expect("car");
+    due.phase = PollPhase::Online;
+    due.next_read_due = Some(Instant::now());
+
+    // Two genuine busy results, car B's first: a yielding head stops the drain,
+    // so car A's frame arrives after the poll car B yielded to has expired.
+    let writer = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for (index, id, stamp) in [(1, 2, t0 + 2_000), (0, 1, t0 + 5_000)] {
+        senders[index].try_send(park_frame(id, stamp, Some("D"))).expect("queue");
+        drain_stream_events_with_cache(
+            &bed.store,
+            &mut bed.scheduler,
+            &mut streams,
+            &mut projection,
+        )
+        .await
+        .expect("drain");
+        // No retry spent: each extra one would wait out SQLite's busy timeout.
+        assert_eq!(
+            streams[index].busy_retry().map(|retry| (retry.vehicle, retry.remaining)),
+            Some((due_car, 7)),
+            "car {id} yields to the due read after one BEGIN"
+        );
+        tokio::time::advance(Duration::from_secs(16)).await;
+    }
+
+    let handle = |run: &mut TickRun<'_>,
+                  _key: TickKey,
+                  result: Result<TickPayload, CollectorError>,
+                  now: Instant|
+     -> Result<ReadFlow, CollectorError> {
+        let TickPayload::Data(snapshot) = result? else {
+            panic!("a read result");
+        };
+        let received_at_ms = current_epoch_millis()?;
+        let reply = read_reply_phase(
+            run.commit.store,
+            run.scheduler,
+            run.commit.provider,
+            car,
+            &snapshot,
+            received_at_ms,
+            false,
+        );
+        run.scheduler.vehicle_read_succeeded(car, reply, now);
+        let vehicle = core_vehicle(1, "online");
+        run.batch.admit_snapshot(SnapshotItem { vehicle, snapshot, received_at_ms }, now);
+        Ok(ReadFlow::Continue)
+    };
+    let store = bed.store.clone();
+    let mut pending = StreamDrainResult::default();
+
+    // The writer is still busy for car A's Park, so the Park is held.
+    let mut park = VehicleData::for_test(
+        1,
+        json!({"drive_state": {
+            "shift_state": "P", "speed": null, "latitude": 51.0, "longitude": -0.1
+        }}),
+    );
+    park.sent_at = Some(Instant::now());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    senders[0].try_send(park_frame(1, t0 + 10_000, Some("D"))).expect("queue");
+    let request: TickFuture<'static> =
+        Box::pin(async move { (TickKey::Read(car), Ok(TickPayload::Data(park))) });
+    let mut budget = DrainBudget::new(Instant::now());
+    let mut run = bed.run();
+    drive_requests(
+        &mut run,
+        vec![request],
+        Some(StreamPump {
+            store: &store,
+            streams: &mut streams,
+            projection_car_ids: &mut projection,
+            pending: &mut pending,
+            budget: &mut budget,
+        }),
+        handle,
+    )
+    .await
+    .expect("tick");
+    assert_eq!(bed.scheduler.held_polls.len(), 1);
+    assert_eq!(streams[0].events.len(), 1);
+
+    // The writer is free, but car A's waiting frame now fails to store.
+    writer.execute_batch("ROLLBACK").unwrap();
+    writer
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_frame BEFORE INSERT ON raw_observations
+             WHEN NEW.observed_at_ms = {} BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            t0 + 5_000
+        ))
+        .unwrap();
+    let mut data = VehicleData::for_test(1, driving(current_epoch_millis().expect("clock")));
+    data.sent_at = Some(Instant::now());
+    let request: TickFuture<'static> =
+        Box::pin(async move { (TickKey::Read(car), Ok(TickPayload::Data(data))) });
+    let mut budget = DrainBudget::new(Instant::now());
+    let mut run = bed.run();
+    let result = drive_requests(
+        &mut run,
+        vec![request],
+        Some(StreamPump {
+            store: &store,
+            streams: &mut streams,
+            projection_car_ids: &mut projection,
+            pending: &mut pending,
+            budget: &mut budget,
+        }),
+        handle,
+    )
+    .await;
+
+    assert!(
+        matches!(&result, Err(error @ CollectorError::Store(_)) if !busy_capture_begin(error)),
+        "the failed frame ends the run"
+    );
+    assert!(bed.scheduler.held_polls.is_empty(), "the Park is committed");
+    assert!(streams[0].events.is_empty(), "car A's motion is stored before its Park");
+    assert!(streams[0].held_frame.is_none(), "the queued motion is no longer held");
+    // The commit that projects a frame also prunes its raw row, so look at
+    // what that commit keeps.
+    let hub = bed.identities.entries[&car].registered.hub_id;
+    assert_eq!(
+        bed.store.stream_watermark(hub).expect("watermark"),
+        Some(t0 + 10_000),
+        "the queued motion reached the store"
+    );
+    let record = bed
+        .store
+        .load_lifecycle_state(hub)
+        .expect("lifecycle query")
+        .expect("lifecycle state");
+    let state = OpenSessionState::decode(&record.open_session_json).expect("session");
+    assert!(state.open_drive.is_some());
+    // A Park judged first would have closed the drive and taken its first
+    // position out of the open rows.
+    let kept: i64 = bed
+        .store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(DISTINCT json_extract(row_json, '$.date_ms'))
+             FROM lifecycle_open_rows WHERE vehicle_id = ?3 AND source_table = 'positions'
+               AND json_extract(row_json, '$.date_ms') IN (?1, ?2)",
+            rusqlite::params![t0, t0 + 10_000, hub.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 2, "the motion won: one drive continues");
 }

@@ -15,6 +15,7 @@ fn sample() -> SourceDbCurrentPosition {
         observed_at_ms: 1_000_000,
         source_now_ms: 1_010_000,
         battery_level: Some(73),
+        usable_battery_level: Some(70),
         ideal_range_km: Some(301.25),
         est_range_km: Some(271.75),
         rated_range_km: Some(284.5),
@@ -41,6 +42,10 @@ fn current_summary_reads_the_source_db_position_type() {
         observed_at_ms: sample().observed_at_ms,
         payload,
     };
+    // The same source row, as stored before the usable level was read.
+    let mut without_usable = input.clone();
+    without_usable.payload.as_object_mut().unwrap().remove("usable_battery_level");
+    assert!(store.record_source_db_current(&without_usable, 1_010_000).unwrap());
     assert!(store.record_source_db_current(&input, 1_010_000).unwrap());
     let first = store
         .current_observations_for_vehicle(vehicle.vehicle_id)
@@ -81,6 +86,7 @@ fn current_summary_reads_the_source_db_position_type() {
     );
     assert_eq!(summary.observed_at_ms, Some(1_000_000));
     assert_eq!(summary.battery_level, Some(73));
+    assert_eq!(summary.usable_battery_level, Some(70));
     assert_eq!(summary.ideal_battery_range_km, Some(301.25));
     assert_eq!(summary.est_battery_range_km, Some(271.75));
     assert_eq!(summary.battery_range_km, Some(284.5));
@@ -91,6 +97,7 @@ fn current_summary_reads_the_source_db_position_type() {
     assert_eq!(summary.state_since_ms, None);
     let mut old = input.clone();
     old.observed_at_ms -= 10;
+    old.payload["usable_battery_level"] = serde_json::json!(10);
     assert!(!store.record_source_db_current(&old, 1_050_000).unwrap());
     assert_eq!(
         store
@@ -98,6 +105,102 @@ fn current_summary_reads_the_source_db_position_type() {
             .unwrap(),
         observations
     );
+}
+
+#[test]
+fn source_db_current_keeps_the_last_usable_level_at_its_own_time() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let register = |key: &str| {
+        let source = store
+            .register_source(&SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, key), 1)
+            .unwrap();
+        let mut descriptor = VehicleDescriptor::new(source.source_id, "eid:42");
+        descriptor.vin = Some("fixture-vin".into());
+        let vehicle = store.register_vehicle(&descriptor, 2).unwrap();
+        (source.source_id, vehicle.vehicle_id)
+    };
+    let (source_id, vehicle_id) = register("fixture");
+    let (other_source_id, same_vehicle_id) = register("other-fixture");
+    assert_eq!(same_vehicle_id, vehicle_id);
+    let recorder = |source_id, at_ms: i64, usable: Option<i32>| {
+        let mut row = sample();
+        row.observed_at_ms = at_ms;
+        row.source_now_ms = at_ms;
+        row.usable_battery_level = usable;
+        ObservationInput {
+            source_id,
+            vehicle_id,
+            observed_at_ms: at_ms,
+            payload: observation(&row, at_ms).unwrap(),
+        }
+    };
+    // An Owner reply in the form the collector stores.
+    let owner = |at_ms: i64, usable: i64| ObservationInput {
+        source_id,
+        vehicle_id,
+        observed_at_ms: at_ms,
+        payload: serde_json::json!({"record_type":"owner_api_vehicle_data_v1",
+            "source_vehicle_state":"online",
+            "provider_raw_json":{"response":{"charge_state":{"usable_battery_level":usable}}}}),
+    };
+    let record = |input: &ObservationInput| {
+        store
+            .record_source_db_current(input, input.observed_at_ms)
+            .unwrap()
+    };
+    let rows = |store: &HubStore| store.current_observations_for_vehicle(vehicle_id).unwrap();
+    let shown = |store: &HubStore, now_ms: i64| {
+        let summary = build_current_vehicle_summary(
+            vehicle_id,
+            &rows(store),
+            None,
+            None,
+            None,
+            now_ms,
+            600_000,
+        );
+        (summary.usable_battery_level, summary.observed_at_ms)
+    };
+
+    // No earlier value: nothing is made up.
+    assert!(record(&recorder(source_id, 990_000, None)));
+    assert_eq!(shown(&store, 990_000), (None, Some(990_000)));
+
+    store.append_observation(&owner(1_000_000, 79), 1_000_000).unwrap();
+    assert!(record(&recorder(source_id, 1_010_000, Some(70))));
+    let without = recorder(source_id, 1_020_000, None);
+    assert!(record(&without));
+    assert_eq!(shown(&store, 1_020_000), (Some(70), Some(1_020_000)));
+    let before = rows(&store);
+    assert!(!store.record_source_db_current(&without, 1_050_000).unwrap());
+    assert!(!record(&recorder(source_id, 1_010_000, Some(10))));
+    assert_eq!(rows(&store), before);
+
+    // A correction of one row, then its withdrawal.
+    assert!(record(&recorder(source_id, 1_020_000, Some(68))));
+    assert_eq!(shown(&store, 1_020_000), (Some(68), Some(1_020_000)));
+    assert!(record(&without));
+    assert!(record(&recorder(source_id, 1_030_000, None)));
+
+    // A reopened store, an hour after the last recorder row.
+    drop(store);
+    let store = HubStore::initialize(temp.path()).unwrap();
+    assert_eq!(shown(&store, 4_630_000), (Some(70), Some(1_030_000)));
+
+    // The retained level still has the time of the row that stated it.
+    store.append_observation(&owner(1_015_000, 65), 4_630_000).unwrap();
+    assert_eq!(shown(&store, 4_630_000), (Some(65), Some(1_030_000)));
+
+    // Nothing is carried to another source.
+    let changed = recorder(other_source_id, 1_040_000, None);
+    assert!(store.record_source_db_current(&changed, 1_040_000).unwrap());
+    let current = store.current_observations_for_vehicle(vehicle_id).unwrap();
+    let row = current
+        .iter()
+        .find(|row| row.payload["record_type"] == SOURCE_DB_POSITION_RECORD_TYPE)
+        .unwrap();
+    assert_eq!(row.payload, changed.payload);
 }
 
 #[test]
@@ -119,6 +222,24 @@ fn source_db_current_rejects_null_stale_future_skew_and_invalid_numbers() {
                 .unwrap()
                 .get("battery_level")
                 .is_none()
+        );
+    }
+    for usable in [None, Some(-1), Some(101)] {
+        let mut invalid = sample();
+        invalid.usable_battery_level = usable;
+        assert!(
+            observation(&invalid, 1_010_000)
+                .unwrap()
+                .get("usable_battery_level")
+                .is_none()
+        );
+    }
+    for usable in [0, 100] {
+        let mut edge = sample();
+        edge.usable_battery_level = Some(usable);
+        assert_eq!(
+            observation(&edge, 1_010_000).unwrap()["usable_battery_level"],
+            usable
         );
     }
     for value in [
@@ -150,6 +271,7 @@ fn source_db_current_rejects_null_stale_future_skew_and_invalid_numbers() {
 #[test]
 fn source_db_current_partial_samples_omit_missing_or_invalid_fields_without_inference() {
     let mut partial = sample();
+    partial.usable_battery_level = None;
     partial.ideal_range_km = None;
     partial.est_range_km = None;
     partial.rated_range_km = None;
@@ -175,6 +297,11 @@ fn source_db_current_partial_samples_omit_missing_or_invalid_fields_without_infe
     let ideal_only = observation(&partial, 1_010_000).unwrap();
     assert!(ideal_only.get("est_battery_range_km").is_none());
     assert_eq!(ideal_only["ideal_battery_range_km"], 250.0);
+    partial.ideal_range_km = None;
+    partial.usable_battery_level = Some(68);
+    let usable_only = observation(&partial, 1_010_000).unwrap();
+    assert_eq!(usable_only["usable_battery_level"], 68);
+    assert!(usable_only.get("battery_level").is_none());
 }
 
 #[test]

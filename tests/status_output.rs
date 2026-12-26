@@ -70,6 +70,8 @@ fn status_of_a_refused_head_is_one_json_document() {
     let report: serde_json::Value = serde_json::from_slice(&both)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&both)));
     assert_eq!(report["vehicles"][0]["delivery"]["reason"], "head_refused");
+    // `get` tells a null revision (an unbound build) from a missing key.
+    assert_eq!(report.get("sourceCommit"), Some(&serde_json::json!(tesatlas_hub::source_commit())));
 
     // Asked for, the log lines go to standard error.
     let output = command().env("RUST_LOG", "info").output().expect("status");

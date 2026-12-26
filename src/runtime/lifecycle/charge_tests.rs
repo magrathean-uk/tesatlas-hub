@@ -819,6 +819,68 @@ fn st61_a_charge_proved_by_the_counter_after_a_drive_is_recorded() {
 }
 
 #[test]
+fn st61_an_after_gap_charge_after_a_streamed_drive_uses_the_newest_parked_fix_once() {
+    use super::drive_tests::frame;
+
+    let before_gap = run(&[
+        drive_obs(1, T0 - 2 * MIN, json!("D"), json!(30), 10.0, 999.0, 80, 5.0),
+        frame(2, T0 - MIN, Some("D"), Some(30), 10.005, Some(999.5)),
+        frame(3, T0, Some("P"), None, 10.01, Some(1000.0)),
+        frame(4, T0 + MIN, Some("P"), None, 10.02, Some(1000.0)),
+        // Delivered last, but older than the newest parked fix.
+        frame(5, T0 + 30 * SEC, Some("P"), None, 10.5, Some(1000.0)),
+        disc(6, T0 + 2 * MIN, "offline"),
+        disc(7, T0 + 9 * HOUR, "online"),
+    ]);
+    assert_eq!(before_gap.delta.drives.len(), 1);
+    assert_eq!(before_gap.delta.drives[0].end_date_ms, T0);
+    assert!(before_gap.delta.charges.is_empty());
+
+    let restored = OpenSessionState::decode(&before_gap.state.encode().unwrap()).unwrap();
+    let complete = cv(
+        8,
+        T0 + 9 * HOUR + MIN,
+        "Complete",
+        Some(30.0),
+        Some(90),
+        Some(1000.0),
+    );
+    let inferred = step_one(restored, &complete);
+    assert_eq!(
+        spans(&inferred.delta),
+        vec![(T0, Some(T0 + 9 * HOUR + MIN))]
+    );
+    assert_eq!(energies(&inferred.delta), vec![Some(30.0)]);
+    assert_eq!(inferred.delta.open_charge_samples.len(), 1);
+    let charge = &inferred.delta.charges[0];
+    assert_eq!(
+        (charge.start_latitude, charge.start_longitude),
+        (Some(10.02), Some(20.0))
+    );
+
+    // The same reading again, after a restart: first redelivered, then
+    // reported afresh by the car a minute later.
+    let mut redelivered = complete.clone();
+    redelivered.observation_id = 9;
+    let reported_again = cv(
+        10,
+        T0 + 9 * HOUR + 2 * MIN,
+        "Complete",
+        Some(30.0),
+        Some(90),
+        Some(1000.0),
+    );
+    let mut state = OpenSessionState::decode(&inferred.state.encode().unwrap()).unwrap();
+    for sample in [redelivered, reported_again] {
+        let repeated = step_one(state, &sample);
+        assert!(repeated.delta.charges.is_empty());
+        assert!(repeated.delta.open_charge_samples.is_empty());
+        assert!(repeated.state.open_charge.is_none());
+        state = repeated.state;
+    }
+}
+
+#[test]
 fn st62_an_unchanged_counter_or_an_unchanged_battery_records_nothing() {
     // The counter is the one the snapshot already saw.
     let mut unchanged_counter = parked_after_drive();
@@ -2362,4 +2424,70 @@ fn a_negative_charger_reading_and_a_missing_fix_reach_no_row() {
     assert!(result.delta.positions.is_empty());
     let open = result.state.open_charge.expect("open charge");
     assert_eq!((open.start_latitude, open.start_longitude), (None, None));
+}
+
+#[test]
+fn a_restart_keeps_the_phase_count_and_energy_across_two_phase_switches() {
+    // Five-minute samples at 230 V: (A, reported kW, label, counter kWh,
+    // expected kW, expected session count).
+    let readings = [
+        (16, 11, Some(3), 0.0, 11.04, 3),
+        (16, 4, Some(1), 0.5, 3.68, 1), // measured switch to one phase
+        (3, 1, None, 0.7, 0.69, 1),     // ambiguous: the previous count
+        (16, 11, None, 0.9, 11.04, 3),  // measured switch back to three
+        (6, 4, None, 1.6, 4.14, 3),     // ambiguous: the previous count
+        (6, 4, None, 2.0, 4.14, 3),
+    ];
+    let samples: Vec<LifecycleSample> = (1_i64..)
+        .zip(readings)
+        .map(|(id, (current, power, label, counter, ..))| {
+            let state = if id == 6 { "Complete" } else { "Charging" };
+            let t = T0 + (id - 1) * 5 * MIN;
+            let mut sample = cv(id, t, state, Some(counter), Some(50), None);
+            let charge = &mut sample.payload["provider_raw_json"]["response"]["charge_state"];
+            charge["charger_voltage"] = json!(230);
+            charge["charger_actual_current"] = json!(current);
+            charge["charger_power"] = json!(power);
+            charge["charger_phases"] = json!(label);
+            sample
+        })
+        .collect();
+
+    let mut state = OpenSessionState::new();
+    for (sample, (.., power, phases)) in samples.iter().zip(readings).take(5) {
+        state = step_one(state, sample).state;
+        let open = state.open_charge.as_ref().expect("open charge");
+        let actual = open.last_sample_power_kw.expect("power");
+        assert!((actual - power).abs() < 1e-9, "{actual} != {power}");
+        assert_eq!(open.phase_count, Some(phases));
+    }
+
+    let whole = run(&samples);
+    assert!(whole.state.open_charge.is_none());
+    let [charge] = whole.delta.charges.as_slice() else {
+        panic!("one charge: {:?}", whole.delta.charges);
+    };
+    // Trapezoids of the expected powers, each over one twelfth of an hour.
+    // (7.36 + 2.185 + 5.865 + 7.59 + 4.14) / 12 = 2.2617, stored to 0.01 kWh.
+    assert_eq!(charge.charge_energy_used_kwh, Some(2.26));
+    assert_eq!(charge.charge_energy_added, Some(2.0));
+
+    for split in 1..samples.len() {
+        let first = run(&samples[..split]);
+        let blob = first.state.encode().expect("encode");
+        let restored = OpenSessionState::decode(&blob).expect("decode");
+        // Delivering the committed samples again changes nothing.
+        let again = run_from(restored, &samples[..split]);
+        assert_eq!(again.delta, LifecycleDelta::default(), "split {split}");
+        assert_eq!(again.state.encode().unwrap(), blob, "split {split}");
+        let rest = run_from(again.state, &samples[split..]);
+        let mut rows = first.delta;
+        merge_step_delta(&mut rows, rest.delta);
+        assert_eq!(rows.charges, whole.delta.charges, "split {split}");
+        assert_eq!(
+            rows.open_charge_samples, whole.delta.open_charge_samples,
+            "split {split}"
+        );
+        assert_eq!(rest.state.encode().unwrap(), whole.state.encode().unwrap());
+    }
 }

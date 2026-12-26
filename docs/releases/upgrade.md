@@ -102,6 +102,17 @@ history in the background at once, without waiting for
 `full_rebuild_interval_minutes`; until it finishes `status` shows the earlier
 history, with the rebuild's progress.
 
+This build changes the history projection revision from 8 to 9, so a stored
+basis from revision 8 is rebuilt once. The recorder remains the authoritative
+history. Keep it configured and reachable, keep your Hub backup and allow
+substantial disk space. A full rebuild replaces changed positions outside
+drives in the Hub's local copy. It also retires copies that the recorder has
+deleted or moved into a drive. Periods the Hub recorded itself are kept.
+With `full_rebuild = false`, run the history import yourself. Stopping the Hub
+cleanly during a background rebuild makes it run again at the next start.
+A failed rebuild waits before another attempt. See
+[Background full rebuild](../guides/configuration.md#background-full-rebuild).
+
 ### Data from before schema 78
 
 This build reads schemas 78 to 85. `verify-backup` and `restore-data` accept

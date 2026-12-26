@@ -23,6 +23,7 @@ mod policy;
 mod session;
 mod wire;
 
+pub(crate) use liveness::STABLE_AFTER_FIRST_FRAME;
 pub(crate) use policy::StreamPowerGate;
 use policy::{JitterSource, OsJitter, SystemWallClock, WallClock};
 #[cfg(test)]
