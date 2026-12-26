@@ -126,6 +126,10 @@ pub(crate) fn apply_sample_with_offline_drive_timeout(
     if overtaken_plug(&sample.payload) {
         fresh.charge_session = false;
     }
+    // A position must not repeat a Fleet odometer older than the offline gap.
+    parsed.position_odometer_stale = parsed
+        .stated_odometer_ms
+        .is_some_and(|at| parsed.drive_timestamp_ms.saturating_sub(at) > t_gap_ms);
     let mut delta = LifecycleDelta::default();
     if !fresh.position && !fresh.motion {
         retain_overtaken_position(&mut state, car_id, &parsed, &mut delta)?;
@@ -747,7 +751,7 @@ fn fresh_families(state: &OpenSessionState, parsed: &ParsedSample) -> Families {
             && later_than(parsed.climate_timestamp_ms, state.last_climate_fact_ms),
         odometer: carried.odometer
             && later_than(
-                parsed.vehicle_timestamp_ms,
+                parsed.odometer_time_ms(),
                 state
                     .last_odometer_fact_ms
                     .or(state.last_vehicle_timestamp_ms),
@@ -879,7 +883,7 @@ fn apply_lifecycle_steps(
 
     // Step 4: closes, drive then charge.
     let closed_drive_odometer_untrusted = drive_close_step(state, observation, delta)?;
-    charge_close_step(state, observation, delta)?;
+    let fleet_dip = charge_close_step(state, observation, delta)?;
     // R27: offline closes nothing by itself. The flag on an open drive is
     // informational only; the gap rules judge the drive on the next evidence.
     if observation.reach == Some(Reach::Offline)
@@ -899,7 +903,7 @@ fn apply_lifecycle_steps(
 
     // Step 7: extends.
     drive_fold_step(state, observation, delta)?;
-    charge_sample_step(state, observation, delta)?;
+    charge_sample_step(state, observation, delta, fleet_dip)?;
     charge_ledger_unplug(state, observation);
     describe_charge_transitions(observation, last_sample_ms, delta);
 
@@ -1132,7 +1136,7 @@ fn advance_watermarks(state: &mut OpenSessionState, observation: &Observation<'_
         let watermark = state
             .last_odometer_fact_ms
             .or(state.last_vehicle_timestamp_ms);
-        state.last_odometer_fact_ms = watermark.max(Some(parsed.vehicle_timestamp_ms));
+        state.last_odometer_fact_ms = watermark.max(Some(parsed.odometer_time_ms()));
     }
     if fresh.vehicle_status {
         state.last_vehicle_timestamp_ms = state
@@ -1378,6 +1382,9 @@ struct ParsedSample {
     ideal_range_km: Option<f64>,
     est_range_km: Option<f64>,
     odometer: Option<f64>,
+    /// When a Fleet Telemetry replay says the odometer itself was stated.
+    stated_odometer_ms: Option<i64>,
+    position_odometer_stale: bool,
     elevation: Option<i64>,
     is_climate_on: Option<bool>,
     inside_temp: Option<f64>,
@@ -1410,6 +1417,17 @@ struct ParsedSample {
     battery_heater_no_power: Option<bool>,
     not_enough_power_to_heat: Option<bool>,
 }
+
+impl ParsedSample {
+    /// The group time, unless the odometer has a time of its own.
+    fn odometer_time_ms(&self) -> i64 {
+        self.stated_odometer_ms.unwrap_or(self.vehicle_timestamp_ms)
+    }
+}
+
+/// Root key of a Fleet Telemetry replay row: when its odometer was stated,
+/// which the group time does not show. Only the Hub writes the root.
+pub(crate) const ODOMETER_TIME_KEY: &str = "hub_odometer_time_ms";
 
 /// Smallest and largest value of the public `smallint` columns (C1 R35).
 const SMALLINT_MIN: i64 = -32_768;
@@ -1799,6 +1817,12 @@ fn parse_sample(sample: &LifecycleSample) -> Result<ParsedSample, LifecycleError
         .and_then(|fields| float_field(fields, "odometer"))
         .map(miles_to_km)
         .filter(|odometer| *odometer >= 0.0 && odometer.is_finite());
+    if parsed.provider_feed.as_deref() == Some("fleet_telemetry") {
+        parsed.stated_odometer_ms = root
+            .get(ODOMETER_TIME_KEY)
+            .and_then(Value::as_i64)
+            .filter(|at| (K_EARLIEST_MS..=parsed.vehicle_timestamp_ms).contains(at));
+    }
     let pressure = |key: &str| scaled_field(vehicle_state, key, 1, 0.0, 999.9);
     parsed.tpms_pressure_fl = pressure("tpms_pressure_fl");
     parsed.tpms_pressure_fr = pressure("tpms_pressure_fr");

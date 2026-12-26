@@ -400,3 +400,84 @@ fn a_gear_that_is_no_longer_stated_does_not_keep_the_drive() {
     assert_eq!(report.drives_closed, 1);
     assert_eq!(spans(&stored.drives), [(T0 + MINUTE, T0 + 9 * MINUTE)]);
 }
+
+/// One AC charge in Park, read every 30 seconds until `Complete`. The counter is
+/// given in hundredths of a kWh.
+fn parked_ac_charge(counters: &[i64]) -> Vec<Vec<u8>> {
+    let mut recording: Vec<_> = counters
+        .iter()
+        .zip(0..)
+        .map(|(hundredths, step)| {
+            let mut data = json!({
+                "DetailedChargeState": detailed("Charging"),
+                "DCChargingEnergyIn": number(*hundredths as f64 / 100.0),
+                "ACChargingPower": number(11.0), "Odometer": number(1000.0),
+            });
+            if step == 0 {
+                data["Gear"] = gear("P");
+                data["FastChargerPresent"] = json!({"booleanValue": false});
+            }
+            signals(T0 + step * 30 * SECOND, data)
+        })
+        .collect();
+    recording.push(state(T0 + counters.len() as i64 * 30 * SECOND, "Complete"));
+    recording
+}
+
+/// From 0 to 20 kWh, four falls of `fall` hundredths, then up to 21 kWh.
+fn declining_counters(fall: i64) -> Vec<i64> {
+    let mut counters: Vec<_> = (0..=2000).step_by(10).collect();
+    counters.extend((1..=4).map(|step| 2000 - step * fall));
+    counters.extend((2000 - 4 * fall + 4..=2100).step_by(4));
+    counters
+}
+
+/// The charges are those of `expected`, as start, end and energy, and a second
+/// replay changes nothing.
+fn assert_charges_once(recording: &[Vec<u8>], expected: &[(i64, i64, f64)]) {
+    let (home, report, stored) = run(recording);
+    let charges = oldest_first(&stored.charges);
+    let energies: Vec<_> =
+        charges.iter().map(|row| row["charge_energy_added"].as_f64().unwrap()).collect();
+    assert_eq!(charges.len(), expected.len(), "{energies:?}");
+    assert_eq!(report.charges_closed, expected.len());
+    for ((row, energy), (start, end, kwh)) in charges.iter().zip(energies).zip(expected) {
+        assert_eq!(row["start_date_ms"], *start);
+        assert_eq!(row["end_date_ms"], *end);
+        assert!((energy - kwh).abs() < 1e-9, "{energy} is not {kwh}");
+    }
+    assert_changes_nothing(recording, &store_dir(&home));
+}
+
+fn assert_one_ac_charge(counters: &[i64]) {
+    let end = T0 + counters.len() as i64 * 30 * SECOND;
+    assert_charges_once(&parked_ac_charge(counters), &[(T0, end, 21.0)]);
+}
+
+#[test]
+fn ac_counter_declining_in_dips_keeps_one_charge() {
+    assert_one_ac_charge(&declining_counters(2));
+}
+
+#[test]
+fn ac_counter_declining_just_beyond_a_dip_keeps_one_charge() {
+    assert_one_ac_charge(&declining_counters(6));
+}
+
+/// Controls: a fall to zero, and a large fall well above it, are new sessions.
+#[test]
+fn ac_counter_reset_or_large_fall_begins_another_charge() {
+    for (fallen, last) in [(0, 100), (1200, 1300)] {
+        let mut counters: Vec<_> = (0..=2000).step_by(10).collect();
+        let first_end = T0 + (counters.len() as i64 - 1) * 30 * SECOND;
+        counters.extend((fallen..=last).step_by(10));
+        let end = T0 + counters.len() as i64 * 30 * SECOND;
+        assert_charges_once(
+            &parked_ac_charge(&counters),
+            &[
+                (T0, first_end, 20.0),
+                (first_end + 30 * SECOND, end, last as f64 / 100.0),
+            ],
+        );
+    }
+}
