@@ -107,6 +107,8 @@ include!("tests/loop_drain.rs");
 include!("tests/credential_integration.rs");
 include!("tests/credential_stop_and_retry.rs");
 include!("tests/stream_drain_and_leases.rs");
+include!("tests/publication_failure_log.rs");
+include!("tests/drain_delivery.rs");
 include!("tests/quiet_stream_sleep.rs");
 include!("tests/supervised_fix2.rs");
 include!("tests/late_denial.rs");

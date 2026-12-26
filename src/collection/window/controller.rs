@@ -203,6 +203,9 @@ struct Inner {
     always_on: AlwaysOnState,
 }
 
+#[path = "delivery_note.rs"]
+mod delivery_note;
+
 /// What always-on collection keeps between ticks.
 #[derive(Debug, Default)]
 struct AlwaysOnState {
@@ -216,6 +219,9 @@ struct AlwaysOnState {
     settled: std::collections::BTreeMap<String, String>,
     /// When (monotonic) the store was last checked for a seal.
     checked_mono: Option<u64>,
+    /// When (monotonic) the store was last looked over for cars that cannot
+    /// be fetched; `None` asks for a look at once.
+    delivery_noted_mono: Option<u64>,
     /// The busy claim was logged; cleared once the claim is taken.
     busy_logged: bool,
     /// The host-wide claim on the stored Tesla login (H4 and H5 of the second
@@ -730,6 +736,9 @@ impl WindowController {
                 }
                 if !report.sealed.is_empty() {
                     self.coverage_sealed.store(true, Ordering::SeqCst);
+                    // A seal refuses the head until it is published again:
+                    // note when that wait began.
+                    inner.always_on.delivery_noted_mono = None;
                 }
             }
             Err(error) => tracing::warn!(
@@ -1363,6 +1372,11 @@ impl WindowController {
                 return Ok(Phase::Closed);
             }
             self.seal_always_on(&mut inner, session_closed);
+            let look = self.delivery_look_due(&mut inner);
+            drop(inner);
+            if look {
+                self.note_delivery();
+            }
             return Ok(Phase::Open);
         }
         if inner.fault {

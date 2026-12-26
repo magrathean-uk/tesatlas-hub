@@ -926,7 +926,9 @@ impl HubStore {
                 )
                 .map_err(StoreError::Query)?;
         }
-        transaction.commit().map_err(StoreError::Query)
+        transaction.commit().map_err(StoreError::Query)?;
+        self.note_publication_failure(claim.vehicle_id, now_ms);
+        Ok(())
     }
 
     pub fn release_export_outbox(&self, claim: &ExportOutboxClaim) -> Result<(), StoreError> {

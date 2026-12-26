@@ -83,9 +83,14 @@ fn build_status_report(
             "batteryLevel": current.battery_level,
             "locationName": current.location_name,
             "telemetryStatus": current.telemetry_status,
+            "delivery": store.car_delivery(vehicle.vehicle_id).ok(),
         }));
     }
     let vehicle = (vehicle_summaries.len() == 1).then(|| vehicle_summaries[0].clone());
+    // Cars with closed sessions and no published history are in no list above.
+    let unpublished = store.unpublished_cars_with_sessions()?.into_iter().map(|vehicle_id| {
+        serde_json::json!({ "vehicleId": vehicle_id, "delivery": store.car_delivery(vehicle_id).ok() })
+    }).collect::<Vec<_>>();
     let credentials = tesatlas_hub::auth::credential_sign_in::credential_status(store, &config.data_dir, now_ms)?;
     let legacy_credentials = &credentials.legacy_credentials;
     let fleet_credentials = &credentials.fleet_credentials;
@@ -174,6 +179,9 @@ fn build_status_report(
     }
     if let Some(violation) = cadence_violation {
         report["collectorCadenceError"] = serde_json::to_value(violation.report())?;
+    }
+    if !unpublished.is_empty() {
+        report["unpublishedCars"] = unpublished.into();
     }
     match store.recorder_progress(config, now_ms) {
         Ok(Some(progress)) => report["recorderProgress"] = serde_json::to_value(progress)?,

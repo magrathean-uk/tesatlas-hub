@@ -420,13 +420,97 @@ fn recording_check_answers_from_the_configuration_without_a_store() {
     assert_eq!(crate::answer_recording_check(&path, &mut stdout), 1);
     assert_eq!(
         String::from_utf8(stdout).expect("line"),
-        "{\"recording\":\"failed\",\"reasons\":[\"not_always_on\"],\"oldestContactAgeSeconds\":null}\n",
+        "{\"recording\":\"failed\",\"reasons\":[\"not_always_on\"],\"oldestContactAgeSeconds\":null,\"delivery\":\"unknown\",\"deliveryReasons\":[]}\n",
     );
     let missing = tesatlas_hub::runtime::recording_check::check(&temporary.path().join("none.toml"));
     assert_eq!(
         serde_json::to_string(&missing).expect("line"),
-        r#"{"recording":"unknown","reasons":["config_unreadable"],"oldestContactAgeSeconds":null}"#,
+        r#"{"recording":"unknown","reasons":["config_unreadable"],"oldestContactAgeSeconds":null,"delivery":"unknown","deliveryReasons":[]}"#,
     );
+}
+
+/// A full 1.x lineage, as the service leaves it: changes queued, a fresh base
+/// asked for and the wait marked.
+#[cfg(unix)]
+#[test]
+fn status_and_recording_check_report_a_car_that_cannot_be_fetched() {
+    let (temporary, store, config, vehicle) = recording_hub(1);
+    let fetchable = serde_json::json!({ "fetchable": true, "reason": null, "notSinceMs": null });
+    assert_eq!(status(temporary.path(), &config, real_now_ms())["vehicles"][0]["delivery"], fetchable);
+    store.create_pairing("synthetic", 0, i64::MAX).and_then(|invitation| {
+        store.claim_pairing(invitation.pairing_id, invitation.secret(), "synthetic phone", real_now_ms())
+    }).expect("paired");
+
+    let since = real_now_ms() - 3 * 60 * 60 * 1_000;
+    let digest = store.v2_head(vehicle).expect("head").expect("base").2.to_string();
+    let connection = sql(&store);
+    connection.execute(
+        "INSERT INTO sync_mutations(vehicle_id, revision, entity, entity_id, car_id,
+             operation, payload_json, published, claimed_until_ms)
+         VALUES (?1, 900001, 'drive', 1, 1, 'upsert', '{}', 0, 0)",
+        params![vehicle.to_string()],
+    ).expect("queued change");
+    for (key, value) in [
+        (format!("v2_lineage_rebase:{vehicle}"), format!(
+            r#"{{"format":1,"head_digest":"{digest}","state":"requested","reason":"synthetic","next_attempt_ms":0}}"#
+        )),
+        (format!("delivery_waiting:1.x:{vehicle}"), format!(
+            r#"{{"head":"1.x:{digest}","reason":"lineage_full","sinceMs":{since},"seenMs":{since}}}"#
+        )),
+    ] {
+        connection.execute("INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)", params![key, value])
+            .expect("metadata");
+    }
+    let report = status(temporary.path(), &config, real_now_ms());
+    assert_eq!(report["vehicles"][0]["delivery"], serde_json::json!({
+        "fetchable": false, "reason": "lineage_full", "notSinceMs": since,
+    }));
+
+    let read_only = HubStore::open_read_only(temporary.path()).expect("read-only store");
+    let report = recording(&read_only, &config);
+    assert_eq!(report.reasons, Vec::<&str>::new());
+    assert_eq!(report.delivery_reasons, ["delivery_stalled"]);
+    assert_eq!(report.exit_status(), 1);
+}
+
+/// An imported car that never got a 1.x base is in no published list and has
+/// no collector state.
+#[cfg(unix)]
+#[test]
+fn a_car_that_was_never_published_is_judged_too() {
+    use tesatlas_hub::db::{IMPORT_SOURCE_KIND, SourceDescriptor, VehicleDescriptor};
+    let (temporary, store, config, _vehicle) = recording_hub(1);
+    store.create_pairing("synthetic", 0, i64::MAX).and_then(|invitation| {
+        store.claim_pairing(invitation.pairing_id, invitation.secret(), "synthetic phone", real_now_ms())
+    }).expect("paired");
+    let source = store.register_source(&SourceDescriptor::new(IMPORT_SOURCE_KIND, "second"), real_now_ms())
+        .expect("source");
+    let second = store.register_vehicle(&VehicleDescriptor::new(source.source_id, "2"), real_now_ms())
+        .expect("vehicle").vehicle_id;
+    assert_eq!(recording(&store, &config).delivery, tesatlas_hub::runtime::recording_check::Delivery::Ok,
+        "nothing closed yet");
+    sql(&store).execute(
+        "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+         VALUES (?1, 1, 1, '{\"end_date_ms\":1}')",
+        params![second.to_string()],
+    ).expect("closed drive");
+    let report = recording(&store, &config);
+    assert_eq!(report.delivery, tesatlas_hub::runtime::recording_check::Delivery::Waiting);
+
+    let since = real_now_ms() - 3 * 60 * 60 * 1_000;
+    sql(&store).execute(
+        "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)",
+        params![format!("delivery_waiting:1.x:{second}"),
+            format!(r#"{{"head":"1.x:unpublished","reason":"not_published","sinceMs":{since},"seenMs":{since}}}"#)],
+    ).expect("mark");
+    let report = recording(&store, &config);
+    assert_eq!(report.delivery_reasons, ["delivery_stalled"]);
+    let report = status(temporary.path(), &config, real_now_ms());
+    assert_eq!(report["vehicles"].as_array().expect("vehicles").len(), 1);
+    assert_eq!(report["unpublishedCars"], serde_json::json!([{
+        "vehicleId": second,
+        "delivery": { "fetchable": false, "reason": "not_published", "notSinceMs": since },
+    }]));
 }
 
 #[test]

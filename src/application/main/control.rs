@@ -67,19 +67,23 @@ async fn run_cli(cli: Cli) -> ExitCode {
     // Opt-in error reporting: a no-op unless built with the `sentry` feature
     // and TESATLAS_HUB_SENTRY_DSN is set.
     let _telemetry = tesatlas_hub::runtime::telemetry::init();
+    // The Mac app reads both streams of `status` through one pipe and decodes
+    // all of it, so `status` logs only when `RUST_LOG` asks.
+    let quiet = matches!(&cli.command, Command::Status);
     let filter = if dev::enabled() {
         EnvFilter::new("off")
     } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+        EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new(if quiet { "off" } else { "info" }))
     };
     let logging = tracing_subscriber::fmt::layer()
         .with_ansi(std::io::stderr().is_terminal())
         .with_target(false);
-    // `preflight` answers with one JSON document on stdout, which the app and
-    // scripts decode; its log lines (an orphan keyring moved aside) go to
-    // stderr (NOW-FIX P2).
+    // `preflight` and `status` answer with one JSON document on stdout, which
+    // the app and scripts decode; their log lines (an orphan keyring moved
+    // aside) go to stderr (NOW-FIX P2).
     #[cfg(unix)]
-    let json_answer = matches!(&cli.command, Command::Preflight { .. });
+    let json_answer = matches!(&cli.command, Command::Preflight { .. } | Command::Status);
     #[cfg(not(unix))]
     let json_answer = false;
     if json_answer || matches!(&cli.command,
@@ -137,7 +141,7 @@ fn answer_recording_check(config_path: &Path, stdout: &mut impl std::io::Write) 
     let report = recording_check::check(config_path);
     let written = serde_json::to_string(&report)
         .is_ok_and(|line| writeln!(stdout, "{line}").is_ok());
-    u8::from(!(written && report.recording == recording_check::Verdict::Ok))
+    if written { report.exit_status() } else { 1 }
 }
 
 /// The exit status of a finished `setup-fleet` verb. A refusal is the

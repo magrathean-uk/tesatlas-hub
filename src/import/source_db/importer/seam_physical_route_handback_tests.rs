@@ -2801,3 +2801,6 @@ fn pg4_handback_crash_points_keep_only_complete_catalogue_prefixes() {
         assert!(!fixture.store.has_handback_candidates().unwrap());
     }
 }
+
+#[path = "delivery_state_tests.rs"]
+mod delivery_state;

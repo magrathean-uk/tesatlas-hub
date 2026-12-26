@@ -883,6 +883,13 @@ const LEDGER: &[Pin] = &[
             "The store's memory of a refresh gains a test-only read fault and a test-only query. No import, publication, row form or pack changes",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "7b5682b7809c2ab4328997255a734726e5ea4d12276f55a40137941cc548f0b2",
+        decision: Decision::NoOutputChange(
+            "Delivery marks track how long a closed session cannot be fetched, discount unobserved time and retain the last reason across a failed publication. Only the report uses these hub_metadata marks. They change no imported rows, seals or published packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -993,6 +1000,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "e717ed47a6f4ea7adb1b47abe695788c14c31cd158e19d044dd9e812152d2074",
     "a68a25743bd84e67f0a1e59688115e82200a60f7f7246c34c49efa1acf630a52",
     "5874abf9f4b6f571387e9859d5d844b9e5dc60a3ef565ef6e365e30ede348db3",
+    "784a1d1d4b7ce51456e0b65f00e4008a3d5802a68d49e3633796d40d71f51e6c",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
