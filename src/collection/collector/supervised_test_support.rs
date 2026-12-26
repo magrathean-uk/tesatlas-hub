@@ -172,6 +172,11 @@ impl SupervisedCollectorTestSeam {
         *self.scheduler_clock.lock().expect("scheduler clock") = Some(Arc::clone(clock));
     }
 
+    /// Build the loops' scheduler with `pricing` instead of the published one.
+    fn select_fleet_pricing(&self, pricing: crate::config::FleetPricing) {
+        *self.fleet_pricing.lock().expect("fleet pricing") = Some(pricing);
+    }
+
     /// Record the runs' intake latencies into `recorder`, as window `seq`'s.
     fn select_intake(&self, recorder: &'static IntakeRecorder, seq: u64) {
         *self.intake.lock().expect("intake") = Some((recorder, seq));
@@ -232,6 +237,26 @@ fn supervised_test_scheduler_clock() -> Option<Arc<dyn CollectorClock>> {
         .ok()
         .flatten()
         .map(|clock| clock as Arc<dyn CollectorClock>)
+}
+
+/// The Fleet policy of the loops' scheduler: the cadence's, at the published
+/// pricing.
+#[cfg(not(test))]
+fn supervised_fleet_policy(cadence: &CollectorCadence) -> crate::config::FleetPolicy {
+    cadence.fleet_policy()
+}
+
+/// As above, but at the pricing a test selected.
+#[cfg(test)]
+fn supervised_fleet_policy(cadence: &CollectorCadence) -> crate::config::FleetPolicy {
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .try_with(|seam| *seam.fleet_pricing.lock().expect("fleet pricing"))
+        .ok()
+        .flatten()
+        .map_or_else(
+            || cadence.fleet_policy(),
+            |pricing| crate::config::FleetPolicy::resolve(&cadence.fleet, pricing),
+        )
 }
 
 /// The instant the loops measure their own cadence on (iteration starts, the ordinary

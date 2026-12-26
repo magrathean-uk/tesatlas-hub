@@ -57,7 +57,7 @@ extension OnboardingWindowController {
             arguments: [fleetDollars(cents: figures.monthlyCapCents)])
         if figures.isCovered(by: .serviceDefaults) {
             text += " " + HubL10n.text("hub.fleetSetup.consent.capDefault",
-                fallback: "That is Tesla's $10.00 monthly discount; with these settings it is reached around day 14 of a month.")
+                fallback: "That is Tesla's $10.00 monthly discount; with these settings it is reached around day 24 of a month.")
         }
         return text
     }
@@ -93,7 +93,7 @@ extension OnboardingWindowController {
             fallback: "Hub's figures changed while this page was open, so nothing was accepted. Read the figures below and accept them again.")
     }
 
-    /// Set-up itself lists the cars (the redeem and `discover`): Tesla bills those as state checks.
+    /// Set-up itself lists the cars (the redeem and `discover`): where Tesla bills lists, it bills those as state checks.
     static var fleetSetUpRequestsText: String {
         HubL10n.text("hub.fleetSetup.consent.setUp",
             fallback: "Setting up makes a few list requests, which Tesla bills at the same price as a state check: signing in lists your cars once, and so does each Find My Car.")

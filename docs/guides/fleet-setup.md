@@ -34,8 +34,8 @@ sign-in and car discovery each need the window to be Open.
   has a verified email address and multi-factor authentication.
 - A domain you control, able to serve one static file over HTTPS (step 2).
   Nothing connects to your Hub.
-- A payment method and a billing limit on the developer account. Polling is
-  billed by Tesla.
+- A payment method and a billing limit on the developer account. Tesla bills
+  the vehicle data reads that polling makes.
 - The Tesla account region: North America and Asia-Pacific, Europe, Middle East
   and Africa, or China. Choose the account's region, not the car's present
   location. China uses a separate Tesla.cn account and application.
@@ -111,9 +111,9 @@ address Tesla redirects your browser to, and pass both with the `binding` that
 and not sent. A grant that lacks either scope is refused and nothing
 is stored; sign in again and allow both.
 
-The sign-in lists your cars, and Tesla bills that request, which is why the
-consent comes first. If the list fails after the login is stored, the app offers
-to retry the discovery without signing in again.
+The sign-in lists your cars; Tesla does not bill that list. The consent still
+comes first, because the polling that follows is billed. If the list fails after
+the login is stored, the app offers to retry the discovery without signing in again.
 
 ## 6. Choose the car and start
 

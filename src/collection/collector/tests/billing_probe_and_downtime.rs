@@ -17,7 +17,7 @@ enum R3ProbeAnswer {
 
 /// A Fleet bed whose account is `BillingSuspended` by a 402 on its second list.
 async fn r3_billing_suspended_bed() -> FleetBed {
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "asleep").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "asleep").await;
     bed.tick().await;
     bed.fake.list_status.store(402, Ordering::SeqCst);
     bed.advance(Duration::from_secs(600));
@@ -275,7 +275,7 @@ async fn c3_r3_01_f2_2_a_successful_probe_whose_commit_failed_is_probed_again_af
 async fn c3_r3_02_ct46_a_restart_in_a_new_month_probes_a_stored_billing_suspension_at_the_first_tick()
  {
     // CORE_W0 is 2025-10-09 07:33:20 UTC; 2025-10-31 22:00:00 UTC is 1_948_000 s on.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "asleep").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "asleep").await;
     bed.tick().await;
     bed.advance(Duration::from_secs(1_948_000));
     bed.fake.list_status.store(402, Ordering::SeqCst);

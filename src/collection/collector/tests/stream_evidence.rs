@@ -1078,7 +1078,7 @@ async fn t2_a_gated_read_the_real_gate_does_not_confirm_sends_nothing_and_counts
     // the account would enter `CapReached` for a read that sends nothing (R27, R36).
     let mut capped = Core::with_fleet(
         crate::config::CollectorMode::FleetPolling,
-        k7_policy(0, crate::config::FLEET_PRICING),
+        k7_policy(0, k7_billed_state_pricing()),
     );
     first_read_parked(&mut capped);
     let capped_ledger = capped.scheduler.request_ledger();

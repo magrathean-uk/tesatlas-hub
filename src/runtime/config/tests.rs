@@ -735,32 +735,33 @@ fn ct1_fleet_polling_table_defaults_depend_on_whether_state_checks_are_billed() 
     );
 
     let cadence = absent.collector.cadence().unwrap();
-    assert!(FLEET_PRICING.state_billed());
-    let billed = cadence.fleet_policy();
-    assert_eq!(billed.pricing, FLEET_PRICING);
+    // Tesla does not charge a vehicle list (page read on 2026-12-25).
+    assert!(!FLEET_PRICING.state_billed());
+    let free = cadence.fleet_policy();
+    assert_eq!(free.pricing, FLEET_PRICING);
     assert_eq!(
-        billed.intervals,
+        free.intervals,
         FleetIntervals {
             driving: secs(30),
             charging: secs(120),
             updating: secs(300),
             online: secs(120),
-            state_check: secs(600),
-            inventory: secs(3_600),
+            state_check: secs(30),
+            inventory: secs(300),
         }
     );
-    assert_eq!(billed.monthly_cap_cents, 1_000);
+    assert_eq!(free.monthly_cap_cents, 1_000);
 
-    let free_pricing = FleetPricing {
-        state: None,
+    let billed_pricing = FleetPricing {
+        state: Some(500),
         ..FLEET_PRICING
     };
-    let free = FleetPolicy::resolve(&cadence.fleet, free_pricing);
-    assert!(!free_pricing.state_billed());
-    assert_eq!(free.intervals.state_check, secs(30));
-    assert_eq!(free.intervals.inventory, secs(300));
-    assert_eq!(free.intervals.driving, secs(30));
-    assert_eq!(free.monthly_cap_cents, 1_000);
+    let billed = FleetPolicy::resolve(&cadence.fleet, billed_pricing);
+    assert!(billed_pricing.state_billed());
+    assert_eq!(billed.intervals.state_check, secs(600));
+    assert_eq!(billed.intervals.inventory, secs(3_600));
+    assert_eq!(billed.intervals.driving, secs(30));
+    assert_eq!(billed.monthly_cap_cents, 1_000);
 }
 
 #[test]
@@ -769,7 +770,7 @@ fn ct1_published_fleet_rates_are_the_ones_of_2026_10_11() {
         FLEET_PRICING,
         FleetPricing {
             data: 500,
-            state: Some(500),
+            state: None,
             wake: 50,
             command: 1_000,
             signal: 150_000,

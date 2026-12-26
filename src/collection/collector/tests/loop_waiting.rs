@@ -1043,6 +1043,8 @@ impl FleetLoopBed {
             let lists = Arc::clone(&fake.lists);
             seam.set_requests_probe(Arc::new(move || lists.load(Ordering::SeqCst)));
         }
+        // The loop's tests count on a reservation for each list.
+        seam.select_fleet_pricing(k7_billed_state_pricing());
         setup(&seam);
         let task_store = store.clone();
         let task_seam = Arc::clone(&seam);

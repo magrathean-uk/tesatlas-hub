@@ -317,6 +317,9 @@ struct SupervisedCollectorTestSeam {
     /// The clock the loops' scheduler is built on instead of the system clock, when a
     /// test selects one.
     scheduler_clock: std::sync::Mutex<Option<Arc<ManualClock>>>,
+    /// The pricing the loops' scheduler is built with instead of the published
+    /// one, when a test selects one.
+    fleet_pricing: std::sync::Mutex<Option<crate::config::FleetPricing>>,
     /// The intake latency recorder and window a run uses instead of the process's
     /// and the window gate's, when a test selects them (M04-T11).
     intake: std::sync::Mutex<Option<(&'static IntakeRecorder, u64)>>,

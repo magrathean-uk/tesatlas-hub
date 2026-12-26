@@ -89,8 +89,8 @@ final class FleetSignInFlowTests: XCTestCase {
         XCTAssertTrue(terms.contains("every 30 seconds"), "the cadence is shown")
         XCTAssertTrue(terms.contains("$0.002"), "the price is shown")
         XCTAssertTrue(terms.contains("$10.00"), "the monthly cap is shown")
-        XCTAssertTrue(terms.contains("Setting up makes a few list requests, which Tesla bills at the same price as a state check"),
-                      "set-up's own billed lists are stated")
+        XCTAssertTrue(terms.contains("Tesla does not bill a state check or a list of your cars."), "lists are free")
+        XCTAssertFalse(terms.contains("Setting up makes a few list requests"), "no billed list is claimed")
         XCTAssertEqual(window.continueTitleForTests, "Accept and Continue")
         XCTAssertFalse(window.continueEnabledForTests)
         window.continueForTests()
@@ -809,10 +809,10 @@ final class FleetSignInFlowTests: XCTestCase {
         try fixture.waitUntil { fixture.window.fleetStepForTests == .consent && !fixture.window.isBusyForTests && fixture.window.fleetConsentAnswerForTests != nil }
         let shown = fixture.labels().joined(separator: "\n")
         for figure in ["a driving car every 30 seconds", "a charging car every 2 minutes", "an awake car every 2 minutes",
-                       "a car that is updating every 5 minutes", "checks a sleeping car every 10 minutes",
-                       "lists your cars every hour", "$1 for every 500 vehicle-data requests ($0.002 each)",
-                       "A state check or a list of your cars is billed at the same price.",
-                       "when its requests reach $10.00", "around day 14 of a month"] {
+                       "a car that is updating every 5 minutes", "checks a sleeping car every 30 seconds",
+                       "lists your cars every 5 minutes", "$1 for every 500 vehicle-data requests ($0.002 each)",
+                       "Tesla does not bill a state check or a list of your cars.",
+                       "when its requests reach $10.00", "around day 24 of a month"] {
             XCTAssertTrue(shown.contains(figure), figure)
         }
     }
@@ -837,7 +837,7 @@ final class FleetSignInFlowTests: XCTestCase {
             XCTAssertTrue(shown.contains(figure), figure)
         }
         XCTAssertFalse(shown.contains("$10.00"), "not the default cap")
-        XCTAssertFalse(shown.contains("day 14"), "the default's day is not claimed for other figures")
+        XCTAssertFalse(shown.contains("day 24"), "the default's day is not claimed for other figures")
         XCTAssertNotNil(fixture.view(identifier: "onboarding.fleet.consent-accept"))
         let read = try XCTUnwrap(fixture.runner.calls.last { $0.verb == "figures" })
         XCTAssertEqual(read.arguments, ["--config", fixture.controller.maintenanceConfigPath.path, "setup-fleet", "figures"])
@@ -920,12 +920,12 @@ final class FleetSignInFlowTests: XCTestCase {
         XCTAssertTrue(try confirmed(FleetFlowRunner.figures { _ in }))
         XCTAssertTrue(try confirmed(FleetFlowRunner.figures { $0["collectionIntervalSeconds"] = 300 }))
         let polling: [String: Any] = ["driving": 31, "charging": 120, "updating": 300, "online": 120,
-                                      "stateCheck": 600, "inventory": 3_600]
-        let dataPrice: [String: Any] = ["data": 400, "state": 500]
-        let listFree: [String: Any] = ["data": 500, "state": NSNull()]
+                                      "stateCheck": 30, "inventory": 300]
+        let dataPrice: [String: Any] = ["data": 400, "state": NSNull()]
+        let listBilled: [String: Any] = ["data": 500, "state": 500]
         let changed: [(name: String, key: String, value: Any)] = [
             ("cap", "monthlyCapCents", 1_001), ("driving", "pollingSeconds", polling),
-            ("data price", "requestsPerDollar", dataPrice), ("list not billed", "requestsPerDollar", listFree),
+            ("data price", "requestsPerDollar", dataPrice), ("list billed", "requestsPerDollar", listBilled),
             ("unknown field", "wakeRequestsPerDollar", 500)
         ]
         for change in changed {
@@ -943,9 +943,9 @@ final class FleetSignInFlowTests: XCTestCase {
             HubFleetConsentFigures.reading(result: .success(FleetFlowRunner.figures(change)))
         }
         XCTAssertEqual(reading { _ in }, .figures(.serviceDefaults))
-        var free = HubFleetConsentFigures.serviceDefaults
-        free.stateRequestsPerDollar = nil
-        XCTAssertEqual(reading { $0["requestsPerDollar"] = ["data": 500, "state": NSNull()] as [String: Any] }, .figures(free))
+        var billed = HubFleetConsentFigures.serviceDefaults
+        billed.stateRequestsPerDollar = 500
+        XCTAssertEqual(reading { $0["requestsPerDollar"] = ["data": 500, "state": 500] }, .figures(billed))
         XCTAssertEqual(reading { $0["wakeRequestsPerDollar"] = 500 }, .unreadable(field: "wakeRequestsPerDollar"))
         XCTAssertEqual(reading { $0["provider"] = "legacy" }, .unreadable(field: "provider"))
         XCTAssertEqual(reading { $0["monthlyCapCents"] = nil }, .unreadable(field: "monthlyCapCents"))
@@ -1237,8 +1237,8 @@ private final class FleetFlowRunner: HubCommandRunning, @unchecked Sendable {
         var answer: [String: Any] = [
             "provider": "fleet", "collectionIntervalSeconds": 0,
             "pollingSeconds": ["driving": 30, "charging": 120, "updating": 300, "online": 120,
-                               "stateCheck": 600, "inventory": 3_600],
-            "requestsPerDollar": ["data": 500, "state": 500], "monthlyCapCents": 1_000
+                               "stateCheck": 30, "inventory": 300],
+            "requestsPerDollar": ["data": 500, "state": NSNull()] as [String: Any], "monthlyCapCents": 1_000
         ]
         change(&answer)
         return String(decoding: try! JSONSerialization.data(withJSONObject: answer, options: [.sortedKeys]), as: UTF8.self)

@@ -415,7 +415,7 @@ polling collect in this version.
 |---|---|---|
 | Legacy (default) | `provider = "legacy"` and `owner_api_base_url` at one of Tesla's Owner API origins | The Owner API on Tesla's own host and the legacy stream. Requests are not billed. |
 | Provider | `provider = "legacy"` and `owner_api_base_url` at any other origin | Collects nothing yet. It is meant for an Owner-API-compatible service at that URL, but this version has no way to enter or store that service's token, and never sends it a Tesla login. |
-| Fleet polling | `provider = "fleet"` | Consented requests to Tesla's Fleet API with your own application. Tesla bills each request. |
+| Fleet polling | `provider = "fleet"` | Consented requests to Tesla's Fleet API with your own application. Tesla bills data reads, not the list of your cars. |
 
 The mode follows the origin of `owner_api_base_url`: scheme, host and port. Case, a
 trailing dot or slash, the path and an explicit default port (`:443`) do not
@@ -689,30 +689,47 @@ driving_poll_seconds = 30
 charging_poll_seconds = 120
 updating_poll_seconds = 300
 online_poll_seconds = 120
-# state_poll_seconds      default 600 while Tesla bills state checks, otherwise 30
-# inventory_poll_seconds  default 3600 while Tesla bills lists, otherwise 300
+# state_poll_seconds      default 30
+# inventory_poll_seconds  default 300
 monthly_cap_cents = 1000           # 0 stops all scheduled paid requests
 ```
 
-Tesla bills every request that gets a status below 500, so Fleet polling has a local
+Tesla bills a charged request that gets a status below 500, so Fleet polling has a local
 monthly cap on its gross cost, `monthly_cap_cents` (default 1,000 cents, equal to
-Tesla's monthly discount). With the defaults a month of ordinary use is about $22 gross,
-so collection stops around day 14 of the month. Raise the cap, widen the intervals
-or accept the stop. Tesla's own billing limit stays the authoritative cap. Tesla's
-published rates are 500 data requests per dollar, 1,000 commands, 50 wakes and 150,000
-streamed signals. The Hub sends no command or wake and uses no Fleet streaming. It
-treats state checks as billed like data until Tesla's pricing category for the list
-and vehicle endpoints has been recorded.
+Tesla's monthly discount). The list of your cars, which is also how the Hub checks
+whether a car is asleep, is not charged: Tesla's
+[vehicle endpoints page](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints)
+said so on 2026-12-25. Vehicle data reads are charged.
+
+An ordinary month (one hour of driving, two of charging and four parkings a day) is
+216 reads a day, about $13.40 gross over 31 days, so the default cap stops collection
+around day 24. To cover such a month, set `monthly_cap_cents` to 1,340 or more, for
+example 1,500; after Tesla's $10 discount that month costs about $3.40, if nothing else
+on your account uses the discount. Otherwise widen the intervals or accept the stop.
+The figure is an estimate: each time the Hub sees a car wake it may read its data, so
+a car that wakes often costs more.
+
+A state check never wakes a car, so it is made every 30 seconds by default: a wake is
+seen within about that time. One list covers every car, so this is two requests a
+minute however many cars you have. Shorter checks also see more short wakes than a
+long interval would, and each can lead to charged reads; raise `state_poll_seconds` to
+see fewer. When the cap is reached the checks stop too.
+
+Tesla's billing limit stays the authoritative cap. Tesla's published rates are 500 data
+requests per dollar, 1,000 commands, 50 wakes and 150,000 streamed signals. The Hub
+sends no command or wake and uses no Fleet streaming. Requests that an earlier version
+counted as billed state checks stay in the counts but no longer add to the cost.
 
 The Hub counts and costs every scheduled request by category (data, state, wake and
 command) for each UTC calendar month, in every collector mode, and enforces the cap in
 Fleet polling. It keeps the counts, the month's gross and net cost (net is gross less
 Tesla's $10 discount, which is never used for the cap), a projection and the date polling
-is expected to stop in its own tables, but does not yet show them (see below). A request
-is sent only when the cap allows it and a reservation for it has been stored, so a crash can lose at
-most a block of 20 requests of count (the next start counts a reserved request as sent and
-billed, at most $0.04 of over-estimate per category). When the cap is reached, collection
-stops until the next month, until the cap is raised and the Hub restarted, or until you
+is expected to stop in its own tables, but does not yet show them (see below). A charged
+request is sent only when the cap allows it and a reservation for it has been stored, so a
+crash can lose at most a block of 20 requests of count (the next start counts a reserved
+request as sent and billed, at most $0.04 of over-estimate per category). The list of your
+cars is counted without a reservation, and lists go on under a cap of 0 until a charged read
+is refused. When the cap is reached, collection stops until the next month, until the cap is raised and the Hub restarted, or until you
 retry collection. The cap governs scheduled polling only: set-up requests are never
 blocked by it.
 
@@ -835,9 +852,10 @@ Owner-visible changes in this release:
   120 s (was 15 s), the request timeout 15 s (was 20 s) and the longest back-off 300 s
   (was 900 s).
 - Fleet polling follows `[collector.fleet_polling]` (driving 30 s, charging 120 s,
-  updating 300 s, online 120 s) with a default monthly cap of 1,000 cents. With these
-  defaults a month of ordinary use costs about $22 gross, so collection stops around day
-  14 of the month, until the next month, a raised cap and a restart, or a retry.
+  updating 300 s, online 120 s, state checks 30 s, list 300 s) with a default monthly
+  cap of 1,000 cents. With these defaults a month of ordinary use costs about $13.40
+  gross, so collection stops around day 24 of the month, until the next month, a raised
+  cap and a restart, or a retry.
 - A Legacy token without a readable issuer now needs `stream_region`, and an
   `owner_api_base_url` that is not Tesla's is Provider mode, which collects nothing yet.
   In both cases the collector sends nothing, and with a stored login it shows
@@ -928,10 +946,14 @@ A single car can be held without stopping the others:
 - Service: Tesla refused a read as "in service". Open drives and charges end at their
   last evidence. The Hub checks every 15 minutes and resumes when the car leaves
   service.
-- Removed: the car was missing from two consecutive car lists. A list does not count
-  against a car that had a successful read or a stream frame since the previous list,
-  unless a read of that car answered "not found". Its history is kept and it comes
-  back when a later list names it again.
+- Removed: the car was missing from two car lists, the second at least one inventory
+  interval after the first (`inventory_poll_seconds` in Fleet polling, otherwise
+  `interval_seconds`; 300 s by default). Lists in between that also leave it out do not
+  count, and a list that names it starts again. When a read of the car answers "not
+  found", the Hub asks for a list at once, and that list counts however soon it is. A
+  list does not count against a car that had a successful read or a stream frame since the
+  previous list, unless a read of that car answered "not found". Its history is kept and it
+  comes back when a later list names it again.
 
 Three commands act on a running Hub. Each records a request that the collector
 applies within a few seconds. A recorded request never contacts Tesla by itself and never

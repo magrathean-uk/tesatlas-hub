@@ -1290,8 +1290,8 @@ fn setup_fleet_figures_answer_without_the_service_or_a_data_folder() {
     assert_eq!(
         stdout(&output),
         "{\"provider\":\"fleet\",\"collectionIntervalSeconds\":300,\"pollingSeconds\":{\"driving\":60,\
-         \"charging\":120,\"updating\":300,\"online\":120,\"stateCheck\":600,\"inventory\":3600},\
-         \"requestsPerDollar\":{\"data\":500,\"state\":500},\"monthlyCapCents\":2000}\n"
+         \"charging\":120,\"updating\":300,\"online\":120,\"stateCheck\":30,\"inventory\":300},\
+         \"requestsPerDollar\":{\"data\":500,\"state\":null},\"monthlyCapCents\":2000}\n"
     );
     let extra = hub.run(&["setup-fleet", "figures", "--all-vehicles"], TOKENS);
     assert_eq!(extra.status.code(), Some(2), "{}", stderr(&extra));

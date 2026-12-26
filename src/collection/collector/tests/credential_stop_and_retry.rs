@@ -784,7 +784,7 @@ async fn fleet_credential_errors_are_not_admission_loss() {
     // account stops inside the loop, the run goes on, the lease stays active, nothing
     // more is sent, and the stop is one decision event that carries the attention word.
     let log = DecisionLog::start();
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     let _admission = bed.admit_manager();
     bed.allow_refresh = true;
     bed.manager.lock().await.mark_refresh_due();
@@ -820,7 +820,7 @@ async fn fleet_credential_errors_are_not_admission_loss() {
     // The control: the denial of the retained admission itself exits, and its lease
     // is the terminal one.
     let mut denied =
-        FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+        FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     denied.lose_sensitive_access().await;
     let error = denied.try_tick().await.expect_err("an actual denial exits");
     assert!(loses_sensitive_access(&error), "{error:?}");
@@ -954,7 +954,7 @@ async fn fleet_runtime_refresh_stop_survives_failed_commit_once() {
         .scope(seam, async move {
             let log = DecisionLog::start();
             let mut bed =
-                FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+                FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
             let _admission = bed.admit_manager();
             bed.allow_refresh = true;
             bed.manager.lock().await.mark_refresh_due();
@@ -1748,7 +1748,7 @@ async fn b2_k3_the_forced_refresh_of_a_withheld_resend_spends_no_spacing_wait() 
     // wait between two token requests, say) is an advance of the clock, so each tick of
     // the course must end at the very instant it began, exactly. Nothing here is a
     // span of real time, and the stall watchdog of the other bed does not decide it.
-    let mut bed = FleetBed::new(k7_policy(1_000, crate::config::FLEET_PRICING), "online").await;
+    let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
     bed.allow_refresh = true;
     bed.fake.rotate_refresh.store(true, Ordering::SeqCst);
     bed.fake.reject_every_token.store(true, Ordering::SeqCst);

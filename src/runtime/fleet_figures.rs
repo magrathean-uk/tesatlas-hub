@@ -237,7 +237,7 @@ mod tests {
         let figures = folder.figures("hub.toml", FLEET).expect("figures");
         assert_eq!(
             serde_json::to_string(&figures).expect("json"),
-            r#"{"provider":"fleet","collectionIntervalSeconds":0,"pollingSeconds":{"driving":30,"charging":120,"updating":300,"online":120,"stateCheck":600,"inventory":3600},"requestsPerDollar":{"data":500,"state":500},"monthlyCapCents":1000}"#
+            r#"{"provider":"fleet","collectionIntervalSeconds":0,"pollingSeconds":{"driving":30,"charging":120,"updating":300,"online":120,"stateCheck":30,"inventory":300},"requestsPerDollar":{"data":500,"state":null},"monthlyCapCents":1000}"#
         );
     }
 
@@ -258,7 +258,7 @@ mod tests {
             .expect("figures");
         assert_eq!(updating.polling_seconds.updating, 900);
         assert_eq!(updating.polling_seconds.state_check, 1200);
-        assert_eq!(updating.polling_seconds.inventory, 3600);
+        assert_eq!(updating.polling_seconds.inventory, 300);
     }
 
     /// R2 of the other vendor's review: a quoted, escaped table name, a dotted

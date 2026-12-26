@@ -854,7 +854,7 @@
 "hub.fleetSetup.consent.cadence" = "Hub reads a driving car %1$@, a charging car %2$@, an awake car %3$@ and a car that is updating %4$@. It checks a sleeping car %5$@ and lists your cars %6$@. It polls only while a collection window is open.";
 "hub.fleetSetup.consent.cadenceTitle" = "How often";
 "hub.fleetSetup.consent.cap" = "Hub stops polling for the month when its requests reach %1$@.";
-"hub.fleetSetup.consent.capDefault" = "That is Tesla's $10.00 monthly discount; with these settings it is reached around day 14 of a month.";
+"hub.fleetSetup.consent.capDefault" = "That is Tesla's $10.00 monthly discount; with these settings it is reached around day 24 of a month.";
 "hub.fleetSetup.consent.capTitle" = "Monthly cap";
 "hub.fleetSetup.consent.price" = "Tesla bills your developer account $1 for every %1$@ vehicle-data requests (%2$@ each).";
 "hub.fleetSetup.consent.priceState" = "A state check or a list of your cars is billed at the same price.";

@@ -51,8 +51,11 @@ impl Core {
         Self::new(crate::config::CollectorMode::Legacy)
     }
 
+    /// Fleet polling with billed state checks (600 s and 3,600 s), so that a
+    /// list is due only when a rule asks for one.
     fn fleet() -> Self {
-        Self::new(crate::config::CollectorMode::FleetPolling)
+        let billed = k7_policy(1_000, k7_billed_state_pricing());
+        Self::with_fleet(crate::config::CollectorMode::FleetPolling, billed)
     }
 
     fn at(&self, seconds: u64) -> Instant {
@@ -715,14 +718,8 @@ fn state_check_and_inventory_intervals_follow_the_mode_and_the_pricing() {
         .vehicle_succeeded(core_id(1), PollPhase::Online, true, online.t0);
     assert!(!online.scheduler.discovery_due(online.at(3_599)));
     assert!(online.scheduler.discovery_due(online.at(3_600)));
-    // Fleet polling with unbilled state checks: 30 s and 300 s.
-    let free = crate::config::FleetPolicy::resolve(
-        &core_cadence().fleet,
-        crate::config::FleetPricing {
-            state: None,
-            ..crate::config::FLEET_PRICING
-        },
-    );
+    // Fleet polling at the published pricing, where a list is free: 30 s and 300 s.
+    let free = core_cadence().fleet_policy();
     let mut unbilled = Core::with_fleet(crate::config::CollectorMode::FleetPolling, free);
     unbilled
         .scheduler
@@ -1788,8 +1785,8 @@ fn the_production_constructors_use_the_system_clock_and_the_mode_tables() {
     assert_eq!(fleet.timing.driving, Duration::from_secs(30));
     assert_eq!(fleet.timing.driving_stream, None);
     assert_eq!(fleet.timing.min_read_spacing, Duration::from_secs(30));
-    assert_eq!(fleet.timing.state_other, Duration::from_secs(600));
-    assert_eq!(fleet.timing.inventory, Duration::from_secs(3_600));
+    assert_eq!(fleet.timing.state_other, Duration::from_secs(30));
+    assert_eq!(fleet.timing.inventory, Duration::from_secs(300));
     assert_eq!(owner.timing.state_other, Duration::from_secs(30));
     assert_eq!(owner.timing.state_suspended, Duration::from_secs(30));
     assert_eq!(owner.timing.inventory, Duration::from_secs(300));

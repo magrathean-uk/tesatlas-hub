@@ -1550,7 +1550,7 @@ impl VehicleScheduler {
         mode: crate::config::CollectorMode,
         now: Instant,
     ) -> Self {
-        let fleet = cadence.fleet_policy();
+        let fleet = supervised_fleet_policy(&cadence);
         // A test may build the loops' scheduler on a clock of its own (and its start).
         let (clock, now): (Arc<dyn CollectorClock>, Instant) =
             match supervised_test_scheduler_clock() {
