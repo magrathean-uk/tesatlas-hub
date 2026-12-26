@@ -320,3 +320,82 @@ fn assert_one_closed_charge(stored: &Stored, end: i64, kwh: f64) {
     let added = row["charge_energy_added"].as_f64().unwrap();
     assert!((added - kwh).abs() < 1e-9, "{added}");
 }
+
+/// Any later record, which only moves the newest time of a recording on.
+fn later(at: i64) -> Vec<u8> {
+    signals(at, json!({"InsideTemp": number(20.0)}))
+}
+
+#[test]
+fn replay_settled_holds_a_charge_end_until_no_connection_can_decide_it() {
+    let end = T0 + 6 * MINUTE;
+    let lost = end + 30 * SECOND - 1;
+    // The last moment a connection saves the late counter, and 1 ms after it.
+    for (back, kwh) in [(end + MINUTE - 1, 1.2), (end + MINUTE, 1.0)] {
+        let mut recording = vec![link(T0 - SECOND, "CONNECTED", "a")];
+        for step in 0..=5 {
+            recording.push(signals(
+                T0 + step * MINUTE,
+                json!({"DetailedChargeState": detailed("Charging"),
+                       "DCChargingEnergyIn": number(step as f64 / 5.0)}),
+            ));
+        }
+        recording.push(signals(end, json!({"DetailedChargeState": detailed("Complete")})));
+        recording.push(link(lost, "DISCONNECTED", "a"));
+        recording.push(energy_in(end + 30 * SECOND, 1.2));
+        recording.push(later(end + MINUTE - 2));
+
+        let home = tempfile::tempdir().unwrap();
+        let data_dir = store_dir(&home);
+        let unpublished = |recording: &[Vec<u8>]| {
+            let report = replay_settled(recording, &data_dir).unwrap();
+            assert_eq!(report.charges_closed, 0, "{back}");
+            let charges = self::stored(&data_dir, &report).charges;
+            assert!(charges.is_empty(), "{back}: {charges:?}");
+        };
+        unpublished(&recording);
+        recording.push(link(back, "CONNECTED", "b"));
+        recording.push(later(end + MINUTE));
+        unpublished(&recording);
+
+        recording.push(later(end + MINUTE + 1));
+        let report = replay_settled(&recording, &data_dir).unwrap();
+        assert_eq!(report.charges_closed, 1, "{back}");
+        assert_one_closed_charge(&self::stored(&data_dir, &report), end, kwh);
+
+        let before = everything(&data_dir);
+        let again = replay_settled(&recording, &data_dir).unwrap();
+        assert_eq!((again.observations_inserted, again.charges_closed), (0, 0), "{back}");
+        assert_eq!(everything(&data_dir), before, "{back}");
+
+        // The ordinary replay adds what was only context, and keeps the charge.
+        let full = replay(&recording, &data_dir).unwrap();
+        assert!(full.observations_inserted > 0, "{back}");
+        assert_eq!(full.charges_closed, 0, "{back}");
+        assert_one_closed_charge(&self::stored(&data_dir, &full), end, kwh);
+        assert_changes_nothing(&recording, &data_dir);
+    }
+}
+
+#[test]
+fn replay_settled_holds_a_reading_after_a_silence_for_its_connection() {
+    let reading = T0 + 20 * MINUTE;
+    let mut recording = vec![
+        link(T0 - MINUTE, "CONNECTED", "a"),
+        signals(T0, json!({"Gear": gear("D"), "Odometer": number(1000.0)})),
+        later(reading),
+        later(reading + 30 * SECOND - 1),
+    ];
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    let report = replay_settled(&recording, &data_dir).unwrap();
+    assert_eq!(latest(&data_dir, &report)["drive_state"]["shift_state"], "D");
+
+    recording.push(link(reading + 30 * SECOND, "CONNECTED", "b"));
+    recording.push(later(reading + MINUTE + 1));
+    let report = replay_settled(&recording, &data_dir).unwrap();
+    let state = latest(&data_dir, &report);
+    assert_eq!(state["climate_state"]["inside_temp"], 20.0);
+    assert_eq!(state["drive_state"]["shift_state"], Value::Null);
+    assert_eq!(state["vehicle_state"]["odometer"], Value::Null);
+}

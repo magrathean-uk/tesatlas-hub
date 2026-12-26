@@ -26,6 +26,10 @@ const SOURCE_KEY: &str = "fleet-telemetry";
 const MARKER: &str = "fleet-telemetry-store";
 /// A replay store holds one car.
 const CAR_ID: i64 = 1;
+/// How far behind the newest message [`replay_settled`] stores. It allows 30
+/// seconds for the last readings of a charge and then 30 for a connection to
+/// open again.
+const SETTLE_MS: i64 = 60 * 1000;
 
 #[derive(Debug, Error)]
 pub enum ReplayError {
@@ -39,6 +43,15 @@ pub enum ReplayError {
     Prepare(#[source] std::io::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+/// Why [`replay_settled`] failed.
+#[derive(Debug, Error)]
+pub enum SettledReplayError {
+    #[error("the envelopes of a settled replay are not in time order")]
+    Order,
+    #[error(transparent)]
+    Replay(#[from] ReplayError),
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -72,23 +85,86 @@ pub fn replay<T: AsRef<[u8]>>(
     envelopes: &[T],
     data_dir: &Path,
 ) -> Result<ReplayReport, ReplayError> {
+    apply(parse_all(envelopes, data_dir)?, data_dir, false)
+}
+
+/// Store the settled part of an export that is still growing. This is for trying
+/// an export offline, with the same kind of directory as [`replay`], which
+/// should be a private one for this export.
+///
+/// Give each call the whole export from its start, unedited, with new messages
+/// appended in time order. Equal times are allowed. Every envelope is validated,
+/// and order and time are then judged on the data and connectivity envelopes
+/// that the parser keeps. It keeps a data record with an empty `data` or only
+/// unknown signals. It skips alerts, errors and a data record whose `data` is
+/// absent or null. A decreasing time is [`SettledReplayError::Order`].
+///
+/// With the newest kept time at M, only times strictly before M minus 60 seconds
+/// are stored. The wait for the last readings of a charge and the wait for a new
+/// connection, 30 seconds each, can add up to almost that. Later messages are
+/// only read ahead. If nothing is old enough, the report is the default one and
+/// no store is created or opened. The check against a stored car waits until
+/// there is something to write.
+///
+/// An edit of what an earlier call was given is not detected, and nothing shows
+/// that the export holds every message. Silence does not move the limit. When
+/// the capture has truly ended, call [`replay`] once. For a message that came
+/// late, replay the whole export in another empty directory.
+pub fn replay_settled<T: AsRef<[u8]>>(
+    envelopes: &[T],
+    data_dir: &Path,
+) -> Result<ReplayReport, SettledReplayError> {
+    let parsed = parse_all(envelopes, data_dir)?;
+    // Judged in the order given, which the sort would hide.
+    if !parsed.is_sorted_by_key(|envelope| envelope.timestamp_ms) {
+        return Err(SettledReplayError::Order);
+    }
+    Ok(apply(parsed, data_dir, true)?)
+}
+
+/// Every envelope the parser keeps, in the order given, once all of them and the
+/// directory have passed their checks. Nothing is written.
+fn parse_all<T: AsRef<[u8]>>(
+    envelopes: &[T],
+    data_dir: &Path,
+) -> Result<Vec<Envelope>, ReplayError> {
     let mut parsed: Vec<Envelope> = Vec::with_capacity(envelopes.len());
     for envelope in envelopes {
         parsed.extend(decoder::parse(envelope.as_ref())?);
     }
     // Checked for a recording that states nothing too.
     check_own_directory(data_dir)?;
+    if let Some(first) = parsed.first()
+        && parsed.iter().any(|envelope| envelope.vin != first.vin)
+    {
+        return Err(ReplayError::Vehicle);
+    }
+    Ok(parsed)
+}
+
+/// Store what [`parse_all`] returned, all of it or only the settled part.
+fn apply(
+    mut parsed: Vec<Envelope>,
+    data_dir: &Path,
+    settled: bool,
+) -> Result<ReplayReport, ReplayError> {
     let Some(vin) = parsed.first().map(|first| first.vin.clone()) else {
         return Ok(ReplayReport::default());
     };
-    if parsed.iter().any(|envelope| envelope.vin != vin) {
-        return Err(ReplayError::Vehicle);
-    }
     // The content breaks a tie, so the order of arrival never matters.
     parsed.sort_by(|a, b| {
         (a.timestamp_ms, &a.record, &a.txid).cmp(&(b.timestamp_ms, &b.record, &b.txid))
     });
     let resumed = connections::settle(&mut parsed);
+    // Times from this one on are only read ahead.
+    let limit_ms = parsed
+        .last()
+        .filter(|_| settled)
+        .map(|newest| newest.timestamp_ms.saturating_sub(SETTLE_MS));
+    // There is nothing to store yet, so no store is made and no car is pinned.
+    if limit_ms.is_some_and(|limit| parsed[0].timestamp_ms >= limit) {
+        return Ok(ReplayReport::default());
+    }
 
     let store = open_own_store(data_dir)?;
     let first_received_at_ms = parsed[0].received_at_ms;
@@ -141,6 +217,9 @@ pub fn replay<T: AsRef<[u8]>>(
     let mut applied = 0;
     for batch in parsed.chunk_by(|a, b| a.timestamp_ms == b.timestamp_ms) {
         let time_ms = batch[0].timestamp_ms;
+        if limit_ms.is_some_and(|limit| time_ms >= limit) {
+            break;
+        }
         applied += batch.len();
         let records: Vec<_> = batch.iter().map(|envelope| &envelope.record).collect();
         if resumed.contains(&time_ms) {

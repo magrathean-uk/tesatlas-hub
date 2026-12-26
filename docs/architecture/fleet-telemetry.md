@@ -165,6 +165,32 @@ car sends it again, until it states another. A car can send it before it says th
 counter it stated, also one that came too late for the ending. If a completed
 charge goes on from that value, its energy is empty until the counter changes.
 
+## A growing export
+
+`fleet_telemetry::replay::replay_settled` reads a growing export offline
+in a private replay directory. Each call takes the whole export again,
+from the same unedited start, with new messages appended in time order. Equal
+times are allowed.
+
+Every envelope is validated. Order and time are then judged on the data and
+connectivity envelopes that the parser keeps, including a data record with an
+empty `data` or only unknown signals. Alerts, errors and a data record whose
+`data` is absent or null are skipped. A decreasing time is
+`SettledReplayError::Order`, and other failures are the `ReplayError` of
+`replay`, wrapped.
+
+With the newest kept time at M, it stores only times strictly before M minus 60
+seconds and reads the rest ahead. This covers the two waits of 30 seconds, for
+the last readings of a charge and for a new connection, which can add up to
+almost 60 seconds. Silence does not move that limit. When nothing is before it,
+the call returns an empty report without opening or creating a store. The
+check against a stored car therefore waits until there is something to write.
+
+It is not a live receiver. It does not detect an edited start, mark a result as
+provisional, correct what is stored for a message that arrives late, or show
+that the export is complete. When the capture has truly ended, finish once with
+`replay`. For late changes, replay the whole export in another empty directory.
+
 ## Limits
 
 - When the end of a connection is never reported and a Park stated in a hole
