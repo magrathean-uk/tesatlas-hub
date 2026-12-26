@@ -890,6 +890,13 @@ const LEDGER: &[Pin] = &[
             "Delivery marks track how long a closed session cannot be fetched, discount unobserved time and retain the last reason across a failed publication. Only the report uses these hub_metadata marks. They change no imported rows, seals or published packs.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "4b40311d9767ce929002e08687a360d3e32a771079877bac6e6ab66d5c911cdb",
+        decision: Decision::NoOutputChange(
+            "The current view reads the usable battery level on the latest recorder position and retains its original observation time across gaps. Import capture, history rows, seals and published packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1001,6 +1008,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a68a25743bd84e67f0a1e59688115e82200a60f7f7246c34c49efa1acf630a52",
     "5874abf9f4b6f571387e9859d5d844b9e5dc60a3ef565ef6e365e30ede348db3",
     "784a1d1d4b7ce51456e0b65f00e4008a3d5802a68d49e3633796d40d71f51e6c",
+    "c52016b43d40ca633e89cf7f8540a04bb6112e51051b4d4eb6935a77aefc106a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

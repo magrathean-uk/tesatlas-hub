@@ -383,7 +383,14 @@ fn summarise_rows(
             ],
             |statement| summary_fields::integer(statement.value, 0, 100),
         ),
-        usable_battery_level: fields.int(persistent, "charge_state.usable_battery_level", 0, 100),
+        usable_battery_level: fields.with(
+            persistent,
+            &[
+                "charge_state.usable_battery_level",
+                "import_position.usable_battery_level",
+            ],
+            |statement| summary_fields::integer(statement.value, 0, 100),
+        ),
         battery_range_km: range_km([
             "charge_state.battery_range",
             "import_position.rated_battery_range_km",

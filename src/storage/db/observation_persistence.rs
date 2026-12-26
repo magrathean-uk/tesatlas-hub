@@ -7,14 +7,21 @@ impl HubStore {
         input: &ObservationInput,
         received_at_ms: i64,
     ) -> Result<bool, StoreError> {
+        use crate::collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE as POSITION;
+        use crate::collection::source_db_current::cached_payload;
         input.validate()?;
         validate_timestamp("current received_at_ms", received_at_ms)?;
-        if input.payload.get("record_type").and_then(Value::as_str)
-            != Some(crate::collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE)
-        {
+        if input.payload.get("record_type").and_then(Value::as_str) != Some(POSITION) {
             return Err(StoreError::InvalidCurrentDiscovery);
         }
-        let bytes = serde_json::to_vec(&input.payload).map_err(StoreError::SerializeObservation)?;
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        ensure_vehicle_belongs_to_source(&transaction, input.vehicle_id, input.source_id)?;
+        let current = current_observation_for_type(&transaction, input.vehicle_id, POSITION)?;
+        let cached = cached_payload(input, current);
+        let bytes = serde_json::to_vec(&cached).map_err(StoreError::SerializeObservation)?;
         if bytes.len() > MAX_RAW_OBSERVATION_BYTES {
             return Err(StoreError::ObservationTooLarge {
                 actual: bytes.len(),
@@ -23,11 +30,6 @@ impl HubStore {
         }
         let digest = Sha256Digest::of_bytes(&bytes);
         let payload = String::from_utf8(bytes).expect("serde JSON is UTF-8");
-        let mut connection = self.open()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(StoreError::Begin)?;
-        ensure_vehicle_belongs_to_source(&transaction, input.vehicle_id, input.source_id)?;
         let inserted = transaction
             .execute(
                 concat!(

@@ -17,6 +17,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   `sourceCommit` so you can tell builds of the same version apart. The value
   is `null` if the build supplied no revision. A running service may still
   use an earlier build.
+- The current source now reads the usable battery level of the recorder's latest
+  position, as well as the battery level. Before, a current view fed only by the
+  recorder showed no usable level. A newer position without a usable level no
+  longer brings back an older value or clears the field.
 - The Hub now fetches every Legacy login from Tesla's sign-in service, at sign-in
   and at each renewal, over HTTP/2 and TLS 1.3. Public reports say that since
   12 June 2026 the Owner API refuses, with a 403 that names the Fleet API, access

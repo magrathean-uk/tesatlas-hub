@@ -2089,3 +2089,53 @@ fn source_db_settings_read_decodes_preferred_range_by_label_not_type_name() {
     }
     assert!("full".parse::<ProjectionPreferredRangeV2_2>().is_err());
 }
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn current_position_reads_the_usable_level_of_the_selected_cars_latest_row() {
+    let url = std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL");
+    let source = ReadOnlySource::parse(&url).expect("credential-free fixture source");
+    let password =
+        SourceDbPassword::from_bytes(b"fixture-password").expect("synthetic fixture password");
+    let config: tokio_postgres::Config = url.parse().expect("credential-free fixture URL");
+    let (owner, connection) = tokio_postgres::Config::new()
+        .host_path(std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket"))
+        .port(config.get_ports().first().copied().expect("fixture port"))
+        .dbname("source_fixture")
+        .user("fixture_owner")
+        .connect(NoTls)
+        .await
+        .expect("disposable fixture owner");
+    let connection = tokio::spawn(connection);
+    let read = || async {
+        read_current_position(&source, &password, 101)
+            .await
+            .expect("current position read")
+            .expect("current position row")
+    };
+
+    assert_eq!(read().await.usable_battery_level, None);
+    owner
+        .batch_execute(
+            "UPDATE public.positions SET usable_battery_level = 82 WHERE id = 1303;
+             UPDATE public.positions SET usable_battery_level = 11 WHERE id = 2303",
+        )
+        .await
+        .expect("synthetic usable levels");
+    let row = read().await;
+    assert_eq!((row.position_id, row.usable_battery_level), (1303, Some(82)));
+    assert_eq!(row.battery_level, None);
+    // A newer row without the level does not borrow it from an older one.
+    owner
+        .batch_execute(
+            "INSERT INTO public.positions (id, car_id, date, latitude, longitude)
+             VALUES (1304, 101, '2026-12-01 13:00:00', 0.0, 0.0)",
+        )
+        .await
+        .expect("newer synthetic position");
+    let row = read().await;
+    assert_eq!((row.position_id, row.usable_battery_level), (1304, None));
+
+    drop(owner);
+    connection.await.expect("owner task").expect("owner connection");
+}

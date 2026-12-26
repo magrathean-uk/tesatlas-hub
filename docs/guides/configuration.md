@@ -257,6 +257,17 @@ both select a database named `/archive`. Older builds stripped extra
 leading slashes. Check the intended database before upgrading a URL
 that contains them.
 
+For the current view the Hub reads the battery level, usable battery level,
+three ranges and odometer from the selected car's latest recorded position.
+The reader skips values that are missing or out of range and positions more
+than five minutes old. It never searches older positions to fill gaps.
+The Hub checks the age when it reads a position. If the recorder stops, the
+last accepted values remain. `observed_at_ms` gives
+the time of the newest observation in the view, from any source. When a newer
+position has no usable battery level, the Hub keeps the last one it accepted
+from the same source, at its original time.
+The view can still show a value supplied by another source.
+
 `checkpoint_statement_timeout_seconds` under `[import_source]` (default `30`,
 from `1` to `3600`) limits each statement of the position checkpoint that a
 history import reads to detect changed positions. The checkpoint is read in
