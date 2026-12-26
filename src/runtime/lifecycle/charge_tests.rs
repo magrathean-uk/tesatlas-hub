@@ -819,6 +819,68 @@ fn st61_a_charge_proved_by_the_counter_after_a_drive_is_recorded() {
 }
 
 #[test]
+fn st61_an_after_gap_charge_after_a_streamed_drive_uses_the_newest_parked_fix_once() {
+    use super::drive_tests::frame;
+
+    let before_gap = run(&[
+        drive_obs(1, T0 - 2 * MIN, json!("D"), json!(30), 10.0, 999.0, 80, 5.0),
+        frame(2, T0 - MIN, Some("D"), Some(30), 10.005, Some(999.5)),
+        frame(3, T0, Some("P"), None, 10.01, Some(1000.0)),
+        frame(4, T0 + MIN, Some("P"), None, 10.02, Some(1000.0)),
+        // Delivered last, but older than the newest parked fix.
+        frame(5, T0 + 30 * SEC, Some("P"), None, 10.5, Some(1000.0)),
+        disc(6, T0 + 2 * MIN, "offline"),
+        disc(7, T0 + 9 * HOUR, "online"),
+    ]);
+    assert_eq!(before_gap.delta.drives.len(), 1);
+    assert_eq!(before_gap.delta.drives[0].end_date_ms, T0);
+    assert!(before_gap.delta.charges.is_empty());
+
+    let restored = OpenSessionState::decode(&before_gap.state.encode().unwrap()).unwrap();
+    let complete = cv(
+        8,
+        T0 + 9 * HOUR + MIN,
+        "Complete",
+        Some(30.0),
+        Some(90),
+        Some(1000.0),
+    );
+    let inferred = step_one(restored, &complete);
+    assert_eq!(
+        spans(&inferred.delta),
+        vec![(T0, Some(T0 + 9 * HOUR + MIN))]
+    );
+    assert_eq!(energies(&inferred.delta), vec![Some(30.0)]);
+    assert_eq!(inferred.delta.open_charge_samples.len(), 1);
+    let charge = &inferred.delta.charges[0];
+    assert_eq!(
+        (charge.start_latitude, charge.start_longitude),
+        (Some(10.02), Some(20.0))
+    );
+
+    // The same reading again, after a restart: first redelivered, then
+    // reported afresh by the car a minute later.
+    let mut redelivered = complete.clone();
+    redelivered.observation_id = 9;
+    let reported_again = cv(
+        10,
+        T0 + 9 * HOUR + 2 * MIN,
+        "Complete",
+        Some(30.0),
+        Some(90),
+        Some(1000.0),
+    );
+    let mut state = OpenSessionState::decode(&inferred.state.encode().unwrap()).unwrap();
+    for sample in [redelivered, reported_again] {
+        let repeated = step_one(state, &sample);
+        assert!(repeated.delta.charges.is_empty());
+        assert!(repeated.delta.open_charge_samples.is_empty());
+        assert!(repeated.state.open_charge.is_none());
+        state = repeated.state;
+    }
+}
+
+#[test]
 fn st62_an_unchanged_counter_or_an_unchanged_battery_records_nothing() {
     // The counter is the one the snapshot already saw.
     let mut unchanged_counter = parked_after_drive();
