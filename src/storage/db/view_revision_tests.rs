@@ -149,3 +149,136 @@ fn a_record_without_a_revision_keeps_its_drives_source_owned_in_a_full_import_pl
     assert_eq!(plan.drives.stale, [41_000, 41_001]);
     assert!(plan.drives.hub_kept.is_empty() && plan.drives.superseded.is_empty(), "{plan:?}");
 }
+
+/// Only the columns retirement touches. Coverage is `[1_000, 2_000)`, and
+/// every position has a terrain row, so the two can be compared.
+fn retirement_store(rows: &[(Uuid, i64, Option<i64>, i64)]) -> Connection {
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE materialised_positions (
+                 vehicle_id TEXT NOT NULL, position_id INTEGER NOT NULL, drive_id INTEGER,
+                 position_json TEXT NOT NULL, PRIMARY KEY (vehicle_id, position_id));
+             CREATE INDEX materialised_positions_drive ON materialised_positions(vehicle_id, drive_id);
+             CREATE TABLE terrain_elevation_provenance (
+                 vehicle_id TEXT NOT NULL, position_id INTEGER NOT NULL,
+                 PRIMARY KEY (vehicle_id, position_id));
+             CREATE TEMP TABLE import_listed_standalone (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+    for &(vehicle, id, drive, date_ms) in rows {
+        let json = serde_json::json!({ "date_ms": date_ms }).to_string();
+        connection
+            .execute(
+                "INSERT INTO materialised_positions VALUES (?1, ?2, ?3, ?4)",
+                params![vehicle.to_string(), id, drive, json],
+            )
+            .unwrap();
+        connection
+            .execute("INSERT INTO terrain_elevation_provenance VALUES (?1, ?2)", params![vehicle.to_string(), id])
+            .unwrap();
+    }
+    connection
+}
+
+fn list_standalone(connection: &Connection, ids: &[i64]) {
+    for id in ids {
+        connection.execute("INSERT INTO temp.import_listed_standalone VALUES (?1)", [id]).unwrap();
+    }
+}
+
+fn retire(connection: &Connection, vehicle: Uuid) -> Result<(), StoreError> {
+    let coverage = crate::import::source_db::seam::HubCoverage::from_intervals([(1_000, 2_000)]);
+    let transaction = connection.unchecked_transaction().unwrap();
+    retire_unlisted_standalone_positions(&transaction, &vehicle.to_string(), &coverage)?;
+    transaction.commit().unwrap();
+    Ok(())
+}
+
+fn kept_ids(connection: &Connection, table: &str, vehicle: Uuid) -> Vec<i64> {
+    connection
+        .prepare(&format!("SELECT position_id FROM {table} WHERE vehicle_id = ?1 ORDER BY position_id"))
+        .unwrap()
+        .query_map([vehicle.to_string()], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn assert_kept(connection: &Connection, vehicle: Uuid, expected: &[i64]) {
+    for table in ["materialised_positions", "terrain_elevation_provenance"] {
+        assert_eq!(kept_ids(connection, table, vehicle), expected, "{table}");
+    }
+}
+
+fn listed_count(connection: &Connection) -> i64 {
+    connection.query_row("SELECT COUNT(*) FROM temp.import_listed_standalone", [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn a_partial_standalone_listing_without_its_marker_retires_nothing() {
+    let vehicle = run(3);
+    let connection = retirement_store(&[(vehicle, 1, None, 500), (vehicle, 2, None, 500)]);
+    list_standalone(&connection, &[1]);
+    retire(&connection, vehicle).unwrap();
+    assert_kept(&connection, vehicle, &[1, 2]);
+    assert_eq!(listed_count(&connection), 0, "a listing does not carry over");
+}
+
+#[test]
+fn a_marked_standalone_listing_retires_only_unlisted_uncovered_source_rows() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+    let (vehicle, other) = (run(3), run(4));
+    let connection = retirement_store(&[
+        (vehicle, 1, None, 500),           // unlisted: goes
+        (vehicle, 2, None, 500),           // listed
+        (vehicle, 3, Some(7), 500),        // under a drive
+        (vehicle, 4, None, 1_000),         // covered, first instant
+        (vehicle, 5, None, 1_999),         // covered, last instant
+        (vehicle, 6, None, 2_000),         // past the half-open end: goes
+        (vehicle, HUB_ID_BASE - 1, None, 500), // last source ID: goes
+        (vehicle, HUB_ID_BASE, None, 500), // Hub-created
+        (other, 1, None, 500),
+        (other, 6, None, 500),
+    ]);
+    list_standalone(&connection, &[0, 2]);
+    retire(&connection, vehicle).unwrap();
+    assert_kept(&connection, vehicle, &[2, 3, 4, 5, HUB_ID_BASE]);
+    assert_kept(&connection, other, &[1, 6]);
+    assert_eq!(listed_count(&connection), 0);
+}
+
+/// Deletions on the first page, then more than a page of covered survivors,
+/// then further deletions around one listed row.
+fn paged_retirement_store(vehicle: Uuid) -> Connection {
+    let rows: Vec<_> = (1..=2_300)
+        .map(|id| (vehicle, id, None, if (1_101..=2_200).contains(&id) { 1_500 } else { 500 }))
+        .collect();
+    let connection = retirement_store(&rows);
+    list_standalone(&connection, &[0, 2_250]);
+    connection
+}
+
+#[test]
+fn standalone_retirement_reaches_rows_and_survivors_beyond_the_first_page() {
+    let vehicle = run(3);
+    let connection = paged_retirement_store(vehicle);
+    retire(&connection, vehicle).unwrap();
+    let expected: Vec<i64> = (1_101..=2_200).chain([2_250]).collect();
+    assert_kept(&connection, vehicle, &expected);
+}
+
+#[test]
+fn an_interrupted_standalone_retirement_rolls_back_positions_and_terrain() {
+    let vehicle = run(3);
+    let connection = paged_retirement_store(vehicle);
+    connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER interrupt BEFORE DELETE ON main.materialised_positions
+             WHEN OLD.position_id = 2300 BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )
+        .unwrap();
+    assert!(matches!(retire(&connection, vehicle), Err(StoreError::LifecycleWrite(_))));
+    let all: Vec<i64> = (1..=2_300).collect();
+    assert_kept(&connection, vehicle, &all);
+}

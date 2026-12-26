@@ -417,6 +417,12 @@ fn live_exact_trial_sql() -> String {
     )
 }
 
+/// Without a head-only reader, this result books at most one new head a day.
+fn assert_books_a_daily_head(carried: crate::runtime::live_overlay::CatchUp) {
+    use crate::runtime::history_rebuild::{PackCatchUp, pack_catch_up};
+    assert_eq!(pack_catch_up(carried.overlay_state(), false), PackCatchUp::PublishHeadDaily, "{carried:?}");
+}
+
 /// (table, id) to row digest of the tables a live session touches, in the
 /// head a fresh full import of the recorder publishes.
 async fn fresh_publication_rows(fixture: &ViewFixture) -> std::collections::BTreeMap<(String, i64), [u8; 32]> {
@@ -499,14 +505,16 @@ async fn live_rows_equal_a_full_publication_for_a_parked_charge_a_new_address_an
         .change("parked position edit", &format!("UPDATE public.positions SET latitude = -38.06, longitude = -15.01 WHERE id = {parked}"))
         .await;
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full)).await;
-    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the edited position is published: {carried:?}");
+    assert!(matches!(carried, CatchUp::ServingSessions { steps, .. } if steps >= 1), "the edited position is published: {carried:?}");
+    assert_books_a_daily_head(carried);
     let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
     assert!(steps >= 1);
     let live = overlay.live_rows(fixture.vehicle);
     assert_eq!(find(&live, "positions", parked).and_then(|row| row.int("latitude_e6")), Some(-38_060_000));
     assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "after the edit");
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
-    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+    assert!(matches!(carried, CatchUp::ServingSessions { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+    assert_books_a_daily_head(carried);
 }
 
 /// Exact rows read after `sql` runs in the recorder: a change that lands
@@ -715,7 +723,8 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
         .change("elevation", &format!("UPDATE public.positions SET elevation = 120 WHERE drive_id = {drive} AND id % 2 = 0"))
         .await;
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Recent)).await;
-    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the back-fill is published: {carried:?}");
+    assert!(matches!(carried, CatchUp::ServingSessions { steps, .. } if steps >= 1), "the back-fill is published: {carried:?}");
+    assert_books_a_daily_head(carried);
     let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
     assert!(steps >= 1, "the waiting App gets the back-filled positions as a step, not a no-op");
     let after = live_children(&overlay.live_rows(fixture.vehicle), "positions", "drive_id", drive);
@@ -728,7 +737,8 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
         .change("sample edit", &format!("UPDATE public.charges SET battery_level = 41, ideal_battery_range_km = 151.0 WHERE id = {first}"))
         .await;
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full)).await;
-    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the edited sample is published: {carried:?}");
+    assert!(matches!(carried, CatchUp::ServingSessions { steps, .. } if steps >= 1), "the edited sample is published: {carried:?}");
+    assert_books_a_daily_head(carried);
     let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
     assert!(steps >= 1);
     Box::pin(fixture.assert_equals_fresh_import("after the live edits")).await;
@@ -751,7 +761,8 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
     assert_live_rows_equal_a_full_publication(&rows, &Box::pin(fresh_publication_rows(&fixture)).await, "after the live edits");
     // Nothing is left to publish, and the head did not move.
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
-    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+    assert!(matches!(carried, CatchUp::ServingSessions { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+    assert_books_a_daily_head(carried);
 }
 
 /// A live drive and charge deleted in the recorder: the overlay asks for a
@@ -848,6 +859,202 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
     let (drives, processes) = (ids("drives"), ids("charging_processes"));
     assert!(drives.contains(&kept) && !drives.contains(&deleted), "drives of the folded head");
     assert!(processes.contains(&kept_process) && !processes.contains(&deleted_process), "charges of the folded head");
+}
+
+/// The unlinked, first driven and charged positions of [`mixed_positions`].
+const MIXED_POSITIONS: (i64, i64, i64) = (100_000, 100_001, 100_004);
+
+/// A head with an old parked position, then a live drive and charge in the
+/// same source range, published and followed by the App.
+struct MixedPositions {
+    fixture: ViewFixture,
+    _overlay_dir: tempfile::TempDir,
+    overlay: crate::runtime::live_overlay::LiveOverlay,
+    routes: crate::runtime::live_overlay::RecorderRoutes,
+    head: crate::sync::physical_live::LiveHeadIdentity,
+    app_live: u64,
+}
+
+impl MixedPositions {
+    /// The digest of a position as the overlay last sent it.
+    fn sent(&self, id: i64) -> Option<[u8; 32]> {
+        self.overlay.live_rows(self.fixture.vehicle).iter().find(|row| row.table == "positions" && row.id == id).map(|row| row.digest())
+    }
+}
+
+async fn mixed_positions(name: &str) -> MixedPositions {
+    use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
+    let fixture = Box::pin(view_fixture(name)).await;
+    // All in the source range of IDs 99,840 to 100,095.
+    let (unlinked, driven, charged) = MIXED_POSITIONS;
+    let (drive, process) = (3_000_000_i64, 3_100_000_i64);
+    fixture
+        .change(
+            "an old parked position",
+            &format!(
+                "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+                    VALUES ({unlinked}, 101, NULL, '2026-12-01 13:00:30', -38.03, -15.0, 130.0, 50)"
+            ),
+        )
+        .await;
+    Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request, view_import_limits(),
+        Default::default(),
+    ))
+    .await
+    .expect("a head with the parked position");
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+
+    fixture
+        .change(
+            "a drive and a charge in the same range",
+            &format!(
+                "INSERT INTO public.drives (id, car_id, start_date, start_km)
+                    VALUES ({drive}, 101, '2026-12-02 10:00:00', 200.0);
+                 INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+                    SELECT {driven} + g, 101, {drive}, timestamp '2026-12-02 10:00:00' + g * interval '1 minute',
+                           -38.0 + g * 0.001, -15.0, 200.0 + g
+                      FROM generate_series(0, 2) AS g;
+                 UPDATE public.drives SET end_date = '2026-12-02 10:02:00', start_position_id = {driven},
+                        end_position_id = {driven} + 2, end_km = 202.0, distance = 2.0, duration_min = 2
+                  WHERE id = {drive};
+                 INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+                    VALUES ({charged}, 101, NULL, '2026-12-02 11:00:00', -38.05, -15.0, 202.0, 40);
+                 INSERT INTO public.charging_processes (id, car_id, position_id, start_date, end_date,
+                        charge_energy_added, duration_min)
+                    VALUES ({process}, 101, {charged}, '2026-12-02 11:00:00', '2026-12-02 12:00:00', 9.0, 60);
+                 INSERT INTO public.charges (id, charging_process_id, date, battery_level, charge_energy_added,
+                        charger_power, ideal_battery_range_km)
+                    VALUES (300000000, {process}, '2026-12-02 11:00:00', 40, 0.0, 11, 150.0),
+                           (300000001, {process}, '2026-12-02 12:00:00', 60, 9.0, 0, 250.0)"
+            ),
+        )
+        .await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the sessions are published: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert!(steps >= 1);
+    MixedPositions { fixture, _overlay_dir: overlay_dir, overlay, routes, head, app_live }
+}
+
+/// An old parked position in no session shares one source range with the
+/// positions of a live drive and charge. A correction to the sent positions is
+/// delivered in a live step, and as a rewrite of stored positions it also books
+/// a daily head. The head stays booked through a later edit that includes the
+/// old position, while the sent positions are still delivered.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn position_edits_are_delivered_in_live_steps_and_still_book_a_daily_head() {
+    use crate::runtime::live_overlay::CatchUp;
+    let mixed = Box::pin(mixed_positions("live-mixed-positions")).await;
+    let (unlinked, driven, charged) = MIXED_POSITIONS;
+    let before = (mixed.sent(driven), mixed.sent(charged));
+    let MixedPositions { fixture, overlay, routes, head, app_live, .. } = &mixed;
+    let app_live = *app_live;
+    assert!(before.0.is_some() && before.1.is_some(), "both linked positions were sent");
+
+    fixture
+        .change(
+            "linked positions only",
+            &format!("UPDATE public.positions SET latitude = latitude - 0.01 WHERE id IN ({driven}, {charged})"),
+        )
+        .await;
+    let carried = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Full)).await;
+    assert!(matches!(carried, CatchUp::ServingSessions { steps, .. } if steps >= 1), "delivered, and a head booked: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(overlay, head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1);
+    assert_ne!(mixed.sent(driven), before.0, "the drive's corrected position was sent");
+    assert_ne!(mixed.sent(charged), before.1, "the charge's corrected position was sent");
+    assert_live_rows_equal_a_full_publication(
+        &overlay.live_rows(fixture.vehicle),
+        &Box::pin(fresh_publication_rows(fixture)).await,
+        "after the linked edit",
+    );
+    let carried = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::ServingSessions { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+
+    // One statement, one transaction: the old position changes too.
+    let before = (mixed.sent(driven), mixed.sent(charged));
+    fixture
+        .change(
+            "linked and unlinked position edit",
+            &format!("UPDATE public.positions SET latitude = latitude - 0.01 WHERE id IN ({unlinked}, {driven}, {charged})"),
+        )
+        .await;
+    let carried = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Full)).await;
+    assert!(matches!(carried, CatchUp::ServingSessions { steps, .. } if steps >= 1), "delivered, head still booked: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(overlay, head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1);
+    assert_ne!(mixed.sent(driven), before.0, "the drive's corrected position was sent");
+    assert_ne!(mixed.sent(charged), before.1, "the charge's corrected position was sent");
+    assert_live_rows_equal_a_full_publication(
+        &overlay.live_rows(fixture.vehicle),
+        &Box::pin(fresh_publication_rows(fixture)).await,
+        "after the mixed edit",
+    );
+    // The booking outlasts the turn that made it.
+    let carried = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail)).await;
+    assert!(
+        matches!(carried, CatchUp::ServingSessions { steps: 0, live_sequence } if live_sequence == app_live),
+        "still booked: {carried:?}"
+    );
+}
+
+/// The turn that reads an edit books a daily head, and so does the next, quiet
+/// turn. This says nothing of what a live step delivers.
+async fn assert_daily_head_booked(mixed: &MixedPositions) {
+    use crate::runtime::live_overlay::CatchUp;
+    let MixedPositions { fixture, overlay, routes, .. } = mixed;
+    let carried = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Full)).await;
+    let CatchUp::ServingSessions { live_sequence: published, .. } = carried else {
+        panic!("the edit books a head: {carried:?}");
+    };
+    let carried = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail)).await;
+    assert!(
+        matches!(carried, CatchUp::ServingSessions { steps: 0, live_sequence } if live_sequence == published),
+        "still booked: {carried:?}"
+    );
+}
+
+/// Only the elevation of a live charge's position is corrected: its
+/// coordinates, the charge and the charge's samples stay as they were.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn an_elevation_edit_of_a_charge_position_books_a_daily_head() {
+    let mixed = Box::pin(mixed_positions("live-charge-elevation")).await;
+    let (_, _, charged) = MIXED_POSITIONS;
+    mixed
+        .fixture
+        .change("charge position elevation", &format!("UPDATE public.positions SET elevation = 120 WHERE id = {charged}"))
+        .await;
+    Box::pin(assert_daily_head_booked(&mixed)).await;
+}
+
+/// A charge moves to another position and the one it named is corrected in
+/// the same transaction: the edit of the former position, now in no session,
+/// books a daily head.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn an_edit_of_the_position_a_charge_moved_away_from_books_a_daily_head() {
+    let mixed = Box::pin(mixed_positions("live-charge-moved")).await;
+    let (_, _, former) = MIXED_POSITIONS;
+    let (process, next) = (3_100_000_i64, 100_005_i64);
+    mixed
+        .fixture
+        .change(
+            "move the charge and edit its former position",
+            &format!(
+                "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+                    VALUES ({next}, 101, NULL, '2026-12-02 11:00:01', -38.06, -15.0, 202.0, 40);
+                 UPDATE public.charging_processes SET position_id = {next} WHERE id = {process};
+                 UPDATE public.positions SET latitude = latitude - 0.01 WHERE id = {former}"
+            ),
+        )
+        .await;
+    Box::pin(assert_daily_head_booked(&mixed)).await;
 }
 
 /// Takes the process-wide overlay slot back when the test ends.

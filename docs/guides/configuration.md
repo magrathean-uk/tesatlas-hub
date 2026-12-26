@@ -339,6 +339,16 @@ a quiet source. While no App is paired, `historyFreshness.rebuild` shows
 A refusal such as `history_too_large` rebuilds with or without a paired
 device.
 
+An edit or removal of stored positions can also schedule fresh packs, including
+positions in a recent drive or charge. Appending positions above an unchanged
+stored prefix does not. A late insertion inside a stored ID group may.
+Live-only Apps normally keep receiving live steps, including changed drive
+elevations and charge coordinates. A change only to the elevation of a charge's
+own position can wait for the new head. With only live-only Apps, position
+corrections follow the daily limit. A paired head-only App uses the normal
+rebuild interval. A rebuild already due can start in the same refresh turn.
+It can delay later updates and use substantial disk space.
+
 ```toml
 [import_source]
 full_rebuild = true                   # default; false leaves the manual import

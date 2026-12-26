@@ -200,6 +200,12 @@ fn reconcile_imported_materialisation_in_transaction(
         drives,
         &prior_imported_drive_ids,
     )?;
+    transaction
+        .execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS import_listed_standalone (id INTEGER PRIMARY KEY);
+             DELETE FROM temp.import_listed_standalone; INSERT INTO temp.import_listed_standalone VALUES (0);",
+        )
+        .map_err(StoreError::LifecycleWrite)?;
     if let Some(stage) = materialisation.standalone_history {
         let coverage = import_seam_coverage_in_transaction(transaction, &vehicle_key)?;
         let stage_error = |error: crate::source_db_stage::SourceDbStageError| {

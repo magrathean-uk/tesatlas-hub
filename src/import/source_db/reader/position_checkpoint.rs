@@ -79,7 +79,7 @@ fn has_recorder_types(table: SourceTable) -> bool {
 /// `reader/projection_revision_tests.rs`) fails on any change to the sources
 /// that shape published or physically captured history until a ledger entry
 /// records the decision: a bump, or a reviewed same-output reason.
-pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 8;
+pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 9;
 
 /// The key records only the projection revision and basis layout. The
 /// recorder schema has its own fingerprint. Hub migrations follow I11.
@@ -2333,6 +2333,17 @@ fn the_projector_revision_follows_the_projection_revision_not_the_build() {
     let upgraded = refresh_basis_checkpoint(5, 1);
     assert!(upgraded.refresh_changes(&stored).expect("comparable after an upgrade").is_empty());
     assert_eq!(upgraded.reusable_change_count(&stored), Some(0));
+
+    // A start from revision 8 rebuilds; an immediate repeat does not.
+    let mut revision_8 = stored.clone();
+    revision_8.basis.as_mut().unwrap().projector = "projection-8/refresh-basis-2".to_owned();
+    assert_eq!(upgraded.refresh_changes(&revision_8), None);
+    assert_eq!(upgraded.reusable_change_count(&revision_8), None);
+    assert_eq!(upgraded.basis.as_ref().unwrap().projector, "projection-9/refresh-basis-2");
+    let committed: SourceDbPositionCheckpoint =
+        serde_json::from_value(serde_json::to_value(&upgraded).unwrap()).unwrap();
+    assert!(upgraded.refresh_changes(&committed).expect("comparable on a repeat").is_empty());
+    assert_eq!(upgraded.reusable_change_count(&committed), Some(0));
 
     // A deliberate bump (either way) is no comparable basis: one full pass.
     for other in [HISTORY_PROJECTION_REVISION + 1, HISTORY_PROJECTION_REVISION - 1] {

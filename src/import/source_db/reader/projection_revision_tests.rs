@@ -918,6 +918,11 @@ const LEDGER: &[Pin] = &[
             "The test for appending a range now says explicitly that it removes no stored position range. Only its expected result changes.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "9eefe5b4eba75c90566f122ec1aea00100cddc41d30f0f8a86c720390d3733e0",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1033,6 +1038,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "46e9ed79626ef858dd57137ccd30e566d31cf687eb0361671855aae63ba05c01",
     "cba50375461daefa890a1910fb208b72fa99ea4ffcb152b77ea69d6d7660aa50",
     "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
+    "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
