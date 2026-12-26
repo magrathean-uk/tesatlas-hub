@@ -235,29 +235,6 @@ impl LegacyCandidates {
             &mut credential_legacy_secret_generation,
         )
     }
-    pub(crate) fn for_file_bytes(access: &[u8], refresh: &[u8]) -> Result<Self, StoreError> {
-        use crate::auth::credential_envelope::canonical_token;
-        credential_canonical_utf8(access)?;
-        let canonical_refresh = credential_canonical_utf8(refresh)?;
-        let mut result = Self(Vec::new());
-        if canonical_refresh.is_empty() {
-            return Ok(result);
-        }
-        if let Ok(tokens) = crate::credentials::OwnerTokens::from_file_bytes(
-            Zeroizing::new(access.to_vec()),
-            Zeroizing::new(refresh.to_vec()),
-        ) {
-            result.push_unique(
-                crate::source_token_envelope::legacy_refresh_credential_generation(&tokens),
-            );
-        }
-        result.add_canonical_forms_with_old_g(
-            canonical_token(access),
-            canonical_token(refresh),
-            &mut credential_legacy_secret_generation,
-        )?;
-        Ok(result)
-    }
     fn for_received_with_old_g(
         access: &[u8],
         refresh: &[u8],

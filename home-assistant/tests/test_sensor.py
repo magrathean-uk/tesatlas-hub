@@ -36,7 +36,6 @@ from custom_components.tesatlas_hub.const import (
 )
 from custom_components.tesatlas_hub.models import HubSnapshot, VehicleState
 from custom_components.tesatlas_hub.sensor import (
-    HUB_SENSOR_DESCRIPTIONS,
     VEHICLE_SENSOR_DESCRIPTIONS,
 )
 from tests.ha_common import MockConfigEntry
@@ -332,7 +331,6 @@ async def test_setup_creates_hub_and_vehicle_devices_with_stable_entities(
     assert inside_state is not None
     assert inside_state.state == STATE_UNKNOWN
 
-    assert len(HUB_SENSOR_DESCRIPTIONS) == 0
     assert hass.services.async_services().get(DOMAIN) is None
     assert "impossible considering device class" not in caplog.text
 
@@ -437,7 +435,6 @@ async def test_current_failure_is_unavailable_but_missing_observation_is_unknown
     coordinator.async_set_updated_data(
         HubSnapshot.create(
             info=before.info,
-            status=before.status,
             vehicles=[failed, healthy],
             received_at=before.received_at,
         )
@@ -481,7 +478,6 @@ async def test_poll_adds_new_vehicle_entities_once(
     entry.runtime_data.async_set_updated_data(
         HubSnapshot.create(
             info=snapshot.info,
-            status=snapshot.status,
             vehicles=[*snapshot.vehicles.values(), gamma],
             received_at=base.received_at,
         )
@@ -499,7 +495,6 @@ async def test_poll_adds_new_vehicle_entities_once(
         if entity.unique_id.startswith("hub-fixture_vehicle-gamma_")
     ]
     assert len(gamma_entries) == len(VEHICLE_SENSOR_DESCRIPTIONS)
-    assert len(HUB_SENSOR_DESCRIPTIONS) == 0
 
     assert await hass.config_entries.async_unload(entry.entry_id) is True
 
@@ -523,7 +518,6 @@ async def test_removed_vehicle_keeps_registry_ids_and_recovers(
     snapshot = entry.runtime_data.data
     without_beta = HubSnapshot.create(
         info=snapshot.info,
-        status=snapshot.status,
         vehicles=[snapshot.vehicles["vehicle-alpha"]],
         received_at=snapshot.received_at,
     )
@@ -566,13 +560,11 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     )
     with_dynamic = HubSnapshot.create(
         info=base_snapshot.info,
-        status=base_snapshot.status,
         vehicles=[*base_snapshot.vehicles.values(), dynamic_vehicle],
         received_at=base_snapshot.received_at,
     )
     without_dynamic = HubSnapshot.create(
         info=base_snapshot.info,
-        status=base_snapshot.status,
         vehicles=base_snapshot.vehicles.values(),
         received_at=base_snapshot.received_at,
     )

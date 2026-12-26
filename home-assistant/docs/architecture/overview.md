@@ -28,6 +28,6 @@ Removing the entry, or replacing its device through reauthentication or reconfig
 
 Vehicle IDs and sensor meanings form stable entity identities. New vehicles receive sensors; removed vehicles remain registered but unavailable. A missing current projection keeps the vehicle's values unknown. Numeric zero is preserved. The last telemetry time is `observed_at_ms`, so its state changes only when new telemetry arrives; a time more than five minutes in the future is shown as unknown.
 
-The sensor platform exposes only fields bound by the current profile. Legacy fixture models do not establish support for collector health, Fleet cost, backup age or data quality.
+The sensor platform exposes only fields bound by the current profile. The profile carries no collector health, Fleet cost, backup age or data quality, so there are no such sensors.
 
 [diagnostics.py](../../custom_components/tesatlas_hub/diagnostics.py) redacts credentials, pairing material, endpoint and identity information, coordinates and raw observations. The Home Assistant configuration remains sensitive even when exported diagnostics are redacted.

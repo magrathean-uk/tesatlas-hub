@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 pub(crate) enum SignInError {
     /// The redirect returned another sign-in's state: its code is not sent.
     StateMismatch,
-    Refused(SignInRefusalCode), Expired, AnswerInvalid, Unavailable, BindingInvalid, SettingsInvalid, Cancelled, ServicePauseFailed,
+    Refused(SignInRefusalCode), Expired, AnswerInvalid, Unavailable, BindingInvalid, SettingsInvalid, ServicePauseFailed,
     /// The grant's pair was committed but its durability barrier failed: the
     /// sign-in may have replaced the stored pair (M02-T12).
     StoredUnconfirmed,
@@ -40,7 +40,7 @@ impl SignInError {
         match self {
             Self::StateMismatch => "sign_in_state_mismatch", Self::Refused(_) => "sign_in_refused", Self::Expired => "sign_in_expired",
             Self::AnswerInvalid => "sign_in_answer_invalid", Self::Unavailable => "sign_in_unavailable", Self::BindingInvalid => "sign_in_binding_invalid",
-            Self::SettingsInvalid => "sign_in_settings_invalid", Self::Cancelled => "sign_in_cancelled", Self::ServicePauseFailed => "sign_in_service_pause_failed",
+            Self::SettingsInvalid => "sign_in_settings_invalid", Self::ServicePauseFailed => "sign_in_service_pause_failed",
             Self::StoredUnconfirmed => "sign_in_stored_unconfirmed", Self::WindowClosed => "window_closed",
         }
     }

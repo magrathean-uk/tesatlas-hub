@@ -13,14 +13,10 @@ def test_snapshot_preserves_literal_fixture_values() -> None:
 
     assert snapshot.info.hub_id == "hub-fixture"
     assert snapshot.info.capabilities == frozenset({"current_state", "events"})
-    assert snapshot.status.collector_health == "healthy"
-    assert snapshot.status.fleet_cost_usd == 12.34
-    assert snapshot.status.backup_age_seconds == 3600
     assert tuple(snapshot.vehicles) == ("vehicle-alpha", "vehicle-beta")
     assert snapshot.vehicles["vehicle-alpha"].state_of_charge == 72.5
     assert snapshot.vehicles["vehicle-alpha"].inside_temperature_c is None
     assert snapshot.vehicles["vehicle-beta"].charging_power_kw == 7.2
-    assert snapshot.vehicles["vehicle-beta"].data_quality == "partial"
     assert snapshot.vehicles["vehicle-alpha"].current_read_failed is False
     assert snapshot.vehicles["vehicle-beta"].current_read_failed is False
 

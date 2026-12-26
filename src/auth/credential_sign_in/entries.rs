@@ -2,8 +2,6 @@
 
 use zeroize::Zeroizing;
 use crate::{CredentialVaultEntry, credentials::OwnerTokens};
-#[cfg(debug_assertions)]
-use super::super::credential_envelope::CredentialSlot;
 use super::messages::{CredentialCommandError, source_credential_disabled};
 
 /// The kinds of hand-supplied Owner API input older Hubs accepted. Every kind
@@ -46,15 +44,6 @@ pub fn prepare_owner_entry(
 pub fn prepare_owner_tokens(kind: OwnerEntryKind, tokens: OwnerTokens, replace_source: bool) -> Result<PreparedOwnerEntry, CredentialCommandError> {
     drop(tokens);
     prepare_owner_entry(kind, Zeroizing::default(), None, replace_source)
-}
-
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn spend_refresh_for_test(entry: &CredentialVaultEntry, fleet: bool) -> Result<(), CredentialCommandError> {
-    let slot = if fleet { CredentialSlot::FleetApi } else { CredentialSlot::OwnerApi };
-    let generation = entry.vault().stored_generation(slot)?.ok_or_else(|| CredentialCommandError::new("credential_store_unavailable"))?;
-    entry.vault().begin_refresh(slot, generation)?;
-    Ok(())
 }
 
 /// Unreachable by construction: no [`PreparedOwnerEntry`] value exists.

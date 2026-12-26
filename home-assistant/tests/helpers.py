@@ -17,7 +17,6 @@ from custom_components.tesatlas_hub.models import (
     HubEvent,
     HubInfo,
     HubSnapshot,
-    HubStatus,
     PairingResult,
     VehicleState,
 )
@@ -52,7 +51,6 @@ def parse_vehicle(payload: dict[str, Any]) -> VehicleState:
         software_version=payload["software_version"],
         software_update_state=payload["software_update_state"],
         observed_at=datetime.fromisoformat(payload["observed_at"]),
-        data_quality=payload["data_quality"],
         current_read_failed=payload.get("current_read_failed", False),
     )
 
@@ -60,18 +58,12 @@ def parse_vehicle(payload: dict[str, Any]) -> VehicleState:
 def parse_snapshot(payload: dict[str, Any]) -> HubSnapshot:
     """Translate the local snapshot fixture into the integration model."""
     hub = payload["hub"]
-    status = payload["status"]
     return HubSnapshot.create(
         info=HubInfo(
             hub_id=hub["id"],
             name=hub["name"],
             protocol_version=hub["protocol_version"],
             capabilities=frozenset(hub["capabilities"]),
-        ),
-        status=HubStatus(
-            collector_health=status["collector_health"],
-            fleet_cost_usd=status["fleet_cost_usd"],
-            backup_age_seconds=status["backup_age_seconds"],
         ),
         vehicles=[parse_vehicle(vehicle) for vehicle in payload["vehicles"]],
         received_at=datetime.fromisoformat(payload["received_at"]),

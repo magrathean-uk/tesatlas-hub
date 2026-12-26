@@ -923,6 +923,13 @@ const LEDGER: &[Pin] = &[
         sources: "9eefe5b4eba75c90566f122ec1aea00100cddc41d30f0f8a86c720390d3733e0",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 9,
+        sources: "06a1ef599bf25b9c508a97800ba7aee50b66e33220aa9d4a95aa155c5c7c97c0",
+        decision: Decision::NoOutputChange(
+            "Items that no code used are gone: four constants of the updates stream, one constructor of credential candidates and three location errors that nothing returned. No code that reads, folds or writes history changed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1039,6 +1046,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "cba50375461daefa890a1910fb208b72fa99ea4ffcb152b77ea69d6d7660aa50",
     "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
     "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
+    "62d22ccc46ff73f2f86a81e2dff95ebe54713b11e234e5baf5fe739af258a391",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

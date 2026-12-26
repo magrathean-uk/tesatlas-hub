@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the real gate loop with stub commands: results, skips, kept logs and a failed scratch write."""
 
-import os
 from pathlib import Path
 import resource
 import shutil

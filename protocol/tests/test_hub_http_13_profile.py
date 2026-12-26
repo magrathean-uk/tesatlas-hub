@@ -5,12 +5,10 @@ written out literally here, so the builder cannot agree with itself. The native 
 and against variants of it that each break one rule.
 """
 import copy
-import difflib
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys

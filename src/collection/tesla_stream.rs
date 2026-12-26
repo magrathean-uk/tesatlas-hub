@@ -104,16 +104,10 @@ pub enum StreamError {
     FrameSerialization,
     #[error("wrong message type")]
     WrongMessageType,
-    #[error("malformed control hello")]
-    MalformedControlHello,
     #[error("malformed data update")]
     MalformedDataUpdate,
     #[error("invalid timestamp")]
     InvalidTimestamp,
-    #[error("invalid coordinates")]
-    InvalidCoordinates,
-    #[error("invalid field")]
-    InvalidField,
 }
 
 #[derive(Debug, Error)]
@@ -130,8 +124,6 @@ pub enum StreamSupervisorError {
     EventReceiverClosed,
     #[error("stream credential authority is unavailable")]
     CredentialAuthorityUnavailable,
-    #[error("stream peer violated the bounded wire protocol")]
-    ProtocolViolation,
     #[error("stream audit failed")]
     Audit(#[from] StoreError),
 }

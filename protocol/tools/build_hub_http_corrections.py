@@ -39,7 +39,6 @@ DIALECT = "https://json-schema.org/draft/2020-12/schema"
 PROFILE_HEADER = "x-teslatlas-http-profile"
 SYNC_PROFILE_HEADER = "x-teslatlas-sync-profile"
 SCHEMAS_HEADER = "x-teslatlas-supported-schemas"
-SIGNATURE_HEADER = "x-teslatlas-manifest-signature"
 
 
 def digest(data):
@@ -56,13 +55,6 @@ def pinned(directory, expected):
         if digest((directory / name).read_bytes()) != want:
             raise ValueError(f"changed {directory.name} member {name}")
     return lambda name: json.loads((directory / name).read_bytes())
-
-
-def pointer_set(document, pointer, value):
-    parts = pointer.lstrip("/").split("/")
-    for part in parts[:-1]:
-        document = document[int(part)] if isinstance(document, list) else document[part]
-    document[parts[-1]] = value
 
 
 # ---------------------------------------------------------------- hub-http-v1@1.3.2

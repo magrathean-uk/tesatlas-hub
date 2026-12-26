@@ -46,7 +46,6 @@ from .models import (
     HubEndpoint,
     HubInfo,
     HubSnapshot,
-    HubStatus,
     PairingResult,
     VehicleState,
 )
@@ -472,7 +471,6 @@ class CurrentHubClient:
                             observations.append(result)
                 return HubSnapshot.create(
                     info=info,
-                    status=HubStatus(),
                     vehicles=observations,
                     received_at=self._now(),
                 )

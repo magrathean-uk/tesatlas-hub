@@ -81,11 +81,6 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_file(path: Path, label: str, maximum: int) -> tuple[str, int]:
-    data = regular_bytes(path, label, maximum)
-    return sha256_bytes(data), len(data)
-
-
 def cargo_output_folders(release: Path) -> list[Path]:
     """The folders of release/ in which Cargo keeps the executables it built."""
     label = "offline Cargo output directory"

@@ -42,15 +42,6 @@ class PairingResult:
 
 
 @dataclass(frozen=True, slots=True)
-class HubStatus:
-    """Read-only Hub-level state exposed to Home Assistant."""
-
-    collector_health: str | None = None
-    fleet_cost_usd: float | None = None
-    backup_age_seconds: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class VehicleState:
     """Read-only vehicle projection consumed by entities."""
 
@@ -69,7 +60,6 @@ class VehicleState:
     software_version: str | None = None
     software_update_state: str | None = None
     observed_at: datetime | None = None
-    data_quality: str | None = None
     current_read_failed: bool = False
 
 
@@ -78,7 +68,6 @@ class HubSnapshot:
     """One immutable integration-side view of Hub state."""
 
     info: HubInfo
-    status: HubStatus
     vehicles: Mapping[str, VehicleState]
     received_at: datetime
 
@@ -87,7 +76,6 @@ class HubSnapshot:
         cls,
         *,
         info: HubInfo,
-        status: HubStatus,
         vehicles: Iterable[VehicleState],
         received_at: datetime,
     ) -> HubSnapshot:
@@ -95,7 +83,6 @@ class HubSnapshot:
         vehicle_map = {vehicle.vehicle_id: vehicle for vehicle in vehicles}
         return cls(
             info=info,
-            status=status,
             vehicles=MappingProxyType(vehicle_map),
             received_at=received_at,
         )

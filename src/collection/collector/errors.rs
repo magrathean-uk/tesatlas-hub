@@ -45,14 +45,8 @@ pub enum CollectorError {
     NativeSetupVehicleNotFound(i64),
     #[error("Fleet account does not contain every already-configured vehicle")]
     FleetSetupInventoryMismatch,
-    #[error("vehicle command target is not configured")]
-    CommandVehicleMissing,
     #[error("resident vehicle-control socket is unavailable")]
     ResidentControlSocket,
-    #[error(
-        "Hub is already configured for vehicle {existing}; refusing requested vehicle {requested}"
-    )]
-    NativeSetupVehicleConflict { existing: i64, requested: i64 },
     #[error("supervised collector heartbeat task stopped unexpectedly")]
     SupervisedHeartbeatTask,
     #[error("terrain worker stopped unexpectedly")]

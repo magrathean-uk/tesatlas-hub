@@ -2485,7 +2485,6 @@ dependencies = [
 name = "tesatlas-hub-fuzz"
 version = "0.0.0"
 dependencies = [
- "hex",
  "libfuzzer-sys",
  "serde",
  "serde_json",
