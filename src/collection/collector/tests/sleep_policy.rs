@@ -1618,6 +1618,146 @@ fn recorder_gap_transport_recovery_and_another_car_do_not_share_a_failure_streak
     assert!(!bed.core.scheduler.vehicles[&core_id(2)].stream.unusable);
 }
 
+/// Car 1 Suspended, with the dispatcher of the stream in front of it.
+fn suspended_bed() -> StreamBed {
+    let mut bed = StreamBed::new();
+    bed.core = Core::owner();
+    suspended_with_stream(&mut bed.core);
+    bed
+}
+
+/// A session accepts a replayed frame (`Healthy` only) and fails after `life`.
+fn replay_then_drop(bed: &mut StreamBed, at: Instant, life: Duration) {
+    clock_to(&bed.core, at);
+    bed.dispatch(StreamEvent::Healthy);
+    clock_to(&bed.core, at + life);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+}
+
+#[test]
+fn recorder_gap_replay_only_recoveries_reach_the_transport_fallback() {
+    let mut bed = suspended_bed();
+    let id = core_id(1);
+    let start = minutes(&bed.core, 20);
+    let second = Duration::from_secs(1);
+    replay_then_drop(&mut bed, start, second);
+    assert!(bed.core.scheduler.due_vehicles(start + second).is_empty());
+    assert!(bed.core.scheduler.due_offline_state_vehicles(start + second).is_empty());
+    replay_then_drop(&mut bed, start + second * 2, second);
+    let failed = start + second * 3;
+    assert!(bed.core.scheduler.due_vehicles(failed).is_empty());
+    assert_eq!(bed.core.scheduler.due_offline_state_vehicles(failed), [id]);
+
+    // Another replay arrives before the state answer.
+    let replay = start + second * 4;
+    clock_to(&bed.core, replay);
+    bed.dispatch(StreamEvent::Healthy);
+    assert!(bed.core.scheduler.due_offline_state_vehicles(replay).is_empty());
+    bed.core
+        .scheduler
+        .accept_vehicle_state(id, "online".to_owned(), replay);
+    assert_eq!(bed.core.scheduler.due_vehicles(replay), [id]);
+    assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Online);
+    bed.core
+        .scheduler
+        .vehicle_succeeded(id, PollPhase::Online, true, replay);
+    clock_to(&bed.core, start + second * 5);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    assert!(bed.core.scheduler.vehicles[&id].stream.unusable);
+
+    // A session that stays up ends the fallback, even with no fresh sample.
+    let last = start + second * 6;
+    clock_to(&bed.core, last);
+    bed.dispatch(StreamEvent::Healthy);
+    let almost = last + second * 59;
+    clock_to(&bed.core, almost);
+    bed.core.scheduler.due_vehicles(almost);
+    assert!(bed.core.scheduler.vehicles[&id].stream.unusable);
+    let stable = last + second * 60;
+    clock_to(&bed.core, stable);
+    bed.core.scheduler.due_vehicles(stable);
+    assert!(!bed.core.scheduler.vehicles[&id].stream.unusable);
+    assert_eq!(bed.core.scheduler.vehicles[&id].stream.transport_failures, 0);
+}
+
+#[test]
+fn recorder_gap_stable_quiet_sessions_leave_a_suspended_car_alone() {
+    let mut bed = suspended_bed();
+    let id = core_id(1);
+    let start = minutes(&bed.core, 20);
+    for n in 0..3 {
+        let at = start + Duration::from_secs(n * 62);
+        replay_then_drop(&mut bed, at, Duration::from_secs(60));
+        let end = at + Duration::from_secs(60);
+        assert!(bed.core.scheduler.due_vehicles(end).is_empty());
+        assert!(bed.core.scheduler.due_offline_state_vehicles(end).is_empty());
+    }
+    // One short recovery after them is still a one-off.
+    let at = start + Duration::from_secs(186);
+    replay_then_drop(&mut bed, at, Duration::from_secs(1));
+    let end = at + Duration::from_secs(1);
+    assert!(bed.core.scheduler.due_offline_state_vehicles(end).is_empty());
+    assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Suspended);
+}
+
+#[test]
+fn recorder_gap_a_fresh_sample_ends_the_run_of_short_recoveries() {
+    let mut bed = suspended_bed();
+    let id = core_id(1);
+    let start = minutes(&bed.core, 20);
+    let second = Duration::from_secs(1);
+    let parked = |bed: &StreamBed| {
+        bed.telemetry(frame(StreamBed::now_ms(), Some("P"), None, Some(0)))
+    };
+    replay_then_drop(&mut bed, start, second);
+    // The next session delivers a real sample before it fails.
+    clock_to(&bed.core, start + second * 2);
+    bed.dispatch(StreamEvent::Healthy);
+    bed.dispatch(parked(&bed));
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    replay_then_drop(&mut bed, start + second * 3, second);
+    let once = start + second * 4;
+    assert!(bed.core.scheduler.due_offline_state_vehicles(once).is_empty());
+
+    // A sample after the fallback was asked for withdraws it.
+    replay_then_drop(&mut bed, start + second * 5, second);
+    let twice = start + second * 6;
+    assert_eq!(bed.core.scheduler.due_offline_state_vehicles(twice), [id]);
+    bed.dispatch(StreamEvent::Healthy);
+    bed.dispatch(parked(&bed));
+    bed.core
+        .scheduler
+        .accept_vehicle_state(id, "online".to_owned(), twice);
+    assert!(bed.core.scheduler.due_vehicles(twice).is_empty());
+    assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Suspended);
+}
+
+#[test]
+fn recorder_gap_replay_only_recoveries_never_read_a_sleeping_car() {
+    for answer in ["offline", "asleep"] {
+        let mut bed = suspended_bed();
+        let id = core_id(1);
+        let start = minutes(&bed.core, 20);
+        let second = Duration::from_secs(1);
+        replay_then_drop(&mut bed, start, second);
+        replay_then_drop(&mut bed, start + second * 2, second);
+        let failed = start + second * 3;
+        assert_eq!(bed.core.scheduler.due_offline_state_vehicles(failed), [id]);
+        bed.core
+            .scheduler
+            .accept_vehicle_state(id, answer.to_owned(), failed);
+        assert!(bed.core.scheduler.due_vehicles(failed).is_empty(), "{answer}");
+        replay_then_drop(&mut bed, start + second * 70, second);
+        let later = start + second * 71;
+        assert!(bed.core.scheduler.due_vehicles(later).is_empty(), "{answer}");
+        assert!(
+            bed.core.scheduler.due_offline_state_vehicles(later).is_empty(),
+            "{answer}"
+        );
+        assert_eq!(bed.core.scheduler.vehicles[&id].next_read_due, None);
+    }
+}
+
 #[test]
 fn recorder_gap_state_check_keeps_retry_after_and_ignores_a_late_answer() {
     let mut bed = StreamBed::new();
