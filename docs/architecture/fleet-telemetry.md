@@ -55,6 +55,10 @@ samples through the same lifecycle that judges the Hub's own readings.
   silence for a reading that comes up to 30 seconds before its connection opens:
   do not cut between the two. Without the new connection the reading is added to
   the state of before, which can stretch a charge across the silence.
+- A final counter can arrive 30 seconds after charging ends. If the connection
+  dropped just before that counter arrived, the replay looks 30 seconds beyond
+  the drop for a new connection. It can take almost a minute after charging
+  ends to know whether to count the last reading.
 - The time of each value of the newest row is kept, so the current summary shows
   speed, drive power and charger power while they are fresh. It hides them once
   they are old, as for any source, so a recording that finished some time ago
@@ -215,8 +219,9 @@ read, because nothing stores it.
 The decoder, the merge rules and the counter memory can be used again. These
 parts of the replay cannot:
 
-- It looks up to 30 seconds ahead, for a connection that opens again and for the
-  last readings of a charge. A live source has to wait 30 seconds or correct
+- It looks up to 30 seconds ahead for a connection that opens again, and up to
+  30 seconds ahead for the last readings of a charge. The two waits can add up
+  to almost a minute. A live source has to wait for both or correct the result
   afterwards.
 - It sorts the whole recording first. A live message that arrives late, or a
   second one with a time already stored, would be ignored by the lifecycle, and

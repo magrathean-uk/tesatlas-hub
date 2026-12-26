@@ -282,3 +282,41 @@ fn a_charge_that_goes_on_from_the_old_counter_is_confirmed_after_a_second_loss()
     recording.push(energy_in(back + 11 * MINUTE, 10.5));
     assert_eq!(newest_charge(&recording), (json!("Charging"), json!(10.5)));
 }
+
+#[test]
+fn a_late_counter_can_depend_on_a_connection_almost_a_minute_after_the_charge() {
+    let end = T0 + 6 * MINUTE;
+    // The first connection ends 1 ms before the late counter. It loses nothing
+    // only if another opens within 30 seconds of that end.
+    let lost = end + 30 * SECOND - 1;
+    for (back, kwh) in [(lost + 30 * SECOND, 1.2), (lost + 30 * SECOND + 1, 1.0)] {
+        let mut recording = vec![link(T0 - SECOND, "CONNECTED", "a")];
+        for step in 0..=5 {
+            recording.push(signals(
+                T0 + step * MINUTE,
+                json!({"DetailedChargeState": detailed("Charging"),
+                       "DCChargingEnergyIn": number(step as f64 / 5.0)}),
+            ));
+        }
+        recording.push(signals(end, json!({"DetailedChargeState": detailed("Complete")})));
+        recording.push(link(lost, "DISCONNECTED", "a"));
+        recording.push(energy_in(end + 30 * SECOND, 1.2));
+        recording.push(link(back, "CONNECTED", "b"));
+
+        let (home, report, stored) = run(&recording);
+        assert_eq!(report.charges_closed, 1, "{back}");
+        assert_one_closed_charge(&stored, end, kwh);
+        let data_dir = store_dir(&home);
+        assert_changes_nothing(&recording, &data_dir);
+        assert_one_closed_charge(&self::stored(&data_dir, &report), end, kwh);
+    }
+}
+
+fn assert_one_closed_charge(stored: &Stored, end: i64, kwh: f64) {
+    assert_eq!(stored.charges.len(), 1, "{:?}", stored.charges);
+    let row = &stored.charges[0];
+    assert_eq!(row["start_date_ms"], T0);
+    assert_eq!(row["end_date_ms"], end);
+    let added = row["charge_energy_added"].as_f64().unwrap();
+    assert!((added - kwh).abs() < 1e-9, "{added}");
+}

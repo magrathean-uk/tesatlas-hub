@@ -60,6 +60,10 @@ pub struct ReplayReport {
 /// more than ten minutes of silence and a connection that opens within 30
 /// seconds of that reading. If a cut splits these messages or an earlier
 /// reading was missing, replay the whole recording in an empty directory.
+/// The two waits can overlap. If the connection drops just before a final
+/// counter arrives, a new connection up to 30 seconds after the drop can
+/// still decide whether to count that energy, almost a minute after the
+/// charge ended.
 ///
 /// The whole recording is held in memory. The vehicle and its observations are
 /// stored in one transaction: a replay that fails or is stopped stores none of
