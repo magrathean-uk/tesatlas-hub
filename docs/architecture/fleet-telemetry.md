@@ -42,6 +42,13 @@ samples through the same lifecycle that judges the Hub's own readings.
   recuperates. Drive power is positive while energy is used, so it is minus pack
   voltage times pack current, when both were reported within 30 seconds. Charger
   power is the AC or DC charging power signal.
+- During a known AC charge, successive readings can show a small decline in
+  the energy added. When both samples show power flowing, the car remains
+  connected and a new session could not have reached the reported total in
+  the time available, the Hub allows a fall of up to 0.10 kWh per reading
+  with the usual rounding tolerance. The lower reading must still be at least
+  1 kWh. The samples keep their readings. The running total keeps its peak.
+  The ordinary reset rules still apply to DC and unknown charger types.
 - A position takes the odometer only if the car stated it no more than ten
   minutes, the offline gap, before that position. Other signals do not make it
   newer. The older value stays in the merged state until another arrives, but

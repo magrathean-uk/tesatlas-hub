@@ -930,6 +930,13 @@ const LEDGER: &[Pin] = &[
             "Fleet replay now dates an odometer by its own reading when it creates a new observation. Earlier observations and stored drives are unchanged. Importing and publishing the same recorder rows still gives the same result.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "c2a20a7d85a9afeb840da5632573cacd89d3f5bbbe61dadb1fdee44362a0d55f",
+        decision: Decision::NoOutputChange(
+            "Only new offline Fleet observations can keep one active AC charge through small counter declines. Previously committed charges are unchanged. The recorder history import and publication still produce the same rows and packs from the same source.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1047,6 +1054,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
     "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
     "9f307cb63bb7d0afef12f00ad8a743b3ae2744534baf9ee6545bab400cfda055",
+    "e795b1fc992cfebacd4402165db71b1bb44ab737489527ecfb628fab66d60f08",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

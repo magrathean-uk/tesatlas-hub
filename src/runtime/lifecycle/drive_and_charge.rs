@@ -523,6 +523,11 @@ const K_ENERGY_EPS_KWH: f64 = 0.005;
 /// (with [`K_ENERGY_EPS_KWH`]) is a *restart*, a new Tesla session.
 pub(crate) const K_COUNTER_DIP_KWH: f64 = 0.05;
 
+/// The wider dip of a running Fleet Telemetry AC charge, per reading, and the
+/// lowest new counter it is allowed for, in kWh ([`fleet_ac_counter_dip`]).
+const K_FLEET_AC_DIP_KWH: f64 = 0.10;
+const K_FLEET_AC_DIP_FLOOR_KWH: f64 = 1.0;
+
 /// Whether the counter fell from `previous_kwh` to `current_kwh` by more than
 /// a dip (C2 R76 (b)): true iff `(previous - current) > (K_COUNTER_DIP_KWH +
 /// K_ENERGY_EPS_KWH)`, computed in that order. The only test by which either
@@ -530,7 +535,8 @@ pub(crate) const K_COUNTER_DIP_KWH: f64 = 0.05;
 /// and the interval rule (C2 R18), and C1 R61a, C1 R65, C1 R66 and C1 R70, all
 /// call it (C1 R91). Adding the epsilon makes two stored values five counter
 /// steps apart a dip and six steps apart a restart, whatever their binary
-/// representation.
+/// representation. The running Fleet AC case in [`fleet_ac_counter_dip`]
+/// checks for further evidence of a dip before using this general rule.
 pub(crate) fn counter_restarted(previous_kwh: f64, current_kwh: f64) -> bool {
     (previous_kwh - current_kwh) > (K_COUNTER_DIP_KWH + K_ENERGY_EPS_KWH)
 }
@@ -611,7 +617,7 @@ fn usable_energy_counter(sample: &ProjectionChargeSample) -> Option<f64> {
 /// next sample without a usable counter leaves the reset unresolved
 /// ([`observe_charge_sample`]), and so does a session that ends with it
 /// pending ([`charge_energy_totals`]).
-fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
+fn fold_energy_counter(open: &mut OpenCharge, counter: f64, fleet_dip: bool) {
     if let Some(pending) = open.pending_counter_reset_kwh.take() {
         let corroborated = open
             .last_energy_added
@@ -652,7 +658,7 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
         Some(max) if counter >= max => open.max_energy_added = Some(counter),
         Some(max) => {
             let previous = open.last_energy_added.unwrap_or(max);
-            if counter_restarted(previous, counter) {
+            if !fleet_dip && counter_restarted(previous, counter) {
                 open.pending_counter_reset_kwh = Some(counter);
                 return;
             }
@@ -694,6 +700,7 @@ fn fold_charge_interval(
     dt_ms: i64,
     power_kw: Option<f64>,
     counter: Option<f64>,
+    fleet_dip: bool,
 ) {
     if dt_ms <= 0 {
         return;
@@ -709,7 +716,7 @@ fn fold_charge_interval(
     let used = (before + now) / 2.0 * (dt_ms as f64) / MS_PER_HOUR;
     open.energy_used_kwh = Some(open.energy_used_kwh.unwrap_or(0.0) + used);
     if let (Some(previous), Some(counter)) = (open.prev_energy_added_kwh, counter)
-        && !counter_restarted(previous, counter)
+        && (fleet_dip || !counter_restarted(previous, counter))
     {
         open.ratio_used_kwh += used;
         open.ratio_added_kwh += counter - previous;
@@ -732,10 +739,20 @@ fn fold_charge_interval(
 /// writes `last_sample_timestamp_ms` itself (S5) so the seeded fold and the
 /// slice fold work without C1's step.
 fn observe_charge_sample(open: &mut OpenCharge, sample: &ProjectionChargeSample) {
+    observe_judged_charge_sample(open, sample, false);
+}
+
+/// [`observe_charge_sample`] for a live observation that
+/// [`fleet_ac_counter_dip`] has judged; a stored sample alone does not say.
+fn observe_judged_charge_sample(
+    open: &mut OpenCharge,
+    sample: &ProjectionChargeSample,
+    fleet_dip: bool,
+) {
     let first = open.sample_count == 0 && open.last_sample_timestamp_ms.is_none();
     let counter = match usable_energy_counter(sample) {
         Some(counter) => {
-            fold_energy_counter(open, counter);
+            fold_energy_counter(open, counter, fleet_dip);
             // A provisional reset's own reading feeds no interval (issue #13)
             // and is not the counter `last_energy_added` holds.
             let folded = open.pending_counter_reset_kwh.is_none();
@@ -764,7 +781,7 @@ fn observe_charge_sample(open: &mut OpenCharge, sample: &ProjectionChargeSample)
             .map(|maximum| maximum - baseline);
     } else if let Some(previous_ms) = open.last_sample_timestamp_ms {
         let dt_ms = sample.timestamp_ms.saturating_sub(previous_ms);
-        fold_charge_interval(open, dt_ms, power.power_kw, counter);
+        fold_charge_interval(open, dt_ms, power.power_kw, counter, fleet_dip);
     } else {
         // Samples were folded but no time was kept: the span to this sample
         // is unmeasured, and no energy is invented for it (R3).
@@ -2174,6 +2191,46 @@ fn anchors_charge_sample(state: &OpenSessionState, observation: &Observation<'_>
             .is_none_or(|pending| t_charge > pending.sample.timestamp_ms)
 }
 
+/// Whether a lower counter is a dip of a running Fleet Telemetry AC charge,
+/// although it is beyond [`K_COUNTER_DIP_KWH`]. A slowly declining counter
+/// that is sent only now and then falls further between two readings.
+///
+/// This reading and the one before it must both show a connected car taking AC
+/// power, with a counter, at most `T_gap` apart. The fall from that counter (not
+/// from the peak) is at most [`K_FLEET_AC_DIP_KWH`]. The new counter is at
+/// least [`K_FLEET_AC_DIP_FLOOR_KWH`] and more than AC could have put into a
+/// new session in that time, so it is not a restart.
+fn fleet_ac_counter_dip(state: &OpenSessionState, observation: &Observation<'_>) -> bool {
+    let parsed = observation.parsed;
+    let Some(open) = state.open_charge.as_ref() else {
+        return false;
+    };
+    let (Some(now), Some(before), Some(before_ms)) = (
+        usable_energy_counter_of(parsed),
+        open.prev_energy_added_kwh,
+        open.last_counter_at_ms,
+    ) else {
+        return false;
+    };
+    let elapsed_ms = parsed.charge_timestamp_ms.saturating_sub(before_ms);
+    let flows = |power: Option<f64>| power.is_some_and(|power| power >= K_AC_EVIDENCE_MIN_KW);
+    parsed.provider_feed.as_deref() == Some("fleet_telemetry")
+        && observation.charge == ChargeEvidence::Active
+        && observation.reach != Some(Reach::Offline)
+        && state.last_reach.as_deref() != Some(Reach::Offline.as_str())
+        && anchors_charge_sample(state, observation)
+        && open.pending_counter_reset_kwh.is_none()
+        && open.is_dc == Some(false)
+        && sample_kind_evidence(&charge_sample_from(0, open.id, parsed)) != Some(true)
+        && flows(open.last_sample_power_kw)
+        && flows(parsed.charger_power_kw)
+        && elapsed_ms > 0
+        && elapsed_ms <= observation.t_gap_ms
+        && before - now <= K_FLEET_AC_DIP_KWH + K_ENERGY_EPS_KWH
+        && now >= K_FLEET_AC_DIP_FLOOR_KWH
+        && now > K_AC_MAX_KW * elapsed_ms as f64 / MS_PER_HOUR
+}
+
 /// Whether an open charge continues across a gap longer than `T_gap` (C1 R65).
 ///
 /// All three must hold: the class is Active, Hold or End; the counter is known
@@ -2221,18 +2278,20 @@ fn charge_close_step(
     state: &mut OpenSessionState,
     observation: &Observation<'_>,
     delta: &mut LifecycleDelta,
-) -> Result<(), LifecycleError> {
+) -> Result<bool, LifecycleError> {
     let lost_evidence = observation.reach == Some(Reach::Asleep)
         || state.service_mode == Some(true)
         || observation.drive == DriveEvidence::Motion
         || observation.event() == Some(HubEventKind::Handback);
     resolve_pending_counter_reset(state, observation, lost_evidence, delta)?;
+    let fleet_dip = !lost_evidence && fleet_ac_counter_dip(state, observation);
     let Some(open) = state.open_charge.as_ref() else {
-        return Ok(());
+        return Ok(false);
     };
     let parsed = observation.parsed;
     let anchors = anchors_charge_sample(state, observation);
     let counter_fell = anchors
+        && !fleet_dip
         && matches!(
             (parsed.charge_energy_added, open.last_energy_added),
             (Some(now), Some(last)) if counter_restarted(last, now)
@@ -2263,7 +2322,7 @@ fn charge_close_step(
             paused: observation.charge != ChargeEvidence::Active,
             completed: observation.charge == ChargeEvidence::Complete,
         });
-        return Ok(());
+        return Ok(false);
     }
     let close = lost_evidence || counter_fell || gap_breaks;
     if close {
@@ -2271,7 +2330,8 @@ fn charge_close_step(
         let rule = charge_close_rule(state, observation, counter_fell);
         close_open_charge(state, delta, end_ms, false, rule)?;
     }
-    Ok(())
+    // A successor that opens in this observation has no earlier reading.
+    Ok(fleet_dip && !close)
 }
 
 /// The observation's counter when usable (C2 R10), as [`usable_energy_counter`]
@@ -2648,6 +2708,7 @@ fn charge_sample_step(
     state: &mut OpenSessionState,
     observation: &Observation<'_>,
     delta: &mut LifecycleDelta,
+    fleet_dip: bool,
 ) -> Result<(), LifecycleError> {
     if state.open_charge.is_none() {
         return Ok(());
@@ -2660,7 +2721,7 @@ fn charge_sample_step(
         let sample = charge_sample_from(id, charge_id, parsed);
         if let Some(open) = state.open_charge.as_mut() {
             observe_charge_aggregate(open, &sample);
-            observe_charge_sample(open, &sample);
+            observe_judged_charge_sample(open, &sample, fleet_dip);
             open.last_sample_timestamp_ms = Some(sample.timestamp_ms);
         }
         delta.open_charge_samples.push(sample);

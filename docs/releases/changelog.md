@@ -204,6 +204,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   into a new charge, and a charge stated again between two losses goes on. The
   drive also ends the charge when no charging state is known after a loss, so a
   counter sent again before the drive is not counted twice.
+- A small fall in the battery energy counter of an active AC charge in a Fleet
+  replay could split one session and add the running total again. The Hub now
+  checks for a continuing charge before treating such a fall as a reset.
+  Existing history stays as recorded.
 - In a [Fleet replay](../architecture/fleet-telemetry.md), a position uses an
   odometer reading at most ten minutes old. A tyre pressure update no longer
   makes the reading look new. A drive may lose some distance before the first

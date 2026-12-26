@@ -883,7 +883,7 @@ fn apply_lifecycle_steps(
 
     // Step 4: closes, drive then charge.
     let closed_drive_odometer_untrusted = drive_close_step(state, observation, delta)?;
-    charge_close_step(state, observation, delta)?;
+    let fleet_dip = charge_close_step(state, observation, delta)?;
     // R27: offline closes nothing by itself. The flag on an open drive is
     // informational only; the gap rules judge the drive on the next evidence.
     if observation.reach == Some(Reach::Offline)
@@ -903,7 +903,7 @@ fn apply_lifecycle_steps(
 
     // Step 7: extends.
     drive_fold_step(state, observation, delta)?;
-    charge_sample_step(state, observation, delta)?;
+    charge_sample_step(state, observation, delta, fleet_dip)?;
     charge_ledger_unplug(state, observation);
     describe_charge_transitions(observation, last_sample_ms, delta);
 
