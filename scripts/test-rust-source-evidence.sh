@@ -80,25 +80,29 @@ def rejected(function, *arguments):
 
 # Cargo itself can create exactly one second name for the built executable.
 # A source file or an arbitrary second name must still be refused.
-with tempfile.TemporaryDirectory(dir=tmp) as place:
-    import os
+# Older Cargo uses deps/, newer Cargo a folder of its own for each unit.
+for alias_path in (
+    "deps/test_bin-0123456789abcdef",
+    "build/test-bin/0123456789abcdef/out/test_bin",
+):
+    with tempfile.TemporaryDirectory(dir=tmp) as place:
+        import os
 
-    release = Path(place)
-    deps = release / "deps"
-    deps.mkdir()
-    target = release / "test-bin"
-    target.write_bytes(b"built")
-    alias = deps / "test_bin-0123456789abcdef"
-    os.link(target, alias)
-    def read_build():
-        return module.regular_bytes(target, "fixture", 10, cargo_output=True)
+        release = Path(place)
+        alias = release / alias_path
+        alias.parent.mkdir(parents=True)
+        target = release / "test-bin"
+        target.write_bytes(b"built")
+        os.link(target, alias)
+        def read_build():
+            return module.regular_bytes(target, "fixture", 10, cargo_output=True)
 
-    assert read_build() == b"built"
-    rejected(module.regular_bytes, target, "fixture", 10)
-    os.link(target, release / "unexpected")
-    rejected(read_build)
-    alias.unlink()
-    rejected(read_build)
+        assert read_build() == b"built"
+        rejected(module.regular_bytes, target, "fixture", 10)
+        os.link(target, release / "unexpected")
+        rejected(read_build)
+        alias.unlink()
+        rejected(read_build)
 
 # The authenticated registry tar header carries the executable flag.
 # Only read-only modes belong in the outer archive.
