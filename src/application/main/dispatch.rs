@@ -122,6 +122,7 @@ fn build_status_report(
     let mut report = serde_json::json!({
         "status": "ok",
         "version": tesatlas_hub::BUILD_VERSION,
+        "sourceCommit": tesatlas_hub::source_commit(),
         "database": {
             "path": store.database_path(),
             "bytes": database_bytes,

@@ -13,6 +13,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- `status` now shows the full source revision of the program you ran in
+  `sourceCommit` so you can tell builds of the same version apart. The value
+  is `null` if the build supplied no revision. A running service may still
+  use an earlier build.
 - The Hub now fetches every Legacy login from Tesla's sign-in service, at sign-in
   and at each renewal, over HTTP/2 and TLS 1.3. Public reports say that since
   12 June 2026 the Owner API refuses, with a 403 that names the Fleet API, access
