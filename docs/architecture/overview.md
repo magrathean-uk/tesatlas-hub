@@ -5,7 +5,8 @@ compressed projection packs, supervised provider collection, and bounded HTTP
 sync delivery.
 
 Implementation ownership and file placement are defined in the
-[source layout](source-layout.md).
+[source layout](source-layout.md). [Fleet Telemetry](fleet-telemetry.md) is
+replayed offline only and is not part of the running service.
 
 ```mermaid
 flowchart TB

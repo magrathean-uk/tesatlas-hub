@@ -1792,6 +1792,65 @@ async fn serve_fails_before_initialising_state_on_an_unsupported_platform() {
     assert!(!data_dir.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn serve_refuses_the_data_directory_of_a_telemetry_replay() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let data_dir = temporary.path().join("replay");
+    fs::create_dir(&data_dir).expect("data directory");
+    fs::write(data_dir.join("fleet-telemetry-store"), b"").expect("replay marker");
+    let config_path = temporary.path().join("config.toml");
+    fs::write(
+        &config_path,
+        format!("data_dir = {:?}\nbind = '127.0.0.1:18443'\n", data_dir),
+    )
+    .expect("write config");
+
+    // Without the refusal the service runs until it is stopped.
+    let served = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run(Cli {
+            config: Some(config_path),
+            command: Command::Serve,
+        }),
+    )
+    .await
+    .expect("Serve must not start on a replay store");
+    let error = served.expect_err("Serve must not run on a replay store");
+
+    assert!(error.to_string().contains("Fleet Telemetry replay"), "{error}");
+    assert_eq!(fs::read_dir(&data_dir).expect("data directory").count(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_refuses_the_data_directory_of_a_telemetry_replay() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let data_dir = temporary.path().join("replay");
+    fs::create_dir(&data_dir).expect("data directory");
+    fs::write(data_dir.join("fleet-telemetry-store"), b"").expect("replay marker");
+    let config_path = temporary.path().join("config.toml");
+    fs::write(
+        &config_path,
+        format!("data_dir = {:?}\nbind = '127.0.0.1:18443'\n", data_dir),
+    )
+    .expect("write config");
+
+    let observed = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run(Cli {
+            config: Some(config_path),
+            command: Command::Observe { duration_seconds: 1 },
+        }),
+    )
+    .await
+    .expect("Observe must not start on a replay store");
+    let error = observed.expect_err("Observe must not run on a replay store");
+
+    assert!(error.to_string().contains("Fleet Telemetry replay"), "{error}");
+    assert_eq!(fs::read_dir(&data_dir).expect("data directory").count(), 1);
+}
+
 #[test]
 fn observation_commands_parse_their_machine_readable_inputs() {
     let watermark =

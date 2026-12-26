@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The per-signal times of retained Fleet Telemetry rows. The Hub receives no
-//! telemetry push, but a catalogue of an earlier version can still hold such a
-//! merged row beside the accumulator state it came from. The current summary
-//! reads that state, so an old value never looks freshly measured.
+//! Fleet Telemetry. The Hub receives no telemetry push. [`replay`] turns
+//! recorded or synthetic messages into drives and charges offline.
+//!
+//! This file holds the per-signal times of retained rows: a catalogue of an
+//! earlier version can still hold a merged row beside the accumulator state it
+//! came from. The current summary reads that state, so an old value never looks
+//! freshly measured.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+
+mod accumulator;
+mod connections;
+mod decoder;
+mod memory;
+/// Offline only, for tests and later use: no command or listener calls it.
+#[doc(hidden)]
+pub mod replay;
 
 const MAX_STATE_BYTES: usize = 256 * 1024;
 const MAX_FIELDS: usize = 256;
@@ -108,7 +119,11 @@ pub(crate) fn retained_clocks(
     // The stored response passes through the same allowlist as a poll.
     // In particular, created_at belongs to the accumulator alone.
     let raw = json!({"response": state.owner_data});
-    if crate::owner_api::allowlisted_provider_response_v1(&raw).ok()? != *owner {
+    let mut kept = crate::owner_api::allowlisted_provider_response_v1(&raw).ok()?;
+    let mut owner = owner.clone();
+    forget_unplugged(&mut kept);
+    forget_unplugged(&mut owner);
+    if kept != owner {
         return None;
     }
     let mut clocks = member_clocks(&state.field_watermarks);
@@ -133,6 +148,18 @@ pub(crate) fn retained_clocks(
             .map(|(key, t)| (key.to_owned(), t))
             .collect(),
     )
+}
+
+/// The cable and fast-charger facts are no longer true of an unplugged car. A
+/// stored state does not keep them, though the row it came from does.
+fn forget_unplugged(owner: &mut Map<String, Value>) {
+    if let Some(charge) = owner.get_mut("charge_state").and_then(Value::as_object_mut)
+        && charge.get("charging_state").and_then(Value::as_str) == Some("Disconnected")
+    {
+        for key in ["conn_charge_cable", "fast_charger_present", "fast_charger_type"] {
+            charge.remove(key);
+        }
+    }
 }
 
 /// Receiver signals have independent clocks. Several spellings feed the

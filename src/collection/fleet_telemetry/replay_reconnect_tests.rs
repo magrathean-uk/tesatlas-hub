@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! A new connection after a loss restates nothing: what the later readings of
+//! a drive or a charge still confirm about the car from before.
+
+use super::*;
+
+const SECOND: i64 = 1_000;
+
+fn link(at: i64, status: &str, id: &str) -> Vec<u8> {
+    envelope(at, "connectivity", json!({"Status": status, "ConnectionId": id}))
+}
+
+fn speed(at: i64, step: i64, mph: f64) -> Vec<u8> {
+    signals(at, json!({"Location": place(step), "VehicleSpeed": number(mph)}))
+}
+
+/// A drive in D whose connection ends after a minute and is back `loss` later,
+/// and the time it is back.
+fn drive_across_a_loss(loss: i64) -> (Vec<Vec<u8>>, i64) {
+    let lost = T0 + 70 * SECOND;
+    let back = lost + loss;
+    let recording = vec![
+        link(T0 - MINUTE, "CONNECTED", "a"),
+        signals(T0, json!({"Gear": gear("D"), "Odometer": number(1000.0)})),
+        speed(T0 + MINUTE, 1, 40.0),
+        link(lost, "DISCONNECTED", "a"),
+        link(back, "CONNECTED", "b"),
+    ];
+    (recording, back)
+}
+
+#[test]
+fn speeds_without_a_gear_keep_a_drive_whole_through_a_later_stop() {
+    for loss in [45 * SECOND, 5 * MINUTE] {
+        let (mut recording, back) = drive_across_a_loss(loss);
+        recording.push(speed(back + MINUTE, 2, 40.0));
+        recording.push(speed(back + 2 * MINUTE, 3, 40.0));
+        for step in 3..=17 {
+            recording.push(signals(
+                back + step * MINUTE,
+                json!({"InsideTemp": number(step as f64)}),
+            ));
+        }
+        recording.push(speed(back + 18 * MINUTE, 4, 40.0));
+        let end = back + 19 * MINUTE;
+        recording.push(signals(end, json!({"Gear": gear("P"), "VehicleSpeed": number(0.0)})));
+        let (_home, report, stored) = run(&recording);
+        assert_eq!(report.drives_closed, 1, "{loss}: {:?}", stored.drives);
+        assert_eq!(stored.drives[0]["start_date_ms"], T0, "{loss}");
+        assert_eq!(stored.drives[0]["end_date_ms"], end, "{loss}");
+    }
+}
+
+#[test]
+fn a_zero_speed_after_a_loss_leaves_the_gear_unknown() {
+    for loss in [45 * SECOND, 5 * MINUTE] {
+        let (mut recording, back) = drive_across_a_loss(loss);
+        recording.push(speed(back + MINUTE, 2, 0.0));
+        recording.push(signals(back + 2 * MINUTE, json!({"InsideTemp": number(20.0)})));
+        let (home, report, _) = run(&recording);
+        let state = latest(&store_dir(&home), &report);
+        assert_eq!(state["drive_state"]["shift_state"], Value::Null, "{loss}");
+    }
+}
+
+/// Sixty minutes of charging at 0.1 kWh a minute with one odometer reading, at
+/// the start, then twenty minutes lost. `before` is a state stated just before
+/// the loss.
+fn charge_across_a_loss(before: Option<&str>) -> Vec<Vec<u8>> {
+    let mut recording = vec![
+        link(T0 - SECOND, "CONNECTED", "a"),
+        signals(
+            T0,
+            json!({"DetailedChargeState": detailed("Charging"), "Odometer": number(1000.0),
+                   "Location": place(0)}),
+        ),
+    ];
+    for step in 0..=60 {
+        recording.push(signals(
+            T0 + step * MINUTE,
+            json!({"DCChargingEnergyIn": number(step as f64 / 10.0)}),
+        ));
+    }
+    let lost = T0 + 60 * MINUTE + SECOND;
+    if let Some(name) = before {
+        let at = lost - SECOND / 2;
+        recording.push(signals(at, json!({"DetailedChargeState": detailed(name)})));
+    }
+    recording.push(link(lost, "DISCONNECTED", "a"));
+    recording.push(link(lost + 20 * MINUTE, "CONNECTED", "b"));
+    recording
+}
+
+fn assert_one_charge(stored: &Stored, end: i64, kwh: f64) {
+    assert_eq!(stored.charges.len(), 1, "{:?}", stored.charges);
+    let row = &stored.charges[0];
+    assert_eq!(row["start_date_ms"], T0);
+    assert_eq!(row["end_date_ms"], end);
+    assert_eq!(row["start_latitude"], 10.0);
+    let added = row["charge_energy_added"].as_f64().unwrap();
+    assert!((added - kwh).abs() < 1e-9, "{added}");
+}
+
+#[test]
+fn a_counter_that_rises_keeps_one_charge_with_its_place() {
+    for before in [None, Some("Stopped"), Some("NoPower")] {
+        let mut recording = charge_across_a_loss(before);
+        for step in 82..=141 {
+            recording.push(signals(
+                T0 + step * MINUTE,
+                json!({"DCChargingEnergyIn": number(7.6 + (step - 82) as f64 / 10.0)}),
+            ));
+        }
+        let end = T0 + 142 * MINUTE;
+        recording.push(signals(end, json!({"DetailedChargeState": detailed("Complete")})));
+        let (_home, _, stored) = run(&recording);
+        assert_one_charge(&stored, end, 13.5);
+    }
+}
+
+#[test]
+fn a_counter_that_comes_with_the_end_of_a_charge_is_kept() {
+    for name in ["Disconnected", "Complete"] {
+        let mut recording = charge_across_a_loss(None);
+        let end = T0 + 82 * MINUTE;
+        recording.push(signals(
+            end,
+            json!({"DetailedChargeState": detailed(name), "DCChargingEnergyIn": number(6.3)}),
+        ));
+        let (_home, _, stored) = run(&recording);
+        assert_one_charge(&stored, end, 6.3);
+    }
+}
+
+#[test]
+fn a_counter_that_fell_after_a_loss_is_another_charge() {
+    let mut recording = charge_across_a_loss(None);
+    // It starts near zero and passes the 6 kWh of before the loss.
+    for step in 82..=152 {
+        recording.push(signals(
+            T0 + step * MINUTE,
+            json!({"DCChargingEnergyIn": number((step - 81) as f64 / 10.0)}),
+        ));
+    }
+    recording.push(signals(
+        T0 + 153 * MINUTE,
+        json!({"DetailedChargeState": detailed("Disconnected")}),
+    ));
+    let (_home, _, stored) = run(&recording);
+    assert_one_charge(&stored, T0 + 60 * MINUTE, 6.0);
+}
+
+#[test]
+fn a_small_fall_of_the_counter_after_a_loss_is_the_same_charge() {
+    let mut recording = charge_across_a_loss(Some("Stopped"));
+    // Back after five minutes instead of twenty.
+    let lost = T0 + 60 * MINUTE + SECOND;
+    recording.pop();
+    recording.push(link(lost + 5 * MINUTE, "CONNECTED", "b"));
+    recording.push(signals(T0 + 66 * MINUTE, json!({"DCChargingEnergyIn": number(5.97)})));
+    for step in 80..=154 {
+        recording.push(signals(
+            T0 + step * MINUTE,
+            json!({"DCChargingEnergyIn": number(6.1 + (step - 80) as f64 / 10.0)}),
+        ));
+    }
+    let end = T0 + 155 * MINUTE;
+    recording.push(signals(end, json!({"DetailedChargeState": detailed("Complete")})));
+    let (_home, _, stored) = run(&recording);
+    assert_one_charge(&stored, end, 13.5);
+}
+
+#[test]
+fn a_charging_state_beside_a_risen_counter_keeps_one_charge() {
+    for name in ["Charging", "Stopped"] {
+        let mut recording = charge_across_a_loss(None);
+        recording.push(signals(
+            T0 + 82 * MINUTE,
+            json!({"DetailedChargeState": detailed(name), "DCChargingEnergyIn": number(8.2)}),
+        ));
+        let end = T0 + 83 * MINUTE;
+        recording.push(signals(end, json!({"DetailedChargeState": detailed("Complete")})));
+        let (_home, _, stored) = run(&recording);
+        assert_one_charge(&stored, end, 8.2);
+    }
+}
+
+#[test]
+fn a_car_that_moves_keeps_no_charge_beside_a_charging_state() {
+    for moving in [json!({"VehicleSpeed": number(30.0)}), json!({"Gear": gear("D")})] {
+        let mut recording = charge_across_a_loss(None);
+        let mut data = moving;
+        data["DetailedChargeState"] = detailed("Charging");
+        data["DCChargingEnergyIn"] = number(8.2);
+        recording.push(signals(T0 + 82 * MINUTE, data));
+        let (home, report, stored) = run(&recording);
+        let state = latest(&store_dir(&home), &report);
+        assert_eq!(state["vehicle_state"]["odometer"], Value::Null);
+        let old = stored.charges.iter().find(|row| row["start_date_ms"] == T0).unwrap();
+        assert_eq!(old["end_date_ms"], T0 + 60 * MINUTE);
+    }
+}
+
+/// A charge of 10 kWh on connection `a` that completes and stays plugged in.
+fn completed_charge() -> Vec<Vec<u8>> {
+    let mut recording = vec![link(T0 - SECOND, "CONNECTED", "a")];
+    recording.extend(charge(T0));
+    recording.pop();
+    recording.push(signals(
+        T0 + 21 * MINUTE,
+        json!({"DetailedChargeState": detailed("Complete")}),
+    ));
+    recording
+}
+
+fn energy_in(at: i64, kwh: f64) -> Vec<u8> {
+    signals(at, json!({"DCChargingEnergyIn": number(kwh)}))
+}
+
+/// The charging state and the energy added that the newest row states.
+fn newest_charge(recording: &[Vec<u8>]) -> (Value, Value) {
+    let (home, report, _) = run(recording);
+    let state = latest(&store_dir(&home), &report);
+    let charge = &state["charge_state"];
+    (charge["charging_state"].clone(), charge["charge_energy_added"].clone())
+}
+
+#[test]
+fn the_counter_of_a_completed_charge_is_no_reading_of_the_next_one() {
+    let back = T0 + 600 * MINUTE;
+    // The end of the connection reported, and never reported.
+    for reported in [true, false] {
+        // The old counter before, at and after the status of the new one.
+        for offset in [-SECOND, 0, SECOND] {
+            let mut recording = completed_charge();
+            if reported {
+                recording.push(link(T0 + 22 * MINUTE, "DISCONNECTED", "a"));
+            }
+            recording.push(link(back, "CONNECTED", "b"));
+            recording.push(energy_in(back + offset, 10.0));
+            recording.push(energy_in(back + 2 * SECOND, 10.0));
+            recording.push(signals(
+                back + MINUTE,
+                json!({"DetailedChargeState": detailed("Charging")}),
+            ));
+            let case = (reported, offset);
+            assert_eq!(newest_charge(&recording), (json!("Charging"), Value::Null), "{case:?}");
+            // The first other value is the car's own.
+            recording.push(energy_in(back + 2 * MINUTE, 0.5));
+            assert_eq!(newest_charge(&recording).1, json!(0.5), "{case:?}");
+        }
+    }
+}
+
+#[test]
+fn a_counter_that_came_too_late_for_the_ending_is_still_an_old_one() {
+    let mut recording = completed_charge();
+    recording.push(energy_in(T0 + 22 * MINUTE, 10.4));
+    recording.push(link(T0 + 23 * MINUTE, "DISCONNECTED", "a"));
+    let back = T0 + 600 * MINUTE;
+    recording.push(link(back, "CONNECTED", "b"));
+    recording.push(energy_in(back, 10.4));
+    recording.push(signals(back + MINUTE, json!({"DetailedChargeState": detailed("Charging")})));
+    assert_eq!(newest_charge(&recording), (json!("Charging"), Value::Null));
+}
+
+#[test]
+fn a_charge_that_goes_on_from_the_old_counter_is_confirmed_after_a_second_loss() {
+    let mut recording = completed_charge();
+    recording.push(link(T0 + 22 * MINUTE, "DISCONNECTED", "a"));
+    let back = T0 + 600 * MINUTE;
+    recording.push(link(back, "CONNECTED", "b"));
+    // In one message, the state does not make the old counter a reading.
+    recording.push(signals(
+        back,
+        json!({"DetailedChargeState": detailed("Charging"), "DCChargingEnergyIn": number(10.0)}),
+    ));
+    assert_eq!(newest_charge(&recording), (json!("Charging"), Value::Null));
+    recording.push(link(back + MINUTE, "DISCONNECTED", "b"));
+    recording.push(link(back + 10 * MINUTE, "CONNECTED", "c"));
+    recording.push(energy_in(back + 11 * MINUTE, 10.5));
+    assert_eq!(newest_charge(&recording), (json!("Charging"), json!(10.5)));
+}

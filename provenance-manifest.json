@@ -51,6 +51,7 @@
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Repository-maintained user, operator, compliance, and architecture documentation.",
       "paths": [
+        "docs/architecture/fleet-telemetry.md",
         "docs/architecture/independence-and-interoperability.md",
         "docs/architecture/overview.md",
         "docs/architecture/security-model.md",
