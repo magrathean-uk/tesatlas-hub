@@ -552,7 +552,8 @@ fn make_unhinted(data_dir: &Path, group_ms: i64) {
                 )
                 .unwrap();
         }
-        assert!(hinted > 0, "{table}");
+        // A lifecycle commit prunes the raw rows and keeps the current one.
+        assert_eq!(hinted, usize::from(table == "current_observations"), "{table}");
     }
     let mut state = session(&connection);
     assert_eq!(state["last_odometer_fact_ms"], T0);
@@ -585,13 +586,13 @@ fn odometer_age_an_unhinted_store_is_repeated_and_then_takes_a_new_value() {
     let report = replay(&recording, &data_dir).unwrap();
     assert_eq!(report.observations_inserted, 1);
     assert_eq!(latest(&data_dir, &report)["vehicle_state"]["odometer"], 1012.0);
-    // Every row from before is still there as it was.
+    // The new observation was processed and pruned in the same commit.
     let after = everything(&data_dir);
     let raw = |tables: &[(&str, Vec<String>)]| {
         tables.iter().find(|(name, _)| *name == "raw_observations").unwrap().1.clone()
     };
-    assert_eq!(raw(&after).len(), raw(&before).len() + 1);
-    assert!(raw(&before).iter().all(|row| raw(&after).contains(row)));
+    assert!(raw(&before).is_empty());
+    assert!(raw(&after).is_empty());
     let state = session(&HubStore::initialize(&data_dir).unwrap().open().unwrap());
     assert_eq!(state["last_odometer_fact_ms"], at);
     let kept = state["parked_snapshot"]["odometer_km"].as_f64().unwrap();
