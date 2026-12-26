@@ -32,7 +32,7 @@ SSL_CERT_FILE: /config/tesatlas-private/ca-bundle.pem
 REQUESTS_CA_BUNDLE: /config/tesatlas-private/ca-bundle.pem
 ```
 
-Home Assistant 2026.8.3 uses `REQUESTS_CA_BUNDLE` for its managed HTTP context. Setting only `SSL_CERT_FILE` for a command-line probe does not establish that Home Assistant trusts the Hub. Do not replace the host trust store or use a bundle that drops the public roots.
+Home Assistant, in 2026.8.3 and in 2026.12.3, uses `REQUESTS_CA_BUNDLE` for its managed HTTP context. Setting only `SSL_CERT_FILE` for a command-line probe does not establish that Home Assistant trusts the Hub. Do not replace the host trust store or use a bundle that drops the public roots.
 
 After reviewing the configuration:
 
