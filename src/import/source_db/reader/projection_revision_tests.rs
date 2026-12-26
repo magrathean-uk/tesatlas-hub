@@ -904,6 +904,13 @@ const LEDGER: &[Pin] = &[
             "Only new Owner readings carry the decisions about a Park or plug report overtaken by stored motion. The recorder import does not use these marks and projects the same rows and packs.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "d560c2456ea8f4e536d173019a6e99106585b55e0a6fefc57a37b23c0dec1e6e",
+        decision: Decision::NoOutputChange(
+            "An edit or removal of a stored position now tells the publisher that a new head is due. The rows, seals and packs produced from the same source have not changed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1017,6 +1024,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "784a1d1d4b7ce51456e0b65f00e4008a3d5802a68d49e3633796d40d71f51e6c",
     "c52016b43d40ca633e89cf7f8540a04bb6112e51051b4d4eb6935a77aefc106a",
     "46e9ed79626ef858dd57137ccd30e566d31cf687eb0361671855aae63ba05c01",
+    "cba50375461daefa890a1910fb208b72fa99ea4ffcb152b77ea69d6d7660aa50",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

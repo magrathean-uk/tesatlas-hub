@@ -838,3 +838,86 @@ fn failing_vehicle_insert_cannot_reserve_the_first_import_key() {
         store.check_current_import_source_key("corrected").unwrap();
     }
 }
+
+/// A full block of 256 old parked positions, with no drive and no drive or
+/// charge referring to any of them.
+const VIEW_PARKED_BLOCK: &str = "
+    INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+    SELECT 1024000 + g, 101, NULL, '2024-01-01'::timestamp + g * interval '4 minutes', -38.1, -15.1, 1.0
+      FROM generate_series(0, 255) AS g";
+
+/// A correction of a parked position names no drive or charge, so no live step
+/// carries it. It must still ask for a new head, though no paired device reads
+/// only the physical head, until a full import publishes it.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn incremental_view_refresh_of_a_corrected_parked_position_needs_a_new_head() {
+    use crate::runtime::{
+        history_rebuild::{PackCatchUp, pack_catch_up},
+        live_overlay::{CatchUp, LiveOverlay, RecorderRoutes},
+    };
+    const CORRECTED: i64 = 1_024_128;
+    async fn carry(fixture: &ViewFixture, overlay: &LiveOverlay, routes: &RecorderRoutes) -> CatchUp {
+        overlay
+            .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, routes, epoch_ms_now())
+            .await
+            .expect("catch-up")
+    }
+    fn head_row(fixture: &ViewFixture) -> [u8; 32] {
+        let admission = fixture
+            .store
+            .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+            .expect("admission")
+            .expect("a published head");
+        let binding = crate::hub_pack::ProjectionBinding {
+            installation_id: admission.installation_id,
+            account_id: admission.account_id,
+            vehicle_id: admission.vehicle_id,
+            generation: admission.manifest.generation,
+            selected_car_id: admission.selected_car_id,
+        };
+        crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), "positions")
+            .expect("head positions")
+            .iter()
+            .find(|row| row.id == CORRECTED)
+            .expect("the head holds the parked position")
+            .digest()
+    }
+    let needs_head = |carried: CatchUp| {
+        matches!(carried, CatchUp::ServingSessions { .. } | CatchUp::Fold(_))
+            && pack_catch_up(carried.overlay_state(), false) != PackCatchUp::LiveOverlay
+    };
+
+    let mut fixture = Box::pin(view_fixture("view-parked-correction")).await;
+    fixture.change("a block of parked positions", VIEW_PARKED_BLOCK).await;
+    let (overlay_dir, overlay, routes, _head) = Box::pin(overlay_on_fresh_head(&fixture)).await;
+    let published = head_row(&fixture);
+
+    fixture
+        .change("correct one", &format!("UPDATE public.positions SET latitude = -38.2 WHERE id = {CORRECTED}"))
+        .await;
+    let (_, stats) = Box::pin(fixture.incremental("correction")).await;
+    assert_eq!((stats.affected_drives, stats.affected_charging_processes), (0, 0), "{stats:?}");
+    assert!(fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(needs_head(carried), "the correction needs a new head: {carried:?}");
+
+    Box::pin(fixture.assert_checkpoint_only("unchanged")).await;
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(needs_head(carried), "still needed after an unchanged refresh: {carried:?}");
+
+    drop(overlay);
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopened store");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("reopened overlay");
+    Box::pin(fixture.assert_checkpoint_only("after a restart")).await;
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(needs_head(carried), "still needed after a restart: {carried:?}");
+    assert_eq!(head_row(&fixture), published, "the old head is served until the rebuild");
+
+    Box::pin(full_import_now(&fixture)).await;
+    Box::pin(fixture.assert_equals_fresh_import("after the rebuild")).await;
+    assert_ne!(head_row(&fixture), published, "the new head's pack holds the correction");
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    let carried = Box::pin(carry(&fixture, &overlay, &routes)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, .. }), "the new head ends it: {carried:?}");
+}

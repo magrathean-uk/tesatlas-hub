@@ -54,6 +54,8 @@ pub(crate) struct DirectViewSubset {
     /// such rows), ascending. Each counts as changed: a stored route cannot
     /// clear it, as the backfill may have stored the edited bytes already.
     pub(crate) positions_changed: Vec<i64>,
+    /// A stored position was edited or removed, with or without a drive.
+    pub(crate) positions_rewritten: bool,
     pub(crate) reads: DirectViewReads,
 }
 
@@ -289,7 +291,7 @@ pub(crate) async fn read_direct_view_subset(
             None => (Vec::new(), named_routes),
         }
     };
-    let mut positions_changed =
+    let (mut positions_changed, positions_rewritten) =
         crate::source_db_reader::read_drives_with_changed_positions(client, selected_car_id_i16, limits, changes).await?;
     positions_changed.retain(|id| drive_ids.binary_search(id).is_ok());
     let reads = DirectViewReads {
@@ -316,6 +318,7 @@ pub(crate) async fn read_direct_view_subset(
         routes,
         unrouted,
         positions_changed,
+        positions_rewritten,
         reads,
     }))
 }
