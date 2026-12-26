@@ -1512,7 +1512,7 @@ async fn t64b_a_refusal_c3_detected_is_restored_for_the_same_mode_and_not_for_an
     manager.apply_collector_start(&CollectorStartView {
         reset_refusal: false,
         account: Some(("legacy", "owner_api_refused", "owner_api_refused")),
-    });
+    }).expect("collector start");
     let row = bed.rig.row();
     assert_eq!(
         (
@@ -1548,7 +1548,7 @@ async fn t64b_a_refusal_c3_detected_is_restored_for_the_same_mode_and_not_for_an
     manager.apply_collector_start(&CollectorStartView {
         reset_refusal: false,
         account: Some(("provider", "owner_api_refused", "owner_api_refused")),
-    });
+    }).expect("collector start");
     assert_eq!(bed.rig.state().0, "ready");
 
     // C3 reset its row at this start: the refusal this unit restored is cleared.
@@ -1560,7 +1560,7 @@ async fn t64b_a_refusal_c3_detected_is_restored_for_the_same_mode_and_not_for_an
         manager.apply_collector_start(&CollectorStartView {
             reset_refusal: false,
             account: Some(("legacy", "provider_refused", "provider_client_refused")),
-        });
+        }).expect("collector start");
         let row = bed.rig.row();
         assert_eq!(
             (row.state.as_str(), row.reason.as_deref()),
@@ -1572,7 +1572,7 @@ async fn t64b_a_refusal_c3_detected_is_restored_for_the_same_mode_and_not_for_an
     restarted.apply_collector_start(&CollectorStartView {
         reset_refusal: true,
         account: Some(("legacy", "collecting", "config_changed")),
-    });
+    }).expect("collector start");
     assert_eq!(bed.rig.state().0, "ready");
     assert_eq!(bed.rig.row().stopped_mode, None);
 }
@@ -1891,6 +1891,43 @@ const P3_REFUSED_VIEW: CollectorStartView<'static> = CollectorStartView {
     account: Some(("legacy", "owner_api_refused", "owner_api_refused")),
 };
 
+/// Stands for a successful probe after the owner's retry, which C3 records as
+/// collecting. `owner_retry` does not clear C3's row itself.
+fn p3_probe_succeeded(bed: &Bed) {
+    let changed = bed
+        .rig
+        .store
+        .open()
+        .expect("catalogue")
+        .execute(
+            "UPDATE collector_account_state
+                SET state = 'collecting', reason_code = 'config_changed'
+              WHERE singleton_id = 1 AND mode = 'legacy'
+                AND state = 'owner_api_refused' AND reason_code = 'owner_api_refused'",
+            [],
+        )
+        .expect("C3 account row");
+    assert_eq!(changed, 1, "the row was the refused row");
+}
+
+/// The collector's start of a new manager, with C3's row as the store holds it and
+/// no reset.
+fn p3_collector_start(bed: &Bed, manager: &mut LegacyAuthManager) {
+    let account = bed
+        .rig
+        .store
+        .collector_account_stop_view()
+        .expect("C3 account row");
+    manager
+        .apply_collector_start(&CollectorStartView {
+            reset_refusal: false,
+            account: account
+                .as_ref()
+                .map(|(mode, state, reason)| (mode.as_str(), state.as_str(), reason.as_str())),
+        })
+        .expect("collector start");
+}
+
 /// A manager signed out with `refresh_token_rejected`, the attempt resolved: the
 /// refresh token was found dead, and the access token was then rejected too.
 async fn p3_signed_out_bed() -> (Bed, LegacyAuthManager) {
@@ -1933,7 +1970,7 @@ async fn cs_p3_step6_keeps_signed_out_after_retry() {
     let row_before = bed.rig.row();
     let status_before = restarted.status_now();
     let posts = bed.fake.posts().len();
-    restarted.apply_collector_start(&P3_REFUSED_VIEW);
+    restarted.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
     // Nothing changed and nothing was written: the stop, its reason, its generation
     // and the row are the same, the handout is blocked and no retry can lift it.
     assert_eq!(bed.rig.row(), row_before);
@@ -1958,7 +1995,7 @@ async fn cs_p3_step6_keeps_signed_out_after_retry() {
     seed_quiet(&ready);
     p3_insert_c3(&ready, "legacy", "owner_api_refused", "owner_api_refused");
     let mut manager = ready.manager();
-    manager.apply_collector_start(&P3_REFUSED_VIEW);
+    manager.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
     assert_eq!(ready.rig.state().0, "api_refused");
     manager
         .owner_retry()
@@ -2022,7 +2059,7 @@ async fn cs_p3_step6_sign_in_and_unresolved_overlay_cannot_replay() {
         // Rows 4 and 6 restart as the unit's own stopped state; row 8 as the sign-in
         // stop. Both are open to the refusal overlay (the unresolved attempt is
         // there, or the stop is a sign-in).
-        manager.apply_collector_start(&P3_REFUSED_VIEW);
+        manager.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
         assert_eq!(
             bed.rig.state().0,
             "api_refused",
@@ -2048,43 +2085,79 @@ async fn cs_p3_step6_sign_in_and_unresolved_overlay_cannot_replay() {
             bed.fake.arrivals("products").is_empty(),
             "row {row}: no request"
         );
-        // The refusal lifts (the owner's retry, as the start path's reset would). The
-        // former sign-in is not rebuilt.
+        // The refusal lifts (the owner's retry, as the start path's reset would). What
+        // the attempt left behind is put back: an unknown outcome for rows 4 and 6,
+        // the known rejection for row 8.
         manager.owner_retry().expect("the refusal lifts");
         let after_lift = bed.rig.state();
         if row == 8 {
-            // The fence of the dead input stays: a due refresh meets it before any
-            // transport and derives the unknown-outcome sign-out, never a replay.
+            p3_probe_succeeded(&bed);
+            // The rejected token asks for a sign-in while the access grant, usable
+            // until T0 + 28,500, still reads, also at the instant the refresh is due
+            // (T0).
+            let asks = ("sign_in_required".to_owned(), Some("refresh_token_rejected".to_owned()));
+            assert_eq!(after_lift, asks, "row 8: never ready");
+            let rejected = LegacyAuthError::SignedOut {
+                reason: SignOutReason::RefreshTokenRejected,
+            };
+            let not_possible = Err(LegacyAuthError::RetryNotPossible {
+                reason: SignOutReason::RefreshTokenRejected,
+            });
+            assert_eq!(manager.owner_retry(), not_possible, "row 8: a second retry");
+            assert_eq!(bed.rig.state(), asks, "row 8: the rejection stands");
+            bed.list(&mut manager, &mut fuse)
+                .await
+                .expect("row 8: the access grant is usable at the due instant");
+            bed.at(T0 + 28_499);
+            bed.list(&mut manager, &mut fuse)
+                .await
+                .expect("row 8: the last second of the access grant");
+            assert_eq!(bed.rig.state(), asks, "row 8");
+            assert_eq!(bed.fake.arrivals("products").len(), 2, "row 8");
+            bed.at(T0 + 28_500);
             let error = bed
                 .list(&mut manager, &mut fuse)
                 .await
-                .expect_err("the due refresh meets its fence");
-            assert_eq!(
-                legacy_error(error),
-                LegacyAuthError::SignedOut {
-                    reason: SignOutReason::RefreshOutcomeUnknown
-                },
-                "row 8 (state after the lift {after_lift:?})"
-            );
-        } else {
-            // Rows 4 and 6 rederive the unknown-outcome sign-out at the lift.
-            assert_eq!(
-                after_lift,
-                ("signed_out".into(), Some("refresh_outcome_unknown".into())),
-                "row {row}"
-            );
+                .expect_err("row 8: the access grant has expired");
+            assert_eq!(legacy_error(error), rejected, "row 8");
+            let ended = ("signed_out".to_owned(), Some("refresh_token_rejected".to_owned()));
+            assert_eq!(bed.rig.state(), ended, "row 8");
+            assert_eq!(manager.owner_retry(), not_possible, "row 8: after expiry");
+            drop(manager);
+            let mut restarted = bed.manager();
+            p3_collector_start(&bed, &mut restarted);
             let error = bed
-                .list(&mut manager, &mut fuse)
+                .list(&mut restarted, &mut LegacyAuthFuse::default())
                 .await
-                .expect_err("signed out");
+                .expect_err("row 8: a restart does not resume access");
+            assert_eq!(legacy_error(error), rejected, "row 8");
+            assert_eq!(restarted.owner_retry(), not_possible, "row 8: restarted");
+            assert_eq!(bed.rig.state(), ended, "row 8");
             assert_eq!(
-                legacy_error(error),
-                LegacyAuthError::SignedOut {
-                    reason: SignOutReason::RefreshOutcomeUnknown
-                },
-                "row {row}"
+                bed.fake.posts().len(),
+                posts,
+                "row 8: the rejected input is never replayed"
             );
+            assert_eq!(bed.fake.arrivals("products").len(), 2, "row 8");
+            continue;
         }
+        // Rows 4 and 6 rederive the unknown-outcome sign-out at the lift.
+        assert_eq!(
+            after_lift,
+            ("signed_out".into(), Some("refresh_outcome_unknown".into())),
+            "row {row}"
+        );
+        let error = bed
+            .list(&mut manager, &mut fuse)
+            .await
+            .expect_err("signed out");
+        assert_eq!(
+            legacy_error(error),
+            LegacyAuthError::SignedOut {
+                reason: SignOutReason::RefreshOutcomeUnknown
+            },
+            "row {row}"
+        );
         assert_eq!(
             bed.rig.state(),
             ("signed_out".into(), Some("refresh_outcome_unknown".into())),
@@ -2100,16 +2173,17 @@ async fn cs_p3_step6_sign_in_and_unresolved_overlay_cannot_replay() {
 }
 
 #[tokio::test]
-async fn cs_p3_row8_overlay_lift_allows_usable_traffic_until_refresh_due() {
+async fn cs_p3_row8_overlay_lift_allows_usable_traffic_until_access_expires() {
     // Row 8 reached by a forced refresh BEFORE the schedule makes one due: the
-    // refresh token is dead and its input fenced, but the access token is usable
-    // and the next refresh is hours away. After the C3 refusal overlays the sign-in
-    // and lifts, usable traffic resumes with the current access token and no token
-    // request; the moment the refresh falls due it meets the fence before any
-    // transport and derives the unknown-outcome sign-out (R43 to R45, R57 step 6).
+    // refresh token is rejected and its input fenced, but the access grant is usable
+    // until T0 + 28,500 and the next refresh is hours away. After the C3 refusal
+    // overlays the sign-in and lifts, the sign-in is asked for again, and the
+    // current access token keeps reading past the due instant until the grant
+    // expires, through a restart and with no token request (R43 to R45, R57 step 6).
     let bed = new_bed().await;
     seed_quiet(&bed);
     let due = T0 + 21_600;
+    let expiry = T0 + 28_500;
     bed.fake
         .script_tokens(vec![Reply::json(400, r#"{"error":"invalid_grant"}"#)]);
     let mut manager = bed.manager();
@@ -2125,7 +2199,7 @@ async fn cs_p3_row8_overlay_lift_allows_usable_traffic_until_refresh_due() {
     p3_insert_c3(&bed, "legacy", "owner_api_refused", "owner_api_refused");
     let mut manager = bed.manager();
     let mut fuse = LegacyAuthFuse::default();
-    manager.apply_collector_start(&P3_REFUSED_VIEW);
+    manager.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
     assert_eq!(bed.rig.state().0, "api_refused", "the overlay is applied");
     bed.at(T0 + 10);
     assert!(bed.list(&mut manager, &mut fuse).await.is_err());
@@ -2134,38 +2208,63 @@ async fn cs_p3_row8_overlay_lift_allows_usable_traffic_until_refresh_due() {
         "no request under the overlay"
     );
     manager.owner_retry().expect("the refusal lifts");
-    assert_ne!(bed.rig.state().0, "api_refused");
-    // Usable traffic resumes while the refresh is not due: the current access
-    // token, no token request, up to and including the last second before it.
-    for (index, at) in [T0 + 20, due - 1].into_iter().enumerate() {
+    p3_probe_succeeded(&bed);
+    let asks = ("sign_in_required".to_owned(), Some("refresh_token_rejected".to_owned()));
+    assert_eq!(bed.rig.state(), asks, "never ready");
+    let not_possible = Err(LegacyAuthError::RetryNotPossible {
+        reason: SignOutReason::RefreshTokenRejected,
+    });
+    assert_eq!(manager.owner_retry(), not_possible, "a second retry");
+    assert_eq!(bed.rig.state(), asks, "the rejection stands");
+    // Usable traffic resumes with the current access token and no token request,
+    // before, at and after the instant the refresh is due, also after a restart.
+    for (index, at) in [T0 + 20, due - 1, due, due + 1, expiry - 1]
+        .into_iter()
+        .enumerate()
+    {
         bed.at(at);
+        if at == due + 1 {
+            drop(manager);
+            manager = bed.manager();
+            fuse = LegacyAuthFuse::default();
+            p3_collector_start(&bed, &mut manager);
+            assert_eq!(bed.rig.state(), asks, "restarted: never ready");
+            assert_eq!(manager.owner_retry(), not_possible, "restarted");
+        }
         bed.list(&mut manager, &mut fuse)
             .await
             .unwrap_or_else(|error| panic!("usable traffic at {at}: {error:?}"));
+        assert_eq!(bed.rig.state(), asks, "at {at}");
         assert_eq!(bed.fake.arrivals("products").len(), index + 1, "at {at}");
         assert_eq!(bed.fake.posts().len(), 1, "no token request at {at}");
-        assert_eq!(
-            bed.fake.arrivals("products")[index].bearer.as_deref(),
-            Some(jg().as_str()),
+        assert!(
+            bed.fake.arrivals("products")[index].bearer.as_deref() == Some(jg().as_str()),
             "the current access token at {at}"
         );
     }
-    // At the due second the refresh meets its fence before any transport.
-    bed.at(due);
+    // When the access grant expires, new traffic is refused.
+    bed.at(expiry);
     let error = bed
         .list(&mut manager, &mut fuse)
         .await
-        .expect_err("the due refresh meets its fence");
+        .expect_err("the access grant has expired");
     assert_eq!(
         legacy_error(error),
         LegacyAuthError::SignedOut {
-            reason: SignOutReason::RefreshOutcomeUnknown
+            reason: SignOutReason::RefreshTokenRejected
         }
     );
+    assert!(matches!(
+        manager.access_token_for_sensitive_use(),
+        Err(LegacyAuthManagerError::Auth(LegacyAuthError::SignedOut {
+            reason: SignOutReason::RefreshTokenRejected
+        }))
+    ));
     assert_eq!(
         bed.rig.state(),
-        ("signed_out".into(), Some("refresh_outcome_unknown".into()))
+        ("signed_out".into(), Some("refresh_token_rejected".into()))
     );
+    assert_eq!(manager.owner_retry(), not_possible, "after expiry");
     assert_eq!(
         bed.fake.posts().len(),
         1,
@@ -2173,7 +2272,7 @@ async fn cs_p3_row8_overlay_lift_allows_usable_traffic_until_refresh_due() {
     );
     assert_eq!(
         bed.fake.arrivals("products").len(),
-        2,
+        5,
         "no request after it"
     );
     assert_eq!(
@@ -2191,14 +2290,14 @@ async fn cs_p3_signed_out_guard_uses_unresolved_fact() {
     p3_insert_c3(&bed, "legacy", "owner_api_refused", "owner_api_refused");
     let mut unit = bed.manager();
     let row = bed.rig.row();
-    unit.apply_collector_start(&P3_REFUSED_VIEW);
+    unit.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
     assert_eq!(bed.rig.row(), row, "fact false: preserved");bed.rig
         .store
         .open()
         .expect("catalogue").execute_batch("ALTER TABLE credential_refresh_attempts RENAME TO p3_hidden_bindings")
         .expect("hide the table");
     assert!(bed.rig.unresolved().is_err());
-    unit.apply_collector_start(&P3_REFUSED_VIEW);bed.rig
+    unit.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");bed.rig
         .store
         .open()
         .expect("catalogue").execute_batch("ALTER TABLE p3_hidden_bindings RENAME TO credential_refresh_attempts")
@@ -2212,12 +2311,12 @@ async fn cs_p3_signed_out_guard_uses_unresolved_fact() {
     // True: the overlay is allowed (a real unresolved attempt: row 4).
     let (bed, mut unit) = p3_outcome_bed(4).await;
     assert!(bed.rig.unresolved().unwrap());
-    unit.apply_collector_start(&P3_REFUSED_VIEW);
+    unit.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
     assert_eq!(bed.rig.state().0, "api_refused", "fact true: overlay");
     // The sign-in control: a sign-in stop with no unresolved attempt is overlaid.
     let (bed, mut unit) = p3_outcome_bed(8).await;
     assert!(!bed.rig.unresolved().unwrap());
-    unit.apply_collector_start(&P3_REFUSED_VIEW);
+    unit.apply_collector_start(&P3_REFUSED_VIEW).expect("collector start");
     assert_eq!(bed.rig.state().0, "api_refused", "sign-in: overlay");
 }
 

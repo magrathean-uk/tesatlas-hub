@@ -450,7 +450,11 @@ impl LegacyAuthManager {
     ///   exists (a sign-in stop is always open to the overlay); an unreadable
     ///   fact keeps the sign-out. A refusal this unit holds itself keeps its
     ///   precedence.
-    pub(crate) fn apply_collector_start(&mut self, start: &CollectorStartView<'_>) {
+    ///
+    /// An error ends the start: a refusal the start lifted covers what cannot be
+    /// read now. The unit writes no status from then on, so the store keeps the
+    /// lift and the next start reads it again.
+    pub(crate) fn apply_collector_start(&mut self, start: &CollectorStartView<'_>) -> Result<(), LegacyAuthError> {
         let now = self.env.now();
         let refused = matches!(self.auth.stop, Some(AuthStop::ApiRefused(_)));
         if start.reset_refusal {
@@ -459,16 +463,20 @@ impl LegacyAuthManager {
             // R44 (c), (d): a mode or fingerprint change lifts a refusal, and only a
             // refusal; whatever else stops the account stays.
             if self.auth.stop.is_some_and(AuthStop::lifted_by_mode_change) {
+                // The refusal must not be written back over the lift, by this
+                // call or by the shutdown of the failed run: the next start
+                // would restore it, and nothing would lift it again.
+                let left = self.stop_left_after_lift().inspect_err(|_| self.status = None)?;
                 self.auth.stop = None;
                 self.auth.clear_retry();
-                self.settle_after_lift(now);
+                self.settle_after_lift(left, now);
             } else {
                 self.publish_status(now);
             }
-            return;
+            return Ok(());
         }
         if refused {
-            return;
+            return Ok(());
         }
         let kind = start.account.and_then(|(mode, state, reason)| {
             (is_c3_refusal_state(state) && mode == StoppedMode::of(self.mode).code()).then(|| {
@@ -481,17 +489,18 @@ impl LegacyAuthManager {
         });
         let Some(kind) = kind else {
             self.publish_status(now);
-            return;
+            return Ok(());
         };
         // R57 step 6: a sign-out stands unless the unresolved attempt that
         // explains it is still there; an unreadable fact is no evidence.
         if matches!(self.auth.stop, Some(AuthStop::SignedOut(_)))
-            && !self.has_unresolved_legacy_refresh()
+            && !matches!(self.unresolved_legacy_refresh(), Ok(true))
         {
-            return;
+            return Ok(());
         }
         self.auth.set_stop(AuthStop::ApiRefused(kind));
         self.publish_status(now);
+        Ok(())
     }
 
     /// C3 R48, R49 and C5 R43 (B2 clarification 3): the admission of a resident
@@ -529,12 +538,34 @@ impl LegacyAuthManager {
         }
     }
 
-    /// Whether a fencing attempt is unresolved in the store; false when it cannot
-    /// be read (R57 step 6) or the unit has no Hub store.
-    pub(super) fn has_unresolved_legacy_refresh(&self) -> bool {
+    /// Whether a fencing attempt is unresolved in the store (R57 step 6). A
+    /// reservation this process still has to close has a known result, so it is
+    /// closed first; while that fails the answer is an error, never "none".
+    fn unresolved_legacy_refresh(&self) -> Result<bool, CredentialStoreError> {
         match &self.persistence {
-            #[cfg(test)] LegacyAuthPersistence::TestCallback(_) => false,
-            LegacyAuthPersistence::Hub(persistence) => persistence.vault.has_unresolved_refresh(CredentialSlot::OwnerApi).unwrap_or(false),
+            #[cfg(test)] LegacyAuthPersistence::TestCallback(_) => Ok(false),
+            LegacyAuthPersistence::Hub(persistence) => {
+                if !self.loss.lost() {
+                    persistence.vault.settle_owed_closing(CredentialSlot::OwnerApi)?;
+                }
+                persistence.vault.has_unresolved_refresh(CredentialSlot::OwnerApi)
+            }
         }
+    }
+
+    /// The stop that lifting another one leaves: an attempt that is still
+    /// unresolved, or a refresh token that Tesla rejected, because what is lifted
+    /// never covered that condition (R57 step 5 (b)). It is read before the stop
+    /// is cleared: an error means that the caller keeps the stop it has.
+    pub(super) fn stop_left_after_lift(&self) -> Result<Option<AuthStop>, LegacyAuthError> {
+        let unreadable = || LegacyAuthError::AuthUnavailable { retry_at: None };
+        if self.unresolved_legacy_refresh().map_err(|_| unreadable())? {
+            return Ok(Some(AuthStop::SignedOut(SignOutReason::RefreshOutcomeUnknown)));
+        }
+        let rejected = match &self.persistence {
+            #[cfg(test)] LegacyAuthPersistence::TestCallback(_) => false,
+            LegacyAuthPersistence::Hub(persistence) => persistence.vault.store().legacy_refresh_token_rejected(self.generation()).map_err(|_| unreadable())?,
+        };
+        Ok(rejected.then_some(AuthStop::SignInRequired(SignOutReason::RefreshTokenRejected)))
     }
 }

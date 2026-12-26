@@ -1316,7 +1316,7 @@ async fn cs_p3_failure_after_commit_keeps_durable_lift() {
             assert_ne!(ct72_state_of(&rebuilt), "api_refused");
             let retried = p3_start(&store, &config).expect("the retry");
             assert!(!retried.refusal_reset, "nothing is left to lift");
-            rebuilt.apply_collector_start(&retried.credential_view());
+            rebuilt.apply_collector_start(&retried.credential_view()).expect("collector start");
             assert_ne!(ct72_state_of(&rebuilt), "api_refused", "the old refusal does not return");
             assert_eq!(second.load_collector_auth_row().expect("auth row").expect("a row").state, "ready");
             server.abort();

@@ -23,6 +23,7 @@ use crate::legacy_auth::{
 };
 use crate::auth::credential_envelope::{MAX_TOKEN_PLAINTEXT_BYTES, CredentialSlot, RefreshOwner};
 use crate::auth::credential_vault::{CredentialVault, CredentialStoreError};
+mod held_refresh;
 mod hub_persistence;
 use hub_persistence::HubCredentialPersistence;
 use reqwest::Client;
@@ -688,6 +689,9 @@ impl LegacyAuthManager {
         vault: Arc<CredentialVault>,
     ) -> Result<Self, LegacyAuthManagerError> {
         if loss.as_ref().is_some_and(|lost| lost()) { return Err(CredentialError::SensitiveAccessUnavailable.into()); }
+        // What an earlier run of this process still owes the store comes first.
+        held_refresh::store_held_successor(&vault, env.now()).map_err(CredentialError::from)?;
+        vault.settle_owed_closing(CredentialSlot::OwnerApi).map_err(CredentialError::from)?;
         let plain = vault.load(CredentialSlot::OwnerApi).map_err(CredentialError::from)?.ok_or(CredentialError::SourceDbTokenStoreMissing)?;
         let stored = (plain.expires_at, plain.next_refresh_at);
         let credential_generation = plain.generation;
@@ -731,6 +735,7 @@ impl LegacyAuthManager {
             },
             &crate::legacy_auth::state::StartFacts {
                 unresolved_attempt: vault.has_unresolved_refresh(CredentialSlot::OwnerApi).map_err(CredentialError::from)?,
+                refresh_rejected: store.legacy_refresh_token_rejected(credential_generation).map_err(CredentialError::LegacyOwnerTokenStore)?,
                 stored: store.load_collector_auth_row().map_err(CredentialError::LegacyOwnerTokenStore)?,
                 current_is_refresh_output: vault.is_completed_output(CredentialSlot::OwnerApi, credential_generation).map_err(CredentialError::from)?,
                 last_receipt_started_at_ms: store.latest_legacy_refresh_started_at_ms().map_err(CredentialError::LegacyOwnerTokenStore)?,
@@ -800,6 +805,8 @@ impl LegacyAuthManager {
         // A pair the configuration cannot use, or that fails the grammar, builds
         // no `LegacyAuth`: the manager holds an inert one, and the status the
         // restore decided (a stop, or a configuration error) stops it (C5-B2).
+        let loss = Arc::new(LossGate::observing(loss));
+        let flight = Flight::keeping(held_refresh::keep_abandoned(Arc::clone(&vault), Arc::clone(&loss), Arc::clone(&env)));
         let (mut auth, config_error) = match built {
             Ok(auth) => (auth, None),
             Err(error) => (
@@ -817,8 +824,8 @@ impl LegacyAuthManager {
             sensitive_access: permitted_sensitive_access(),
             // The run's guard is the unit's observer from its construction on, so the
             // first status publication below is held back after a loss.
-            loss: Arc::new(LossGate::observing(loss)),
-            flight: Flight::default(),
+            loss,
+            flight,
             env,
             shutdown: Arc::new(AtomicBool::new(false)),
             mode,
@@ -1724,12 +1731,22 @@ impl LegacyAuthManager {
     /// valid (a rejected access token, a rejected provider token and a refusal).
     /// A stop that needs a new sign-in is left as it is and reported, so the
     /// interface can say so (C5R-03). Lifting clears the retry fields. The
-    /// rejection fuse is reset by its owner.
+    /// rejection fuse is reset by its owner. While the store cannot record or
+    /// read what the lift depends on, the stop stays and a wait is reported.
     pub(crate) fn owner_retry(&mut self) -> Result<(), LegacyAuthError> {
         let now = self.env.now();
         self.auth.settle_stop(now);
         match self.auth.stop {
             Some(stop) if stop.lifted_by_owner_retry() => {
+                // An answer that is still to be recorded is recorded first, or
+                // its open receipt would read as an unknown outcome.
+                if let Some(pending) = self.auth.pending_close {
+                    if self.ports().finish(&pending).is_err() {
+                        return Err(LegacyAuthError::AuthUnavailable { retry_at: self.auth.close_retry_at });
+                    }
+                    self.auth.clear_close();
+                }
+                let left = self.stop_left_after_lift()?;
                 self.auth.stop = None;
                 self.auth.clear_retry();
                 self.auth.client_refusals = 0;
@@ -1738,7 +1755,7 @@ impl LegacyAuthManager {
                 self.auth.observer_rejected = false;
                 self.fuse = FuseSnapshot::default();
                 self.fuse_reset_pending = true;
-                self.settle_after_lift(now);
+                self.settle_after_lift(left, now);
                 Ok(())
             }
             Some(AuthStop::SignInRequired(reason) | AuthStop::SignedOut(reason)) => {
@@ -1748,13 +1765,12 @@ impl LegacyAuthManager {
         }
     }
 
-    /// After a stop was lifted: an attempt that is still unresolved stops the
-    /// unit again, because the refusal never lifted that condition (R57 step 5
-    /// (b)).
-    fn settle_after_lift(&mut self, now: i64) {
-        if self.has_unresolved_legacy_refresh() {
-            self.auth
-                .set_stop(AuthStop::SignedOut(SignOutReason::RefreshOutcomeUnknown));
+    /// After a stop was lifted: put back the one that outlives the lift
+    /// (`stop_left_after_lift`), and publish.
+    fn settle_after_lift(&mut self, left: Option<AuthStop>, now: i64) {
+        if let Some(stop) = left {
+            self.auth.set_stop(stop);
+            self.stop_rejected_pair(now);
         }
         self.publish_status(now);
     }

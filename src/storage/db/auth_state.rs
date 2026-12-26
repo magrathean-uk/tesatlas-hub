@@ -320,6 +320,26 @@ impl HubStore {
         self.test_legacy_vault().has_unresolved_refresh(crate::auth::credential_envelope::CredentialSlot::OwnerApi).map_err(|_|StoreError::WriteRefused("credential_vault_unavailable"))
     }
 
+    /// Whether a closed receipt says that Tesla rejected the refresh token of
+    /// this Owner API generation.
+    pub(crate) fn legacy_refresh_token_rejected(&self, generation: Uuid) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        if self.test_rejection_read_fails() {
+            return Err(StoreError::CredentialRefreshReceipt(rusqlite::Error::InvalidQuery));
+        }
+        let connection = self.open_read_only_connection()?;
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM credential_refresh_attempts a
+                   JOIN outbound_request_receipts r ON r.id = a.receipt_id
+                  WHERE a.account_id = 1 AND a.slot = 'owner_api'
+                    AND a.input_generation = ?1 AND r.outcome = 'authentication_rejected')",
+                [generation.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::CredentialRefreshReceipt)
+    }
+
     /// The start time of the most recent `legacy_auth` token receipt, whatever
     /// its outcome (R58). `None` when no receipt is kept: receipts are pruned
     /// after `OUTBOUND_REQUEST_RETENTION_MS`, far beyond the 60 s the floor

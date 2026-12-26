@@ -579,6 +579,42 @@ for a retrying sign-in:
 
 > An `authReason` of `store_unavailable` means the Hub could not reserve a renewal attempt or read or adopt stored credentials. It retries with increasing waits and can continue using its current access token while that token remains usable.
 
+A renewed sign-in that Tesla has sent is kept while the Hub process runs, until it is
+stored. If it still cannot be written when a run of the collector ends, the Hub logs
+the warning `refreshed_login_not_stored` and the stored status stops saying that it is
+collecting, if the store accepts that write. Make room on the disk and leave the Hub
+running: stopping it loses the renewed sign-in. The next run writes it before anything
+else, and does not start while that write fails: the state stays `persistence_pending`,
+and the Hub tries again by itself. A new sign-in, a
+take-over or a sign-out in the meantime replaces it.
+
+A renewal can also end without a new sign-in from Tesla while the record of it cannot
+be closed: it was never sent, or Tesla answered it with an error. The record is then
+closed later, by the same run or the next, and the next run does not start while that
+fails. A renewal that was never sent, or that Tesla did not accept for a passing
+reason, asks for no new sign-in, unless the Hub lost access to its data folder. A
+refresh token that Tesla rejected stays rejected, and once its record is closed the
+status asks you to sign in again, also when the answer arrived after its run had
+ended.
+
+After a sign-out caused by a rejected access token, `collector retry` records an answer
+that is still owed, or cancels a renewal that was never sent, before it lifts the
+sign-out. While the record cannot be written, or the store cannot be read, the sign-out
+stays: run the command again once the disk and the database work. `collector retry` does not lift a refusal by the sign-in service
+(`api_refused`): make a fresh sign-in or change the collection configuration, then
+restart. If the store cannot be read while that start lifts the refusal, the start
+fails and the Hub tries again by itself. Until a start succeeds, `status` and
+`doctor` can still show the sign-in as `ready`. Check the service readiness too.
+Once the failed run releases its lease, it reads `collector_absent`. The next
+successful start asks you to sign in again if Tesla rejected the refresh token.
+
+While the running Hub still owes the record of a Fleet renewal that was never sent, its
+readiness does not show `collector_fleet_refresh_outcome_unknown`. A separate `status`
+or `doctor` command cannot see that and may show it until the record is closed.
+
+Neither the renewed sign-in nor the record still to be closed survives the process: if
+the Hub stops or crashes first, you must sign in again.
+
 A stopped sign-in lasts until the stored credentials change. After a crash the Hub
 also remembers its rejection count and waits at least a minute after any earlier
 renewal before it sends another. If the Hub stopped while a renewal was in flight, so

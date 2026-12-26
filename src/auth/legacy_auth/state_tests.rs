@@ -87,6 +87,7 @@ fn inputs(now: i64, generation: Uuid) -> StartInputs {
 fn facts() -> StartFacts {
     StartFacts {
         unresolved_attempt: false,
+        refresh_rejected: false,
         stored: None,
         current_is_refresh_output: false,
         last_receipt_started_at_ms: None,
@@ -876,6 +877,33 @@ fn t68_an_unresolved_fencing_attempt_at_start_is_a_sign_out_until_an_external_wr
             .unwrap()
             .status,
         ready()
+    );
+}
+
+/// A closed rejection is the result that a stored "unknown" lacked. A stricter
+/// stored stop and an attempt that is still open keep their place.
+#[test]
+fn a_rejected_refresh_replaces_only_a_weaker_answer() {
+    let g0 = gen_id(1);
+    let signed_out = |reason| {
+        AuthStatus::stopped(AuthStop::SignedOut(reason), g0, StoppedMode::Legacy, true, FuseSnapshot::default(), false)
+    };
+    let stop_of = |facts: StartFacts| {
+        restore_from_facts(&inputs(T0, g0), &facts).unwrap().status.stop()
+    };
+    let rejected = Some(AuthStop::SignInRequired(SignOutReason::RefreshTokenRejected));
+    assert_eq!(stop_of(StartFacts { refresh_rejected: true, ..facts() }), rejected);
+    assert_eq!(
+        stop_of(StartFacts { refresh_rejected: true, ..with_stored(signed_out(SignOutReason::RefreshOutcomeUnknown)) }),
+        rejected
+    );
+    assert_eq!(
+        stop_of(StartFacts { refresh_rejected: true, ..with_stored(signed_out(SignOutReason::AccessTokenRejected)) }),
+        Some(AuthStop::SignedOut(SignOutReason::AccessTokenRejected))
+    );
+    assert_eq!(
+        stop_of(StartFacts { refresh_rejected: true, unresolved_attempt: true, ..facts() }),
+        Some(AuthStop::SignedOut(SignOutReason::RefreshOutcomeUnknown))
     );
 }
 

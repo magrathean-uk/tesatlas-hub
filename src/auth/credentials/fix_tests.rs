@@ -1101,7 +1101,7 @@ async fn c5t10_a_refusal_row_in_the_store_is_restored_only_for_the_configured_mo
     };
     // The configured mode is Tesla (C3's `legacy`): the refusal is restored.
     let mut tesla = bed.manager();
-    tesla.apply_collector_start(&view());
+    tesla.apply_collector_start(&view()).expect("collector start");
     assert_eq!(tesla.status_now().state, AuthState::ApiRefused);
     assert_eq!(bed.rig.row().stopped_mode.as_deref(), Some("legacy"));
     drop(tesla);
@@ -1149,7 +1149,7 @@ async fn c5t10_a_refusal_row_in_the_store_is_restored_only_for_the_configured_mo
             rows.state.as_str(),
             rows.reason_code.as_str(),
         )),
-    });
+    }).expect("collector start");
     assert_eq!(provider.status_now().state, AuthState::Ready);
     assert_eq!(bed.rig.row().stopped_mode, None);
 }
@@ -1279,6 +1279,8 @@ async fn c5t11_unresolved_rig(row: &str) -> Rig {
         }
     }
     drop(manager);
+    // These rows model a new process, which remembers no unwritten pair.
+    rig.store.forget_refresh_memory();
     assert!(rig.unresolved().expect("fixture status"), "{row}");
     rig
 }

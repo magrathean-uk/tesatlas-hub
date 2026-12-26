@@ -1010,7 +1010,7 @@ async fn ct72_f_an_external_pair_write_resets_a_stored_refusal_before_c5_starts(
             // wire with a probe to come, so the unit is not stopped by it.
             let wire = ct72_start(&bed, &config);
             let mut unit = ct72_unit(&bed.store, &dir, crate::legacy_auth::AuthMode::Tesla, &token_url);
-            unit.apply_collector_start(&wire.credential_view());
+            unit.apply_collector_start(&wire.credential_view()).expect("collector start");
             assert_eq!(ct72_state_of(&unit), "ready");
             drop(unit);
             // Without a probe time (the sign-in's own refusal) the unit restores its
@@ -1024,7 +1024,7 @@ async fn ct72_f_an_external_pair_write_resets_a_stored_refusal_before_c5_starts(
             assert!(!same.account_reset);
             assert_eq!(bed.k6_account_row().expect("row").state, "owner_api_refused");
             let mut unit = ct72_unit(&bed.store, &dir, crate::legacy_auth::AuthMode::Tesla, &token_url);
-            unit.apply_collector_start(&same.credential_view());
+            unit.apply_collector_start(&same.credential_view()).expect("collector start");
             assert_eq!(ct72_state_of(&unit), "api_refused");
             drop(unit);
             // The owner stores new credentials: C3 resets the row at its own start,
@@ -1042,7 +1042,7 @@ async fn ct72_f_an_external_pair_write_resets_a_stored_refusal_before_c5_starts(
             // unit is rebuilt over the store.
             assert_eq!(p3_c5_state(&bed.store).as_deref(), Some("ready"));
             let mut unit = ct72_unit(&bed.store, &dir, crate::legacy_auth::AuthMode::Tesla, &token_url);
-            unit.apply_collector_start(&changed.credential_view());
+            unit.apply_collector_start(&changed.credential_view()).expect("collector start");
             assert_ne!(ct72_state_of(&unit), "api_refused", "no refusal is restored");
             assert!(legacy_auth_error_of_wait(&unit).is_none());
             server.abort();
@@ -1193,7 +1193,7 @@ async fn ct72_h_a_provider_url_change_inside_provider_mode_resets_c3_and_c5_and_
             let same = ct72_start(&bed, &config);
             assert!(!same.account_reset);
             let mut unit = ct72_unit(&bed.store, &dir, crate::legacy_auth::AuthMode::Provider, &token_url);
-            unit.apply_collector_start(&same.credential_view());
+            unit.apply_collector_start(&same.credential_view()).expect("collector start");
             assert_eq!(ct72_state_of(&unit), "api_refused");
             drop(unit);
             // The provider's base URL changes, the mode does not.
@@ -1206,7 +1206,7 @@ async fn ct72_h_a_provider_url_change_inside_provider_mode_resets_c3_and_c5_and_
             assert!(changed.refusal_reset);
             assert_eq!(p3_c5_state(&bed.store).as_deref(), Some("ready"));
             let mut unit = ct72_unit(&bed.store, &dir, crate::legacy_auth::AuthMode::Provider, &token_url);
-            unit.apply_collector_start(&changed.credential_view());
+            unit.apply_collector_start(&changed.credential_view()).expect("collector start");
             assert_ne!(ct72_state_of(&unit), "api_refused", "C5 clears its refusal");
             assert!(legacy_auth_error_of_wait(&unit).is_none());
             // One list is due at once.
@@ -1438,7 +1438,7 @@ async fn cs_p3_real_start_external_write_lifts_only_c3_refusal() {
                 } else {
                     assert_eq!(durable.as_deref(), Some("api_refused"), "{label}: not lifted");
                 }
-                unit.apply_collector_start(&started.credential_view());
+                unit.apply_collector_start(&started.credential_view()).expect("collector start");
                 let (listed, requests) = p3_list_once(&fake, &client, &mut unit).await;
                 if scenario.lifts {
                     assert_ne!(ct72_state_of(&unit), "api_refused", "{label}");
@@ -1525,7 +1525,7 @@ async fn p3f2_non_stop_change_keeps_the_retained_refusal(change: P3NonStopChange
                 );
                 let started = p3_start(&store, &config).unwrap_or_else(|error| panic!("{label}: {error}"));
                 assert!(!started.refusal_reset, "{label}: the start declines to lift");
-                unit.apply_collector_start(&started.credential_view());
+                unit.apply_collector_start(&started.credential_view()).expect("collector start");
                 if matches!(change, P3NonStopChange::ClockSkew) {
                     // The unit's clock runs far from the server's `Date`.
                     env.sleep_for_test(1_000);
@@ -1621,7 +1621,7 @@ async fn cs_p3_different_mode_construction_leaves_the_refusal_to_the_start() {
             let started = p3_start(&store, &config).expect("start");
             assert!(started.refusal_reset);
             assert_eq!(p3_c5_state(&store).as_deref(), Some("ready"));
-            unit.apply_collector_start(&started.credential_view());
+            unit.apply_collector_start(&started.credential_view()).expect("collector start");
             assert_eq!(p3_c5_state(&store).as_deref(), Some("ready"));
             assert_ne!(ct72_state_of(&unit), "api_refused");
             server.abort();
@@ -1665,7 +1665,7 @@ async fn cs_p3_fleet_roundtrip_does_not_restore_refusal() {
                 // more (and restores nothing).
                 let mut unit = ct72_unit(&store, &dir, crate::legacy_auth::AuthMode::Tesla, &token_url);
                 let started = p3_start(&store, &legacy).unwrap_or_else(|error| panic!("{label}: {error}"));
-                unit.apply_collector_start(&started.credential_view());
+                unit.apply_collector_start(&started.credential_view()).expect("collector start");
                 assert_ne!(ct72_state_of(&unit), "api_refused", "{label}: no restored refusal");
                 assert_eq!(p3_c5_state(&store).as_deref(), Some("ready"), "{label}");
                 let (listed, requests) = p3_list_once(&fake, &client, &mut unit).await;

@@ -1113,6 +1113,10 @@ pub(crate) struct StartInputs {
 pub(crate) struct StartFacts {
     /// Step 3: a fencing attempt is unresolved.
     pub unresolved_attempt: bool,
+    /// Step 3: Tesla rejected the current generation's refresh token, by its
+    /// closed receipt. The status row can lag behind it, when the closing was
+    /// made after the run that sent the token had ended.
+    pub refresh_rejected: bool,
     /// Step 5: the stored status row.
     pub stored: Option<CollectorAuthRow>,
     /// Step 7: the current generation is the output of a completed binding
@@ -1129,6 +1133,7 @@ impl StartFacts {
     pub(crate) fn read(store: &HubStore, current: Uuid) -> Result<Self, StoreError> {
         Ok(Self {
             unresolved_attempt: store.test_legacy_unresolved()?,
+            refresh_rejected: store.legacy_refresh_token_rejected(current)?,
             stored: store.load_collector_auth_row()?,
             current_is_refresh_output: store.legacy_generation_is_refresh_output(current)?,
             last_receipt_started_at_ms: store.latest_legacy_refresh_started_at_ms()?,
@@ -1227,6 +1232,19 @@ pub(crate) fn restore_from_facts(
         }
         _ => None,
     });
+    // A rejection is the known result of the attempt that an earlier row could
+    // only call unknown. Every other stored stop stays, as the stricter one.
+    let stored_stop = stored_stop.filter(|stop| {
+        !(facts.refresh_rejected
+            && matches!(
+                stop,
+                AuthStop::SignInRequired(SignOutReason::RefreshOutcomeUnknown)
+                    | AuthStop::SignedOut(SignOutReason::RefreshOutcomeUnknown)
+            ))
+    });
+    let rejected_stop = facts
+        .refresh_rejected
+        .then_some(AuthStop::SignInRequired(SignOutReason::RefreshTokenRejected));
 
     // The refusal replaces a stop that steps 3 and 4 would show, because all of
     // them already stop every request (R43) and the refusal is the condition
@@ -1237,7 +1255,7 @@ pub(crate) fn restore_from_facts(
     } else if let Some(reason) = refusal {
         Some(AuthStop::ApiRefused(reason))
     } else {
-        pair_stop.or(stored_stop)
+        pair_stop.or(stored_stop).or(rejected_stop)
     };
     // A sign-in stop whose token is no longer usable has become a sign-out
     // (R45, step 5 (a)). With an invalid clock the token cannot be judged, so

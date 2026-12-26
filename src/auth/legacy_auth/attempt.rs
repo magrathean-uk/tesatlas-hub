@@ -639,6 +639,24 @@ pub(crate) struct Flight {
 struct FlightShared {
     state: Mutex<FlightState>,
     changed: Notify,
+    /// Takes a result that no manager is left to apply.
+    keeper: Option<Keeper>,
+}
+
+type Keeper = Box<dyn FnOnce(ExchangeResult) + Send + Sync>;
+
+/// The last handle is gone, the manager's and the task's: whatever was
+/// published and never taken goes to the keeper.
+impl Drop for FlightShared {
+    fn drop(&mut self) {
+        let state = std::mem::replace(
+            self.state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner),
+            FlightState::Idle,
+        );
+        if let (FlightState::Finished(result), Some(keep)) = (state, self.keeper.take()) {
+            keep(*result);
+        }
+    }
 }
 
 enum FlightState {
@@ -653,12 +671,24 @@ impl Default for Flight {
             shared: Arc::new(FlightShared {
                 state: Mutex::new(FlightState::Idle),
                 changed: Notify::new(),
+                keeper: None,
             }),
         }
     }
 }
 
 impl Flight {
+    /// A flight whose abandoned result is handed to `keep`.
+    pub(crate) fn keeping(keep: impl FnOnce(ExchangeResult) + Send + Sync + 'static) -> Self {
+        Self {
+            shared: Arc::new(FlightShared {
+                state: Mutex::new(FlightState::Idle),
+                changed: Notify::new(),
+                keeper: Some(Box::new(keep)),
+            }),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, FlightState> {
         // A poisoned lock still holds a consistent enum: the guard below
         // publishes a result even when the task panics.
