@@ -186,6 +186,8 @@ TEST_RUNNER_TESATLAS_HUB_LAUNCH_AGENT_SOURCE="$root/src/platform/macos_launch_ag
     exit 69
 }
 export TEST_RUNNER_TESATLAS_HUB_LAUNCH_AGENT_SOURCE
-build_appkit -configuration HostedTests test
+# Most tests assert the base English copy; without a pinned language the host app follows the
+# machine's (for example en-GB, whose strings differ).
+build_appkit -configuration HostedTests -testLanguage en -testRegion US test
 
 echo 'test-macos-appkit: PASS'

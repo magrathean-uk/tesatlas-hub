@@ -118,7 +118,8 @@ final class HubPreviewCatalogTests: XCTestCase {
             XCTAssertNil(snapshot.controlVehicleID, scene.rawValue, file: file, line: line)
             XCTAssertEqual(snapshot.controlVehicles, [], scene.rawValue, file: file, line: line)
             XCTAssertEqual(snapshot.diagnosticLines,
-                           ["Hub has not been configured or installed."],
+                           [HubL10n.text("hub.HubController.452.374",
+                                        fallback: "Hub has not been configured or installed.")],
                            scene.rawValue,
                            file: file,
                            line: line)

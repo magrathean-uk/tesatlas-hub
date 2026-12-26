@@ -135,10 +135,14 @@ extension OnboardingWindowControllerTests {
             .first { $0.identifier?.rawValue == "onboarding.local-history" })
         toggle.state = .on
         press(toggle)
-        try field(placeholder: "Password-free local PostgreSQL URL", in: onboarding).stringValue
+        let urlPlaceholder = HubL10n.text("hub.OnboardingWindowController.475.1901",
+                                          fallback: "Password-free local PostgreSQL URL")
+        try field(placeholder: urlPlaceholder, in: onboarding).stringValue
             = "postgresql://reader@127.0.0.1:55438/source_snapshot"
         try field(placeholder: "Car ID", in: onboarding).stringValue = "1"
-        try field(placeholder: "Owner-only PostgreSQL password file", in: onboarding).stringValue = "/private/password"
+        let passwordPlaceholder = HubL10n.text("hub.OnboardingWindowController.477.1903",
+                                               fallback: "Owner-only PostgreSQL password file")
+        try field(placeholder: passwordPlaceholder, in: onboarding).stringValue = "/private/password"
         let acknowledgement = try XCTUnwrap(descendantViews(of: onboarding.window?.contentView).compactMap { $0 as? NSButton }
             .first { $0.accessibilityLabel()?.hasPrefix("I confirm") == true })
         acknowledgement.state = .on
