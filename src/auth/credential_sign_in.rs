@@ -37,7 +37,7 @@ pub(crate) use buffers::{DecodedFileToken, decoded_file_token};
 pub use custody::{FileCustodyError, read_credential_file, read_credential_file_with_hooks};
 pub use entries::{CanonicalOwnerTokens, OwnerEntryKind, PreparedOwnerEntry, PreparedFleetEntry, persist_owner_entry, prepare_owner_entry, persist_fleet_entry, prepare_fleet_entry};
 pub use messages::{CredentialCommandError, SOURCE_CREDENTIAL_DISABLED_TEXT, credential_entry_error, credential_owner_message, source_credential_disabled};
-pub use messages::{SignInPreconditionError, owner_sign_in_precondition, sign_in_input_error, sign_in_service_pause_failed, sign_in_service_restart_failed, sign_in_unavailable};
+pub use messages::{SignInPreconditionError, owner_sign_in_precondition, sign_in_service_pause_failed, sign_in_service_restart_failed, sign_in_unavailable};
 pub use messages::{diagnostic_admission_error, owner_sign_in_discovery_message};
 pub use status::{BlockedReasons, CredentialStatus, CredentialStoreStatus, SlotStatus, credential_status, credential_store_unhealthy};
 pub use control::{RotationResult, SignOutResult, rotate_credential_key, sign_out};
@@ -73,16 +73,13 @@ pub use observe::{SecretBuffer, SecretText};
 #[doc(hidden)]
 pub use observe::{SecretDropEvent, observe_sign_in_secret_drops};
 pub(crate) use observe::{SecretDropObserver, current_secret_observer, note_secret_drop};
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub use entries::spend_refresh_for_test;
 pub use service::{SignInCompletion, SignInServiceError, SignInWorkError};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use service::with_sign_in_scope_for_test;
 #[cfg(any(debug_assertions, feature = "interop-fixture"))]
 #[doc(hidden)]
-pub use manager_fixture::{record_provider_admission_for_test, refresh_owner_manager_for_test, begin_refresh_for_test, pair_matches_for_test};
+pub use manager_fixture::{record_provider_admission_for_test, begin_refresh_for_test, pair_matches_for_test};
 // Pair seeding writes a pair without an exchange, so it exists only in debug
 // and test builds, never in a release build (with or without interop-fixture).
 #[cfg(debug_assertions)]

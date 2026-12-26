@@ -144,25 +144,3 @@ pub fn record_provider_admission_for_test(data: &Path) -> Result<bool, Box<dyn s
     fixture.release()?;
     Ok(usable)
 }
-
-/// Exercise C5's real managed refresh after a Hub grant. Only observations
-/// leave the fixture; neither a token nor the resident vault is returned.
-#[doc(hidden)]
-pub async fn refresh_owner_manager_for_test(data: &Path, token_url: &str, before: &str, after: &str) -> Result<(bool, bool), Box<dyn std::error::Error>> {
-    let mut fixture = FixtureManager::open(data, token_url)?;
-    let manager = fixture.manager.as_mut().expect("manager");
-    let loaded = manager.access_token_for_sensitive_use()? == before;
-    crate::crypto::install_default_provider();
-    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(60)).build()?;
-    let store = fixture.store.clone().expect("fixture store");
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis();
-    let lease = store.acquire_supervised_collector_lease(i64::try_from(now)?)?;
-    let refreshed = manager.refresh_now(&client, SystemTime::now()).await;
-    store.release_supervised_collector_lease(lease)?;
-    drop(store);
-    refreshed?;
-    let adopted = manager.access_token_for_sensitive_use()? == after;
-    manager.shutdown().await?;
-    fixture.release()?;
-    Ok((loaded, adopted))
-}

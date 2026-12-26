@@ -130,21 +130,15 @@ pub fn great_circle_distance_m(a: Wgs84Point, b: Wgs84Point) -> f64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationError {
-    InvalidId,
-    EmptyName,
     InvalidLatitude,
     InvalidLongitude,
-    InvalidRadius,
 }
 
 impl fmt::Display for LocationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::InvalidId => "geofence id must be positive",
-            Self::EmptyName => "geofence name must not be empty",
             Self::InvalidLatitude => "latitude must be finite and between -90 and 90 degrees",
             Self::InvalidLongitude => "longitude must be finite and between -180 and 180 degrees",
-            Self::InvalidRadius => "radius must be finite, positive, and below 5000 metres",
         };
         formatter.write_str(message)
     }

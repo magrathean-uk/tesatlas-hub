@@ -43,8 +43,6 @@ pub const DISCOVERY_SELECTION_REQUIRED: &str = "discovery_selection_required";
 pub const DISCOVERY_SELECTION_INVALID: &str = "discovery_selection_invalid";
 /// The account lists no car.
 pub const DISCOVERY_NO_VEHICLES: &str = "discovery_no_vehicles";
-/// This Hub already holds another car than the one requested.
-pub const DISCOVERY_VEHICLE_CONFLICT: &str = "discovery_vehicle_conflict";
 /// The list answer was malformed, inconsistent or too large.
 pub const DISCOVERY_ANSWER_INVALID: &str = "discovery_answer_invalid";
 /// Tesla refused the list (an HTTP error status).
@@ -170,7 +168,6 @@ fn failure_code(error: &CollectorError, base: &str) -> &'static str {
         CollectorError::NativeSetupVehicleSelectionRequired { .. } => DISCOVERY_SELECTION_REQUIRED,
         CollectorError::NativeSetupVehicleIdInvalid => DISCOVERY_SELECTION_INVALID,
         CollectorError::NativeSetupNoVehicles => DISCOVERY_NO_VEHICLES,
-        CollectorError::NativeSetupVehicleConflict { .. } => DISCOVERY_VEHICLE_CONFLICT,
         CollectorError::NativeSetupStoreMismatch => DISCOVERY_SETTINGS_INVALID,
         CollectorError::OwnerApi(error) => match error {
             OwnerApiError::Transport | OwnerApiError::RequestTimeout

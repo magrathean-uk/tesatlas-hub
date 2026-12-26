@@ -18,11 +18,6 @@ from types import ModuleType
 
 
 SCHEMA = "tesatlas.dependency-legal-bundle/v1"
-BASE_FILES = (
-    "RUST_THIRD_PARTY_NOTICES.generated.md",
-    "rust-dependency-inventory.json",
-    "rust-sbom.spdx.json",
-)
 MANIFEST = "legal-bundle-manifest.json"
 MAX_FILE_BYTES = 16 * 1024 * 1024
 

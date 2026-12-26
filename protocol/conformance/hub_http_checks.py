@@ -61,7 +61,6 @@ CAPABILITY_TOKEN = re.compile(r'[a-z0-9.]{1,64}')
 CURSOR_KEY_CAPABILITIES = ('query.drives', 'query.charges', 'query.positions', 'query.charge.samples', 'sync.packs')
 CURSOR_KIND = {'drives': 1, 'charges': 2, 'drive_positions': 3, 'charge_samples': 4}
 TQP1 = re.compile(r'tqp1\.([0-9a-f]{116})\.([0-9a-f]{64})')
-TQD1 = re.compile(r'tqd1\.([0-9a-f]{98})\.([0-9a-f]{64})')
 ETAG = re.compile(r'"[0-9a-f]{64}"')
 BEARER_CHALLENGE = re.compile(r'(?i)bearer(?:[\s,]|$)')
 SUMS_LINE = re.compile(r'([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._/-]*)')

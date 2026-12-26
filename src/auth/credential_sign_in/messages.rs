@@ -205,17 +205,6 @@ pub fn source_credential_disabled() -> CredentialCommandError { CredentialComman
 pub fn sign_in_unavailable() -> CredentialCommandError { CredentialStoreError::SignIn(SignInError::Unavailable).into() }
 pub fn sign_in_service_pause_failed() -> CredentialCommandError { CredentialStoreError::SignIn(SignInError::ServicePauseFailed).into() }
 pub fn sign_in_service_restart_failed() -> CredentialCommandError { CredentialCommandError::new("sign_in_service_restart_failed") }
-pub fn sign_in_input_error(error: super::SignInInputError, settings: bool) -> CredentialCommandError {
-    use super::SignInInputError;
-    let error = match error {
-        SignInInputError::Cancelled => SignInError::Cancelled,
-        _ if settings => SignInError::SettingsInvalid,
-        SignInInputError::Closed => SignInError::Cancelled,
-        SignInInputError::TimedOut => SignInError::Expired,
-        SignInInputError::TooLong | SignInInputError::Read => SignInError::AnswerInvalid,
-    };
-    CredentialStoreError::SignIn(error).into()
-}
 
 #[derive(Debug)]
 pub struct SignInPreconditionError { pub class: &'static str, pub key: &'static str }

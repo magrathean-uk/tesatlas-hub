@@ -33,14 +33,7 @@ from homeassistant.util import dt as dt_util
 from . import TesatlasConfigEntry
 from .const import DOMAIN
 from .entity import TesatlasCoordinatorEntity
-from .models import HubSnapshot, VehicleState
-
-
-@dataclass(frozen=True, kw_only=True)
-class HubSensorDescription(SensorEntityDescription):
-    """Describe one Hub-level sensor value."""
-
-    value_fn: Callable[[HubSnapshot], StateType]
+from .models import VehicleState
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -56,8 +49,6 @@ def _telemetry_age_seconds(vehicle: VehicleState) -> int | None:
         return None
     return max(0, int((dt_util.utcnow() - vehicle.observed_at).total_seconds()))
 
-
-HUB_SENSOR_DESCRIPTIONS: Final = ()
 
 RETIRED_SENSOR_KEYS: Final = {
     "hub_collector_health",
@@ -171,35 +162,6 @@ VEHICLE_SENSOR_DESCRIPTIONS: Final = (
 )
 
 
-class TesatlasHubSensor(TesatlasCoordinatorEntity, SensorEntity):
-    """One read-only Hub-level sensor."""
-
-    entity_description: HubSensorDescription
-
-    def __init__(
-        self,
-        entry: TesatlasConfigEntry,
-        description: HubSensorDescription,
-    ) -> None:
-        """Bind a stable Hub sensor to the push coordinator."""
-        super().__init__(entry.runtime_data)
-        self.entity_description = description
-        info = self.coordinator.data.info
-        self._attr_unique_id = f"{info.hub_id}_hub_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, info.hub_id)},
-            manufacturer="Tesatlas",
-            model="Tesatlas Hub",
-            name=info.name,
-        )
-
-    @property
-    @override
-    def native_value(self) -> StateType:
-        """Return the latest immutable Hub value."""
-        return self.entity_description.value_fn(self.coordinator.data)
-
-
 class TesatlasVehicleSensor(TesatlasCoordinatorEntity, SensorEntity):
     """One read-only sensor for a public vehicle projection."""
 
@@ -268,21 +230,12 @@ async def async_setup_entry(
     for registry_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
         if any(registry_entry.unique_id.endswith(key) for key in RETIRED_SENSOR_KEYS):
             registry.async_remove(registry_entry.entity_id)
-    hub_added = False
     known_vehicle_ids: set[str] = set()
 
     @callback
     def async_add_new_entities() -> None:
         """Refresh source names and add each sensor set exactly once."""
-        nonlocal hub_added
         entities: list[SensorEntity] = []
-        if not hub_added:
-            entities.extend(
-                TesatlasHubSensor(entry, description)
-                for description in HUB_SENSOR_DESCRIPTIONS
-            )
-            hub_added = True
-
         for vehicle_id, vehicle in coordinator.data.vehicles.items():
             if vehicle_id in known_vehicle_ids:
                 identifier = (DOMAIN, f"{coordinator.data.info.hub_id}:{vehicle_id}")

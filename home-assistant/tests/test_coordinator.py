@@ -468,7 +468,6 @@ async def test_all_failed_current_reads_back_off_and_recover(
     healthy = client.snapshot
     unavailable = healthy.create(
         info=healthy.info,
-        status=healthy.status,
         vehicles=[
             VehicleState(vehicle.vehicle_id, vehicle.name, current_read_failed=True)
             for vehicle in healthy.vehicles.values()
@@ -584,7 +583,6 @@ async def test_vehicle_removal_replaces_prior_mapping(
     await coordinator.async_config_entry_first_refresh()
     without_beta = initial_snapshot().create(
         info=initial_snapshot().info,
-        status=initial_snapshot().status,
         vehicles=[initial_snapshot().vehicles["vehicle-alpha"]],
         received_at=initial_snapshot().received_at,
     )

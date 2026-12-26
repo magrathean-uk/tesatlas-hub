@@ -5,11 +5,6 @@
     "protocol_version": "0.0-fixture",
     "capabilities": ["current_state", "events"]
   },
-  "status": {
-    "collector_health": "healthy",
-    "fleet_cost_usd": 12.34,
-    "backup_age_seconds": 3600
-  },
   "vehicles": [
     {
       "id": "vehicle-alpha",
@@ -26,8 +21,7 @@
       "access_state": "locked",
       "software_version": "2026.20.6",
       "software_update_state": "current",
-      "observed_at": "2026-08-30T11:59:18Z",
-      "data_quality": "complete"
+      "observed_at": "2026-08-30T11:59:18Z"
     },
     {
       "id": "vehicle-beta",
@@ -44,8 +38,7 @@
       "access_state": "locked",
       "software_version": "2026.20.6",
       "software_update_state": "available",
-      "observed_at": "2026-08-30T11:59:57Z",
-      "data_quality": "partial"
+      "observed_at": "2026-08-30T11:59:57Z"
     }
   ],
   "received_at": "2026-08-30T12:00:00Z"

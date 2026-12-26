@@ -248,7 +248,7 @@ fn fleet_discovery_code(error: &crate::collection::collector::CollectorError, ba
         CollectorError::NativeSetupVehicleSelectionRequired { .. } => "discovery_selection_required",
         CollectorError::NativeSetupVehicleIdInvalid => "discovery_selection_invalid",
         CollectorError::NativeSetupNoVehicles => "discovery_no_vehicles",
-        CollectorError::NativeSetupVehicleConflict { .. } | CollectorError::FleetSetupInventoryMismatch => "discovery_vehicle_conflict",
+        CollectorError::FleetSetupInventoryMismatch => "discovery_vehicle_conflict",
         CollectorError::NativeSetupStoreMismatch | CollectorError::NativeSetupFleetProviderRequired => "discovery_settings_invalid",
         CollectorError::FleetApi(error) => match error {
             FleetApiError::RequestNotSent | FleetApiError::Transport | FleetApiError::RequestTimeout
