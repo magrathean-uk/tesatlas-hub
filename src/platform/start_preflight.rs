@@ -300,7 +300,7 @@ pub fn history_lan_certificate_names(
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "history-only Hub LAN certificate does not name {ip}; run lan-tls --listen-ip {ip} --renew, then pair again"
+                "the Hub's LAN certificate does not name {ip}; run lan-tls --listen-ip {ip} --renew, then pair again"
             ),
         )
     };

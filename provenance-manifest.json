@@ -374,6 +374,7 @@
         "tests/support/service_recording.rs",
         "tests/support/serve_child.rs",
         "tests/support/switch_interrupted.rs",
+        "tests/support/switch_pages.rs",
         "tests/support/switch_phone.rs",
         "tests/support/switch_recorder.rs",
         "tests/support/switch_tesla.rs",

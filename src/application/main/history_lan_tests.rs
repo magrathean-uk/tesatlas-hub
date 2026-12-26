@@ -136,7 +136,7 @@ fn rerun_keeps_the_identity_and_a_new_address_needs_renew() {
 }
 
 #[test]
-fn listen_ip_refuses_non_private_addresses_and_collecting_hubs() {
+fn listen_ip_refuses_non_private_addresses() {
     for ip in ["8.8.8.8", "100.64.0.1", "169.254.1.1", "172.32.0.1", "127.0.0.1", "0.0.0.0", "224.0.0.1"] {
         let (_root, config_path, data) = history_hub("127.0.0.1:8080");
         let before = fs::read(&config_path).expect("config");
@@ -146,21 +146,6 @@ fn listen_ip_refuses_non_private_addresses_and_collecting_hubs() {
         assert_eq!(fs::read(&config_path).expect("config"), before);
         assert!(!data.join("tls").exists(), "{ip}");
     }
-    let (_root, config_path, data) = history_hub("127.0.0.1:8080");
-    fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\nbind = \"127.0.0.1:8080\"\n[collector]\ninterval_seconds = 60\n",
-            data.to_str().expect("UTF-8"),
-        ),
-    )
-    .expect("collecting config");
-    let before = fs::read(&config_path).expect("config");
-    let error = setup_history_lan_tls(&config_path, request("10.0.0.5"), SystemTime::now())
-        .expect_err("a collecting Hub uses --host");
-    assert!(error.to_string().contains("history-only"), "{error}");
-    assert_eq!(fs::read(&config_path).expect("config"), before);
-    assert!(!data.join("tls").exists());
 }
 
 #[test]
@@ -225,6 +210,7 @@ fn concurrent_writer_leaves_configuration_and_tls_folder_untouched() {
             fs::write(&path, text).expect("concurrent edit");
         },
         Duration::from_secs(1),
+        cfg!(target_os = "macos"),
     )
     .expect_err("changed configuration is never replaced");
     assert!(error.to_string().contains("changed"), "{error}");

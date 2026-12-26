@@ -43,6 +43,10 @@ pub struct Report {
     /// `null` unless every judged car has a contact time that is not ahead of
     /// the clock.
     pub oldest_contact_age_seconds: Option<i64>,
+    /// `ends_soon`, `ended` or `not_yet_valid` for the certificate phones pin.
+    /// It never changes `recording`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate_warning: Option<&'static str>,
 }
 
 impl Report {
@@ -51,6 +55,7 @@ impl Report {
             recording: Verdict::Unknown,
             reasons: vec![reason],
             oldest_contact_age_seconds: None,
+            certificate_warning: None,
         }
     }
 }
@@ -207,6 +212,7 @@ fn failed(reasons: Vec<&'static str>) -> Report {
         },
         reasons,
         oldest_contact_age_seconds: None,
+        certificate_warning: None,
     }
 }
 
@@ -216,6 +222,20 @@ pub fn check(config_path: &Path) -> Report {
     let Ok(config) = HubConfig::load(config_path) else {
         return Report::unknown("config_unreadable");
     };
+    let mut report = check_loaded(&config);
+    report.certificate_warning = now_ms()
+        .and_then(|now_ms| crate::diagnostics::certificate_word(&config, now_ms));
+    report
+}
+
+fn now_ms() -> Option<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+}
+
+fn check_loaded(config: &HubConfig) -> Report {
     let configuration = configuration_reasons(
         config.collector.mode,
         config.collector.interval_seconds,
@@ -224,17 +244,13 @@ pub fn check(config_path: &Path) -> Report {
     if !configuration.is_empty() {
         return failed(configuration);
     }
-    let Some(now_ms) = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-    else {
+    let Some(now_ms) = now_ms() else {
         return Report::unknown("read_failed");
     };
     let Ok(store) = HubStore::open_read_only(&config.data_dir) else {
         return Report::unknown("store_unreadable");
     };
-    read(&store, &config, now_ms).unwrap_or_else(|_| Report::unknown("read_failed"))
+    read(&store, config, now_ms).unwrap_or_else(|_| Report::unknown("read_failed"))
 }
 
 /// Gathers the facts of one open store and decides.

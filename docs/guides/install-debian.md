@@ -531,10 +531,112 @@ grants. It never prints an invitation's secret or the link. `revoke-pairing`
 takes that `pairing_id`; the invitation can no longer be claimed, and an id that
 is not pending (already claimed, expired or revoked) is refused.
 
-If the address changes, or before the certificate expires (397 days), run the
-same `lan-tls` command with the new address and `--renew`, update `bind` and
-`[tls]`, restart, then pair each phone again. Allow TCP 8443 from your network
-only in any host firewall; never forward it from the internet.
+Allow TCP 8443 from your network only in any host firewall; never forward it
+from the internet.
+
+### Renew the certificate
+
+Renew before the certificate ends (397 days after it was made), or when the
+address changes. It works too after the Hub has switched to recording. `hub
+status` shows when the certificate ends (`tlsCertificateExpiresAtMs`) and, from
+30 days before, carries `tlsCertificateWarning`. `hub doctor` gives the same
+warning, but while the service runs it usually cannot read the database, so use
+`status`. Every paired phone has to pair again.
+
+As `root`, with `hub` defined as above and one `[tls]` table already in the
+configuration. Set `LAN_IP` and `LAN_PORT` to the address and port the Hub is to
+serve; `LAN_PORT` is 8443 unless you chose another. Do not do this in the middle
+of a [switch to recording](../operations/switch-to-recording.md): the restart
+below would start the Hub.
+
+The first block keeps a copy of the configuration, makes a new identity, and
+replaces `bind` and the three `[tls]` values in place; do not append a second
+`[tls]` table, which stops the Hub from starting. The copy never overwrites an
+older one. Move a copy from an earlier renewal aside before you start, but keep
+this one when you repeat the block after a mistake. The URL is the one that
+`lan-tls` prints, which leaves out port 443.
+
+<!-- journey: lan-renew -->
+```sh
+[ -e /etc/tesatlas-hub/config.toml.before-renewal ] ||
+  cp -p /etc/tesatlas-hub/config.toml /etc/tesatlas-hub/config.toml.before-renewal
+LAN_IDENTITY=$(hub lan-tls --listen-ip "$LAN_IP" --port "$LAN_PORT" --renew --identity-only)
+LAN_CERT=$(printf '%s' "$LAN_IDENTITY" | sed -n 's/.*"certificatePath": *"\([^"]*\)".*/\1/p')
+LAN_KEY=$(printf '%s' "$LAN_IDENTITY" | sed -n 's/.*"privateKeyPath": *"\([^"]*\)".*/\1/p')
+LAN_URL=$(printf '%s' "$LAN_IDENTITY" | sed -n 's/.*"publicUrl": *"\([^"]*\)".*/\1/p')
+[ -n "$LAN_CERT" ] && [ -n "$LAN_KEY" ] && [ -n "$LAN_URL" ] && sed -i \
+  -e "s|^bind *=.*|bind = \"$LAN_IP:$LAN_PORT\"|" \
+  -e "s|^certificate_path *=.*|certificate_path = \"$LAN_CERT\"|" \
+  -e "s|^private_key_path *=.*|private_key_path = \"$LAN_KEY\"|" \
+  -e "s|^public_url *=.*|public_url = \"$LAN_URL\"|" \
+  /etc/tesatlas-hub/config.toml
+```
+
+Then check and restart. Without `--renew`, `lan-tls` writes nothing: it loads
+the configuration, checks that the certificate and key match and that the
+certificate names the address, and answers `existing` with the files in use.
+The service is restarted only if those are the new ones and this machine has
+`LAN_IP`. The block first clears systemd's start limit, so that you can try again
+after a failed start, then waits up to a minute for the Hub's own process to
+listen:
+
+<!-- journey: lan-renew-restart -->
+```sh
+LAN_CHECK=$(hub lan-tls --listen-ip "$LAN_IP" --port "$LAN_PORT" --identity-only)
+# Whether the Hub's process, not another program, listens there.
+lan_listening() {
+  ss -ltnp | grep -F " $LAN_IP:$LAN_PORT " |
+    grep -qF "pid=$(systemctl show -p MainPID --value tesatlas-hub.service),"
+}
+case "$LAN_CHECK" in
+  *'"status":"existing"'*"\"$LAN_CERT\""*)
+    if ip -4 -o addr show | grep -qF -e " inet $LAN_IP/" -e " inet $LAN_IP peer "; then
+      systemctl reset-failed tesatlas-hub.service
+      systemctl restart tesatlas-hub.service
+      for _ in $(seq 60); do
+        lan_listening && break
+        sleep 1
+      done
+      if systemctl is-active --quiet tesatlas-hub.service && lan_listening; then
+        echo "Restarted: the Hub listens on $LAN_IP:$LAN_PORT."
+      else
+        echo "The Hub does not listen on $LAN_IP:$LAN_PORT: put the copy back." >&2
+      fi
+    else
+      echo "Not restarted: this machine has no address $LAN_IP." >&2
+    fi ;;
+  *) echo "Not restarted: correct the configuration, or put the copy back." >&2 ;;
+esac
+```
+
+If it did not restart, or the Hub does not listen, correct `LAN_IP` or
+`LAN_PORT` and run both blocks again, or put the copy back:
+
+<!-- journey: lan-renew-undo -->
+```sh
+cp -p /etc/tesatlas-hub/config.toml.before-renewal /etc/tesatlas-hub/config.toml
+systemctl reset-failed tesatlas-hub.service
+systemctl restart tesatlas-hub.service
+```
+
+The old identity files are still there for it. If the address has changed, the
+old configuration cannot start either: run both blocks again with the new one.
+
+Only once the Hub listens again, pair each phone again, and revoke the
+phones you no longer use:
+
+```sh
+hub control pair --label "My iPhone"
+```
+
+If the Hub switched from mirroring to recording, the saved
+`config.history-only.toml` still names the old files.
+[Go back](../operations/switch-to-recording.md#go-back) takes the new values
+over before it uses that copy; do not put it in place by hand without them.
+The old identity files stay in `/var/lib/tesatlas-hub/tls/`; delete them once
+the Hub serves the new certificate, and with them
+`/etc/tesatlas-hub/config.toml.before-renewal`, which names them. An old copy
+left there would be the one that a later renewal puts back.
 
 ## Back up, and restore on a new host
 

@@ -300,6 +300,21 @@ grep -F 'lan-tls --listen-ip' docs/guides/install-docker.md >/dev/null
 grep -F 'Compose **v2.27.1**' docs/guides/install-docker.md >/dev/null
 grep -F '/etc/machine-id' docs/guides/install-docker.md >/dev/null
 grep -F 'Phones on your network' docs/guides/install-docker.md >/dev/null
+# A running history Hub holds its fixed address, so `compose run` fails: the
+# renewal steps must stop it first and start it last.
+awk '
+    /^The certificate ends after 397 days/ { renewal = 1 }
+    /^The history Hub.s health check/ { renewal = 0 }
+    !renewal { next }
+    $0 == "docker compose --profile history stop hub-history" && step == 0 { step = 1 }
+    /--renew$/ { if (step != 1) exit 1; step = 2 }
+    $0 == "./packaging/docker/check-host-files.sh history --apply" && step == 2 { step = 3 }
+    $0 == "docker compose --profile history up -d --force-recreate hub-history" && step == 3 { step = 4 }
+    END { if (step != 4) exit 1 }
+' docs/guides/install-docker.md || {
+    printf '%s\n' 'install-docker.md must stop the history Hub before it renews the certificate' >&2
+    exit 1
+}
 sh -n packaging/docker/check-host-files.sh
 sh -n packaging/docker/prepare-volumes.sh
 

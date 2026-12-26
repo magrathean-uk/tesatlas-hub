@@ -145,13 +145,42 @@ command and restarts the Hub, and renews the identity when the Mac no longer has
 that address. The other form, `lan-tls --host`, is for a Mac Hub set up with the
 owner sign-in and refuses a history-only Hub.
 
-To change the address, or to replace the certificate before it expires, run
-`lan-tls --listen-ip <address> --renew`. The new certificate has a new pin, so
+On Linux, `lan-tls --listen-ip` also works for a Hub that records, in either
+collector mode, so a Hub that switched from history only to recording can renew
+its certificate without switching back. The identity follows the same rules: one
+private IPv4 address, `public_url` equal to it and a certificate that names it.
+On a Mac, a Hub that records keeps `--host`, and `--listen-ip` refuses it.
+
+The command reads and writes only the configuration and the `tls/` folder. It
+does not touch the login, the collector or the database, so it can run while the
+service runs. The service loads the certificate when it starts and keeps using
+it until you restart it. Pairing reads the certificate from disk, so restart
+before you pair again. A renewal that fails leaves the old identity in use.
+
+For any Hub with `[tls]`, `status` shows when the certificate ends
+(`tlsCertificateExpiresAtMs`) and, from 30 days before, or while the
+certificate is not yet valid, adds `tlsCertificateWarning` with what to do for
+this Hub. It can be run while the service runs. `doctor` carries the same
+warning without failing, but it reads only a database that no service is
+writing to, so on a running Linux Hub it usually needs the service stopped.
+
+To change the address, or to replace a certificate that `lan-tls --listen-ip`
+made before it expires, run `lan-tls --listen-ip <address> --renew` (add
+`--port` if your port is not 8443). A certificate from anywhere else is renewed
+the way you made it: `lan-tls` would replace your listener, `public_url` and
+`[tls]`. The new certificate has a new pin, so
 every paired phone must pair again; revoke phones you no longer use with
 `control revoke-device`. Without `--identity-only` the previous identity files
 are removed; with it, delete them yourself once the Hub serves the new one. See
-[Install on Debian](install-debian.md#pair-a-phone-over-your-network) for the
-packaged steps.
+[Install on Debian](install-debian.md#renew-the-certificate) for the packaged
+steps.
+
+`lan-tls --host` has no renewal command yet: running it again keeps the
+certificate, and `--renew` is refused with `--host`. The same is true of a Mac
+Hub that records and still has a `--listen-ip` certificate. For another
+certificate, set `bind` back to `"127.0.0.1:8080"` and delete the whole `[tls]`
+table from the configuration, run `lan-tls --host NAME.local`, restart the Hub
+and pair every phone again. The old files stay in `tls/`.
 
 ## Browser clients
 

@@ -330,6 +330,36 @@ docker compose --profile history exec hub-history tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml control pair --label "my reader"
 ```
 
+The certificate ends after 397 days; `status` warns from 30 days before. To
+renew it, stop the Hub first. It holds its fixed address while it runs, so the
+`run` commands below, including the one inside `check-host-files.sh`, would fail
+with `Address already in use`. The Hub is down until the final `up`.
+
+Use a shell with the variables you start it with. If you start it with more than
+one Compose file, name them all in `COMPOSE_FILE` instead of `-f`, because
+`check-host-files.sh` takes no `-f`: for example
+`export COMPOSE_FILE=compose.yaml:packaging/docker/compose.history-lan.yaml` for
+[Phones on your network](#phones-on-your-network), with
+`:secrets/recorder-ca.compose.yaml` added for a private recorder CA. `<address>`
+is the one in `bind`: `10.213.77.2`, or your LAN address with that overlay.
+
+```sh
+docker compose --profile history stop hub-history
+docker compose --profile history run --rm --no-deps hub-history \
+  --config /etc/tesatlas-hub/config.toml lan-tls --listen-ip <address> --identity-only --renew
+```
+
+Replace the `certificate_path`, `private_key_path` and `public_url` values of the
+existing `[tls]` table with the printed ones (do not add a second table), then:
+
+```sh
+./packaging/docker/check-host-files.sh history --apply
+docker compose --profile history up -d --force-recreate hub-history
+```
+
+Pair every phone again. If `lan-tls` fails, leave the file as it is; the `up`
+command starts the Hub again with the old certificate.
+
 The history Hub's health check calls the running service's operator channel
 (`control paired-devices`); the stock TLS probe dials `127.0.0.1` with a DNS name
 and cannot reach this listener. It proves the service is alive; `/readyz` over

@@ -165,6 +165,13 @@ fn build_status_report(
             "deliveryPolicy": config.collector.fleet_telemetry.as_ref().map(|_| "latest"),
         },
     });
+    if config.tls.is_some() {
+        report["tlsCertificateExpiresAtMs"] =
+            serde_json::json!(tesatlas_hub::diagnostics::certificate_end_ms(config));
+    }
+    if let Some(warning) = tesatlas_hub::diagnostics::certificate_warning(config, now_ms) {
+        report["tlsCertificateWarning"] = serde_json::json!(warning);
+    }
     if let Some(violation) = cadence_violation {
         report["collectorCadenceError"] = serde_json::to_value(violation.report())?;
     }

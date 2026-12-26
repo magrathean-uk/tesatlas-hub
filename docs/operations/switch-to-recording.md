@@ -30,12 +30,12 @@ started, go on with step 5, or run `hub control sign-out` and undo step 4.
 - You have the other recorder's encryption key and its own database role and
   password. See [Command-line take-over](../releases/migration.md#command-line-take-over).
 - You have a [verified backup](../releases/upgrade.md#upgrade) of the Hub.
-- **The phone certificate has enough time left.** A paired phone stays paired,
-  and the listener and certificate do not change. `lan-tls` works on a
-  history-only Hub only, so it is refused once the Hub records. A certificate
-  lasts 397 days. If yours ends soon, renew it now with
-  [the guide's steps](../guides/install-debian.md#pair-a-phone-over-your-network)
-  and pair the phone again.
+- **The phone certificate has enough time left** for the days around the switch.
+  A paired phone stays paired, and the listener and certificate do not change. A
+  certificate lasts 397 days, and `hub status` shows when it ends. You can renew
+  it with [the guide's steps](../guides/install-debian.md#renew-the-certificate)
+  before you start or after step 7, not in between: they restart the Hub. Each
+  phone then pairs again.
 
 ## 1. Stop the other recorder
 
@@ -312,10 +312,28 @@ Park the car first where you can.
    login in the Hub instead, leave this step out and keep the other recorder
    stopped.
 
-3. **Make the configuration history-only again,** from the copy of step 4:
+3. **Make the configuration history-only again,** from the copy of step 4. A
+   renewed certificate or a new address since then is only in the configuration
+   in use, so the commands first take `bind` and the three `[tls]` values over
+   from it into the copy. If you added the `[tls]` table after the switch, so
+   that the copy has none, add that table to the copy before you run them.
 
+   A history-only Hub listens only on loopback or on one private address, as in
+   the guide, so `bind` in the configuration in use must be one of these, not
+   `0.0.0.0`. Finish a renewal, or put its copy back, before you go back. The
+   commands first keep the copy as it was, in
+   `config.history-only.toml.before-go-back`; delete that file once the Hub runs
+   history-only.
+
+   <!-- journey: go-back-config -->
    ```sh
-   cp -p /etc/tesatlas-hub/config.history-only.toml /etc/tesatlas-hub/config.toml
+   NOW=/etc/tesatlas-hub/config.toml
+   OLD=/etc/tesatlas-hub/config.history-only.toml
+   [ -e "$OLD.before-go-back" ] || cp -p "$OLD" "$OLD.before-go-back"
+   for KEY in bind certificate_path private_key_path public_url; do
+     LINE=$(grep -m1 "^$KEY *=" "$NOW") && sed -i "s|^$KEY *=.*|$LINE|" "$OLD"
+   done
+   cp -p "$OLD" "$NOW"
    ```
 
    If you have no copy, set everything in

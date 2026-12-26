@@ -17,11 +17,15 @@ labels, credentials and Tesla's ID of the car, but it shows the name you gave th
 car (`displayName`), its `vehicleId` and `sourceCarId`, and the path of the
 database, which on a Mac contains your account name. The `doctor` report shows
 these too, with Tesla's ID (`teslaEid`) and any configured host name. Before you
-share either output, remove those fields, every path and every host name.
+share either output, remove those fields, every path, every host name and the
+address in `tlsCertificateWarning`.
 
 `doctor` validates database integrity,
 credentials, TLS, collector readiness, and configuration. Neither command sends
-a vehicle action.
+a vehicle action. `status` works while the service runs. `doctor` cannot read a
+database that the running service has written to since its last checkpoint and
+then stops with a storage error, so stop the service first. For a certificate
+that is about to end, `status` is enough: see `tlsCertificateWarning`.
 
 ### Continuous recorder progress
 
@@ -201,6 +205,11 @@ check could not be made, with exit status 1. `oldestContactAgeSeconds` is the
 age of the last accepted contact of the car heard from longest ago. It is `null`
 when some car has no usable contact time, and when the check stopped before it
 looked at the cars.
+
+From 30 days before the TLS certificate that phones pin ends, the line also
+carries `certificateWarning`: `ends_soon`, `ended` or `not_yet_valid`. It does
+not change `recording` or the exit status, so a timer that reports only success
+stays quiet about it. Run `status` for what to do.
 
 Each car is judged by itself. Cars you disabled are not judged. A car in
 service is judged on its contact only, with the same limit, and never on what
