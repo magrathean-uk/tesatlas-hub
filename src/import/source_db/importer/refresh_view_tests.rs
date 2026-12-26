@@ -924,8 +924,9 @@ async fn incremental_view_refresh_of_a_corrected_parked_position_needs_a_new_hea
 
 /// Parked positions follow the recorder through repeated full imports: a
 /// correction replaces the row, a deletion removes it, and a position the
-/// recorder gives to a drive is held once, by that drive. The read model and
-/// the published head, which a paired device downloads, agree.
+/// recorder gives to a drive leaves the standalone store. The published head,
+/// which a paired device downloads, then serves it once, in that drive. An
+/// import keeps a drive's positions in the head's packs only.
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
 async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_positions() {
@@ -934,10 +935,9 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
     const MOVED: i64 = 1_024_192;
     const NEWEST: i64 = 1_024_255;
     /// The ID, drive and content digest of each position in the head's packs.
-    fn head_positions(fixture: &ViewFixture) -> Vec<(i64, Option<i64>, [u8; 32])> {
-        let admission = fixture
-            .store
-            .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+    fn head_positions(store: &HubStore, vehicle: Uuid) -> Vec<(i64, Option<i64>, [u8; 32])> {
+        let admission = store
+            .pending_physical_v3_control_admission_for_vehicle(vehicle)
             .expect("admission")
             .expect("a published head");
         let binding = crate::hub_pack::ProjectionBinding {
@@ -947,11 +947,25 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
             generation: admission.manifest.generation,
             selected_car_id: admission.selected_car_id,
         };
-        crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), "positions")
+        let mut rows: Vec<_> = crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, store.packs_dir(), "positions")
             .expect("head positions")
             .iter()
             .map(|row| (row.id, row.int("drive_id"), row.digest()))
-            .collect()
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+    /// How many parked positions the import holds with the open session.
+    fn held_parked(store: &HubStore, vehicle: Uuid) -> i64 {
+        store
+            .open()
+            .expect("catalogue")
+            .query_row(
+                "SELECT COUNT(*) FROM lifecycle_open_rows WHERE vehicle_id = ?1 AND domain = 'standalone_position'",
+                rusqlite::params![vehicle.to_string()],
+                |row| row.get(0),
+            )
+            .expect("held parked positions")
     }
     fn held(rows: &[(i64, Option<i64>, [u8; 32])], id: i64) -> Vec<(Option<i64>, [u8; 32])> {
         rows.iter().filter(|row| row.0 == id).map(|row| (row.1, row.2)).collect()
@@ -968,34 +982,31 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
         .expect("staged full import");
         // A staged capture holds only the newest parked position with the open
         // session; an unstaged one holds them all.
-        let held: i64 = fixture
-            .store
-            .open()
-            .expect("catalogue")
-            .query_row(
-                "SELECT COUNT(*) FROM lifecycle_open_rows WHERE vehicle_id = ?1 AND domain = 'standalone_position'",
-                rusqlite::params![fixture.vehicle.to_string()],
-                |row| row.get(0),
-            )
-            .expect("held parked positions");
-        assert_eq!(held, 1, "the import staged the parked history");
+        assert_eq!(held_parked(&fixture.store, fixture.vehicle), 1, "the import staged the parked history");
     }
-    /// Two staged imports of the same source: both equal a fresh unstaged one.
-    async fn import_twice(fixture: &ViewFixture, label: &str) -> serde_json::Value {
-        Box::pin(import_staged(fixture)).await;
-        let first = Box::pin(fixture.assert_equals_fresh_import(label)).await;
-        let head = head_positions(fixture);
-        Box::pin(import_staged(fixture)).await;
-        let second = Box::pin(fixture.assert_equals_fresh_import(label)).await;
-        assert_eq!(second, first, "{label}: a repeated import changes no row");
-        assert_eq!(head_positions(fixture), head, "{label}: a repeated import changes no served position");
-        second
+    /// Two staged imports of the same source: after each, the read model and
+    /// every served position equal those of one fresh unstaged import, which
+    /// are returned.
+    async fn import_twice(
+        fixture: &ViewFixture,
+        label: &str,
+    ) -> (serde_json::Value, Vec<(i64, Option<i64>, [u8; 32])>) {
+        let (_root, fresh, vehicle) =
+            Box::pin(import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request)).await;
+        assert!(held_parked(&fresh, vehicle) > 1, "{label}: the fresh import is unstaged");
+        let model = view_read_model(&fresh, vehicle);
+        let head = head_positions(&fresh, vehicle);
+        for import in ["first", "repeated"] {
+            Box::pin(import_staged(fixture)).await;
+            assert_eq!(view_read_model(&fixture.store, fixture.vehicle), model, "{label}: {import} read model");
+            assert_eq!(head_positions(&fixture.store, fixture.vehicle), head, "{label}: {import} served positions");
+        }
+        (model, head)
     }
 
     let fixture = Box::pin(view_fixture("view-parked-repeated")).await;
     fixture.change("a block of parked positions", VIEW_PARKED_BLOCK).await;
-    let before = Box::pin(import_twice(&fixture, "parked block")).await;
-    let head_before = head_positions(&fixture);
+    let (before, head_before) = Box::pin(import_twice(&fixture, "parked block")).await;
     for id in [CORRECTED, REMOVED, MOVED, NEWEST] {
         assert!(view_ids(&before, "positions").contains(&id), "{id} is imported");
         assert_eq!(held(&head_before, id).len(), 1, "{id} is served");
@@ -1004,21 +1015,31 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
     fixture
         .change("correct one", &format!("UPDATE public.positions SET latitude = -38.2 WHERE id = {CORRECTED}"))
         .await;
-    let corrected = Box::pin(import_twice(&fixture, "corrected")).await;
+    let (corrected, head_corrected) = Box::pin(import_twice(&fixture, "corrected")).await;
     let row = |model: &serde_json::Value| {
         model["positions"].as_array().unwrap().iter().find(|row| row["id"] == CORRECTED).expect("row").clone()
     };
     assert_ne!(row(&corrected), row(&before), "the read model holds the correction");
-    assert_ne!(held(&head_positions(&fixture), CORRECTED), held(&head_before, CORRECTED), "so does the head");
+    assert_ne!(held(&head_corrected, CORRECTED), held(&head_before, CORRECTED), "so does the head");
 
     // One from the middle of the history, and the latest, which an import
     // also holds with the open session. Nothing refers to either.
     for (label, id) in [("removed", REMOVED), ("removed the latest", NEWEST)] {
         fixture.change(label, &format!("DELETE FROM public.positions WHERE id = {id}")).await;
-        let removed = Box::pin(import_twice(&fixture, label)).await;
+        let (removed, head) = Box::pin(import_twice(&fixture, label)).await;
         assert!(!view_ids(&removed, "positions").contains(&id), "{label}: gone from the read model");
-        assert!(held(&head_positions(&fixture), id).is_empty(), "{label}: gone from the head");
+        assert!(held(&head, id).is_empty(), "{label}: gone from the head");
     }
+
+    let standalone = view_read_model(&fixture.store, fixture.vehicle);
+    let parked: Vec<_> = standalone["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["id"] == MOVED)
+        .map(|row| row["drive_id"].as_i64())
+        .collect();
+    assert_eq!(parked, [None], "the standalone store holds it before the move");
 
     fixture
         .change(
@@ -1030,15 +1051,8 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
             ),
         )
         .await;
-    let moved = Box::pin(import_twice(&fixture, "reassigned")).await;
-    let drives: Vec<_> = moved["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["id"] == MOVED)
-        .map(|row| row["drive_id"].as_i64())
-        .collect();
-    assert_eq!(drives, [Some(1101)], "the read model holds it once, in the drive");
-    let served: Vec<_> = held(&head_positions(&fixture), MOVED).iter().map(|row| row.0).collect();
+    let (moved, head) = Box::pin(import_twice(&fixture, "reassigned")).await;
+    assert!(!view_ids(&moved, "positions").contains(&MOVED), "gone from the standalone store");
+    let served: Vec<_> = held(&head, MOVED).iter().map(|row| row.0).collect();
     assert_eq!(served, [Some(1101)], "the head serves it once, in the drive");
 }
