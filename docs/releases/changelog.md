@@ -13,6 +13,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- A stream that keeps reconnecting briefly with only an old reading now counts
+  as failing, so an idle car's next drive can be seen sooner. A car that stays
+  parked and online may then get more reads and use more energy. See
+  [configuration](../guides/configuration.md).
 - A changed `suspend_after_idle_min` now also applies to a parked car's first
   idle window, before the Hub has seen the car in use. The new length counts
   from when that window started. A wake read's short watch keeps its own time.

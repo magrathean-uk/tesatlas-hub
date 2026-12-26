@@ -1759,6 +1759,97 @@ fn recorder_gap_replay_only_recoveries_never_read_a_sleeping_car() {
 }
 
 #[test]
+fn recorder_gap_an_ended_session_never_becomes_stable_later() {
+    for end in ["offline", "protocol", "auth", "run"] {
+        let mut bed = suspended_bed();
+        let id = core_id(1);
+        let start = minutes(&bed.core, 20);
+        let second = Duration::from_secs(1);
+        replay_then_drop(&mut bed, start, second);
+        replay_then_drop(&mut bed, start + second * 2, second);
+        let failed = start + second * 3;
+        assert_eq!(bed.core.scheduler.due_offline_state_vehicles(failed), [id]);
+        let replay = start + second * 4;
+        clock_to(&bed.core, replay);
+        bed.dispatch(StreamEvent::Healthy);
+        match end {
+            "offline" => {
+                bed.dispatch(StreamEvent::VehicleOffline);
+            }
+            "protocol" => {
+                bed.dispatch(StreamEvent::ProtocolViolation);
+            }
+            "auth" => {
+                bed.dispatch(StreamEvent::AuthRejected);
+            }
+            _ => bed.core.scheduler.stream_task_ended(id, replay),
+        }
+        // No connection for 70 seconds, then a failed attempt.
+        let later = replay + second * 70;
+        clock_to(&bed.core, later);
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        let stream = &bed.core.scheduler.vehicles[&id].stream;
+        assert_eq!(stream.short_recoveries, 2, "{end}");
+        assert!(stream.transport_failures >= 2, "{end}");
+        if matches!(end, "protocol" | "auth") {
+            assert!(stream.unusable, "{end}");
+        }
+        bed.core
+            .scheduler
+            .accept_vehicle_state(id, "online".to_owned(), later);
+        assert_eq!(bed.core.scheduler.due_vehicles(later), [id], "{end}");
+    }
+}
+
+#[tokio::test]
+async fn recorder_gap_a_run_stop_ends_the_unproven_session() {
+    let mut bed = suspended_bed();
+    let start = minutes(&bed.core, 20);
+    let second = Duration::from_secs(1);
+    replay_then_drop(&mut bed, start, second);
+    replay_then_drop(&mut bed, start + second * 2, second);
+    clock_to(&bed.core, start + second * 4);
+    bed.dispatch(StreamEvent::Healthy);
+    let mut streams = vec![bed.runtime];
+    stop_all_streams_and_store(
+        &bed.store,
+        &mut bed.core.scheduler,
+        &mut streams,
+        &mut bed.cache,
+        &mut StreamDrainResult::default(),
+        &mut DrainBudget::new(Instant::now()),
+    )
+    .await
+    .expect("stop");
+    let stream = &bed.core.scheduler.vehicles[&core_id(1)].stream;
+    assert_eq!(stream.unproven_since, None);
+    assert_eq!(stream.short_recoveries, 2);
+}
+
+#[test]
+fn recorder_gap_a_second_healthy_keeps_the_first_sessions_stable_minute() {
+    let mut bed = suspended_bed();
+    let id = core_id(1);
+    let start = minutes(&bed.core, 20);
+    let second = Duration::from_secs(1);
+    replay_then_drop(&mut bed, start, second);
+    replay_then_drop(&mut bed, start + second * 2, second);
+    let first = start + second * 4;
+    clock_to(&bed.core, first);
+    bed.dispatch(StreamEvent::Healthy);
+    // The stable session closes quietly; the next one opens before any tick.
+    let next = first + second * 60;
+    clock_to(&bed.core, next);
+    bed.dispatch(StreamEvent::Healthy);
+    assert!(!bed.core.scheduler.vehicles[&id].stream.unusable);
+    clock_to(&bed.core, next + second);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    let stream = &bed.core.scheduler.vehicles[&id].stream;
+    assert_eq!(stream.short_recoveries, 1);
+    assert_eq!(stream.transport_failures, 1);
+}
+
+#[test]
 fn recorder_gap_state_check_keeps_retry_after_and_ignores_a_late_answer() {
     let mut bed = StreamBed::new();
     bed.core = Core::owner();

@@ -702,10 +702,18 @@ checks the state of a car still reported online at the sleeping state-check
 interval. It polls that online car at least every 10 seconds while the stream
 is unavailable, subject to service holds, rate limits and request backoff.
 A faster configured poll is retained. For a 60-second idle setting this
-costs up to six data reads a minute per affected car instead of one. A healthy
-stream restores the configured cadence. An asleep or offline report stops
-these fallback reads. A trip entirely between observations can still go
-unseen. The Hub sends no wake command.
+costs up to six data reads a minute per affected car instead of one.
+
+A connection that returns only an old reading and fails within 60 seconds does
+not show that the stream works. Two such short recoveries in a row count as a
+sustained failure too, so the checks above also apply. A new reading, or a
+connection that lasts 60 seconds, restores the configured cadence. This can
+detect the next drive sooner, at the cost of more checks, data reads and car
+energy while the car stays parked and online. The Hub judges the 60 seconds
+from the stream events it has processed. A connection can close without
+reporting it, and events can be delayed, so this is an estimate. An asleep or
+offline report stops the fallback reads. A trip entirely between observations
+can still go unseen. The Hub sends no wake command.
 
 Once the Hub has seen a software install start it keeps reading the car at
 `updating_poll_seconds`, also while the list says offline or a read gets no

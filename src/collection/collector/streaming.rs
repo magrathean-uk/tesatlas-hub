@@ -1131,6 +1131,10 @@ async fn stop_vehicle_streams(
     if selected.is_empty() {
         return Ok(());
     }
+    let now = scheduler.clock.mono_now();
+    for id in &selected {
+        scheduler.stream_session_ended(*id, now);
+    }
     // Every signal goes out before any join.
     for stream in streams
         .iter_mut()
@@ -2027,6 +2031,7 @@ fn process_stream_event(
             }
         }
         StreamEvent::VehicleOffline => {
+            scheduler.stream_session_ended(vehicle_id, now);
             // The session has ended even when a targeted state check still
             // reports the car online. Start driving fallback immediately.
             note_stream_unhealthy(scheduler, vehicle_id, "vehicle_unavailable", now);
@@ -2053,10 +2058,12 @@ fn process_stream_event(
             }
         }
         StreamEvent::ProtocolViolation => {
+            scheduler.stream_session_ended(vehicle_id, now);
             scheduler.stream_unusable(vehicle_id);
             note_stream_unhealthy(scheduler, vehicle_id, "protocol_violation", now);
         }
         StreamEvent::AuthRejected => {
+            scheduler.stream_session_ended(vehicle_id, now);
             *authentication_rejected = true;
             scheduler.stream_unusable(vehicle_id);
             note_stream_unhealthy(scheduler, vehicle_id, "authentication_rejected", now);

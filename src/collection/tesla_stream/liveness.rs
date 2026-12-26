@@ -28,7 +28,7 @@ const DEAD_SOCKET_INTERVALS: u32 = 3;
 /// intervals, of a working session. A path that fails right after its first
 /// frame therefore keeps backing off instead of retrying at the shortest delay,
 /// while a session that has run for a minute shows the path works.
-const STABLE_AFTER_FIRST_FRAME: Duration = Duration::from_secs(60);
+pub(crate) const STABLE_AFTER_FIRST_FRAME: Duration = Duration::from_secs(60);
 
 /// The clocks of one session. Liveness starts when the socket opens (R29): the
 /// Pings and the dead-socket deadline run through Admitting (a lock wait of up

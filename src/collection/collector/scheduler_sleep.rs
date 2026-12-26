@@ -162,7 +162,7 @@ fn log_idle_window(vehicle: &ScheduledVehicle, now: Instant) {
 
 /// How long a recovery without a fresh sample must last to count as working: the
 /// transport's own stability time (C4 R37).
-const K_STREAM_STABLE: Duration = Duration::from_secs(60);
+const K_STREAM_STABLE: Duration = crate::tesla_stream::STABLE_AFTER_FIRST_FRAME;
 
 impl StreamView {
     /// A fresh sample or a stable session ends the run of short recoveries.
@@ -855,7 +855,22 @@ impl VehicleScheduler {
     /// `Healthy` came; only a fresh sample or time shows that the stream works.
     fn stream_unproven(&mut self, id: VehicleId, now: Instant) {
         if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            // A stable session closes without an event: keep what it showed.
+            if vehicle.stream.unproven_is_stable(now) {
+                vehicle.stream.end_short_recoveries();
+            }
             vehicle.stream.unproven_since = Some(now);
+        }
+    }
+
+    /// The session or its run is over, so its `Healthy` can no longer become
+    /// stable later. A session ended before that leaves the failure run as it was.
+    fn stream_session_ended(&mut self, id: VehicleId, now: Instant) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            if vehicle.stream.unproven_is_stable(now) {
+                vehicle.stream.end_short_recoveries();
+            }
+            vehicle.stream.unproven_since = None;
         }
     }
 
@@ -893,6 +908,7 @@ impl VehicleScheduler {
     /// time). A run that emits `Healthy` resets the count (`stream_healthy`). A run
     /// C3 stopped itself is not an error-ended run: it counts nothing.
     fn stream_task_ended(&mut self, id: VehicleId, now: Instant) {
+        self.stream_session_ended(id, now);
         let Some(vehicle) = self.vehicles.get_mut(&id) else {
             return;
         };
