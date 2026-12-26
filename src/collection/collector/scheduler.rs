@@ -598,6 +598,12 @@ struct StreamView {
     /// Online cadence as if no stream existed (FIX-SUSPEND-FALLBACK). Clears when
     /// the stream is healthy again or is no longer wanted.
     unusable: bool,
+    /// When the last `Healthy` came, until a fresh sample or a transport
+    /// failure. A `Healthy` alone may rest on a replayed frame.
+    unproven_since: Option<Instant>,
+    /// Recoveries in a row that failed within `K_STREAM_STABLE` with no fresh
+    /// sample. From the second, `Healthy` alone does not end the fallback.
+    short_recoveries: u8,
 }
 
 /// The per-car settings the scheduler uses, clamped (C3 R61).
@@ -2423,8 +2429,10 @@ impl VehicleScheduler {
         vehicle.stream.last_frame = Some(now);
         vehicle.stream.task_failures = 0;
         let audit_cleared = std::mem::take(&mut vehicle.stream.audit_failed);
-        vehicle.stream.unusable = false;
-        vehicle.stream.transport_failures = 0;
+        if vehicle.stream.short_recoveries < 2 {
+            vehicle.stream.unusable = false;
+            vehicle.stream.transport_failures = 0;
+        }
         if !vehicle.stream.outage_reported {
             if audit_cleared {
                 vehicle.reason = "stream_recovered";

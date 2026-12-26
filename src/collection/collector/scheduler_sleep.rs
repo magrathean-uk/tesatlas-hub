@@ -160,6 +160,27 @@ fn log_idle_window(vehicle: &ScheduledVehicle, now: Instant) {
     );
 }
 
+/// How long a recovery without a fresh sample must last to count as working: the
+/// transport's own stability time (C4 R37).
+const K_STREAM_STABLE: Duration = Duration::from_secs(60);
+
+impl StreamView {
+    /// A fresh sample or a stable session ends the run of short recoveries.
+    fn end_short_recoveries(&mut self) {
+        if self.short_recoveries >= 2 {
+            self.unusable = false;
+            self.transport_failures = 0;
+        }
+        self.short_recoveries = 0;
+        self.unproven_since = None;
+    }
+
+    fn unproven_is_stable(&self, now: Instant) -> bool {
+        self.unproven_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= K_STREAM_STABLE)
+    }
+}
+
 /// Put a car into Suspended until `until` (C3 R31, R33, R35): no timed read, the
 /// idle window cleared. A car that is already Suspended gets a new period, which is
 /// not a transition of R10 (the phase is unchanged) and so logs at DEBUG; a car
@@ -378,6 +399,10 @@ impl VehicleScheduler {
         let timing = self.timing;
         let mut revoke = Vec::new();
         for (id, vehicle) in &mut self.vehicles {
+            // Seen at the next ordinary tick: it needs no wake-up of its own.
+            if vehicle.stream.connected && vehicle.stream.unproven_is_stable(now) {
+                vehicle.stream.end_short_recoveries();
+            }
             if vehicle.hold != VehicleHold::None {
                 continue;
             }
@@ -806,6 +831,8 @@ impl VehicleScheduler {
                 if !waiting {
                     vehicle.stream.unusable = false;
                     vehicle.stream.transport_failures = 0;
+                    vehicle.stream.unproven_since = None;
+                    vehicle.stream.short_recoveries = 0;
                     vehicle.stream.outage_reported = false;
                     vehicle.stream.outage_started = None;
                     vehicle.stream.outage_failures = 0;
@@ -822,6 +849,39 @@ impl VehicleScheduler {
     fn stream_unusable(&mut self, id: VehicleId) {
         if let Some(vehicle) = self.vehicles.get_mut(&id) {
             vehicle.stream.unusable = true;
+        }
+    }
+
+    /// `Healthy` came; only a fresh sample or time shows that the stream works.
+    fn stream_unproven(&mut self, id: VehicleId, now: Instant) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.stream.unproven_since = Some(now);
+        }
+    }
+
+    /// The stream delivered a sample that is not a replay.
+    fn stream_fresh_sample(&mut self, id: VehicleId) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.stream.end_short_recoveries();
+        }
+    }
+
+    /// Count a transport failure that ends a short, unproven recovery. The second
+    /// in a row stands for a sustained failure, so the caller's own count of this
+    /// failure reaches its fallback threshold. A failure with no `Healthy` before
+    /// it neither adds to the run nor ends it.
+    fn note_short_recovery(&mut self, id: VehicleId, now: Instant) {
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return;
+        };
+        let stream = &mut vehicle.stream;
+        if stream.unproven_is_stable(now) {
+            stream.end_short_recoveries();
+        } else if stream.unproven_since.take().is_some() {
+            stream.short_recoveries = stream.short_recoveries.saturating_add(1);
+            if stream.short_recoveries >= 2 {
+                stream.transport_failures = stream.transport_failures.max(1);
+            }
         }
     }
 

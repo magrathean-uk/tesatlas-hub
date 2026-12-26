@@ -2005,11 +2005,13 @@ fn process_stream_event(
             *authenticated = true;
             let recovery = scheduler.stream_healthy(vehicle_id, now);
             report_stream_recovery(scheduler, vehicle_id, recovery, now);
+            scheduler.stream_unproven(vehicle_id, now);
             #[cfg(test)]
             supervised_test_log(LoopEvent::HealthyProcessed(Instant::now()));
         }
         StreamEvent::Telemetry { update, queued_at } => {
             *authenticated = true;
+            scheduler.stream_fresh_sample(vehicle_id);
             let recovery = scheduler.stream_healthy(vehicle_id, now);
             report_stream_recovery(scheduler, vehicle_id, recovery, now);
             if let Err(error) = process_stream_telemetry_with_cache(
@@ -2031,6 +2033,7 @@ fn process_stream_event(
             schedule_stream_state_check(scheduler, vehicle_id, now);
         }
         StreamEvent::TransportUnavailable => {
+            scheduler.note_short_recovery(vehicle_id, now);
             note_stream_unhealthy(scheduler, vehicle_id, "transport_unavailable", now);
             // A single disconnect leaves sleep policy alone. After another
             // failed attempt, preserve existing polling or ask for a bounded
