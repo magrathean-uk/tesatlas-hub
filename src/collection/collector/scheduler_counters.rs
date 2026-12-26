@@ -308,11 +308,12 @@ struct LedgerState {
     cap_units: u64,
     clock: Arc<dyn CollectorClock>,
     span: MonthSpan,
-    /// The (monotonic, wall) pair a Fleet month change is projected from (C3 R25).
-    anchor: (Instant, i64),
-    /// A forward divergence has been seen since the last month change: the anchor
-    /// stays where it is (C3 R25, S4).
-    frozen: bool,
+    /// The (continuous, wall) pair the Fleet month's clock runs from (C3 R25, see
+    /// [`LedgerState::fleet_now`]).
+    anchor: (Duration, i64),
+    /// How far the wall clock was ahead of the month's clock at the last month
+    /// change, which did not take it. Zero once the two agree again.
+    refused_lead_ms: i64,
     deferred_logged: bool,
     counts: [CategoryCount; 4],
     persisted: [CounterView; 4],
@@ -552,34 +553,70 @@ impl LedgerState {
 
     // ---- The month (C3 R25) ---------------------------------------------------
 
-    /// The wall time a month change is judged by. Owner wire: the wall clock.
-    /// Fleet polling: the wall clock until a forward divergence is seen, then the
-    /// frozen anchor plus the monotonic time since it (C3 R25, review S4), so a
-    /// forward wall step into the next month cannot reset the count inside Tesla's
-    /// real billing month. The anchor follows the wall clock while no divergence has
-    /// been seen; the divergence test here is the scheduler's own rule (R2) applied
-    /// to the anchor, so a step between two loop iterations cannot slip in before
-    /// the loop's clock watch notices it.
-    fn projected_wall(&mut self, mono: Instant, wall: i64) -> i64 {
+    /// The Fleet month's own clock: the anchor plus the time since it, the time
+    /// the host was asleep included.
+    fn month_clock(&self, continuous: Duration) -> i64 {
+        let elapsed_ms = i64::try_from(continuous.saturating_sub(self.anchor.0).as_millis())
+            .unwrap_or(i64::MAX);
+        self.anchor.1.saturating_add(elapsed_ms)
+    }
+
+    /// The time the Fleet month is judged by (C3 R25, review S4): the wall clock,
+    /// but the month's own clock while the wall clock is more than
+    /// `K_CLOCK_DIVERGENCE` ahead of it, so a forward step (a wrong clock or a
+    /// paused virtual machine) cannot reset the count inside Tesla's real billing
+    /// month. Real sleep moves both clocks and is no step.
+    fn fleet_now(&self, continuous: Duration, wall: i64) -> i64 {
+        let month_clock = self.month_clock(continuous);
+        if wall.saturating_sub(month_clock) > K_CLOCK_DIVERGENCE_MS {
+            month_clock
+        } else {
+            wall
+        }
+    }
+
+    /// The time a month change is judged by. Owner wire: the wall clock. Fleet
+    /// polling: [`Self::fleet_now`], and the month's clock follows the wall clock
+    /// forward while the two agree. It does not follow it back inside a month: a
+    /// wall clock that was set back and then corrected is no jump, and must not
+    /// delay a month.
+    fn projected_wall(&mut self, continuous: Duration, wall: i64) -> i64 {
         if self.mode != crate::config::CollectorMode::FleetPolling {
             return wall;
         }
-        let elapsed_ms = i64::try_from(mono.saturating_duration_since(self.anchor.0).as_millis())
-            .unwrap_or(i64::MAX);
-        if !self.frozen
-            && wall
-                .saturating_sub(self.anchor.1)
-                .saturating_sub(elapsed_ms)
-                > K_CLOCK_DIVERGENCE_MS
-        {
-            self.frozen = true;
+        let judged = self.fleet_now(continuous, wall);
+        if judged == wall {
+            self.refused_lead_ms = 0;
+            if wall > self.month_clock(continuous) {
+                self.anchor = (continuous, wall);
+            }
         }
-        if self.frozen {
-            self.anchor.1.saturating_add(elapsed_ms)
-        } else {
-            self.anchor = (mono, wall);
-            wall
+        judged
+    }
+
+    /// What the month's clock does when a month begins (C3 R25). Of a wall clock
+    /// that is ahead, it takes only as much as was already refused at the previous
+    /// change: the smaller of that lead and the present one. So a jump over a month
+    /// boundary opens one month, which then lasts its full length; a date that is
+    /// corrected before the next change leaves nothing behind; and a lead that stays
+    /// is taken one change late, or at once by a restart (see [`Self::load`]).
+    ///
+    /// A wall clock that is behind is taken here, so that a head start, left by a
+    /// date that was ahead and then corrected, ends with the month. It could
+    /// otherwise cover a later jump of the same size.
+    fn follow_at_month_change(&mut self, continuous: Duration, wall: i64) {
+        if self.mode != crate::config::CollectorMode::FleetPolling {
+            return;
         }
+        let month_clock = self.month_clock(continuous);
+        let ahead = wall.saturating_sub(month_clock);
+        if ahead <= K_CLOCK_DIVERGENCE_MS {
+            self.anchor = (continuous, wall);
+            return;
+        }
+        let taken = ahead.min(self.refused_lead_ms);
+        self.anchor = (continuous, month_clock.saturating_add(taken));
+        self.refused_lead_ms = ahead - taken;
     }
 
     /// Advance the month when the calendar says so, never back (C3 R25). A new
@@ -588,8 +625,8 @@ impl LedgerState {
         let Ok(wall) = self.clock.wall_now_ms() else {
             return MonthEvent::Unchanged;
         };
-        let mono = self.clock.mono_now();
-        let judged = self.projected_wall(mono, wall);
+        let continuous = self.clock.continuous_now();
+        let judged = self.projected_wall(continuous, wall);
         let Some(candidate) = MonthSpan::containing(judged) else {
             return MonthEvent::Unchanged;
         };
@@ -598,8 +635,7 @@ impl LedgerState {
             // requests carry over and are counted on completion as before.
             self.closed.extend(self.current_rows());
             let from = std::mem::replace(&mut self.span, candidate).key;
-            self.anchor = (mono, wall);
-            self.frozen = false;
+            self.follow_at_month_change(continuous, wall);
             self.deferred_logged = false;
             self.warned = false;
             for count in &mut self.counts {
@@ -720,11 +756,11 @@ impl LedgerState {
     /// month are another mode's and untouched.
     fn load(&mut self, rows: &[crate::db::CollectorCounterRow]) {
         let mono = self.clock.mono_now();
-        if let Ok(wall) = self.clock.wall_now_ms() {
-            self.anchor = (mono, wall);
-            if let Some(calendar) = MonthSpan::containing(wall) {
-                self.span = calendar;
-            }
+        let wall_now = self.clock.wall_now_ms();
+        if let Ok(wall) = wall_now
+            && let Some(calendar) = MonthSpan::containing(wall)
+        {
+            self.span = calendar;
         }
         if let Some(latest) = rows
             .iter()
@@ -735,7 +771,12 @@ impl LedgerState {
         {
             self.span = latest;
         }
-        self.frozen = false;
+        // A start takes the wall clock's date. A month the store has counted in
+        // has begun, whatever a clock that is behind says.
+        if let Ok(wall) = wall_now {
+            self.anchor = (self.clock.continuous_now(), wall.max(self.span.start_ms));
+        }
+        self.refused_lead_ms = 0;
         self.deferred_logged = false;
         self.warned = false;
         self.counts = [CategoryCount::default(); 4];
@@ -788,8 +829,17 @@ impl LedgerState {
         }
         let gross_units = self.gross_units(false);
         let gross_cents = gross_units.div_ceil(COST_UNITS_PER_CENT);
-        let wall = self.clock.wall_now_ms().ok();
-        let elapsed_ms = wall.map_or(0, |wall| wall.saturating_sub(self.span.start_ms));
+        // The elapsed share is measured on the clock that decides the month, and
+        // never past the month's end, so the projection is never below the gross.
+        let now_ms = self
+            .clock
+            .wall_now_ms()
+            .ok()
+            .map(|wall| self.fleet_now(self.clock.continuous_now(), wall));
+        let elapsed_ms = now_ms.map_or(0, |now| {
+            now.saturating_sub(self.span.start_ms)
+                .min(self.span.length_ms())
+        });
         let mut estimate = CostEstimate {
             gross_cents,
             net_cents: gross_cents.saturating_sub(TESLA_MONTHLY_DISCOUNT_CENTS),
@@ -856,6 +906,7 @@ impl RequestLedger {
                 start_ms: 0,
                 end_ms: 0,
             });
+        let continuous = clock.continuous_now();
         Self {
             state: Arc::new(std::sync::Mutex::new(LedgerState {
                 mode,
@@ -863,8 +914,8 @@ impl RequestLedger {
                 cap_units: u64::from(fleet.monthly_cap_cents).saturating_mul(COST_UNITS_PER_CENT),
                 clock,
                 span,
-                anchor: (now, wall),
-                frozen: false,
+                anchor: (continuous, wall),
+                refused_lead_ms: 0,
                 deferred_logged: false,
                 counts: [CategoryCount::default(); 4],
                 persisted: [CounterView::default(); 4],
@@ -926,12 +977,6 @@ impl RequestLedger {
         if fleet_result_attempted(result) {
             self.record_completed(category, fleet_result_billable(result));
         }
-    }
-
-    /// A forward divergence of the wall clock was seen (C3 R2, R25): the Fleet
-    /// month anchor stays where it is until the month changes.
-    fn freeze_month_anchor(&self) {
-        self.lock().frozen = true;
     }
 
     fn refresh_month(&self) -> MonthEvent {

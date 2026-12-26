@@ -757,8 +757,8 @@ fn ct63_a_forward_wall_step_cannot_reset_the_count_inside_the_real_month() {
     let status = scheduler.status(stepped);
     assert_eq!(status.month, "2026-10");
     assert_eq!(status.requests[RequestCategory::Data.index()].1, 2);
-    // When monotonic time since the frozen anchor (01:00) reaches 23 h the projected
-    // wall time is 2026-11-01T00:00Z and the month becomes 2026-11 with zero counts.
+    // When 23 h have passed since the last agreement of the clocks (01:00), the month's
+    // clock is 2026-11-01T00:00Z and the month becomes 2026-11 with zero counts.
     clock.advance(Duration::from_secs(23 * 60 * 60 - 60));
     scheduler.observe_clock(clock.mono_now());
     assert_eq!(scheduler.status(clock.mono_now()).month, "2026-10");

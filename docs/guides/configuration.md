@@ -676,6 +676,8 @@ What each interval is for:
   range, with one log line at start. The collector's driving cadence does not use this
   key.
 
+### Fleet polling: cadence, cost and cap
+
 Fleet polling uses these keys:
 
 ```toml
@@ -713,6 +715,35 @@ billed, at most $0.04 of over-estimate per category). When the cap is reached, c
 stops until the next month, until the cap is raised and the Hub restarted, or until you
 retry collection. The cap governs scheduled polling only: set-up requests are never
 blocked by it.
+
+In Fleet polling a wrong host clock does not by itself start a new month. The Hub's month
+follows the host's clock and counts time asleep, so a host that sleeps at night or is
+suspended for days needs nothing. It is different when the host's date moves more than a
+minute ahead of the time that has passed: a wrong date, a virtual machine that was paused,
+a board without a clock battery that started with an old date, or a date that was behind when
+a month began and was corrected afterwards.
+
+- The Hub then changes month later than the host's date says. It catches up at the second
+  change of month, and only if the date stayed ahead; a date corrected before then, for
+  example by NTP, is not taken.
+- A virtual machine that is paused every night stays behind. With eight hours paused each
+  night a month can open from two weeks to about a month late, and with twelve hours up to
+  about two months late. A restart removes the delay only until new pauses add up, so it has
+  to be repeated.
+- While the Hub is behind, a stop by the cap can last longer than the calendar month, and
+  around the following changes a calendar month can be billed up to two caps. Once the
+  date is right, restart the Hub: a start takes the host's date.
+- A date that stays wrong from one change of month to the next is taken, and a restart
+  takes a wrong date at once.
+- If the date was ahead and is then corrected, or a start kept a month ahead of the date, the
+  Hub's clock keeps that head start until the next month begins, and until then a second wrong
+  date no further ahead than that can open the next month early.
+- The month never goes back. If the Hub has sent a request in a month that was ahead of
+  the real date, it keeps that month, with its one cap, until the real date reaches the
+  end of it. A restart does not change that.
+
+The expected month's cost uses the Hub's month and is never below the cost already
+counted.
 
 The counts, the month's cost and the expected stop date are computed by the Hub and kept
 in its own tables. Status shows only the 80 % warning (`collector_cap_warning`, a healthy

@@ -114,6 +114,7 @@ use terrain_worker::TerrainWorkerPhase;
 include!("collector/fleet_supervision.rs");
 include!("collector/owner_supervision.rs");
 include!("collector/streaming.rs");
+include!("collector/scheduler_clock.rs");
 include!("collector/scheduler.rs");
 include!("collector/scheduler_sleep.rs");
 include!("collector/scheduler_state.rs");
