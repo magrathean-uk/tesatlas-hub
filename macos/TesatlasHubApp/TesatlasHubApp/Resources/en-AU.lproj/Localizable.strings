@@ -77,7 +77,7 @@
 "hub.DevelopmentHubRuntime.784.185" = "The owned LaunchAgent is not running: %1$@";
 "hub.DevelopmentHubRuntime.852.187" = "%1$@ The failed development LaunchAgent could not be unloaded: %2$@";
 "hub.DevelopmentHubRuntime.857.188" = "Development Hub did not become ready under %1$@. %2$@";
-"hub.DiagnosticsWindowController.149.220" = "Displayed, copied, and saved reports redact credentials and private identifiers. Review before sharing.";
+"hub.DiagnosticsWindowController.149.220" = "Displayed, copied, and saved reports redact known credentials and private identifiers. Review before sharing.";
 "hub.DiagnosticsWindowController.189.224" = "Run diagnostics to collect a redacted report.";
 "hub.DiagnosticsWindowController.192.225" = "No diagnostic report has been run.";
 "hub.DiagnosticsWindowController.20.203" = "Show raw redacted report";
@@ -277,7 +277,7 @@
 "hub.HubNavigationBar.346.1478" = "Recent Hub events on this Mac.";
 "hub.HubNavigationBar.349.1479" = "Search activity";
 "hub.HubNavigationBar.354.1480" = "Open Logs…";
-"hub.HubNavigationBar.385.1485" = "Sensitive values are redacted from logs.";
+"hub.HubNavigationBar.385.1485" = "Known sensitive values are redacted from logs.";
 "hub.HubNavigationBar.418.1488" = "No recent activity";
 "hub.HubNavigationBar.418.1489" = "No matching events";
 "hub.HubNavigationBar.419.1490" = "Events will appear here as they happen.";
@@ -311,7 +311,7 @@
 "hub.HubVehicleViews.128.1647" = "Vehicle controls";
 "hub.HubVehicleViews.205.1653" = "Unknown";
 "hub.HubVehicleViews.28.1622" = "Whether stored telemetry is current, cached, or unknown";
-"hub.HubVehicleViews.31.1623" = "Vehicle commands are available when Hub connects through Fleet Telemetry.";
+"hub.HubVehicleViews.31.1623" = "Vehicle commands require Tesla Fleet API.";
 "hub.HubVehicleViews.376.1673" = "No configured vehicles";
 "hub.HubVehicleViews.469.1683" = "Your configured vehicles.";
 "hub.HubVehicleViews.500.1685" = "Connect a Tesla account and start Hub to see vehicles here.";
@@ -335,7 +335,7 @@
 "hub.ImportSheetController.73.1699" = "Hub is not running. Start Hub, open a collection window, then sign in.";
 "hub.ImportSheetController.9.1688" = "Before import: back up the source application, update it to release 4.5.0 or later, start it once, and wait for its database migrations to finish. A direct database connection cannot prove the running app version.";
 "hub.LogsWindowController.113.1730" = "More log actions";
-"hub.LogsWindowController.123.1732" = "Displayed, copied, and saved logs redact credentials and private identifiers. Review before sharing.";
+"hub.LogsWindowController.123.1732" = "Displayed, copied, and saved logs redact known credentials and private identifiers. Review before sharing.";
 "hub.LogsWindowController.17.1712" = "Loading logs…";
 "hub.LogsWindowController.175.1743" = "Files read just now · entries may be historical";
 "hub.LogsWindowController.18.1713" = "Log actions";

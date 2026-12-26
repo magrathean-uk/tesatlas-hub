@@ -171,6 +171,30 @@ final class HubLocalizationTests: XCTestCase {
         }
     }
 
+    func testTheEnglishServiceAnnouncementsMeanWhatTheBaseOnesMean() throws {
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TesatlasHubApp/Resources")
+        func table(_ language: String) throws -> [String: String] {
+            let url = resources.appendingPathComponent("\(language).lproj/Localizable.strings")
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+            return try XCTUnwrap(plist as? [String: String])
+        }
+        // What HubServiceTransition announces at its start and end. None of these lines
+        // is spelt differently in another English, so every English table holds the same text.
+        let keys = ["hub.HubDashboardView.12.1336", "hub.HubDashboardView.13.1337",
+                    "hub.HubDashboardView.14.1338", "hub.service.removing.title",
+                    "hub.service.deleting.title", "hub.HubDashboardView.36.1345",
+                    "hub.HubDashboardView.37.1346", "hub.HubDashboardView.38.1347",
+                    "hub.service.removing.done", "hub.service.deleting.done"]
+        let english = try table("en")
+        for language in ["en-AU", "en-GB", "en-IN"] {
+            let variant = try table(language)
+            for key in keys {
+                XCTAssertEqual(variant[key], try XCTUnwrap(english[key], key), "\(language) \(key)")
+            }
+        }
+    }
+
     func testTheOwnerSignInFirstLinesAreTranslatedInEveryLocale() throws {
         let resources = try XCTUnwrap(Bundle.main.resourceURL)
         let title = "hub.OnboardingWindowController.752.1958"
