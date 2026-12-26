@@ -1502,4 +1502,114 @@ mod astra_p06_f07_tests {
         assert_eq!(car(), current("2026.44.1", "Latest"));
         assert_eq!(state(&store).last_car_metadata_fact_ms, Some(t + 5_000));
     }
+
+    const DRIVE_T0: i64 = 1_760_000_000_000;
+
+    fn drive_poll(gear: &str, time_ms: Option<i64>, step: i64) -> ManualCollection {
+        let mut drive = serde_json::json!({
+            "shift_state": gear,
+            "speed": if gear == "D" { 30 } else { 0 },
+            "latitude": 51.0 + step as f64 / 1_000.0,
+            "longitude": -0.1
+        });
+        if let Some(time_ms) = time_ms {
+            drive["timestamp"] = serde_json::json!(time_ms);
+        }
+        ManualCollection {
+            vehicles: vec![Vehicle::for_test(9, "5YJ3E1EA0KF000009", "online")],
+            snapshots: vec![VehicleData::for_test(9, serde_json::json!({"drive_state": drive}))],
+            failures: vec![],
+        }
+    }
+
+    fn drive_frame(step: i64) -> crate::tesla_stream::StreamUpdate {
+        crate::tesla_stream::StreamUpdate {
+            tag: "9".to_owned(),
+            timestamp_ms: DRIVE_T0 + step * 10_000,
+            speed: Some(30.0),
+            odometer: Some(1_000.0 + step as f64 / 10.0),
+            soc: Some(80.0),
+            elevation: None,
+            est_heading: None,
+            est_lat: Some(51.0 + step as f64 / 1_000.0),
+            est_lng: Some(-0.1),
+            power: None,
+            shift_state: Some("D".to_owned()),
+            range: None,
+            est_range: None,
+            heading: None,
+        }
+    }
+
+    fn drive_session(store: &HubStore) -> OpenSessionState {
+        let vehicle_id = store
+            .open()
+            .expect("database")
+            .query_row("SELECT vehicle_id FROM vehicles", [], |row| row.get::<_, String>(0))
+            .expect("vehicle id")
+            .parse::<Uuid>()
+            .expect("vehicle UUID");
+        let lifecycle = store
+            .load_lifecycle_state(vehicle_id)
+            .expect("lifecycle query")
+            .expect("lifecycle state");
+        OpenSessionState::decode(&lifecycle.open_session_json).expect("open session")
+    }
+
+    fn persist_drive_poll(
+        store: &HubStore,
+        reply: &ManualCollection,
+        received_at_ms: i64,
+    ) -> ManualCollectionReport {
+        persist_collection_atomic_for_provider(
+            store,
+            reply,
+            received_at_ms,
+            CollectorProvider::Legacy,
+        )
+        .expect("poll")
+    }
+
+    #[test]
+    fn streamed_drive_ignores_a_stale_timed_park_and_takes_a_later_one_once() {
+        let temporary = crate::private_tempdir().expect("temporary store");
+        let store = HubStore::initialize(temporary.path()).expect("store");
+        let frame = |store: &HubStore, step| {
+            persist_stream_update(store, VehicleId::from_test(9), &drive_frame(step))
+                .expect("frame")
+        };
+        persist_drive_poll(&store, &drive_poll("D", Some(DRIVE_T0), 0), DRIVE_T0);
+        assert!(frame(&store, 1));
+        assert!(frame(&store, 2));
+        let stale = drive_poll("P", Some(DRIVE_T0 + 5_000), 0);
+        assert_eq!(persist_drive_poll(&store, &stale, DRIVE_T0 + 25_000).drives_closed, 0);
+
+        drop(store);
+        let store = HubStore::initialize(temporary.path()).expect("restart");
+        assert!(!frame(&store, 2), "a repeated frame changes nothing");
+        assert!(frame(&store, 3), "the drive continues");
+        let state = drive_session(&store);
+        assert!(state.open_drive.is_some());
+        assert_eq!(state.last_drive_timestamp_ms, Some(DRIVE_T0 + 30_000));
+
+        let park = drive_poll("P", Some(DRIVE_T0 + 40_000), 3);
+        assert_eq!(persist_drive_poll(&store, &park, DRIVE_T0 + 41_000).drives_closed, 1);
+        let again = persist_drive_poll(&store, &park, DRIVE_T0 + 41_000);
+        assert_eq!((again.observations_inserted, again.drives_closed), (0, 0));
+        assert!(drive_session(&store).open_drive.is_none());
+    }
+
+    #[test]
+    fn polling_only_drive_without_drive_times_still_opens_and_parks() {
+        let temporary = crate::private_tempdir().expect("temporary store");
+        let store = HubStore::initialize(temporary.path()).expect("store");
+        persist_drive_poll(&store, &drive_poll("D", None, 0), DRIVE_T0);
+        persist_drive_poll(&store, &drive_poll("D", None, 1), DRIVE_T0 + 10_000);
+        assert!(drive_session(&store).open_drive.is_some());
+
+        let park = persist_drive_poll(&store, &drive_poll("P", None, 2), DRIVE_T0 + 20_000);
+
+        assert_eq!(park.drives_closed, 1);
+        assert!(drive_session(&store).open_drive.is_none());
+    }
 }
