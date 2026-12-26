@@ -527,6 +527,65 @@ async fn r08_each_request_the_unit_sends_is_counted_once_at_its_send_the_resend_
     server.abort();
 }
 
+#[tokio::test]
+async fn a_read_resent_after_a_401_reports_when_the_successful_attempt_was_sent() {
+    crate::crypto::install_default_provider();
+    let fake = AuthFake::default();
+    fake.rejected
+        .lock()
+        .unwrap()
+        .insert("stored-access".to_owned());
+    // When each vehicle read reached the fake.
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let seen = reads.clone();
+    let read = move |headers: HeaderMap| {
+        let seen = seen.clone();
+        async move {
+            seen.lock().unwrap().push(tokio::time::Instant::now());
+            if headers["authorization"] == "Bearer stored-access" {
+                return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+            }
+            (StatusCode::OK, r#"{"response":{"id":1,"state":"online"}}"#).into_response()
+        }
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let router = Router::new()
+        .route("/api/1/vehicles/{id}/vehicle_data", get(read))
+        .route("/api/1/products", get(fake_products))
+        .route("/oauth2/v3/token", post(fake_token))
+        .with_state(fake.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let client = OwnerApi::for_fake_http(base.clone(), Duration::from_secs(2)).unwrap();
+    let auth = auth_for(&base, false);
+    let ledger = Core::owner().scheduler.request_ledger();
+
+    let data = vehicle_data_counted(
+        &client,
+        &auth,
+        VehicleId::from_test(1),
+        None,
+        Some(RequestAccounting {
+            ledger: &ledger,
+            category: RequestCategory::Data,
+        }),
+    )
+    .await
+    .expect("a read after the refresh");
+
+    let reads = reads.lock().unwrap();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(fake.token_requests(), 1);
+    assert_eq!(data_sent(&ledger), 2);
+    let sent_at = data.sent_at.expect("a send time");
+    // The first time is that of the refusal; the second, of the successful read.
+    assert!(reads[0] < sent_at, "the refused attempt's time was reported");
+    assert!(sent_at <= reads[1]);
+    server.abort();
+}
+
 // ---- C5T-09: a stream `Authenticated` leaves the fuse as it is ---------------------------------------
 
 #[tokio::test]

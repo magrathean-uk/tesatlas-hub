@@ -1218,6 +1218,13 @@ impl VehicleScheduler {
                     "discarded a deferred poll after a vehicle identity change");
                 continue;
             }
+            // A discovery alone must not put a poll ahead of its car's frames.
+            if batch.waiting.contains(&car.id)
+                && !batch.snapshots.iter().any(|s| s.vehicle.id == car.id)
+            {
+                self.held_polls.push(held);
+                continue;
+            }
             if let Some(start) = held.admitted_at {
                 // A rolled-back insert must not count as a successful one.
                 admissions.push(IntakeAdmission::new(snapshots.len(), start));

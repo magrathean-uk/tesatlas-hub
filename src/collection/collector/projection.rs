@@ -1249,6 +1249,29 @@ fn observation_payload(
     Value::Object(payload)
 }
 
+/// The payload of a scheduled read. An Owner reply whose undated Park was sent
+/// before a motion frame that is now stored is marked, so the lifecycle does not
+/// date that Park at receipt, after the frame. Nothing compares the car's clock
+/// with the Hub's: both sides of the order are the Hub's monotonic clock.
+fn scheduled_observation_payload(
+    scheduler: &VehicleScheduler,
+    vehicle_id: VehicleId,
+    snapshot: &VehicleData,
+    source_vehicle_state: &str,
+    provider: CollectorProvider,
+    received_at_ms: i64,
+) -> Value {
+    let mut payload = observation_payload(snapshot, source_vehicle_state, provider);
+    if let Some(motion_ms) = scheduler.motion_after_read(vehicle_id, snapshot) {
+        crate::lifecycle::mark_overtaken_park(
+            &mut payload,
+            observation_timestamp(snapshot, received_at_ms),
+            motion_ms,
+        );
+    }
+    payload
+}
+
 fn observation_vehicle_state(payload: &Value) -> String {
     payload
         .get("source_vehicle_state")

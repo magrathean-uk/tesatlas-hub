@@ -533,6 +533,34 @@ impl VehicleScheduler {
         self.schedule_stream_evidence(id, shift_state, None, power, now);
     }
 
+    /// Note a committed motion or gear P frame. A later P ends the motion note.
+    /// A late frame that fills an earlier gap is older in the car's own time and
+    /// leaves the note as it is.
+    fn note_stored_motion(
+        &mut self,
+        id: VehicleId,
+        update: &crate::tesla_stream::StreamUpdate,
+        queued_at: Instant,
+    ) {
+        let evidence =
+            FrameEvidence::from_stream(update.shift_state.as_deref(), update.speed, update.power);
+        if !evidence.motion && !evidence.parked_gear {
+            return;
+        }
+        let noted = self.stored_motion.entry(id).or_insert((None, update.timestamp_ms));
+        if update.timestamp_ms >= noted.1 {
+            *noted = (evidence.motion.then_some(queued_at), update.timestamp_ms);
+        }
+    }
+
+    /// The car's time of the noted motion frame, if the Hub queued that frame
+    /// after this read was sent.
+    fn motion_after_read(&self, id: VehicleId, snapshot: &VehicleData) -> Option<i64> {
+        let sent_at = snapshot.sent_at?;
+        let &(queued_at, frame_ms) = self.stored_motion.get(&id)?;
+        (queued_at? > sent_at).then_some(frame_ms)
+    }
+
     /// Act on what a frame shows (C3 R36). A car that is Disabled or Removed is not
     /// collected, so its frames decide nothing. Reads are made due only for a car
     /// with no hold (a held car's frames are stored but not read, R51, R52).

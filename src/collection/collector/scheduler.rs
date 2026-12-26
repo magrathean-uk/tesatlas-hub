@@ -1518,6 +1518,10 @@ struct VehicleScheduler {
     /// Polled replies held after disk exhaustion or a busy BEGIN. Like the
     /// outage evidence, these survive rollback but never a change of owner.
     held_polls: Vec<HeldPoll>,
+    /// Each car's latest stored motion or gear P frame: when the Hub queued it,
+    /// if it showed motion, and its own time. It survives a rollback, since the
+    /// frame stays committed.
+    stored_motion: BTreeMap<VehicleId, (Option<Instant>, i64)>,
     /// The cars whose stream power gate the loop must revoke (C3 R36): the
     /// dispatcher's events and every transition into Suspended. The scheduler only
     /// records them; the loop owns the gates.
@@ -1602,6 +1606,7 @@ impl VehicleScheduler {
             fast_charge_default: false,
             failed_snapshots: BTreeMap::new(),
             held_polls: Vec::new(),
+            stored_motion: BTreeMap::new(),
             gate_revocations: BTreeSet::new(),
             write_guard: None,
         }

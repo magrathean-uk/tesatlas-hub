@@ -276,13 +276,22 @@ impl<'a> Statements<'a> {
                             push(ROOT_GROUP, key, value, observed);
                         }
                     }
+                    let overtaken = crate::lifecycle::drive_group_overtaken(&row.record.payload);
                     for group in GROUPS {
+                        if overtaken && group == "drive_state" {
+                            continue;
+                        }
                         let Some(members) = data.get(group).and_then(Value::as_object) else {
                             continue;
                         };
                         let time_ms = group_time(Some(members), observed);
                         for (key, value) in members {
                             if !keeps_null && value.is_null() {
+                                continue;
+                            }
+                            if group == "charge_state"
+                                && crate::lifecycle::discarded_charge_key(&row.record.payload, key)
+                            {
                                 continue;
                             }
                             match value.as_object() {

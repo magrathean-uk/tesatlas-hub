@@ -21,6 +21,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   position, as well as the battery level. Before, a current view fed only by the
   recorder showed no usable level. A newer position without a usable level no
   longer brings back an older value or clears the field.
+- A late Owner API reply can show Park without saying when the car stopped.
+  If the Hub has since received and stored a moving stream position, it skips
+  that Park and any plug reading without a later time. It keeps the other
+  readings, including the battery level, and the original reply.
 - The Hub now fetches every Legacy login from Tesla's sign-in service, at sign-in
   and at each renewal, over HTTP/2 and TLS 1.3. Public reports say that since
   12 June 2026 the Owner API refuses, with a 403 that names the Fleet API, access

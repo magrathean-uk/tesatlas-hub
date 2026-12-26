@@ -334,9 +334,15 @@ struct TickBatch {
     retried: usize,
     hub_events: Vec<HubEventItem>,
     failures: Vec<VehicleCollectionFailure>,
+    /// A reply's stream frames are still waiting for a busy writer: hold its polls.
+    unstored: Option<CollectorError>,
+    /// Cars with stream events still to handle: discovery alone releases no held poll.
+    waiting: Vec<VehicleId>,
     /// When the oldest result of the batch arrived: the commit logs how long it
     /// waited for the tick's one transaction.
     first_result_at: Option<Instant>,
+    /// Wall time when the result being handled arrived, before any drain.
+    reply_received_ms: Option<Result<i64, CollectorError>>,
     /// The snapshots accepted through [`TickBatch::admit_snapshot`], in index order
     /// (M04-T11). A snapshot pushed otherwise is not measured.
     snapshot_admissions: Vec<IntakeAdmission>,
@@ -493,18 +499,36 @@ fn read_reply_phase(
     req_not_unlocked: bool,
 ) -> ReadReply {
     let reply = ReadReply::from_snapshot(snapshot, req_not_unlocked);
-    let Some(record) = scheduler.vehicles.get(&vehicle_id) else {
-        return reply;
-    };
-    let Some(hub_id) = record.hub_id else {
-        return reply;
-    };
-    match store.current_observed_at_ms(hub_id, provider_vehicle_data_record_type(provider)) {
-        Ok(Some(stored)) if stored > observation_timestamp(snapshot, received_at_ms) => {
-            ReadReply::ordinary(record.phase, true)
-        }
-        _ => reply,
+    let observed_at_ms = observation_timestamp(snapshot, received_at_ms);
+    if let Some(record) = scheduler.vehicles.get(&vehicle_id)
+        && let Some(hub_id) = record.hub_id
+        && let Ok(Some(stored)) = store
+            .current_observed_at_ms(hub_id, provider_vehicle_data_record_type(provider))
+        && stored > observed_at_ms
+    {
+        return ReadReply::ordinary(record.phase, true);
     }
+    // An overtaken Park is no evidence that the car stopped: keep reading it as a
+    // moving car, unless it is in service or was plugged in after the motion.
+    if scheduler.motion_after_read(vehicle_id, snapshot).is_none()
+        || snapshot_service_mode(snapshot) == Some(true)
+    {
+        return reply;
+    }
+    let payload = scheduled_observation_payload(
+        scheduler,
+        vehicle_id,
+        snapshot,
+        "online",
+        provider,
+        received_at_ms,
+    );
+    if crate::lifecycle::drive_group_overtaken(&payload)
+        && !crate::lifecycle::plugged_after_motion(&payload)
+    {
+        return ReadReply::ordinary(PollPhase::Driving, false);
+    }
+    reply
 }
 
 /// C3 R14's rule with the bounded presence refresh: a discovery the rule skips is
@@ -665,6 +689,7 @@ fn finish_collection_in_transaction(
     store: &HubStore,
     transaction: &rusqlite::Transaction<'_>,
     commit: &TickCommit<'_>,
+    scheduler: &VehicleScheduler,
     registered: &HashMap<VehicleId, Registered>,
     snapshots: &[SnapshotItem],
     admissions: &[IntakeAdmission],
@@ -709,7 +734,14 @@ fn finish_collection_in_transaction(
             source_id: identity.source_id,
             vehicle_id: identity.hub_id,
             observed_at_ms: observation_timestamp(&item.snapshot, item.received_at_ms),
-            payload: observation_payload(&item.snapshot, &item.vehicle.state, commit.provider),
+            payload: scheduled_observation_payload(
+                scheduler,
+                item.vehicle.id,
+                &item.snapshot,
+                &item.vehicle.state,
+                commit.provider,
+                item.received_at_ms,
+            ),
         };
         let result = store.accept_owner_observation_and_lifecycle_in_transaction(
             transaction,
@@ -861,6 +893,7 @@ fn write_tick_in_transaction(
         store,
         transaction,
         commit,
+        scheduler,
         registered,
         &batch.snapshots,
         &batch.snapshot_admissions,
@@ -1086,6 +1119,13 @@ async fn commit_tick(
     // Only fresh replies can end an outage. Include the earlier polls in
     // gate selection, identity resolution and publication like any full read.
     scheduler.prepend_held_polls(&mut batch);
+    recovered.retain(|id, _| !scheduler.held_polls.iter().any(|p| p.item.vehicle.id == *id));
+    // Storing a reply before its car's queued motion could end a drive.
+    if let Some(busy) = batch.unstored.take() {
+        log_commit_failure(&busy);
+        scheduler.failed_capture_tick(tick, batch, now, Some(&busy));
+        return Ok(TickOutcome::Failed);
+    }
     let other_writes = !recovered.is_empty() || tick_needs_transaction(scheduler, &batch, &tick);
     // The request counters join the tick (C3 R5, R25): Fleet polling writes them in
     // every commit that has any change, the Owner-wire counts ride on a commit that
@@ -1592,6 +1632,10 @@ struct TickRun<'a> {
 }
 
 impl TickRun<'_> {
+    fn reply_received_at_ms(&mut self) -> Result<i64, CollectorError> {
+        self.batch.reply_received_ms.take().unwrap_or_else(|| self.scheduler.clock.wall_now_ms())
+    }
+
     /// Commit a raised reservation before the requests it covers are sent (C3 R27).
     /// With no result waiting the transaction is a lone reservation commit and is
     /// counted (R5, R13); with results waiting the raise rides on their transaction.
@@ -1811,10 +1855,31 @@ where
             None => pending.next().await,
         };
         if let Some((key, result)) = completed {
+            // Only a reply with a send time can be overtaken by a frame.
+            let read = match (key, &result) {
+                (TickKey::Read(id) | TickKey::Probe(id, _), Ok(TickPayload::Data(data)))
+                    if data.sent_at.is_some() =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            };
+            // Taken before the drain, which can wait for a busy writer.
+            let received_ms = read.map(|_| run.scheduler.clock.wall_now_ms());
+            let drained = match (pump.as_mut(), read) {
+                (Some(pump), Some(id)) => pump
+                    .drain_before_reply(run.scheduler, id)
+                    .await
+                    .map(|busy| run.batch.unstored = run.batch.unstored.take().or(busy)),
+                _ => Ok(()),
+            };
             // C3 R2: time is read through the scheduler's clock seam.
             let now = run.scheduler.clock.mono_now();
             run.batch.note_result(now);
+            run.batch.reply_received_ms = received_ms;
+            // A drain fault still keeps the reply: it ends the run below.
             let flow = handle(run, key, result, now);
+            let flow = drained.and(flow);
             let rate_limit_active = if run.scheduler.mode.is_owner_wire() {
                 run.scheduler.wait_running(WaitReason::RateLimited, now)
             } else {
@@ -1827,6 +1892,7 @@ where
                     // the current answer returns. Commit the received results and
                     // account state, then drop pending requests and release the cars
                     // so they can be scheduled again.
+                    run.batch.waiting = pump.as_ref().map(|p| p.waiting_cars(run.scheduler)).unwrap_or_default();
                     run.commit_now(now).await?;
                     drop(pending);
                     run.scheduler.release_in_flight();
@@ -1842,6 +1908,8 @@ where
                     // collection is reported, not a store fault met on the way
                     // out.
                     if !loses_sensitive_access(&error) {
+                        run.batch.unstored = None; // No later tick can store a held poll.
+                        if let Some(p) = pump.as_mut() { p.store_before_last_commit(run.scheduler, &run.batch.snapshots).await?; }
                         let _ = run.commit_now(now).await;
                     }
                     return Err(error);
@@ -1850,6 +1918,7 @@ where
         }
     }
     let now = run.scheduler.clock.mono_now();
+    run.batch.waiting = pump.as_ref().map(|p| p.waiting_cars(run.scheduler)).unwrap_or_default();
     run.commit_now(now).await?;
     Ok(ReadFlow::Continue)
 }

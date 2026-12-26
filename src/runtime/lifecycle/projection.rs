@@ -121,7 +121,11 @@ pub(crate) fn apply_sample_with_offline_drive_timeout(
     // R5 to R7: fresh families and reachability evidence. Freshness reads the
     // watermarks only, so it is judged before the carry-forward moves any
     // last known value.
-    let fresh = fresh_families(&state, &parsed);
+    let mut fresh = fresh_families(&state, &parsed);
+    // A discarded plug neither counts nor moves the charge watermark.
+    if overtaken_plug(&sample.payload) {
+        fresh.charge_session = false;
+    }
     let mut delta = LifecycleDelta::default();
     if !fresh.position && !fresh.motion {
         retain_overtaken_position(&mut state, car_id, &parsed, &mut delta)?;
@@ -1411,6 +1415,105 @@ struct ParsedSample {
 const SMALLINT_MIN: i64 = -32_768;
 const SMALLINT_MAX: i64 = K_SMALLINT_MAX;
 
+/// Root key of a stored Owner reply whose parked drive group a stored motion
+/// frame overtook. Only the Hub writes the root; Tesla's answer stays unchanged
+/// under `provider_raw_json`.
+const OVERTAKEN_DRIVE_KEY: &str = "hub_overtaken_drive";
+
+/// Set beside it when that reply's plugged state is not dated after the motion:
+/// the state is as old as the Park, so its charge session is discarded.
+const OVERTAKEN_PLUG_KEY: &str = "hub_overtaken_plug";
+
+/// The `charge_state` keys that go with a discarded plug: those of the
+/// charge_session family (C1 R6) and the time to full. No battery level or
+/// range is among them.
+const CHARGE_SESSION_KEYS: [&str; 14] = [
+    "charging_state",
+    "charge_energy_added",
+    "charger_power",
+    "charger_voltage",
+    "charger_actual_current",
+    "charger_pilot_current",
+    "charger_phases",
+    "fast_charger_present",
+    "fast_charger_brand",
+    "fast_charger_type",
+    "conn_charge_cable",
+    "battery_heater_on",
+    "not_enough_power_to_heat",
+    "time_to_full_charge",
+];
+
+/// Whether a stored row's `charge_state` key is to be ignored.
+pub(crate) fn discarded_charge_key(payload: &Value, key: &str) -> bool {
+    overtaken_plug(payload) && CHARGE_SESSION_KEYS.contains(&key)
+}
+
+fn overtaken_plug(payload: &Value) -> bool {
+    drive_group_overtaken(payload)
+        && payload.get(OVERTAKEN_PLUG_KEY).and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether a stored row's drive group is to be ignored.
+pub(crate) fn drive_group_overtaken(payload: &Value) -> bool {
+    payload.get("record_type").and_then(Value::as_str) == Some("owner_api_vehicle_data_v1")
+        && payload.get(OVERTAKEN_DRIVE_KEY).and_then(Value::as_bool) == Some(true)
+}
+
+/// Mark an Owner reply, known to be overtaken, when its drive group reads as Park
+/// and has no usable time of its own. A dated group is judged by that time. A
+/// plugged state is kept only when its own time is later than the motion's.
+pub(crate) fn mark_overtaken_park(payload: &mut Value, observed_at_ms: i64, motion_ms: i64) {
+    if payload.get("record_type").and_then(Value::as_str) != Some("owner_api_vehicle_data_v1") {
+        return;
+    }
+    if stated_group_time(payload, "drive_state", observed_at_ms).is_some() {
+        return;
+    }
+    let sample = LifecycleSample {
+        observation_id: 0,
+        observed_at_ms,
+        vehicle_state: String::new(),
+        payload: std::mem::take(payload),
+    };
+    let park = parse_sample(&sample)
+        .is_ok_and(|parsed| classify_drive(&parsed, true) == DriveEvidence::Park);
+    *payload = sample.payload;
+    if park {
+        payload[OVERTAKEN_DRIVE_KEY] = Value::Bool(true);
+        if states_plugged(payload)
+            && stated_group_time(payload, "charge_state", observed_at_ms)
+                .is_none_or(|at| at <= motion_ms)
+        {
+            payload[OVERTAKEN_PLUG_KEY] = Value::Bool(true);
+        }
+    }
+}
+
+/// A Tesla group's own time, when it has a usable one (C1 R5).
+fn stated_group_time(payload: &Value, group: &str, observed_at_ms: i64) -> Option<i64> {
+    let group = payload.get("provider_raw_json")?.get("response")?.get(group)?;
+    timestamp_field(group.as_object()?, "timestamp").filter(|at| {
+        (K_EARLIEST_MS..=observed_at_ms.saturating_add(K_SKEW_MS)).contains(at)
+    })
+}
+
+/// Whether a marked reply still shows the car plugged in.
+pub(crate) fn plugged_after_motion(payload: &Value) -> bool {
+    states_plugged(payload) && !overtaken_plug(payload)
+}
+
+fn states_plugged(payload: &Value) -> bool {
+    let charge = payload
+        .pointer("/provider_raw_json/response/charge_state")
+        .and_then(Value::as_object);
+    let stated = ParsedSample {
+        charging_state: text_field(charge, "charging_state"),
+        ..ParsedSample::default()
+    };
+    classify_charge(&stated, true).is_plugged()
+}
+
 /// The data object of a vehicle-data record (C1 R3): `provider_raw_json.response`
 /// when that key exists, else `vehicle_data`. Anything but an object is
 /// unusable.
@@ -1549,7 +1652,8 @@ fn parse_sample(sample: &LifecycleSample) -> Result<ParsedSample, LifecycleError
         return Ok(parsed);
     }
 
-    let drive = group_object(vehicle_data, "drive_state")?;
+    let drive = group_object(vehicle_data, "drive_state")?
+        .filter(|_| !drive_group_overtaken(&sample.payload));
     let charge = group_object(vehicle_data, "charge_state")?;
     let climate = group_object(vehicle_data, "climate_state")?;
     let vehicle_state = group_object(vehicle_data, "vehicle_state")?;

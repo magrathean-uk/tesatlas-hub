@@ -200,9 +200,12 @@ async fn legacy_collection_stores_and_serves_no_reflected_credential() {
     let vehicles = list_vehicles_for_auth(&client, &auth)
         .await
         .expect("discovery");
+    let before = Instant::now();
     let snapshot = vehicle_data_for_auth(&client, &auth, VehicleId::from_test(9), None)
         .await
         .expect("vehicle data");
+    // A read carries when it was sent, which orders it against stream frames.
+    assert!(snapshot.sent_at.is_some_and(|sent_at| sent_at >= before));
     shutdown_legacy_refresh(&auth)
         .await
         .expect("the shutdown keeps its admission");

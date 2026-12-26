@@ -836,6 +836,9 @@ pub struct VehicleData {
     vehicle_id: VehicleId,
     fields: Map<String, Value>,
     provider_raw_json: Value,
+    /// When a scheduled Owner read of this reply was sent, on the Hub's
+    /// monotonic clock. It is never stored or served.
+    pub(crate) sent_at: Option<tokio::time::Instant>,
 }
 
 /// Explicit vehicle mutations supported by the legacy Owner endpoint. These
@@ -997,6 +1000,7 @@ impl VehicleData {
             vehicle_id,
             fields,
             provider_raw_json,
+            sent_at: None,
         })
     }
 
@@ -1010,6 +1014,7 @@ impl VehicleData {
             vehicle_id: VehicleId(vehicle_id),
             provider_raw_json: serde_json::json!({"response": fields.clone()}),
             fields,
+            sent_at: None,
         }
     }
 }

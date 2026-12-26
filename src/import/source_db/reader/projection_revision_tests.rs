@@ -897,6 +897,13 @@ const LEDGER: &[Pin] = &[
             "The current view reads the usable battery level on the latest recorder position and retains its original observation time across gaps. Import capture, history rows, seals and published packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "29a447069b55635a2d633a90ae713ef01e5c1c6aca476657e4e06da6f404c27a",
+        decision: Decision::NoOutputChange(
+            "Only new Owner readings carry the decisions about a Park or plug report overtaken by stored motion. The recorder import does not use these marks and projects the same rows and packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1009,6 +1016,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "5874abf9f4b6f571387e9859d5d844b9e5dc60a3ef565ef6e365e30ede348db3",
     "784a1d1d4b7ce51456e0b65f00e4008a3d5802a68d49e3633796d40d71f51e6c",
     "c52016b43d40ca633e89cf7f8540a04bb6112e51051b4d4eb6935a77aefc106a",
+    "46e9ed79626ef858dd57137ccd30e566d31cf687eb0361671855aae63ba05c01",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

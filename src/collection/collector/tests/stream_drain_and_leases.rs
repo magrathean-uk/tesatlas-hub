@@ -1963,3 +1963,564 @@ async fn queued_motion_is_durable_before_the_next_timer_while_waiting_or_asleep(
         }
     }
 }
+
+// ---- A stored motion frame overtakes an undated Park ------------------------------
+
+/// When the car's motion or stationary frame reaches the Hub, relative to the read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParkCase {
+    NoFrame,
+    Overtaken,
+    FreshSibling,
+    NullGear,
+    Held,
+    FrameBeforeRead,
+    StationaryFrame,
+    OtherCar,
+    DatedPark,
+    UndatedCharging,
+    UndatedComplete,
+    OlderComplete,
+    NewerCharging,
+    LaterParkFrame,
+    LateMotionAfterPark,
+}
+
+fn park_frame(car: u64, timestamp_ms: i64, gear: Option<&str>) -> StreamEvent {
+    StreamEvent::Telemetry {
+        update: Box::new(crate::tesla_stream::StreamUpdate {
+            tag: car.to_string(),
+            timestamp_ms,
+            speed: Some(if gear == Some("D") { 30.0 } else { 0.0 }),
+            odometer: Some(1_000.5),
+            soc: Some(80.0),
+            elevation: None,
+            est_heading: None,
+            est_lat: Some(51.001),
+            est_lng: Some(-0.1),
+            power: None,
+            shift_state: gear.map(str::to_owned),
+            range: None,
+            est_range: None,
+            heading: None,
+        }),
+        queued_at: Instant::now(),
+    }
+}
+
+/// One tick with a stream pump. Its read of car 1, if any, is sent at once and
+/// answered after ten seconds, and `frames` are queued one second into that time.
+/// The reply is handled as the Owner loop handles it.
+async fn park_tick(
+    bed: &mut PumpBed,
+    streams: &mut Vec<VehicleStreamRuntime>,
+    sender: &mpsc::Sender<StreamEvent>,
+    frames: Vec<(u64, i64, Option<&'static str>)>,
+    reply: Option<Value>,
+) {
+    let store = bed.store.clone();
+    let mut projection = HashMap::new();
+    let mut pending = StreamDrainResult::default();
+    let mut budget = DrainBudget::new(Instant::now());
+    let sender = sender.clone();
+    let request: TickFuture<'static> = Box::pin(async move {
+        let sent_at = Instant::now();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for (car, timestamp_ms, gear) in frames {
+            sender
+                .send(park_frame(car, timestamp_ms, gear))
+                .await
+                .expect("queue");
+        }
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        let result = match reply {
+            Some(fields) => {
+                let mut data = VehicleData::for_test(1, fields);
+                data.sent_at = Some(sent_at);
+                TickPayload::Data(data)
+            }
+            None => TickPayload::State("online".to_owned()),
+        };
+        (TickKey::Read(core_id(1)), Ok(result))
+    });
+    let mut run = bed.run();
+    drive_requests(
+        &mut run,
+        vec![request],
+        Some(StreamPump {
+            store: &store,
+            streams,
+            projection_car_ids: &mut projection,
+            pending: &mut pending,
+            budget: &mut budget,
+        }),
+        |run: &mut TickRun<'_>, _key, result, now| {
+            let vehicle = core_vehicle(1, "online");
+            let received_at_ms = current_epoch_millis()?;
+            match result? {
+                TickPayload::Data(snapshot) => {
+                    let reply = read_reply_phase(
+                        run.commit.store,
+                        run.scheduler,
+                        run.commit.provider,
+                        core_id(1),
+                        &snapshot,
+                        received_at_ms,
+                        false,
+                    );
+                    run.scheduler.vehicle_read_succeeded(core_id(1), reply, now);
+                    run.batch.admit_snapshot(
+                        SnapshotItem { vehicle, snapshot, received_at_ms },
+                        now,
+                    );
+                }
+                // Only a car with a fresh answer has its held reply stored.
+                _ => run
+                    .batch
+                    .admit_discoveries([vehicle], received_at_ms, now),
+            }
+            Ok(ReadFlow::Continue)
+        },
+    )
+    .await
+    .expect("tick");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_motion_frame_overtakes_an_undated_park_read() {
+    use ParkCase::*;
+    for case in [
+        NoFrame,
+        Overtaken,
+        FreshSibling,
+        NullGear,
+        Held,
+        FrameBeforeRead,
+        StationaryFrame,
+        OtherCar,
+        DatedPark,
+        UndatedCharging,
+        UndatedComplete,
+        OlderComplete,
+        NewerCharging,
+        LaterParkFrame,
+        LateMotionAfterPark,
+    ] {
+        let mut bed = PumpBed::new();
+        let (sender, receiver) = mpsc::channel(8);
+        let car = if case == OtherCar { 2 } else { 1 };
+        let mut streams = vec![VehicleStreamRuntime {
+            vehicle_id: core_id(car),
+            power_gate: Arc::new(StreamPowerGate::default()),
+            sensitive_access_failure: Arc::new(AtomicBool::new(false)),
+            events: receiver,
+            _shutdown: None,
+            quiet: None,
+            task: None,
+            held_frame: None,
+        }];
+        let t0 = current_epoch_millis().expect("clock") - 60_000;
+        let driving = json!({"drive_state": {
+            "timestamp": t0, "shift_state": "D", "speed": 30,
+            "latitude": 51.0, "longitude": -0.1
+        }});
+        park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving)).await;
+
+        let gear = if case == NullGear { Value::Null } else { json!("P") };
+        let mut park = json!({
+            "drive_state": {
+                "shift_state": gear, "speed": null, "latitude": 51.0, "longitude": -0.1
+            },
+            "charge_state": {
+                "battery_level": 55, "usable_battery_level": 54,
+                "battery_range": 200.0, "charging_state": "Disconnected"
+            }
+        });
+        let now_ms = current_epoch_millis().expect("clock");
+        if case == FreshSibling {
+            park["charge_state"]["timestamp"] = json!(now_ms);
+        }
+        if case == DatedPark {
+            park["drive_state"]["timestamp"] = json!(now_ms);
+        }
+        let charging = match case {
+            UndatedCharging => Some(("Charging", None)),
+            UndatedComplete => Some(("Complete", None)),
+            OlderComplete => Some(("Complete", Some(t0 + 5_000))),
+            NewerCharging => Some(("Charging", Some(now_ms))),
+            _ => None,
+        };
+        if let Some((state, at)) = charging {
+            park["charge_state"]["charging_state"] = json!(state);
+            park["charge_state"]["conn_charge_cable"] = json!("IEC");
+            park["charge_state"]["charger_power"] = json!(11);
+            park["charge_state"]["time_to_full_charge"] = json!(1.5);
+            if let Some(at) = at {
+                park["charge_state"]["timestamp"] = json!(at);
+            }
+        }
+        let motion = (car, t0 + 10_000, Some("D"));
+        let parked = (car, t0 + 20_000, Some("P"));
+        let frames = match case {
+            NoFrame => Vec::new(),
+            StationaryFrame => vec![(car, t0 + 10_000, None)],
+            LaterParkFrame => vec![motion, parked],
+            LateMotionAfterPark => vec![parked, motion],
+            _ => vec![motion],
+        };
+        match case {
+            Held => {
+                // The reply was read, its transaction was refused, and the frame
+                // was stored before the retry.
+                let mut data = VehicleData::for_test(1, park);
+                data.sent_at = Some(Instant::now());
+                let mut batch = TickBatch::default();
+                batch.admit_snapshot(
+                    SnapshotItem {
+                        vehicle: core_vehicle(1, "online"),
+                        snapshot: data,
+                        received_at_ms: now_ms,
+                    },
+                    Instant::now(),
+                );
+                bed.scheduler.hold_failed_polls(batch, PollCapacity::BUSY);
+                park_tick(&mut bed, &mut streams, &sender, frames, None).await;
+            }
+            FrameBeforeRead => {
+                // Queued before the read is sent, stored while it is in flight.
+                let (car, timestamp_ms, gear) = motion;
+                sender
+                    .send(park_frame(car, timestamp_ms, gear))
+                    .await
+                    .expect("queue");
+                tokio::time::advance(Duration::from_millis(1)).await;
+                park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(park)).await;
+            }
+            _ => park_tick(&mut bed, &mut streams, &sender, frames, Some(park)).await,
+        }
+
+        let hub = bed.identities.entries[&core_id(1)].registered.hub_id;
+        let record = bed
+            .store
+            .load_lifecycle_state(hub)
+            .expect("lifecycle query")
+            .expect("lifecycle state");
+        let mut state = OpenSessionState::decode(&record.open_session_json).expect("session");
+        let overtaken = matches!(
+            case,
+            Overtaken
+                | FreshSibling
+                | NullGear
+                | Held
+                | UndatedCharging
+                | UndatedComplete
+                | OlderComplete
+                | NewerCharging
+        );
+        // Charging dated after the motion is newer evidence and ends the drive.
+        let kept = overtaken && case != NewerCharging;
+        assert_eq!(state.open_drive.is_some(), kept, "{case:?}");
+        assert_eq!(state.open_charge.is_some(), case == NewerCharging, "{case:?}");
+        if matches!(case, UndatedCharging | UndatedComplete) {
+            assert_eq!(state.last_charge_timestamp_ms, None, "{case:?}");
+        }
+        // A charge group dated before the motion is older than the frame's
+        // battery reading, so that reading and its time stand.
+        let older_battery = case == OlderComplete;
+        if older_battery {
+            assert_eq!(state.last_battery_fact_ms, Some(t0 + 10_000), "{case:?}");
+        } else {
+            assert!(
+                state.last_battery_fact_ms > Some(t0 + 10_000),
+                "{case:?}: the sibling is kept"
+            );
+        }
+        let observations = bed
+            .store
+            .current_observations_for_vehicle(hub)
+            .expect("current rows");
+        let stored = observations
+            .iter()
+            .find(|row| row.payload["record_type"] == "owner_api_vehicle_data_v1")
+            .expect("stored reply");
+        assert_eq!(
+            crate::lifecycle::drive_group_overtaken(&stored.payload),
+            overtaken,
+            "{case:?}"
+        );
+        assert_eq!(
+            stored.payload["provider_raw_json"]["response"]["charge_state"]["battery_level"],
+            55,
+            "{case:?}"
+        );
+        let summary = crate::current_state::build_current_vehicle_summary(
+            hub,
+            &observations,
+            None,
+            Some(&record),
+            None,
+            current_epoch_millis().expect("clock"),
+            600_000,
+        );
+        // A plug as old as the Park is not shown; newer charging is.
+        let (shown, cable) = match case {
+            UndatedCharging | UndatedComplete | OlderComplete => (None, None),
+            NewerCharging => (Some("Charging"), Some(true)),
+            _ => (Some("Disconnected"), Some(false)),
+        };
+        assert_eq!(summary.charging_state.as_deref(), shown, "{case:?}");
+        assert_eq!(summary.charge_cable_connected, cable, "{case:?}");
+        assert_eq!(summary.charger_power.is_some(), case == NewerCharging, "{case:?}");
+        assert_eq!(summary.time_to_full_charge.is_some(), case == NewerCharging, "{case:?}");
+        let level = if older_battery { 80 } else { 55 };
+        assert_eq!(summary.battery_level, Some(level), "{case:?}");
+        assert_eq!(summary.usable_battery_level, Some(54), "{case:?}");
+        assert!(summary.battery_range_km.is_some(), "{case:?}");
+        if !kept {
+            continue;
+        }
+        assert_eq!(
+            stored.payload["provider_raw_json"]["response"]["drive_state"]["shift_state"],
+            gear,
+            "the provider's answer is unchanged"
+        );
+        assert_eq!(summary.shift_state.as_deref(), Some("D"), "{case:?}");
+        if case != Held {
+            assert_eq!(bed.scheduler.vehicles[&core_id(1)].phase, PollPhase::Driving);
+        }
+        // The decision is in the row, so folding it again reaches the same result.
+        state.last_observation_id = stored.observation_id - 1;
+        let replayed = crate::lifecycle::apply_sample(
+            state,
+            record.car_id,
+            &crate::lifecycle::LifecycleSample {
+                observation_id: stored.observation_id,
+                observed_at_ms: stored.observed_at_ms,
+                vehicle_state: "online".to_owned(),
+                payload: stored.payload.clone(),
+            },
+        )
+        .expect("replay");
+        assert!(replayed.state.open_drive.is_some(), "{case:?}");
+        assert!(replayed.state.open_charge.is_none(), "{case:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overtaken_park_read_keeps_the_right_poll_phase() {
+    let mut bed = PumpBed::new();
+    let (mut streams, sender) = idle_stream();
+    let t0 = current_epoch_millis().expect("clock") - 60_000;
+    let driving = json!({"drive_state": {"timestamp": t0, "shift_state": "D", "speed": 30}});
+    park_tick(&mut bed, &mut streams, &sender, Vec::new(), Some(driving)).await;
+    let hub = bed.identities.entries[&core_id(1)].registered.hub_id;
+    let car = bed.scheduler.vehicles.get_mut(&core_id(1)).expect("car");
+    // The loop names the car from its settings; the stored read is found by that name.
+    car.hub_id = Some(hub);
+    car.phase = PollPhase::Online;
+
+    let sent_at = Instant::now();
+    let note = |scheduler: &mut VehicleScheduler, timestamp_ms, gear| {
+        let StreamEvent::Telemetry { update, .. } = park_frame(1, timestamp_ms, Some(gear)) else {
+            unreachable!("a telemetry frame");
+        };
+        scheduler.note_stored_motion(core_id(1), &update, sent_at + Duration::from_secs(1));
+    };
+    note(&mut bed.scheduler, t0 + 10_000, "D");
+    let now_ms = current_epoch_millis().expect("clock");
+    let phase = |bed: &PumpBed, group: &str, value: Value, received_at_ms: i64| {
+        let mut fields = json!({"drive_state": {"shift_state": "P"}});
+        fields[group] = value;
+        let mut data = VehicleData::for_test(1, fields);
+        data.sent_at = Some(sent_at);
+        let reply = read_reply_phase(
+            &bed.store,
+            &bed.scheduler,
+            CollectorProvider::Legacy,
+            core_id(1),
+            &data,
+            received_at_ms,
+            false,
+        );
+        (reply.phase, reply.sleep_eligible)
+    };
+    let driving = (PollPhase::Driving, false);
+
+    let idle = json!({"charging_state": "Disconnected"});
+    assert_eq!(phase(&bed, "charge_state", idle.clone(), now_ms), driving);
+    // Storage discards an older reply, so it moves nothing and shows no use.
+    assert_eq!(
+        phase(&bed, "charge_state", idle, t0 - 1),
+        (PollPhase::Online, true)
+    );
+    let service = json!({"service_mode": true});
+    assert_eq!(
+        phase(&bed, "vehicle_state", service, now_ms).0,
+        PollPhase::Online
+    );
+    for (state, at, expected) in [
+        ("Charging", None, PollPhase::Driving),
+        ("Charging", Some(t0 + 5_000), PollPhase::Driving),
+        ("Charging", Some(now_ms), PollPhase::Charging),
+        ("Complete", Some(now_ms), PollPhase::Online),
+    ] {
+        let charge = json!({"charging_state": state, "timestamp": at});
+        assert_eq!(
+            phase(&bed, "charge_state", charge, now_ms).0,
+            expected,
+            "{state} {at:?}"
+        );
+    }
+    let installing = json!({"software_update": {"status": "installing"}});
+    assert_eq!(
+        phase(&bed, "vehicle_state", installing.clone(), now_ms),
+        driving,
+        "the drive is still open"
+    );
+    note(&mut bed.scheduler, t0 + 20_000, "P");
+    // A late frame that fills the gap before the P does not bring the note back.
+    note(&mut bed.scheduler, t0 + 15_000, "D");
+    assert_eq!(
+        phase(&bed, "vehicle_state", installing, now_ms).0,
+        PollPhase::Updating
+    );
+}
+
+// ---- A reply keeps its arrival time across the drain ------------------------------
+
+/// Car 1's undated Park arrives at `t0`. The drain before it waits on car 2's write
+/// for 20 s of the scheduler's clock, and car 1's motion is queued 5 s into that wait.
+#[tokio::test(start_paused = true)]
+async fn an_undated_park_is_dated_before_the_drain_waits_on_another_car() {
+    for key in [
+        TickKey::Read(core_id(1)),
+        TickKey::Probe(core_id(1), ProbeKind::Read),
+    ] {
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        SUPERVISED_COLLECTOR_TEST_SEAM
+            .scope(seam.clone(), async {
+                let mut bed = PumpBed::new();
+                let t0 = current_epoch_millis().expect("clock");
+                let clock = ManualClock::new(Instant::now(), t0);
+                bed.scheduler.clock = clock.clone();
+                let (mut streams, first) = idle_stream();
+                let (mut other, second) = idle_stream();
+                other[0].vehicle_id = core_id(2);
+                streams.append(&mut other);
+
+                // Store both cars, and open a drive for car 1.
+                let mut run = bed.run();
+                run.batch.admit_discoveries(
+                    [core_vehicle(2, "online")],
+                    t0 - 60_000,
+                    Instant::now(),
+                );
+                run.batch.admit_snapshot(
+                    SnapshotItem {
+                        vehicle: core_vehicle(1, "online"),
+                        snapshot: VehicleData::for_test(
+                            1,
+                            json!({"drive_state": {
+                                "timestamp": t0 - 60_000, "shift_state": "D", "speed": 30,
+                                "latitude": 51.0, "longitude": -0.1
+                            }}),
+                        ),
+                        received_at_ms: t0 - 60_000,
+                    },
+                    Instant::now(),
+                );
+                run.commit_now(clock.mono_now()).await.expect("setup");
+
+                let waited = Arc::new(AtomicBool::new(false));
+                let (hook_waited, hook_clock, motion) =
+                    (Arc::clone(&waited), clock.clone(), first.clone());
+                seam.set_stream_commit_hook(Arc::new(move || {
+                    if !hook_waited.swap(true, Ordering::SeqCst) {
+                        hook_clock.advance(Duration::from_secs(5));
+                        motion
+                            .try_send(park_frame(1, t0 + 5_000, Some("D")))
+                            .expect("queue");
+                        hook_clock.advance(Duration::from_secs(15));
+                    }
+                }));
+                // Clones go to the request: the queues must stay open after it.
+                let (car_one, car_two) = (first.clone(), second.clone());
+                let request: TickFuture<'static> = Box::pin(async move {
+                    let sent_at = Instant::now();
+                    // Between two drain deadlines, so no earlier drain takes these.
+                    tokio::time::sleep(Duration::from_millis(1_050)).await;
+                    car_one.try_send(StreamEvent::Healthy).expect("queue");
+                    car_two
+                        .try_send(park_frame(2, t0 - 1_000, Some("D")))
+                        .expect("queue");
+                    let mut data = VehicleData::for_test(
+                        1,
+                        json!({"drive_state": {
+                            "shift_state": "P", "speed": null,
+                            "latitude": 51.0, "longitude": -0.1
+                        }}),
+                    );
+                    data.sent_at = Some(sent_at);
+                    (key, Ok(TickPayload::Data(data)))
+                });
+                let store = bed.store.clone();
+                let mut projection = HashMap::new();
+                let mut pending = StreamDrainResult::default();
+                let mut budget = DrainBudget::new(Instant::now());
+                let mut run = bed.run();
+                drive_requests(
+                    &mut run,
+                    vec![request],
+                    Some(StreamPump {
+                        store: &store,
+                        streams: &mut streams,
+                        projection_car_ids: &mut projection,
+                        pending: &mut pending,
+                        budget: &mut budget,
+                    }),
+                    |run: &mut TickRun<'_>, _key, result, now| {
+                        let TickPayload::Data(snapshot) = result? else {
+                            panic!("a read result");
+                        };
+                        let received_at_ms = run.reply_received_at_ms()?;
+                        let vehicle = core_vehicle(1, "online");
+                        run.batch.admit_snapshot(
+                            SnapshotItem { vehicle, snapshot, received_at_ms },
+                            now,
+                        );
+                        Ok(ReadFlow::Continue)
+                    },
+                )
+                .await
+                .expect("tick");
+                assert!(waited.load(Ordering::SeqCst), "{key:?}: drained before the reply");
+                drain_stream_events(&bed.store, &mut bed.scheduler, &mut streams)
+                    .await
+                    .expect("drain");
+
+                let hub = bed.identities.entries[&core_id(1)].registered.hub_id;
+                let observations = bed
+                    .store
+                    .current_observations_for_vehicle(hub)
+                    .expect("current rows");
+                let reply = observations
+                    .iter()
+                    .find(|row| row.payload["record_type"] == "owner_api_vehicle_data_v1")
+                    .expect("stored reply");
+                assert_eq!(reply.observed_at_ms, t0, "{key:?}");
+                assert!(
+                    observations.iter().any(|row| row.observed_at_ms == t0 + 5_000),
+                    "{key:?}: the motion is kept"
+                );
+                let record = bed
+                    .store
+                    .load_lifecycle_state(hub)
+                    .expect("lifecycle query")
+                    .expect("lifecycle state");
+                let state =
+                    OpenSessionState::decode(&record.open_session_json).expect("session");
+                assert!(state.open_drive.is_some(), "{key:?}");
+            })
+            .await;
+    }
+}
