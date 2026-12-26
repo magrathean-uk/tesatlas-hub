@@ -35,7 +35,7 @@ fn position_from_sample(
         battery_level: sample.battery_level,
         usable_battery_level: sample.usable_battery_level,
         elevation: sample.elevation,
-        odometer: sample.odometer,
+        odometer: sample.odometer.filter(|_| !sample.position_odometer_stale),
         ideal_battery_range_km: sample.ideal_range_km,
         est_battery_range_km: sample.est_range_km,
         rated_battery_range_km: sample.rated_range_km,
@@ -2787,7 +2787,7 @@ fn parked_snapshot_step(state: &mut OpenSessionState, observation: &Observation<
         seen_at_ms = seen_at_ms.max(parsed.charge_timestamp_ms);
     }
     if fresh.odometer {
-        seen_at_ms = seen_at_ms.max(parsed.vehicle_timestamp_ms);
+        seen_at_ms = seen_at_ms.max(parsed.odometer_time_ms());
     }
     if fresh.position {
         seen_at_ms = seen_at_ms.max(parsed.drive_timestamp_ms);

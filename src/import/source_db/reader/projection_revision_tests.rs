@@ -923,6 +923,13 @@ const LEDGER: &[Pin] = &[
         sources: "9eefe5b4eba75c90566f122ec1aea00100cddc41d30f0f8a86c720390d3733e0",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 9,
+        sources: "788ce248f80356ca58befd75420d924115cfa241238f814242724e949e545b14",
+        decision: Decision::NoOutputChange(
+            "Fleet replay now dates an odometer by its own reading when it creates a new observation. Earlier observations and stored drives are unchanged. Importing and publishing the same recorder rows still gives the same result.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1039,6 +1046,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "cba50375461daefa890a1910fb208b72fa99ea4ffcb152b77ea69d6d7660aa50",
     "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
     "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
+    "9f307cb63bb7d0afef12f00ad8a743b3ae2744534baf9ee6545bab400cfda055",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -399,3 +399,245 @@ fn replay_settled_holds_a_reading_after_a_silence_for_its_connection() {
     assert_eq!(state["drive_state"]["shift_state"], Value::Null);
     assert_eq!(state["vehicle_state"]["odometer"], Value::Null);
 }
+
+/// When D is stated, after forty minutes in Park.
+const DEPARTURE: i64 = T0 + 42 * MINUTE;
+
+fn tyre(at: i64) -> Vec<u8> {
+    signals(at, json!({"TpmsPressureFl": number(2.9)}))
+}
+
+/// Parked at 1000 miles with only climate data, across one brief reconnection,
+/// then one mile at 30 mph from the first odometer of the drive, 1012 miles.
+/// `tyre_at` is the time of a tyre pressure relative to D.
+fn drive_after_a_long_park(tyre_at: Option<i64>, first_miles: f64) -> Vec<Vec<u8>> {
+    let mut recording = vec![
+        link(T0 - SECOND, "CONNECTED", "a"),
+        signals(T0, json!({"Gear": gear("P"), "Odometer": number(1000.0)})),
+    ];
+    recording.extend((1..=8).map(|step| later(T0 + step * 5 * MINUTE)));
+    recording.push(link(T0 + 21 * MINUTE, "DISCONNECTED", "a"));
+    recording.push(link(T0 + 21 * MINUTE + 20 * SECOND, "CONNECTED", "b"));
+    recording.push(signals(DEPARTURE, json!({"Gear": gear("D")})));
+    recording.extend(tyre_at.map(|offset| tyre(DEPARTURE + offset)));
+    for (step, miles) in [first_miles, 1012.5, 1013.0].into_iter().enumerate() {
+        let step = step as i64;
+        recording.push(signals(
+            DEPARTURE + 25 * SECOND + step * MINUTE,
+            json!({"Location": place(step), "VehicleSpeed": number(30.0),
+                   "Odometer": number(miles)}),
+        ));
+    }
+    recording.push(signals(
+        DEPARTURE + 3 * MINUTE,
+        json!({"Gear": gear("P"), "VehicleSpeed": number(0.0)}),
+    ));
+    recording.sort_by_key(|bytes| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["timestamp_ms"].as_i64()
+    });
+    recording
+}
+
+fn assert_one_mile(stored: &Stored, case: &str) {
+    assert_eq!(stored.drives.len(), 1, "{case}: {:?}", stored.drives);
+    let drive = &stored.drives[0];
+    assert_eq!(drive["start_date_ms"], DEPARTURE, "{case}");
+    assert_eq!(drive["end_date_ms"], DEPARTURE + 3 * MINUTE, "{case}");
+    let distance = drive["distance_km"].as_f64().unwrap();
+    assert!((distance - 1.609344).abs() < 1e-6, "{case}: {distance} km");
+}
+
+/// One mile in one replay, on a repeat, after a restart before the first new
+/// odometer, and settled then finished. Speed and points are those of the same
+/// drive without a tyre pressure.
+fn assert_a_one_mile_drive(recording: &[Vec<u8>]) {
+    let (home, _, whole) = run(recording);
+    assert_one_mile(&whole, "whole");
+    let (_control_home, _, control) = run(&drive_after_a_long_park(None, 1012.0));
+    assert_eq!(whole.positions.len(), control.positions.len());
+    assert_eq!(whole.drives[0]["speed_max"], control.drives[0]["speed_max"]);
+    assert_changes_nothing(recording, &store_dir(&home));
+
+    let restarted = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&restarted);
+    let cut = recording.len() - 4;
+    replay(&recording[..cut], &data_dir).unwrap();
+    let report = replay(recording, &data_dir).unwrap();
+    assert_one_mile(&stored(&data_dir, &report), "restarted");
+
+    let growing = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&growing);
+    let mut export = recording.to_vec();
+    export.push(later(DEPARTURE + 5 * MINUTE));
+    let report = replay_settled(&export, &data_dir).unwrap();
+    assert_one_mile(&stored(&data_dir, &report), "settled");
+    let report = replay(&export, &data_dir).unwrap();
+    assert_one_mile(&stored(&data_dir, &report), "finished");
+}
+
+#[test]
+fn odometer_age_a_new_value_alone_measures_one_mile() {
+    assert_a_one_mile_drive(&drive_after_a_long_park(None, 1012.0));
+}
+
+#[test]
+fn odometer_age_a_tyre_pressure_after_d_does_not_renew_it() {
+    assert_a_one_mile_drive(&drive_after_a_long_park(Some(10 * SECOND), 1012.0));
+}
+
+#[test]
+fn odometer_age_a_tyre_pressure_before_d_does_not_renew_it() {
+    assert_a_one_mile_drive(&drive_after_a_long_park(Some(-10 * SECOND), 1012.0));
+}
+
+#[test]
+fn odometer_age_a_value_measured_within_ten_minutes_starts_the_drive() {
+    // Measured five minutes before D. The first value in D is 0.2 miles on, so
+    // one mile needs the earlier one.
+    for tyre_at in [None, Some(-10 * SECOND), Some(10 * SECOND)] {
+        let mut recording = drive_after_a_long_park(tyre_at, 1012.2);
+        // The replay sorts by time.
+        recording.push(signals(DEPARTURE - 5 * MINUTE, json!({"Odometer": number(1012.0)})));
+        let (_home, _, stored) = run(&recording);
+        assert_one_mile(&stored, &format!("{tyre_at:?}"));
+    }
+}
+
+#[test]
+fn odometer_age_the_old_value_stays_current_until_a_new_one() {
+    for tyre_at in [None, Some(-10 * SECOND), Some(10 * SECOND)] {
+        let recording = drive_after_a_long_park(tyre_at, 1012.0);
+        // All but the three readings of the drive and its Park.
+        let (home, report, _) = run(&recording[..recording.len() - 4]);
+        let state = latest(&store_dir(&home), &report);
+        assert_eq!(state["vehicle_state"]["odometer"], 1000.0, "{tyre_at:?}");
+    }
+}
+
+/// The lifecycle state as stored.
+fn session(connection: &rusqlite::Connection) -> Value {
+    let bytes: Vec<u8> = connection
+        .query_row("SELECT open_session_json FROM vehicle_lifecycle_state", [], |row| row.get(0))
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Leave the store as it was committed before rows had an odometer time: no
+/// hint in any row, and the odometer dated by its vehicle group at `group_ms`.
+fn make_unhinted(data_dir: &Path, group_ms: i64) {
+    let store = HubStore::initialize(data_dir).unwrap();
+    let connection = store.open().unwrap();
+    for table in ["raw_observations", "current_observations"] {
+        let rows: Vec<(i64, String)> = connection
+            .prepare(&format!("SELECT observation_id, payload_json FROM {table}"))
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut hinted = 0;
+        for (id, payload) in rows {
+            let mut payload: Value = serde_json::from_str(&payload).unwrap();
+            hinted += usize::from(
+                payload.as_object_mut().unwrap().remove(ODOMETER_TIME_KEY).is_some(),
+            );
+            let payload = serde_json::to_string(&payload).unwrap();
+            connection
+                .execute(
+                    &format!(
+                        "UPDATE {table} SET payload_json = ?1, payload_sha256 = ?2
+                          WHERE observation_id = ?3"
+                    ),
+                    rusqlite::params![payload, Sha256::digest(&payload).as_slice(), id],
+                )
+                .unwrap();
+        }
+        assert!(hinted > 0, "{table}");
+    }
+    let mut state = session(&connection);
+    assert_eq!(state["last_odometer_fact_ms"], T0);
+    assert_eq!(state["parked_snapshot"]["seen_at_ms"], T0);
+    state["last_odometer_fact_ms"] = json!(group_ms);
+    state["parked_snapshot"]["seen_at_ms"] = json!(group_ms);
+    connection
+        .execute(
+            "UPDATE vehicle_lifecycle_state SET open_session_json = ?1",
+            [serde_json::to_vec(&state).unwrap()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn odometer_age_an_unhinted_store_is_repeated_and_then_takes_a_new_value() {
+    let mut recording = drive_after_a_long_park(Some(-10 * SECOND), 1012.0);
+    // Up to the tyre pressure, which renewed the vehicle group and not the odometer.
+    recording.truncate(recording.len() - 5);
+    let (home, _, _) = run(&recording);
+    let data_dir = store_dir(&home);
+    make_unhinted(&data_dir, DEPARTURE - 10 * SECOND);
+
+    assert_changes_nothing(&recording, &data_dir);
+    assert_changes_nothing(&recording[..recording.len() - 1], &data_dir);
+    let before = everything(&data_dir);
+
+    let at = DEPARTURE + MINUTE;
+    recording.push(signals(at, json!({"Odometer": number(1012.0)})));
+    let report = replay(&recording, &data_dir).unwrap();
+    assert_eq!(report.observations_inserted, 1);
+    assert_eq!(latest(&data_dir, &report)["vehicle_state"]["odometer"], 1012.0);
+    // Every row from before is still there as it was.
+    let after = everything(&data_dir);
+    let raw = |tables: &[(&str, Vec<String>)]| {
+        tables.iter().find(|(name, _)| *name == "raw_observations").unwrap().1.clone()
+    };
+    assert_eq!(raw(&after).len(), raw(&before).len() + 1);
+    assert!(raw(&before).iter().all(|row| raw(&after).contains(row)));
+    let state = session(&HubStore::initialize(&data_dir).unwrap().open().unwrap());
+    assert_eq!(state["last_odometer_fact_ms"], at);
+    let kept = state["parked_snapshot"]["odometer_km"].as_f64().unwrap();
+    assert!((kept - 1012.0 * 1.609344).abs() < 1e-6, "{kept}");
+    assert_changes_nothing(&recording, &data_dir);
+}
+
+#[test]
+fn odometer_age_an_unhinted_store_keeps_a_paused_charge_whole() {
+    let start = T0 + 40 * MINUTE;
+    let end = start + 26 * MINUTE;
+    let mut recording = vec![
+        signals(T0, json!({"Gear": gear("P"), "Odometer": number(1000.0)})),
+        tyre(T0 + 30 * MINUTE),
+    ];
+    let (home, _, _) = run(&recording);
+    let data_dir = store_dir(&home);
+    make_unhinted(&data_dir, T0 + 30 * MINUTE);
+
+    // No odometer and no movement from here, and nothing for 14 minutes of the pause.
+    let charging = |step: i64, name: &str, kwh: f64| {
+        signals(
+            start + step * MINUTE,
+            json!({"DetailedChargeState": detailed(name), "DCChargingEnergyIn": number(kwh),
+                   "ACChargingPower": number(7.0)}),
+        )
+    };
+    recording.extend((0..=5).map(|step| charging(step, "Charging", step as f64 / 10.0)));
+    recording.push(charging(6, "Stopped", 0.6));
+    recording.extend((20..=25).map(|step| charging(step, "Charging", (step - 13) as f64 / 10.0)));
+    recording.push(charging(26, "Complete", 1.3));
+
+    let (_control_home, control_report, control) = run(&recording);
+    let report = replay(&recording, &data_dir).unwrap();
+    let upgraded = stored(&data_dir, &report);
+    for (case, report, stored) in
+        [("fresh", &control_report, &control), ("unhinted", &report, &upgraded)]
+    {
+        assert_eq!(stored.charges.len(), 1, "{case}: {:?}", stored.charges);
+        assert_eq!(report.charges_closed, 1, "{case}");
+        let charge = &stored.charges[0];
+        assert_eq!(charge["start_date_ms"], start, "{case}");
+        assert_eq!(charge["end_date_ms"], end, "{case}");
+        let added = charge["charge_energy_added"].as_f64().unwrap();
+        assert!((added - 1.3).abs() < 1e-9, "{case}: {added}");
+    }
+    assert_eq!(upgraded.samples.len(), control.samples.len());
+    assert_changes_nothing(&recording, &data_dir);
+}
