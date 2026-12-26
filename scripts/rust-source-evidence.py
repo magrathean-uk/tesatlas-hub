@@ -86,17 +86,35 @@ def sha256_file(path: Path, label: str, maximum: int) -> tuple[str, int]:
     return sha256_bytes(data), len(data)
 
 
+def cargo_output_folders(release: Path) -> list[Path]:
+    """The folders of release/ in which Cargo keeps the executables it built."""
+    label = "offline Cargo output directory"
+    folders = []
+    # Older Cargo keeps every executable in deps/, with a hash in its name.
+    if os.path.lexists(release / "deps"):
+        folders.append(real_directory(release / "deps", label))
+    # Newer Cargo, 1.100.1 for one, keeps each in build/PACKAGE/HASH/out/.
+    if os.path.lexists(release / "build"):
+        for package in real_directory(release / "build", label).iterdir():
+            for unit in real_directory(package, label).iterdir():
+                if re.fullmatch(r"[0-9a-f]{16}", unit.name) and os.path.lexists(unit / "out"):
+                    folders.append(real_directory(real_directory(unit, label) / "out", label))
+    if not folders:
+        raise GateError(f"{label} is missing: {release}")
+    return folders
+
+
 def cargo_output_links(path: Path, metadata: os.stat_result) -> int:
-    """Cargo can hard-link the binary into release/ from its own deps/."""
+    """Cargo can hard-link the binary into release/ from its own output folder."""
     if metadata.st_nlink != 2:
         return 1
-    deps = real_directory(path.parent / "deps", "offline Cargo output directory")
     suffix = ".exe" if os.name == "nt" else ""
     stem = path.name.removesuffix(suffix).replace("-", "_")
-    name = re.compile(re.escape(stem) + r"-[0-9a-f]{16}" + re.escape(suffix))
-    for candidate in deps.iterdir():
-        if name.fullmatch(candidate.name) and os.path.samestat(metadata, os.lstat(candidate)):
-            return 2
+    name = re.compile(re.escape(stem) + r"(?:-[0-9a-f]{16})?" + re.escape(suffix))
+    for folder in cargo_output_folders(path.parent):
+        for candidate in folder.iterdir():
+            if name.fullmatch(candidate.name) and os.path.samestat(metadata, os.lstat(candidate)):
+                return 2
     return 1
 
 

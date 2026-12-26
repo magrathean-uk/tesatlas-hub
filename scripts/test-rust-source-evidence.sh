@@ -80,25 +80,29 @@ def rejected(function, *arguments):
 
 # Cargo itself can create exactly one second name for the built executable.
 # A source file or an arbitrary second name must still be refused.
-with tempfile.TemporaryDirectory(dir=tmp) as place:
-    import os
+# Older Cargo uses deps/, newer Cargo a folder of its own for each unit.
+for alias_path in (
+    "deps/test_bin-0123456789abcdef",
+    "build/test-bin/0123456789abcdef/out/test_bin",
+):
+    with tempfile.TemporaryDirectory(dir=tmp) as place:
+        import os
 
-    release = Path(place)
-    deps = release / "deps"
-    deps.mkdir()
-    target = release / "test-bin"
-    target.write_bytes(b"built")
-    alias = deps / "test_bin-0123456789abcdef"
-    os.link(target, alias)
-    def read_build():
-        return module.regular_bytes(target, "fixture", 10, cargo_output=True)
+        release = Path(place)
+        alias = release / alias_path
+        alias.parent.mkdir(parents=True)
+        target = release / "test-bin"
+        target.write_bytes(b"built")
+        os.link(target, alias)
+        def read_build():
+            return module.regular_bytes(target, "fixture", 10, cargo_output=True)
 
-    assert read_build() == b"built"
-    rejected(module.regular_bytes, target, "fixture", 10)
-    os.link(target, release / "unexpected")
-    rejected(read_build)
-    alias.unlink()
-    rejected(read_build)
+        assert read_build() == b"built"
+        rejected(module.regular_bytes, target, "fixture", 10)
+        os.link(target, release / "unexpected")
+        rejected(read_build)
+        alias.unlink()
+        rejected(read_build)
 
 # The authenticated registry tar header carries the executable flag.
 # Only read-only modes belong in the outer archive.
@@ -266,7 +270,7 @@ name = "rust-source-fixture"
 path = "src/main.rs"
 
 [dependencies]
-itoa = "=1.0.18"
+itoa = "=1.0.19"
 EOF
 cat >"$TMP/repo/src/main.rs" <<'EOF'
 fn main() {
@@ -285,7 +289,7 @@ spec = importlib.util.spec_from_file_location("rust_source_parser_python39", sys
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 _, registry, workspace = module.load_lock(Path(sys.argv[2]))
-assert [(item["name"], item["version"]) for item in registry] == [("itoa", "1.0.18")]
+assert [(item["name"], item["version"]) for item in registry] == [("itoa", "1.0.19")]
 assert workspace == [("rust-source-fixture", "0.1.0")]
 assert module.parse_root_manifest_identity(
     b'[package]\nname = "fixture"\nversion = "1.2.3-beta.4"\n'
@@ -352,15 +356,15 @@ inventory = json.loads((evidence / "rust-source-inventory.json").read_text())
 manifest = json.loads((evidence / "rust-source-evidence-manifest.json").read_text())
 assert inventory["dependency_count"] == 1
 assert inventory["packages"][0]["name"] == "itoa"
-assert inventory["packages"][0]["version"] == "1.0.18"
+assert inventory["packages"][0]["version"] == "1.0.19"
 assert manifest["offline_locked_build"]["passed"] is True
 assert manifest["offline_locked_build"]["command"] == [
     "cargo", "build", "--locked", "--offline", "--release", "--bin", "rust-source-fixture"
 ]
 with tarfile.open(evidence / "rust-vendored-sources.tar.gz", "r:gz") as archive:
     names = {member.name for member in archive}
-assert "crate-archives/itoa-1.0.18.crate" in names
-assert "vendor/itoa-1.0.18/.cargo-checksum.json" in names
+assert "crate-archives/itoa-1.0.19.crate" in names
+assert "vendor/itoa-1.0.19/.cargo-checksum.json" in names
 PY
 
 cp -R "$TMP/evidence-a" "$TMP/tampered"
@@ -400,7 +404,7 @@ try:
     archive = evidence / module.ARCHIVE_NAME
     module.extract_archive(archive.read_bytes(), work)
     crates = work / module.CRATE_ARCHIVE_DIRECTORY
-    locked = crates / "itoa-1.0.18.crate"
+    locked = crates / "itoa-1.0.19.crate"
     if operation == "omit":
         locked.unlink()
     elif operation == "extra":
@@ -541,7 +545,7 @@ name = "rust-source-member-fixture"
 path = "src/main.rs"
 
 [dependencies]
-itoa = "=1.0.18"
+itoa = "=1.0.19"
 member-fixture = { path = "member" }
 EOF
 }
@@ -593,13 +597,13 @@ assert spec.loader is not None
 spec.loader.exec_module(module)
 _, registry, workspace = module.load_lock(repo)
 assert workspace == [("member-fixture", "0.2.0"), ("rust-source-member-fixture", "0.1.0")]
-assert [(item["name"], item["version"]) for item in registry] == [("itoa", "1.0.18")]
+assert [(item["name"], item["version"]) for item in registry] == [("itoa", "1.0.19")]
 inventory = json.loads((evidence / module.INVENTORY_NAME).read_text())
 assert inventory["dependency_count"] == 1
 assert [item["name"] for item in inventory["packages"]] == ["itoa"]
 with tarfile.open(evidence / module.ARCHIVE_NAME, "r:gz") as archive:
     names = {member.name for member in archive}
-assert "vendor/itoa-1.0.18/.cargo-checksum.json" in names
+assert "vendor/itoa-1.0.19/.cargo-checksum.json" in names
 assert not any(
     name.startswith(("vendor/member-fixture", "crate-archives/member-fixture")) for name in names
 )
@@ -697,7 +701,7 @@ def metadata(member_manifest):
          "source": None, "manifest_path": str(repo / "Cargo.toml")},
         {"name": "member-fixture", "version": "0.2.0", "id": "member",
          "source": None, "manifest_path": str(member_manifest)},
-        {"name": "itoa", "version": "1.0.18", "id": "itoa",
+        {"name": "itoa", "version": "1.0.19", "id": "itoa",
          "source": module.CRATES_IO_SOURCE, "manifest_path": "/registry/itoa/Cargo.toml"},
     ]
     nodes = [{"id": item["id"]} for item in packages]
@@ -712,7 +716,7 @@ def run(member_manifest):
 assert run(repo / "member" / "Cargo.toml") == {
     ("rust-source-member-fixture", "0.1.0", None),
     ("member-fixture", "0.2.0", None),
-    ("itoa", "1.0.18", module.CRATES_IO_SOURCE),
+    ("itoa", "1.0.19", module.CRATES_IO_SOURCE),
 }
 for unlisted, reason in (
     (repo / "stray" / "Cargo.toml", "may be path packages"),

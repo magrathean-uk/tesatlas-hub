@@ -5,6 +5,16 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ## Unreleased
 
+### Toolchain and dependencies
+
+- The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
+  The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
+- The Home Assistant integration is now tested against Home Assistant 2026.12.3
+  with the official `pytest-homeassistant` plugin, and its Compose example pins
+  that version. The minimum version is still 2026.8.3 and is still tested.
+- SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
+  prepared map packs admits no newer SQLite writer.
+
 ### Mac app tests
 
 - The full Mac app test script now runs the tests in US English, as the focused

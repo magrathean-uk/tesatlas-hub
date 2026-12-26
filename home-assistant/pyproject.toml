@@ -7,20 +7,28 @@ requires-python = ">=3.14.2"
 license = "Apache-2.0"
 dependencies = []
 
+# Home Assistant publishes its own test plugin, pytest-homeassistant, from 2026.11.
+# It replaces pytest-homeassistant-custom-component, which ends at 2026.10.4. Each
+# plugin release belongs to one Home Assistant version, so raise the two together.
 [dependency-groups]
 dev = [
-    "homeassistant==2026.10.4",
-    "pytest-homeassistant-custom-component==0.13.375",
+    "homeassistant==2026.12.3",
+    "pytest-homeassistant==2026.12.3",
     "ruff==0.17.8",
 ]
-# The minimum Home Assistant declared in hacs.json, for the floor test run.
+# The minimum Home Assistant declared in hacs.json, for the floor test run. Its
+# plugin patches habluetooth, so that stays at the version Home Assistant pins.
 floor = [
+    "habluetooth==6.26.5",
     "homeassistant==2026.8.3",
     "pytest-homeassistant-custom-component==0.13.357",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Home Assistant installs its httpx alias before respx may be imported, so the plugin
+# of respx is off. The test plugins still use respx directly.
+addopts = ["-p", "no:respx"]
 pythonpath = ["."]
 testpaths = ["tests"]
 
@@ -39,8 +47,8 @@ override-dependencies = [
     "yarl>=1.25.1",
     "pillow==13.0.0",
     "pyjwt==2.15.1",
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "pyopenssl==26.5.1",
-    "uv==0.13.17",
+    "uv==0.14.0",
 ]
 conflicts = [[{ group = "dev" }, { group = "floor" }]]

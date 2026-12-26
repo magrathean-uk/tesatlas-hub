@@ -1,6 +1,6 @@
 # Home Assistant Container
 
-[compose.yaml](../../compose.yaml) is a minimal Linux Container example. It pins `ghcr.io/home-assistant/home-assistant:2026.8.3`, persists `ha-config`, mounts the component read-only and allows 60 seconds for shutdown. It is intended for isolated evaluation of this candidate.
+[compose.yaml](../../compose.yaml) is a minimal Linux Container example. It pins `ghcr.io/home-assistant/home-assistant:2026.12.3`, persists `ha-config`, mounts the component read-only and allows 60 seconds for shutdown. It is intended for isolated evaluation of this candidate.
 
 The example was written for the selected Debian 13 ARM64 lane. That is not a general support claim, and no acceptance record for a Container installation is kept here.
 
@@ -32,7 +32,7 @@ SSL_CERT_FILE: /config/tesatlas-private/ca-bundle.pem
 REQUESTS_CA_BUNDLE: /config/tesatlas-private/ca-bundle.pem
 ```
 
-Home Assistant 2026.8.3 uses `REQUESTS_CA_BUNDLE` for its managed HTTP context. Setting only `SSL_CERT_FILE` for a command-line probe does not establish that Home Assistant trusts the Hub. Do not replace the host trust store or use a bundle that drops the public roots.
+Home Assistant, in 2026.8.3 and in 2026.12.3, uses `REQUESTS_CA_BUNDLE` for its managed HTTP context. Setting only `SSL_CERT_FILE` for a command-line probe does not establish that Home Assistant trusts the Hub. Do not replace the host trust store or use a bundle that drops the public roots.
 
 After reviewing the configuration:
 

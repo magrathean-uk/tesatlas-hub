@@ -14,7 +14,6 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tesatlas_hub.client import (
     HubAuthenticationError,
@@ -32,6 +31,7 @@ from custom_components.tesatlas_hub.const import (
 from custom_components.tesatlas_hub.coordinator import TesatlasDataCoordinator
 from custom_components.tesatlas_hub.current_hub_client import CurrentHubClient
 from custom_components.tesatlas_hub.models import HubEndpoint, VehicleState
+from tests.ha_common import MockConfigEntry
 from tests.helpers import (
     FIXTURE_ACCESS_TOKEN,
     FIXTURE_DEVICE_ID,

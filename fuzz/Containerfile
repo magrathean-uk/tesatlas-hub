@@ -10,9 +10,9 @@
 #
 # The script copies the source into $FZ/repos, so the mount of the repo can stay read-only. FZ is
 # /work/fuzz inside the container.
-FROM ubuntu:24.04
+FROM ubuntu:26.10
 
-ARG NIGHTLY=nightly-2026-12-01
+ARG NIGHTLY=nightly-2026-12-26
 ARG CARGO_FUZZ_VERSION=0.13.2
 
 ENV DEBIAN_FRONTEND=noninteractive \

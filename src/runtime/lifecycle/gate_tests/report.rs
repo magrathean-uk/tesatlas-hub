@@ -355,13 +355,13 @@ fn interval_report(sessions: &[&ProcessGateFacts]) -> IntervalReport {
     let sum: i64 = sessions.iter().map(|s| s.facts.interval_ms_sum).sum();
     IntervalReport {
         intervals,
-        mean_ms: (intervals > 0).then(|| sum as f64 / intervals as f64),
+        mean_ms: (intervals > 0).then_some(sum as f64 / intervals as f64),
         long_intervals: sessions.iter().map(|s| s.facts.long_intervals).sum(),
     }
 }
 
 fn share(part: u64, whole: u64) -> Option<f64> {
-    (whole > 0).then(|| part as f64 / whole as f64)
+    (whole > 0).then_some(part as f64 / whole as f64)
 }
 
 fn g1(sessions: &[(&ProcessGateFacts, SessionClass)]) -> G1Report {
@@ -559,7 +559,7 @@ fn declines(sessions: &[(&ProcessGateFacts, SessionClass)]) -> DeclineReport {
         p95: at(0.95),
         maximum: figures.last().copied(),
         total_kwh: total,
-        decline_share: (added > 0.0).then(|| total / added),
+        decline_share: (added > 0.0).then_some(total / added),
     }
 }
 

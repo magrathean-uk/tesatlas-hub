@@ -929,8 +929,8 @@ impl PairImage {
     /// The image of a row about to be written under `generation`.
     pub(crate) fn of(row: &(Vec<u8>, Vec<u8>, i64, i64, Option<uuid::Uuid>, String, String), generation: Uuid) -> Self {
         Self {
-            access: row.0.as_slice().to_vec(),
-            refresh: row.1.as_slice().to_vec(),
+            access: row.0.to_vec(),
+            refresh: row.1.to_vec(),
             expires_at: row.2,
             next_refresh_at: row.3,
             generation,

@@ -478,7 +478,7 @@ pub(crate) async fn run_exchange(input: ExchangeInput) -> ExchangeResult {
         Ok(accepted) => accepted,
         Err(failure) => {
             let retry_after = retry_after_seconds(&answer.headers, env.now());
-            let pending = closing_for(failure.class, status, retry_after).and_then(&close);
+            let pending = closing_for(failure.class, status, retry_after).and_then(close);
             let mut result = ended(
                 ExchangeKind::Failed {
                     class: failure.class,
@@ -494,7 +494,7 @@ pub(crate) async fn run_exchange(input: ExchangeInput) -> ExchangeResult {
         }
     };
     if accepted.kind == AcceptedKind::NotRenewed {
-        let pending = closing_for(AttemptClass::NotRenewed, status, None).and_then(&close);
+        let pending = closing_for(AttemptClass::NotRenewed, status, None).and_then(close);
         let mut result = ended(
             ExchangeKind::Failed {
                 class: AttemptClass::NotRenewed,

@@ -278,11 +278,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn http_connection_policy_is_bounded() {
-        for input in [
-            b"GET /healthz HTTP/1.1\r\nHost: fixture\r\n".as_slice(),
-            b"PRI * ".as_slice(),
-            b"".as_slice(),
-            b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".as_slice(),
+        // The builder reports an unfinished exchange as an error. It ends a
+        // connection that never sent a byte without one, at the same deadline.
+        for (input, unfinished) in [
+            (b"GET /healthz HTTP/1.1\r\nHost: fixture\r\n".as_slice(), true),
+            (b"PRI * ".as_slice(), true),
+            (b"".as_slice(), false),
+            (b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".as_slice(), true),
         ] {
             // bind constructs a builder; serve is never called and no socket is opened.
             let mut server =
@@ -301,14 +303,20 @@ mod tests {
                 TokioIo::new(io),
                 TowerToHyperService::new(service),
             );
+            let started = tokio::time::Instant::now();
             let result = tokio::time::timeout(Duration::from_secs(61), connection).await;
             assert!(
                 result.is_ok(),
                 "connection outlives the resource-policy deadline"
             );
             assert!(
+                started.elapsed() >= READ_DEADLINE,
+                "connection ended before the resource-policy deadline"
+            );
+            assert_eq!(
                 result.unwrap().is_err(),
-                "an unfinished exchange must not succeed"
+                unfinished,
+                "an unfinished exchange must not succeed: {input:?}"
             );
             drop(peer);
         }

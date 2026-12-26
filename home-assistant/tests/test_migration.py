@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tesatlas_hub import async_migrate_entry
 from custom_components.tesatlas_hub.const import (
@@ -16,6 +15,7 @@ from custom_components.tesatlas_hub.const import (
     CONF_USE_TLS,
     DOMAIN,
 )
+from tests.ha_common import MockConfigEntry
 from tests.helpers import FIXTURE_ACCESS_TOKEN, FixtureHubClient
 
 

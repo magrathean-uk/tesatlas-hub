@@ -176,8 +176,8 @@ async fn due_refresh_rotates_encrypted_generation_receipt_and_restart_state() {
     let input_generation = initial
         .4
         .expect("initial credential generation");
-    let initial_access_ciphertext = initial.0.as_slice().to_vec();
-    let initial_refresh_ciphertext = initial.1.as_slice().to_vec();
+    let initial_access_ciphertext = initial.0.to_vec();
+    let initial_refresh_ciphertext = initial.1.to_vec();
 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&requests);
@@ -826,8 +826,8 @@ fn fleet_ledger(store: &HubStore) -> Option<FleetLedger> {
         .collect::<Result<Vec<_>, _>>()
         .expect("ledger rows read");
     Some(FleetLedger {
-        access: stored.0.as_slice().to_vec(),
-        refresh: stored.1.as_slice().to_vec(),
+        access: stored.0.to_vec(),
+        refresh: stored.1.to_vec(),
         generation: stored.4,
         expires_at: stored.2,
         next_refresh_at: stored.3,

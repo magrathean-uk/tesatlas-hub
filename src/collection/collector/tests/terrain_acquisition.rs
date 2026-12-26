@@ -1334,7 +1334,7 @@ async fn c9_st53_breaker() {
     }
     let mut state = half_open();
     {
-        let mut future = Box::pin(acquire_group(&mut state, &PendingSource, &allow, &clock, a));
+        let mut future = std::pin::pin!(acquire_group(&mut state, &PendingSource, &allow, &clock, a));
         assert!(futures_util::poll!(future.as_mut()).is_pending());
     }
     assert_eq!(
