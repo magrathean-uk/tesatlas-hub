@@ -1605,7 +1605,8 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
         let verifyText = labels(in: verify.window?.contentView).map(\.stringValue)
         XCTAssertTrue(verifyText.contains("Checking your Hub"))
-        XCTAssertTrue(verifyText.contains("Making sure everything is wired up correctly."))
+        XCTAssertTrue(verifyText.contains(HubL10n.text("hub.OnboardingWindowController.614.1932",
+                                                       fallback: "Making sure everything is wired up correctly.")))
         XCTAssertEqual(
             allViews(in: try XCTUnwrap(verify.window?.contentView)).filter {
                 $0.identifier?.rawValue == "onboarding.verify.row"

@@ -1176,6 +1176,7 @@ final class HubControllerTests: XCTestCase {
         let root = try XCTUnwrap(diagnostics.window?.contentView)
         let run = try XCTUnwrap(buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
 
+        let doctorTitle = HubL10n.text("hub.DiagnosticsWindowController.371.242", fallback: "Environment doctor")
         run.performClick(nil)
         // NSStackView detaches hidden arranged views; disclose the report before
         // finding its NSTextView through the visible view hierarchy.
@@ -1189,11 +1190,11 @@ final class HubControllerTests: XCTestCase {
                 $0.identifier?.rawValue == "hub.diagnostics.raw-report"
             }
             XCTAssertTrue(raw?.string.contains("old") == true)
-            XCTAssertTrue(self.labels(in: root).contains { $0.stringValue == "Environment doctor" })
+            XCTAssertTrue(self.labels(in: root).contains { $0.stringValue == doctorTitle })
             run.performClick(nil)
             XCTAssertEqual(raw?.string, "")
             XCTAssertTrue(raw?.enclosingScrollView?.isHidden == true)
-            XCTAssertFalse(self.labels(in: root).contains { $0.stringValue == "Environment doctor" })
+            XCTAssertFalse(self.labels(in: root).contains { $0.stringValue == doctorTitle })
             firstReport.fulfill()
         }
         wait(for: [firstReport], timeout: 1)
@@ -1775,8 +1776,13 @@ final class HubControllerTests: XCTestCase {
         let rendered = expectation(description: "accepted activity rendered")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             let text = self.labels(in: dashboard.window?.contentView).map(\.stringValue).joined(separator: " ")
-            XCTAssertTrue(text.contains("The Wake Vehicle command was accepted for One."))
-            XCTAssertFalse(text.contains("The Wake Vehicle command was accepted for Two."))
+            func accepted(for vehicle: String) -> String {
+                HubL10n.format("hub.HubPresentationState.77.1529",
+                               fallback: "The %1$@ command was accepted for %2$@.",
+                               arguments: ["Wake Vehicle", vehicle])
+            }
+            XCTAssertTrue(text.contains(accepted(for: "One")))
+            XCTAssertFalse(text.contains(accepted(for: "Two")))
             rendered.fulfill()
         }
         wait(for: [rendered], timeout: 1)
@@ -2393,7 +2399,8 @@ final class HubControllerTests: XCTestCase {
         snapshot.controlVehicleID = nil
         view.apply(snapshot: snapshot, enabled: true)
         let emptyText = labels(in: view).map(\.stringValue).joined(separator: " ")
-        XCTAssertTrue(emptyText.contains("No configured vehicles"))
+        XCTAssertTrue(emptyText.contains(HubL10n.text("hub.HubVehicleViews.376.1673",
+                                                      fallback: "No configured vehicles")))
         XCTAssertFalse(emptyText.contains("No connected vehicles"))
     }
 

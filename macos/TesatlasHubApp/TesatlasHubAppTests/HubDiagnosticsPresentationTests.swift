@@ -6,6 +6,10 @@ import XCTest
 
 @MainActor
 final class HubDiagnosticsPresentationTests: XCTestCase {
+    private var doctorTitle: String {
+        HubL10n.text("hub.DiagnosticsWindowController.371.242", fallback: "Environment doctor")
+    }
+
     func testParsesRealReportSectionsWithoutInventingChecks() {
         let report = """
         == doctor — Hub database, tokens, TLS, collector ==
@@ -22,7 +26,7 @@ final class HubDiagnosticsPresentationTests: XCTestCase {
 
         let rows = HubDiagnosticsPresentation.rows(from: report)
 
-        XCTAssertEqual(rows.map(\.title), ["Environment doctor", "Preflight", "Future check"])
+        XCTAssertEqual(rows.map(\.title), [doctorTitle, "Preflight", "Future check"])
         XCTAssertEqual(rows.map(\.outcome), [.passed, .failed, .passed])
         XCTAssertEqual(rows[0].detail, "Status: ok")
         XCTAssertEqual(rows[1].detail, "missing credentials")
@@ -41,7 +45,7 @@ final class HubDiagnosticsPresentationTests: XCTestCase {
         """
 
         XCTAssertEqual(HubDiagnosticsPresentation.rows(from: report), [
-            HubDiagnosticRow(title: "Environment doctor",
+            HubDiagnosticRow(title: doctorTitle,
                              detail: "Status: ok · Provider: fleet · Ready: yes",
                              outcome: .passed)
         ])
