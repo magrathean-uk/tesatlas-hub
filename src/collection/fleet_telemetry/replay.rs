@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::COMPLETE_STATE_VERSION;
 use super::accumulator::Accumulator;
 use super::connections;
-use super::decoder::{self, Envelope};
+use super::decoder::{self, Envelope, Record, Seen};
 use crate::collection::window::ledger::create_private_dir;
 use crate::db::{HubStore, ObservationInput, SourceDescriptor, StoreError, VehicleDescriptor};
 use crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT;
@@ -30,6 +30,9 @@ const CAR_ID: i64 = 1;
 /// seconds for the last readings of a charge and then 30 for a connection to
 /// open again.
 const SETTLE_MS: i64 = 60 * 1000;
+/// The most distinct UTC days [`count_signals`] accepts, enough for two months.
+pub const MAX_COUNTED_DAYS: usize = 62;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Error)]
 pub enum ReplayError {
@@ -61,6 +64,130 @@ pub struct ReplayReport {
     pub observations_inserted: usize,
     pub drives_closed: usize,
     pub charges_closed: usize,
+}
+
+/// Why [`count_signals`] failed.
+#[derive(Debug, Error)]
+pub enum SignalCountError {
+    #[error(transparent)]
+    Replay(#[from] ReplayError),
+    #[error("the envelopes cover more UTC days than can be counted")]
+    Days,
+    #[error("a signal count is too large")]
+    Overflow,
+}
+
+/// What was supplied to a replay. It holds counts, days and the names of
+/// signals the Hub uses, and nothing else from the envelopes. Entries are those
+/// of the parsed JSON. Parsing may already have collapsed duplicate keys of an
+/// object, while a list that repeats a signal name is refused.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SignalCounts {
+    /// All envelopes: `skipped`, `connectivity` and `data` together.
+    pub supplied: u64,
+    /// Alerts, errors and data records whose `data` is absent or null.
+    pub skipped: u64,
+    pub connectivity: u64,
+    pub data: u64,
+    /// Each UTC day of an envelope time, as days since 1970-01-01. A day can
+    /// have no entries.
+    pub days: BTreeMap<i64, DayCounts>,
+}
+
+/// The signal entries of one UTC day's data records.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DayCounts {
+    /// All entries, under any name.
+    pub entries: u64,
+    /// Those under names the Hub does not use.
+    pub unknown_entries: u64,
+    /// Those under names the Hub uses, by name.
+    pub fields: BTreeMap<&'static str, FieldCount>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FieldCount {
+    /// Times the name was in a data record, whatever its value.
+    pub entries: u64,
+    /// Those with a value the parser can read.
+    pub usable: u64,
+}
+
+impl SignalCounts {
+    /// `car` and `day` are those of the envelope being read.
+    fn add(
+        &mut self,
+        seen: Seen<'_>,
+        car: &mut Option<String>,
+        day: &mut i64,
+    ) -> Result<(), SignalCountError> {
+        match seen {
+            Seen::Header { vin, timestamp_ms } => {
+                if car.get_or_insert_with(|| vin.to_owned()) != vin {
+                    return Err(ReplayError::Vehicle.into());
+                }
+                *day = timestamp_ms.div_euclid(DAY_MS);
+                if self.days.len() == MAX_COUNTED_DAYS && !self.days.contains_key(day) {
+                    return Err(SignalCountError::Days);
+                }
+                self.days.entry(*day).or_default();
+            }
+            Seen::Entry { field, usable } => {
+                let total = self.days.entry(*day).or_default();
+                count(&mut total.entries, 1)?;
+                let Some(field) = field else {
+                    return count(&mut total.unknown_entries, 1);
+                };
+                let total = total.fields.entry(field).or_default();
+                count(&mut total.entries, 1)?;
+                count(&mut total.usable, u64::from(usable))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn count(total: &mut u64, more: u64) -> Result<(), SignalCountError> {
+    *total = total.checked_add(more).ok_or(SignalCountError::Overflow)?;
+    Ok(())
+}
+
+/// Count what `envelopes` supply, before unused names are discarded or repeats
+/// are reduced. It opens no store and changes nothing.
+///
+/// Every envelope is validated as for [`replay`], and every one, skipped ones
+/// included, must name the same car. A repeated delivery is counted each time.
+/// The order does not matter. Any failure returns no counts, as do more than
+/// [`MAX_COUNTED_DAYS`] distinct UTC days.
+///
+/// The counts cover this call only. For a growing export, give the whole export
+/// again and replace the earlier counts. Adding them would count messages twice.
+/// These figures cannot establish delivery, billing or a spending limit.
+pub fn count_signals<T: AsRef<[u8]>>(
+    envelopes: &[T],
+) -> Result<SignalCounts, SignalCountError> {
+    let mut counts = SignalCounts::default();
+    let mut car = None;
+    for envelope in envelopes {
+        let mut day = 0;
+        let mut failure = None;
+        let parsed = decoder::parse_seen(envelope.as_ref(), &mut |seen| {
+            if failure.is_none() {
+                failure = counts.add(seen, &mut car, &mut day).err();
+            }
+        })?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        count(&mut counts.supplied, 1)?;
+        let kind = match parsed.map(|envelope| envelope.record) {
+            None => &mut counts.skipped,
+            Some(Record::Connection { .. }) => &mut counts.connectivity,
+            Some(Record::Signals(_)) => &mut counts.data,
+        };
+        count(kind, 1)?;
+    }
+    Ok(counts)
 }
 
 /// Apply `envelopes` to the store in `data_dir`, which must be empty or made by

@@ -120,9 +120,27 @@ const SPECIAL: &[(&str, Kind)] = &[
     ("DCChargingPower", Kind::Number),
 ];
 
+/// What [`parse_seen`] reads before anything is discarded.
+pub(super) enum Seen<'a> {
+    /// The header of a valid envelope, of any kind.
+    Header { vin: &'a str, timestamp_ms: i64 },
+    /// One signal of a data record. `field` is `None` for a name the Hub does
+    /// not use.
+    Entry { field: Option<&'static str>, usable: bool },
+}
+
 /// Parse and validate one envelope. `None` is an alert or error record, which
 /// states nothing about drives or charges.
 pub(super) fn parse(input: &[u8]) -> Result<Option<Envelope>, ReplayError> {
+    parse_seen(input, &mut |_| {})
+}
+
+/// [`parse`], reporting what it reads. A later check can still refuse an
+/// envelope, so what was reported counts only if this succeeds.
+pub(super) fn parse_seen(
+    input: &[u8],
+    seen: &mut dyn FnMut(Seen<'_>),
+) -> Result<Option<Envelope>, ReplayError> {
     if input.len() > MAX_ENVELOPE_BYTES {
         return Err(ReplayError::Envelope);
     }
@@ -147,6 +165,7 @@ pub(super) fn parse(input: &[u8]) -> Result<Option<Envelope>, ReplayError> {
     {
         return Err(ReplayError::Envelope);
     }
+    seen(Seen::Header { vin: &wire.vin, timestamp_ms: wire.timestamp_ms });
     let tx_type: String = wire
         .tx_type
         .bytes()
@@ -154,7 +173,7 @@ pub(super) fn parse(input: &[u8]) -> Result<Option<Envelope>, ReplayError> {
         .map(|byte| char::from(byte.to_ascii_lowercase()))
         .collect();
     let record = match tx_type.as_str() {
-        "v" | "data" | "vehicledata" => match signals(&wire)? {
+        "v" | "data" | "vehicledata" => match signals(&wire, seen)? {
             Some(record) => record,
             None => return Ok(None),
         },
@@ -197,7 +216,10 @@ fn connection_id(payload: &Map<String, Value>) -> Option<String> {
 
 /// The known signals of one vehicle record. `data` is a map by signal name or
 /// a list of `key` and `value` pairs. `None` is a record without data.
-fn signals(wire: &WireEnvelope) -> Result<Option<Record>, ReplayError> {
+fn signals(
+    wire: &WireEnvelope,
+    seen: &mut dyn FnMut(Seen<'_>),
+) -> Result<Option<Record>, ReplayError> {
     if wire.payload.get("vin").is_some_and(|vin| vin.as_str() != Some(&wire.vin)) {
         return Err(ReplayError::Vehicle);
     }
@@ -216,25 +238,30 @@ fn signals(wire: &WireEnvelope) -> Result<Option<Record>, ReplayError> {
     if fields.len() > MAX_FIELDS {
         return Err(ReplayError::Envelope);
     }
-    let mut seen = BTreeSet::new();
+    let mut names = BTreeSet::new();
     let mut signals = Vec::new();
     for (name, value) in fields {
-        if name.len() > MAX_FIELD_NAME_BYTES || !seen.insert(name) {
+        if name.len() > MAX_FIELD_NAME_BYTES || !names.insert(name) {
             return Err(ReplayError::Envelope);
         }
         if name == "Location" {
-            signals.push((name.to_owned(), place(value)));
+            let signal = place(value);
+            seen(Seen::Entry { field: Some("Location"), usable: signal.is_some() });
+            signals.push((name.to_owned(), signal));
             continue;
         }
-        let kind = PLAIN
+        let known = PLAIN
             .iter()
             .find(|(known, ..)| *known == name)
-            .map(|(.., kind)| *kind)
-            .or_else(|| SPECIAL.iter().find(|(known, _)| *known == name).map(|(_, kind)| *kind));
+            .map(|(known, .., kind)| (*known, *kind))
+            .or_else(|| SPECIAL.iter().find(|(known, _)| *known == name).copied());
         // A signal the Hub does not use is left alone, whatever its shape.
-        if let Some(kind) = kind {
+        if let Some((field, kind)) = known {
             let signal = scalar(value, kind).filter(|signal| possible(name, signal));
+            seen(Seen::Entry { field: Some(field), usable: signal.is_some() });
             signals.push((name.to_owned(), signal));
+        } else {
+            seen(Seen::Entry { field: None, usable: false });
         }
     }
     signals.sort();

@@ -201,6 +201,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   into a new charge, and a charge stated again between two losses goes on. The
   drive also ends the charge when no charging state is known after a loss, so a
   counter sent again before the drive is not counted twice.
+- A library function now counts the recorded or synthetic Fleet Telemetry
+  messages it is given, with signal entries for each UTC day, to help compare
+  export settings. It writes nothing. The counts cannot establish what was
+  billed. The Hub has no command or setting for it. See
+  [Fleet Telemetry](../architecture/fleet-telemetry.md#counting-what-was-supplied).
 - `status` now says for each car whether its newest closed drives and charges can
   be fetched, since when not and why. `recording-check` prints this as a separate
   `delivery` field. Once any device is paired it judges every car that is not

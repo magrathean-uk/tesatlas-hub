@@ -181,3 +181,154 @@ fn replay_settled_creates_no_store_until_a_time_is_over_a_minute_old() {
     let report = replay_settled(&recording, &store_dir(&home)).unwrap();
     assert_eq!(report.observations_inserted, 1);
 }
+
+const DAY: i64 = 24 * 60 * MINUTE;
+
+fn field(entries: u64, usable: u64) -> FieldCount {
+    FieldCount { entries, usable }
+}
+
+#[test]
+fn count_signals_counts_entries_of_both_forms_by_utc_day() {
+    let midnight = (T0.div_euclid(DAY) + 1) * DAY;
+    let mapped = signals(
+        midnight - 1,
+        json!({
+            "Soc": number(50.0), "Gear": null, "VehicleSpeed": number(-1.0),
+            "Location": {"invalid": true}, "SyntheticUnused": 7, "soc": number(1.0),
+        }),
+    );
+    let listed = signals(
+        midnight,
+        json!([
+            {"key": "Soc", "value": number(51.0)},
+            {"key": "Gear", "value": gear("D")},
+            {"key": "Location", "value": place(1)},
+            {"key": "PackVoltage", "value": {"invalid": true}},
+            {"key": "SyntheticUnused", "value": null},
+            {"key": "SyntheticOther", "value": number(1.0)},
+        ]),
+    );
+    // Out of time order, and one delivery twice.
+    let recording = [
+        listed.clone(),
+        mapped,
+        listed,
+        status(midnight, "CONNECTED"),
+        envelope(midnight, "alerts", json!({})),
+        envelope(midnight, "errors", json!({})),
+        envelope(midnight, "V", json!({})),
+        envelope(midnight, "V", json!({"data": null})),
+        envelope(midnight + DAY, "alerts", json!({})),
+    ];
+    let counts = count_signals(&recording).unwrap();
+    assert_eq!(
+        (counts.supplied, counts.skipped, counts.connectivity, counts.data),
+        (9, 5, 1, 3)
+    );
+    let day = midnight / DAY;
+    let of_day = |entries, unknown_entries, fields: &[(&'static str, FieldCount)]| DayCounts {
+        entries,
+        unknown_entries,
+        fields: fields.iter().copied().collect(),
+    };
+    let expected = BTreeMap::from([
+        (
+            day - 1,
+            of_day(
+                6,
+                2,
+                &[
+                    ("Gear", field(1, 0)),
+                    ("Location", field(1, 0)),
+                    ("Soc", field(1, 1)),
+                    ("VehicleSpeed", field(1, 0)),
+                ],
+            ),
+        ),
+        (
+            day,
+            of_day(
+                12,
+                4,
+                &[
+                    ("Gear", field(2, 2)),
+                    ("Location", field(2, 2)),
+                    ("PackVoltage", field(2, 0)),
+                    ("Soc", field(2, 2)),
+                ],
+            ),
+        ),
+        // Only a skipped record.
+        (day + 1, of_day(0, 0, &[])),
+    ]);
+    assert_eq!(counts.days, expected);
+}
+
+#[test]
+fn count_signals_refuses_a_counter_overflow() {
+    let mut total = u64::MAX - 1;
+    count(&mut total, 1).unwrap();
+    assert!(matches!(count(&mut total, 1), Err(SignalCountError::Overflow)));
+    assert_eq!(total, u64::MAX);
+}
+
+#[test]
+fn count_signals_accepts_no_more_than_the_day_limit() {
+    assert_eq!(count_signals::<Vec<u8>>(&[]).unwrap(), SignalCounts::default());
+
+    let mut recording: Vec<_> = (0..MAX_COUNTED_DAYS as i64)
+        .map(|day| signals(T0 + day * DAY, json!({"Soc": number(50.0)})))
+        .collect();
+    recording.push(recording[0].clone());
+    let counts = count_signals(&recording).unwrap();
+    assert_eq!((counts.days.len(), counts.supplied), (MAX_COUNTED_DAYS, 63));
+
+    // A skipped record has a day too.
+    recording.push(envelope(T0 + MAX_COUNTED_DAYS as i64 * DAY, "alerts", json!({})));
+    assert!(matches!(count_signals(&recording), Err(SignalCountError::Days)));
+}
+
+#[test]
+fn count_signals_fails_whole_and_shows_nothing_supplied() {
+    const OTHER: &str = "5YJ3E1EA7KF000002";
+    let secret = signals(
+        T0,
+        json!({
+            "Location": place(1), "DetailedChargeState": "synthetic-state",
+            "SyntheticUnused": "synthetic-token",
+        }),
+    );
+    let printed = format!("{:?}", count_signals(std::slice::from_ref(&secret)).unwrap());
+    let time = T0.to_string();
+    let hidden = [VIN, "synthetic-", "SyntheticUnused", "10.01", time.as_str()];
+    for text in hidden {
+        assert!(!printed.contains(text), "{printed}");
+    }
+
+    let other = |record: Vec<u8>| -> Vec<u8> {
+        String::from_utf8(record).unwrap().replace(VIN, OTHER).into()
+    };
+    for (last, mixed) in [
+        (other(status(T0, "CONNECTED")), true),
+        (other(envelope(T0, "errors", json!({}))), true),
+        (envelope(T0, "V", json!({"vin": OTHER, "data": {}})), true),
+        (envelope(T0, "V", json!({"data": "synthetic-token"})), false),
+        (envelope(T0, "synthetic-token", json!({})), false),
+        (b"synthetic-token".to_vec(), false),
+    ] {
+        let error = count_signals(&[secret.clone(), last]).unwrap_err();
+        assert!(
+            match &error {
+                SignalCountError::Replay(ReplayError::Vehicle) => mixed,
+                SignalCountError::Replay(ReplayError::Envelope) => !mixed,
+                _ => false,
+            },
+            "{error:?}"
+        );
+        let printed = format!("{error} {error:?}");
+        for text in hidden.iter().chain(&[OTHER]) {
+            assert!(!printed.contains(text), "{printed}");
+        }
+    }
+}

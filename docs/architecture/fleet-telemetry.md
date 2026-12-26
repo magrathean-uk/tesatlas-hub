@@ -191,6 +191,36 @@ provisional, correct what is stored for a message that arrives late, or show
 that the export is complete. When the capture has truly ended, finish once with
 `replay`. For late changes, replay the whole export in another empty directory.
 
+## Counting what was supplied
+
+`fleet_telemetry::replay::count_signals` helps to compare export settings with
+daily traffic. It takes the same envelopes as `replay`, needs no data directory
+and writes nothing. It counts before unused signals are discarded and repeats
+are reduced.
+
+- It counts all envelopes supplied. It also counts the skipped, connectivity and
+  data messages among them.
+- For each UTC day of the envelope time, it counts all signal entries and those
+  under names that the Hub does not use. It does not keep those names.
+- For each day and each name that the Hub uses, it counts the entries and those
+  with a value the parser can read. A name with a null or invalid value is still
+  an entry.
+
+These are entries in the parsed JSON. Parsing may already have collapsed
+duplicate keys of an object. A list that repeats a signal name is refused, as by
+`replay`. A readable value need not change what a replay stores. A repeated
+delivery counts each time. The export cannot tell us which signals were billed
+or which messages never arrived. These figures cannot establish a spending limit.
+
+Every envelope is validated, in any order. All of them must name one car,
+skipped ones included. A failure returns no counts. At most 62 distinct UTC days
+are accepted, skipped messages included. The result holds no unused names,
+values, positions, identifiers, exact times or supplied error text. Its days and
+counts still show when and how much a car reported.
+
+The counts cover one call. For a growing export, count the whole export again and
+replace the earlier counts. Adding them would count messages twice.
+
 ## Limits
 
 - When the end of a connection is never reported and a Park stated in a hole
