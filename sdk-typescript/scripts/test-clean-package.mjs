@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -165,13 +165,7 @@ for (const validate of [${validatorNames.join(", ")}]) {
       await readFile(join(source, "src/generated/hub-validators.d.ts"), "utf8"),
       "Packed generated declaration must match its source",
     );
-    for (const dependency of ["ajv", "ajv-formats"]) {
-      await symlink(
-        join(repositoryRoot, "node_modules", dependency),
-        join(consumer, "node_modules", dependency),
-        "junction",
-      );
-    }
+    // The consumer has no other package, so this import also proves that none is needed.
     const exports = JSON.parse(
       run(
         process.execPath,
