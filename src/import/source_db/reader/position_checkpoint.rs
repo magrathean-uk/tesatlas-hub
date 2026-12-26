@@ -1978,6 +1978,7 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
                 parents: vec![1199, 1200],
             }],
             drives_in_new_or_removed_ranges: vec![1200],
+            removed_position_ranges: false,
         }),
     );
 

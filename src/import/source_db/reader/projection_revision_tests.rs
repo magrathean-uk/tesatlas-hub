@@ -911,6 +911,13 @@ const LEDGER: &[Pin] = &[
             "An edit or removal of a stored position now tells the publisher that a new head is due. The rows, seals and packs produced from the same source have not changed.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "2b9b9d4be76156b3fe2fd555f55aa025ea948b85e65fc630b3473cbc540a61f3",
+        decision: Decision::NoOutputChange(
+            "The test for appending a range now says explicitly that it removes no stored position range. Only its expected result changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1025,6 +1032,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "c52016b43d40ca633e89cf7f8540a04bb6112e51051b4d4eb6935a77aefc106a",
     "46e9ed79626ef858dd57137ccd30e566d31cf687eb0361671855aae63ba05c01",
     "cba50375461daefa890a1910fb208b72fa99ea4ffcb152b77ea69d6d7660aa50",
+    "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
