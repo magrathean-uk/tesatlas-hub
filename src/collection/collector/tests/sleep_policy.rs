@@ -1619,6 +1619,70 @@ fn recorder_gap_transport_recovery_and_another_car_do_not_share_a_failure_streak
 }
 
 #[test]
+fn recorder_gap_state_check_keeps_retry_after_and_ignores_a_late_answer() {
+    let mut bed = StreamBed::new();
+    bed.core = Core::owner();
+    suspended_with_stream(&mut bed.core);
+    let (one, two) = (core_id(1), core_id(2));
+    let start = minutes(&bed.core, 20);
+    clock_to(&bed.core, start);
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "asleep")],
+        start,
+    );
+    bed.core.scheduler.rate_limited(120, start);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    let early = start + Duration::from_secs(119);
+    clock_to(&bed.core, early);
+    assert!(bed.core.scheduler.due_offline_state_vehicles(early).is_empty());
+    assert!(bed.core.scheduler.due_vehicles(early).is_empty());
+    let check = start + Duration::from_secs(120);
+    clock_to(&bed.core, check);
+    assert!(bed.core.scheduler.due_vehicles(check).is_empty());
+    assert_eq!(bed.core.scheduler.due_offline_state_vehicles(check), [one]);
+
+    // The stream recovers while the check is in flight.
+    bed.dispatch(StreamEvent::Healthy);
+    bed.core
+        .scheduler
+        .accept_vehicle_state(one, "online".to_owned(), check);
+    assert!(bed.core.scheduler.due_vehicles(check).is_empty());
+    assert_eq!(bed.core.scheduler.vehicles[&one].phase, PollPhase::Suspended);
+
+    // A later outage still gets its own check and resumes recording.
+    let again = start + Duration::from_secs(200);
+    clock_to(&bed.core, again);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    assert!(bed.core.scheduler.due_offline_state_vehicles(again).is_empty());
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    assert_eq!(bed.core.scheduler.due_offline_state_vehicles(again), [one]);
+    bed.core
+        .scheduler
+        .accept_vehicle_state(one, "online".to_owned(), again);
+    assert_eq!(bed.core.scheduler.due_vehicles(again), [one]);
+    // A list answer while that read is in flight cannot add another.
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "asleep")],
+        again,
+    );
+    assert!(bed.core.scheduler.due_vehicles(again).is_empty());
+    bed.core
+        .scheduler
+        .vehicle_succeeded(one, PollPhase::Online, true, again);
+    bed.core
+        .scheduler
+        .accept_vehicle_state(one, "online".to_owned(), again);
+    assert!(bed.core.scheduler.due_vehicles(again).is_empty());
+    assert_eq!(
+        bed.core.scheduler.vehicles[&one].next_read_due,
+        Some(again + Duration::from_secs(60))
+    );
+    assert_eq!(bed.core.scheduler.vehicles[&two].phase, PollPhase::Asleep);
+    assert!(!bed.core.scheduler.vehicles[&two].stream.unusable);
+}
+
+#[test]
 fn recorder_gap_continuous_stream_failure_finds_a_short_online_trip() {
     let mut bed = StreamBed::new();
     let id = core_id(1);
