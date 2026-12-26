@@ -404,6 +404,8 @@ have its own document accepted without the dialog.
    `tesla://auth/callback`, scope `openid email offline_access`, and the global
    owner token endpoint `https://auth.tesla.com/oauth2/v3/token`. The refresh
    of the Hub's own pair uses the same client, under the one refresh fence.
+   Both requests go over HTTP/2 and TLS 1.3 only (see
+   [Sign-in endpoint and region](../guides/configuration.md#sign-in-endpoint-and-region)).
    The service checks the material before anything is sent: any other
    redirect, a malformed verifier or code (`sign_in_material_invalid`) and a
    code it has already tried (`sign_in_code_reused`) are refused locally. It

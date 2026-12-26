@@ -7,6 +7,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- The Hub now fetches every Legacy login from Tesla's sign-in service, at sign-in
+  and at each renewal, over HTTP/2 and TLS 1.3. Public reports say that since
+  12 June 2026 the Owner API refuses, with a 403 that names the Fleet API, access
+  tokens issued over HTTP/1.1 or an older TLS. A connection that cannot do both
+  now fails before the code or token is sent, and the HTTP library no longer
+  sends such a request again by itself. The Owner API on Tesla's own hosts needs TLS 1.3 too. The Fleet
+  sign-in and Fleet API connections are unchanged. See
+  [Sign-in endpoint and region](../guides/configuration.md#sign-in-endpoint-and-region).
 - A Hub restored from a backup no longer takes over the source application's
   login: `take-over-source-token` answers `fresh_sign_in_required`, because the
   backup cannot show whether that login has been used since. Sign in with Tesla

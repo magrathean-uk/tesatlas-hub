@@ -451,6 +451,18 @@ owner's statement of the region, `stream_region = "global"` or `"china"` under
 issuer is not one of Tesla's two, the collector starts but sends nothing and says why
 in its status; imports, the read API, sync and backups keep running.
 
+The Hub fetches every Legacy login, at sign-in and at each renewal, over HTTP/2 and
+TLS 1.3. A connection that cannot do both, such as one through a proxy that inspects
+TLS and speaks older protocols, is dropped before anything is sent, so the code or
+refresh token is not used up; a renewal is tried again later. The reason: since 12
+June 2026, public reports say, Tesla's Owner API answers 403 ("see
+https://developer.tesla.com/docs/fleet-api") to an access token that the sign-in
+service issued over HTTP/1.1 or an older TLS, although the sign-in service itself
+accepted the request. A code is sent once. A refresh token is not sent again when it
+is unknown whether Tesla used it; after a complete error answer that leaves it valid,
+a later renewal may use it. The same TLS 1.3 minimum holds for the Owner API on Tesla's
+own hosts, and for a proxy that `HTTPS_PROXY` names with an `https://` address.
+
 Provider mode collects nothing yet, but its settings load. It has no issuer check
 and takes the provider's token endpoint from `token_url`:
 
@@ -833,6 +845,14 @@ keep working.
 
 Changing the mode, the provider URL, the stream URL or the stored credentials also
 ends a refusal at the next start.
+
+One known cause of a 403 that names the Fleet API is an access token issued over
+HTTP/1.1 or an older TLS (see [Sign-in endpoint and region](#sign-in-endpoint-and-region)).
+A login that an older Hub fetched keeps being refused until an updated Hub has renewed
+it over HTTP/2 and TLS 1.3, which happens when the renewal next falls due. Collection
+then resumes with the next car list, up to 6 hours later, or at once after `collector
+retry`. A fresh sign-in replaces the login at once. Such a 403 never starts a renewal
+by itself.
 
 A refused Owner API can be a passing fault at Tesla, so the Hub asks again with one
 car list: after 10 minutes, then after a further hour, then every 6 hours, with the

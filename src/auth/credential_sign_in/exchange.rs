@@ -689,7 +689,7 @@ async fn fleet_exchange_at(entry: &CredentialVaultEntry, held: &mut Option<Fleet
     // Exchange only: the client secret is not needed again and is wiped now.
     drop(settings);
     crate::crypto::install_default_provider();
-    let client = crate::legacy_auth::build_auth_client(loopback).map_err(|_| unsent(failure(SignInError::Unavailable)))?;
+    let client = crate::legacy_auth::fleet_sign_in_client_builder(loopback).build().map_err(|_| unsent(failure(SignInError::Unavailable)))?;
     let permit = egress::ask(endpoint.as_str(), Provider::Fleet, PermitKind::TokenExchange)
         .map_err(|_| unsent(CredentialCommandError::new(WINDOW_CLOSED)))?;
     let sent_at_s = now_s().map_err(unsent)?;

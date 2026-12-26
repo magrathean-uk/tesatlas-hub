@@ -1212,18 +1212,21 @@ pub fn collector_mode(config: &CollectorConfig) -> CollectorMode {
     let Some(base) = config.owner_api_base_url.as_deref() else {
         return CollectorMode::Legacy;
     };
-    let Some(origin) = normalised_origin(base) else {
-        return CollectorMode::Provider;
-    };
-    let tesla = [TESLA_OWNER_API_GLOBAL_URL, TESLA_OWNER_API_CHINA_URL]
-        .into_iter()
-        .filter_map(normalised_origin)
-        .any(|tesla_origin| tesla_origin == origin);
-    if tesla {
+    if is_tesla_owner_api(base) {
         CollectorMode::Legacy
     } else {
         CollectorMode::Provider
     }
+}
+
+/// Whether `base` has the origin of one of the two Tesla Owner API defaults.
+pub(crate) fn is_tesla_owner_api(base: &str) -> bool {
+    normalised_origin(base).is_some_and(|origin| {
+        [TESLA_OWNER_API_GLOBAL_URL, TESLA_OWNER_API_CHINA_URL]
+            .into_iter()
+            .filter_map(normalised_origin)
+            .any(|tesla_origin| tesla_origin == origin)
+    })
 }
 
 /// A condition of the collector configuration that is reported once at start

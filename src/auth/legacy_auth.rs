@@ -26,10 +26,13 @@ pub use journey_token_double::install_journey_token_double;
 #[cfg(feature = "journey-doubles")]
 pub(crate) use journey_token_double::redirect as redirect_to_journey_double;
 pub(crate) mod rejection;
+mod require_h2;
 pub(crate) mod schedule;
 pub(crate) mod state;
 #[cfg(test)]
 pub(crate) mod state_fixture;
+#[cfg(test)]
+pub(crate) mod tls_stub;
 mod vocabulary;
 mod wire;
 
@@ -43,7 +46,9 @@ use state::AuthStop;
 pub use vocabulary::{
     ConfigurationReason, LoadFailureState, RefusalReason, RetryReason, SignOutReason,
 };
-pub(crate) use wire::{AUTH_CONNECT_TIMEOUT, AUTH_TOTAL_TIMEOUT, build_auth_client};
+pub(crate) use wire::{
+    AUTH_CONNECT_TIMEOUT, AUTH_TOTAL_TIMEOUT, build_auth_client, fleet_sign_in_client_builder,
+};
 #[cfg(test)]
 pub(crate) use wire::{
     AnswerBody, Exchange, HUB_USER_AGENT, MAX_TOKEN_RESPONSE_BYTES,

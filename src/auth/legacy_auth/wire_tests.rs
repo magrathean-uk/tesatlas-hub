@@ -1106,7 +1106,7 @@ async fn t92_no_cookie_and_no_compression_header_is_ever_sent() {
 }
 
 #[tokio::test]
-async fn t92_a_tls_server_that_offers_http2_is_still_spoken_to_in_http11() {
+async fn t92_a_tls_server_that_offers_both_protocols_is_spoken_to_in_http2() {
     crate::crypto::install_default_provider();
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1136,7 +1136,14 @@ async fn t92_a_tls_server_that_offers_http2_is_still_spoken_to_in_http11() {
     assert_eq!(answer.status, StatusCode::OK);
     let seen = script.seen();
     assert_eq!(seen.len(), 1);
-    assert_policy_request(&seen[0]);
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/oauth2/v3/token");
+    assert_eq!(seen[0].version, Version::HTTP_2);
+    // The same headers as over HTTP/1.1; the host goes in `:authority`.
+    assert_eq!(
+        seen[0].header_names(),
+        ["accept", "content-length", "content-type", "user-agent"]
+    );
     server.abort();
 }
 

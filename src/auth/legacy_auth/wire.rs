@@ -29,6 +29,7 @@ use super::vocabulary::{RetryReason, SignOutReason};
 use super::{
     LegacyAuthError,
     endpoint::{is_access_token, is_refresh_token, parse_jwt},
+    require_h2::RequireH2,
 };
 use crate::auth::credential_envelope::MAX_TOKEN_PLAINTEXT_BYTES;
 use crate::fleet_api::egress::SendPermit;
@@ -95,8 +96,16 @@ pub(crate) const REFRESH_REQUEST_HEADERS: [(HeaderName, &str); 3] = [
 /// - no cookie store (none is ever enabled) and no idle connections, so every
 ///   request opens a fresh connection and a stale pooled connection cannot
 ///   fail after the body was sent and turn an ordinary request into row 6;
-/// - HTTP/1.1 only, because one small POST gains nothing from multiplexing and
-///   one protocol keeps the wire identical to what the tests capture.
+/// - HTTP/2 over TLS 1.3 and nothing else: Tesla's Owner API refuses an access
+///   token that was issued over less. Only `h2` is offered, and a connection on
+///   which the server did not agree to it is dropped before the request
+///   (`require_h2`), so it is classed as not sent and the token stays usable;
+/// - no hidden resend: one send of this client puts a code or refresh token on
+///   the wire at most once. reqwest would by default send again after a
+///   REFUSED_STREAM or a graceful GOAWAY, so its retry policy is off; hyper
+///   resends only on a reused connection, and none is pooled;
+/// - the loopback doubles of the tests stay on plain HTTP/1.1, which keeps
+///   their captured bytes.
 ///
 /// `allow_loopback_http` is the runtime test flag of `OwnerApi::build`: without
 /// it the client refuses any scheme but `https` (R7).
@@ -115,6 +124,23 @@ pub(crate) fn auth_client_builder_with_timeouts(
     connect_timeout: Duration,
     total_timeout: Duration,
 ) -> ClientBuilder {
+    let builder = base_auth_client_builder(allow_loopback_http, connect_timeout, total_timeout);
+    if allow_loopback_http {
+        builder.http1_only()
+    } else {
+        builder
+            .http2_prior_knowledge()
+            .tls_version_min(reqwest::tls::Version::TLS_1_3)
+            .connector_layer(RequireH2)
+    }
+}
+
+/// What both sign-in clients share.
+fn base_auth_client_builder(
+    allow_loopback_http: bool,
+    connect_timeout: Duration,
+    total_timeout: Duration,
+) -> ClientBuilder {
     Client::builder()
         .https_only(!allow_loopback_http)
         .redirect(Policy::none())
@@ -125,6 +151,13 @@ pub(crate) fn auth_client_builder_with_timeouts(
         .no_deflate()
         .no_zstd()
         .pool_max_idle_per_host(0)
+        .retry(reqwest::retry::never())
+}
+
+/// The client of the Fleet code exchange: HTTP/1.1, as before. The reports
+/// that ask for HTTP/2 concern only logins for the Owner API.
+pub(crate) fn fleet_sign_in_client_builder(allow_loopback_http: bool) -> ClientBuilder {
+    base_auth_client_builder(allow_loopback_http, AUTH_CONNECT_TIMEOUT, AUTH_TOTAL_TIMEOUT)
         .http1_only()
 }
 
@@ -167,7 +200,8 @@ impl std::io::Write for CountingWriter {
 /// serialised straight into one zeroising buffer of exactly that length, so the
 /// refresh token is never copied into a larger or intermediate allocation.
 /// Accepted limit: the escaped-string scratch of the serialiser and the HTTP and
-/// TLS layers' own buffers are not wiped from here.
+/// TLS layers' own buffers, HTTP/2's frame and read buffers among them, are not
+/// wiped from here.
 pub(super) fn token_request_body(refresh_token: &str) -> Option<Zeroizing<Vec<u8>>> {
     let request = TokenRequest {
         grant_type: "refresh_token",
@@ -354,10 +388,13 @@ pub(crate) enum Exchange {
 
 impl Exchange {
     /// R33: an error the client reports as connection-phase (reqwest
-    /// `is_connect`, which includes the connect timeout and a TLS handshake
-    /// failure) proves the body was never sent, because no connection is
-    /// pooled (R11). A builder error rejected the request before any send.
-    /// Every other error after the request was handed over is row 6.
+    /// `is_connect`, which includes the connect timeout, a TLS handshake
+    /// failure and a connection without HTTP/2) proves the body was never sent,
+    /// because no connection is pooled (R11). A builder error rejected the
+    /// request before any send. Every other error after the request was handed
+    /// over is row 6. That includes REFUSED_STREAM and GOAWAY: the server says
+    /// it did not act on the request, but the token had left the Hub, and a
+    /// server's word is not proof that it was not used.
     fn from_send_error(error: &reqwest::Error) -> Self {
         if error.is_connect() && error.is_timeout() {
             Self::ConnectTimedOut
@@ -891,3 +928,7 @@ mod request_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod transport_tests;
