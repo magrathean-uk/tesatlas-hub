@@ -838,6 +838,9 @@ struct ScheduledVehicle {
     next_probe_due: Option<Instant>,
     /// Online only: when the idle window ends and the suspension begins (R31).
     suspend_at: Option<Instant>,
+    /// Where an ordinary idle window in `suspend_at` started; `None` for the
+    /// window a wake read starts.
+    idle_from: Option<Instant>,
     /// Suspended only: when the suspension ends (R32, R33).
     suspended_until: Option<Instant>,
     last_in_use: Option<Instant>,
@@ -927,6 +930,7 @@ impl ScheduledVehicle {
             last_stream_state_check: None,
             next_probe_due: None,
             suspend_at: None,
+            idle_from: None,
             suspended_until: None,
             last_in_use: None,
             last_read: None,
@@ -1893,7 +1897,7 @@ impl VehicleScheduler {
             }
             if old.suspend_after_idle_min != settings.suspend_after_idle_min
                 && vehicle.suspend_at.is_some()
-                && let Some(anchor) = vehicle.last_in_use
+                && let Some(anchor) = vehicle.idle_from
             {
                 vehicle.suspend_at =
                     Some(deadline_after(anchor, vehicle.settings.suspend_after_idle));
@@ -2270,6 +2274,7 @@ impl VehicleScheduler {
             };
             enter_phase(&timing, vehicle, phase, now, wall_ms, reason);
             if wake_read {
+                vehicle.idle_from = None;
                 vehicle.suspend_at = Some(if vehicle.stream.connected {
                     now
                 } else {
@@ -2277,6 +2282,7 @@ impl VehicleScheduler {
                 });
             } else if vehicle.suspend_at.is_none() {
                 let anchor = vehicle.last_in_use.unwrap_or(now);
+                vehicle.idle_from = Some(anchor);
                 vehicle.suspend_at =
                     Some(deadline_after(anchor, vehicle.settings.suspend_after_idle));
                 log_idle_window(vehicle, now);
