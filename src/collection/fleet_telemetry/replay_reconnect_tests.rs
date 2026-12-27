@@ -642,3 +642,82 @@ fn odometer_age_an_unhinted_store_keeps_a_paused_charge_whole() {
     assert_eq!(upgraded.samples.len(), control.samples.len());
     assert_changes_nothing(&recording, &data_dir);
 }
+
+/// Parked at 1000 miles, then a drive to 1001 miles whose first moving odometer
+/// is 1000.2, 25 seconds after D. `departure` holds the envelopes at D.
+fn drive_from_an_unchanged_odometer(departure: &[Value]) -> Vec<Vec<u8>> {
+    let mut recording = vec![
+        link(T0 - SECOND, "CONNECTED", "a"),
+        signals(T0, json!({"Gear": gear("P"), "Odometer": number(1000.0)})),
+    ];
+    recording.extend((1..=8).map(|step| later(T0 + step * 5 * MINUTE)));
+    recording.extend(departure.iter().map(|data| signals(DEPARTURE, data.clone())));
+    for (step, miles) in [(0, 1000.2), (1, 1000.5), (2, 1001.0)] {
+        recording.push(signals(
+            DEPARTURE + 25 * SECOND + step * MINUTE,
+            json!({"Location": place(step), "VehicleSpeed": number(30.0),
+                   "Odometer": number(miles)}),
+        ));
+    }
+    recording.push(signals(
+        DEPARTURE + 3 * MINUTE,
+        json!({"Gear": gear("P"), "VehicleSpeed": number(0.0)}),
+    ));
+    recording
+}
+
+fn assert_departure_drive(stored: &Stored, miles: f64, case: &str) {
+    assert_eq!(stored.drives.len(), 1, "{case}: {:?}", stored.drives);
+    let drive = &stored.drives[0];
+    assert_eq!(drive["start_date_ms"], DEPARTURE, "{case}");
+    assert_eq!(drive["end_date_ms"], DEPARTURE + 3 * MINUTE, "{case}");
+    assert_eq!(drive["duration_min"].as_i64(), Some(3), "{case}");
+    let distance = drive["distance_km"].as_f64().unwrap();
+    assert!((distance - miles * 1.609344).abs() < 1e-6, "{case}: {distance} km");
+}
+
+#[test]
+fn gear_odometer_without_a_departure_value_omits_the_unknown_movement() {
+    let recording = drive_from_an_unchanged_odometer(&[json!({"Gear": gear("D")})]);
+    let (_home, _, stored) = run(&recording);
+    assert_departure_drive(&stored, 0.8, "no departure value");
+}
+
+#[test]
+fn gear_odometer_an_explicit_repeat_at_departure_measures_one_mile() {
+    let together = [json!({"Gear": gear("D"), "Odometer": number(1000.0)})];
+    let apart = [json!({"Gear": gear("D")}), json!({"Odometer": number(1000.0)})];
+    for (case, departure) in [("one envelope", &together[..]), ("two envelopes", &apart[..])] {
+        let recording = drive_from_an_unchanged_odometer(departure);
+        let (home, _, stored) = run(&recording);
+        assert_departure_drive(&stored, 1.0, case);
+        assert_changes_nothing(&recording, &store_dir(&home));
+    }
+}
+
+#[test]
+fn gear_odometer_a_departure_repeat_survives_a_restart_and_a_settled_call() {
+    let mut recording = drive_from_an_unchanged_odometer(&[
+        json!({"Gear": gear("D")}),
+        json!({"Odometer": number(1000.0)}),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    // Without the last reading and Park, the settled part ends with D.
+    let first = replay_settled(&recording[..recording.len() - 2], &data_dir).unwrap();
+    assert_eq!(first.drives_closed, 0);
+    assert_eq!(latest(&data_dir, &first)["drive_state"]["shift_state"], "D");
+
+    recording.push(later(DEPARTURE + 5 * MINUTE));
+    let report = replay_settled(&recording, &data_dir).unwrap();
+    assert_eq!(report.drives_closed, 1);
+    assert_departure_drive(&stored(&data_dir, &report), 1.0, "settled");
+    let before = everything(&data_dir);
+    let again = replay_settled(&recording, &data_dir).unwrap();
+    assert_eq!((again.observations_inserted, again.drives_closed), (0, 0));
+    assert_eq!(everything(&data_dir), before);
+
+    let report = replay(&recording, &data_dir).unwrap();
+    assert_departure_drive(&stored(&data_dir, &report), 1.0, "finished");
+    assert_changes_nothing(&recording, &data_dir);
+}
