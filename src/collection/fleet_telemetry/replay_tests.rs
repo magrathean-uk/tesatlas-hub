@@ -713,6 +713,10 @@ fn replay_settled_recovers_after_a_failed_extension() {
           BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
     );
     let before = everything(&data_dir);
+    // An identical prefix must not even try to write the saved clocks.
+    let repeated = replay_settled(&all[..13], &data_dir).unwrap();
+    assert_eq!(repeated.observations_inserted, 0);
+    assert_eq!(everything(&data_dir), before);
     assert!(matches!(
         replay_settled(&all, &data_dir),
         Err(SettledReplayError::Replay(ReplayError::Store(StoreError::LifecycleWrite(_))))

@@ -202,6 +202,116 @@ fn a_car_that_moves_keeps_no_charge_beside_a_charging_state() {
     }
 }
 
+/// The odometer and its time that the current row states.
+fn current_odometer(recording: &[Vec<u8>]) -> (Value, Value) {
+    let (home, report, _) = run(recording);
+    stored_odometer(&store_dir(&home), &report)
+}
+
+fn stored_odometer(data_dir: &Path, report: &ReplayReport) -> (Value, Value) {
+    let store = HubStore::initialize(data_dir).unwrap();
+    let mut current = store.current_observations_for_vehicle(report.vehicle_id).unwrap();
+    let payload = current.remove(0).payload;
+    let odometer = payload["provider_raw_json"]["response"]["vehicle_state"]["odometer"].clone();
+    (odometer, payload[ODOMETER_TIME_KEY].clone())
+}
+
+#[test]
+fn charge_restore_odometer_same_time_as_a_loss_keeps_its_clock() {
+    let mut recording = charge_across_a_loss(None);
+    // In the millisecond of the disconnect.
+    let lost = T0 + 60 * MINUTE + SECOND;
+    recording.push(signals(lost, json!({"Odometer": number(1001.0)})));
+    recording.push(energy_in(T0 + 82 * MINUTE, 8.2));
+    assert_eq!(current_odometer(&recording), (json!(1001.0), json!(lost)), "restored");
+
+    // The same value, stated again, is a new reading.
+    let again = T0 + 83 * MINUTE;
+    recording.push(signals(again, json!({"Odometer": number(1001.0)})));
+    assert_eq!(current_odometer(&recording), (json!(1001.0), json!(again)), "repeated");
+}
+
+/// When the risen counter restores the charge of [`charge_across_a_loss`].
+const RESTORED: i64 = T0 + 82 * MINUTE;
+
+/// The odometer time that the saved accumulator state keeps.
+fn kept_odometer_time(data_dir: &Path, report: &ReplayReport) -> Value {
+    let store = HubStore::initialize(data_dir).unwrap();
+    let bytes = store.load_receiver_state(report.vehicle_id).unwrap().unwrap();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["field_watermarks"]["odometer"].clone()
+}
+
+/// An export, and a store as earlier programs left it, which dated the restored
+/// odometer at the counter. A counter message that also states the same
+/// odometer gives that payload and those clocks, so it stands in for them.
+/// `tail` adds a later row that carries the old time on.
+fn redated_store(tail: bool) -> (tempfile::TempDir, Vec<Vec<u8>>) {
+    let mut recording = charge_across_a_loss(None);
+    let mut explicit = recording.clone();
+    recording.push(energy_in(RESTORED, 8.2));
+    explicit.push(signals(
+        RESTORED,
+        json!({"DCChargingEnergyIn": number(8.2), "Odometer": number(1000.0)}),
+    ));
+    if tail {
+        recording.push(later(RESTORED + MINUTE));
+        explicit.push(later(RESTORED + MINUTE));
+    }
+    // The export itself now keeps the time of the car's statement.
+    assert_eq!(current_odometer(&recording), (json!(1000.0), json!(T0)), "{tail}");
+    let (home, report, _) = run(&explicit);
+    let data_dir = store_dir(&home);
+    assert_eq!(stored_odometer(&data_dir, &report), (json!(1000.0), json!(RESTORED)));
+    assert_eq!(kept_odometer_time(&data_dir, &report), RESTORED);
+    (home, recording)
+}
+
+#[test]
+fn charge_restore_odometer_redated_store_is_unchanged_by_its_export() {
+    for tail in [false, true] {
+        let (home, recording) = redated_store(tail);
+        let data_dir = store_dir(&home);
+        // Every row, the accumulator state included, and no new observation.
+        assert_changes_nothing(&recording, &data_dir);
+        assert_changes_nothing(&recording, &data_dir);
+    }
+}
+
+#[test]
+fn charge_restore_odometer_unhinted_redated_store_is_unchanged_by_its_export() {
+    for tail in [false, true] {
+        let (home, recording) = redated_store(tail);
+        let data_dir = store_dir(&home);
+        remove_odometer_hint(&HubStore::initialize(&data_dir).unwrap().open().unwrap());
+        assert_changes_nothing(&recording, &data_dir);
+        assert_changes_nothing(&recording, &data_dir);
+    }
+}
+
+#[test]
+fn charge_restore_odometer_redated_store_takes_a_correction_or_extension() {
+    let next = RESTORED + MINUTE;
+    // What is added to the export, and the odometer and time then current.
+    for (added, miles, at) in [
+        // A correction in the millisecond of the newest stored row.
+        (signals(RESTORED, json!({"Odometer": number(1001.0)})), 1001.0, RESTORED),
+        (signals(next, json!({"Odometer": number(1001.0)})), 1001.0, next),
+        // The same value, newer than the time stored for it.
+        (signals(next, json!({"Odometer": number(1000.0)})), 1000.0, next),
+        // No odometer: the car's own statement keeps its time.
+        (later(next), 1000.0, T0),
+    ] {
+        let (home, mut recording) = redated_store(false);
+        let data_dir = store_dir(&home);
+        recording.push(added);
+        let report = replay(&recording, &data_dir).unwrap();
+        assert_eq!(report.observations_inserted, 1, "{miles} {at}");
+        assert_eq!(stored_odometer(&data_dir, &report), (json!(miles), json!(at)));
+        assert_eq!(kept_odometer_time(&data_dir, &report), at, "{miles}");
+        assert_changes_nothing(&recording, &data_dir);
+    }
+}
+
 /// A charge of 10 kWh on connection `a` that completes and stays plugged in.
 fn completed_charge() -> Vec<Vec<u8>> {
     let mut recording = vec![link(T0 - SECOND, "CONNECTED", "a")];
@@ -522,11 +632,8 @@ fn session(connection: &rusqlite::Connection) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-/// Leave the store as it was committed before rows had an odometer time: no
-/// hint in any row, and the odometer dated by its vehicle group at `group_ms`.
-fn make_unhinted(data_dir: &Path, group_ms: i64) {
-    let store = HubStore::initialize(data_dir).unwrap();
-    let connection = store.open().unwrap();
+/// Remove the odometer time from every row, as a store from before it has none.
+pub(super) fn remove_odometer_hint(connection: &rusqlite::Connection) {
     for table in ["raw_observations", "current_observations"] {
         let rows: Vec<(i64, String)> = connection
             .prepare(&format!("SELECT observation_id, payload_json FROM {table}"))
@@ -555,6 +662,14 @@ fn make_unhinted(data_dir: &Path, group_ms: i64) {
         // A lifecycle commit prunes the raw rows and keeps the current one.
         assert_eq!(hinted, usize::from(table == "current_observations"), "{table}");
     }
+}
+
+/// Leave the store as it was committed before rows had an odometer time: no
+/// hint in any row, and the odometer dated by its vehicle group at `group_ms`.
+fn make_unhinted(data_dir: &Path, group_ms: i64) {
+    let store = HubStore::initialize(data_dir).unwrap();
+    let connection = store.open().unwrap();
+    remove_odometer_hint(&connection);
     let mut state = session(&connection);
     assert_eq!(state["last_odometer_fact_ms"], T0);
     assert_eq!(state["parked_snapshot"]["seen_at_ms"], T0);

@@ -186,20 +186,23 @@ impl Accumulator {
         }
         let response = self.groups.clone();
         if lost {
-            let clocks = std::mem::take(&mut self.clocks);
-            self.lose();
-            self.clocks = clocks;
+            // The clocks still describe this response.
+            self.clocks = self.lose();
         }
         (response, online)
     }
 
-    /// The car was lost: nothing it stated is known any more.
-    pub(super) fn lose(&mut self) {
+    /// The car was lost: nothing it stated is known any more. Returns the clocks
+    /// of what was known, which are read here before they go.
+    pub(super) fn lose(&mut self) -> BTreeMap<String, i64> {
         let charging = matches!(
             self.stated("charge_state", "charging_state").and_then(Value::as_str),
             Some("Starting" | "Charging" | "Stopped" | "NoPower")
         );
-        let odometer = self.stated("vehicle_state", "odometer").and_then(Value::as_f64);
+        let odometer = self
+            .stated("vehicle_state", "odometer")
+            .and_then(Value::as_f64)
+            .zip(self.clocks.get("odometer").copied());
         let gear = self
             .stated("drive_state", "shift_state")
             .and_then(Value::as_str)
@@ -207,7 +210,9 @@ impl Accumulator {
             .filter(|gear| self.gear_stated && *gear != "P");
         let mut across_loss = std::mem::take(&mut self.across_loss);
         across_loss.lost(charging, self.ended.is_some(), odometer, gear);
+        let clocks = std::mem::take(&mut self.clocks);
         *self = Self { across_loss, ..Self::default() };
+        clocks
     }
 
     /// A car that moves is not plugged in. Unless it has stated that it was
@@ -256,10 +261,13 @@ impl Accumulator {
         let Some(odometer) = self.across_loss.shows_charging(counter) else { return };
         self.plugged_in();
         self.set(time_ms, "charge_state", "charging_state", Some(Value::from("Charging")));
-        if let Some(odometer) = odometer
+        if let Some((odometer, stated_ms)) = odometer
             && self.stated("vehicle_state", "odometer").is_none()
         {
             self.set(time_ms, "vehicle_state", "odometer", Some(Value::from(odometer)));
+            // It was not measured again. A new time would let travel since its
+            // sample count towards the next drive.
+            self.clocks.insert("odometer".to_owned(), stated_ms);
         }
     }
 

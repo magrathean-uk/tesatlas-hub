@@ -177,9 +177,13 @@ What a later reading confirms:
   repeated counter shows nothing. A counter that has fallen by more than
   0.05 kWh is another charge's, as for the Hub's own readings, and what was kept
   of the old charge is forgotten.
-- **The odometer.** With that counter the odometer of the loss comes back,
-  unless the car has stated another, so the charge stays in one row with its
-  place. A charging state stated between two losses drops that odometer, unless
+- **The odometer.** When the counter confirms that charging continued, the
+  Hub restores the last odometer reading unless the car has sent another.
+  This keeps the charge and its place together. The reading keeps its original
+  time, so the counter cannot make it recent enough for the next drive.
+  When extending an older replay, the Hub uses that time from the first new
+  observation onwards. It leaves the earlier rows alone.
+  A charging state stated between two losses drops that odometer, unless
   the car states it again: after a long second loss a risen counter then starts a
   second row without a place, and the energy of both rows stays right.
 

@@ -20,7 +20,9 @@ use super::accumulator::Accumulator;
 use super::connections;
 use super::decoder::{self, Envelope, Record, Seen};
 use crate::collection::window::ledger::create_private_dir;
-use crate::db::{HubStore, ObservationInput, SourceDescriptor, StoreError, VehicleDescriptor};
+use crate::db::{
+    HubStore, ObservationInput, ReplayFold, SourceDescriptor, StoreError, VehicleDescriptor,
+};
 use crate::lifecycle::{DEFAULT_OFFLINE_DRIVE_TIMEOUT, ODOMETER_TIME_KEY};
 
 #[path = "ordered.rs"]
@@ -521,8 +523,11 @@ struct ReplayWriter<'a, 'db> {
     source_id: Uuid,
     /// The time and payload of the row stored before this replay.
     stored: Option<(i64, String)>,
+    /// The odometer time rebuilt at that row when it was not submitted again,
+    /// for the next row that is.
+    restored_odometer_ms: Option<i64>,
     accumulator: Accumulator,
-    /// The time and response of the latest group applied.
+    /// The time and response of the latest row submitted.
     newest: Option<(i64, Map<String, Value>)>,
     report: ReplayReport,
 }
@@ -578,6 +583,7 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
             vin,
             source_id: source.source_id,
             stored,
+            restored_odometer_ms: None,
             accumulator: Accumulator::default(),
             newest: None,
             report: ReplayReport { vehicle_id: vehicle.vehicle_id, ..ReplayReport::default() },
@@ -609,7 +615,6 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
                 .map(|envelope| (envelope.timestamp_ms, &envelope.record));
             let (mut response, online) = self.accumulator.apply(time_ms, &records, later);
             response.insert("vin".to_owned(), Value::from(self.vin.clone()));
-            self.newest = Some((time_ms, response.clone()));
             // Rows before the newest stored time are not submitted again.
             if self.stored.as_ref().is_some_and(|(stored_ms, _)| time_ms < *stored_ms) {
                 continue;
@@ -634,22 +639,47 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
                     == serde_json::to_string(&input.payload)
                         .map_err(StoreError::SerializeObservation)?
             {
+                // A store from before the hint can also have a later clock
+                // for a restored odometer. Leave the stored clocks alone.
+                self.restored_odometer_ms = self.accumulator.clocks().get("odometer").copied();
                 continue;
             }
             if let Some(&at) = self.accumulator.clocks().get("odometer") {
                 input.payload[ODOMETER_TIME_KEY] = Value::from(at);
             }
-            if let Some((_, payload)) = repeated
-                && *payload
-                    == serde_json::to_string(&input.payload)
-                        .map_err(StoreError::SerializeObservation)?
-            {
-                continue;
+            if let Some((_, payload)) = repeated {
+                let hinted = serde_json::to_string(&input.payload)
+                    .map_err(StoreError::SerializeObservation)?;
+                if *payload == hinted {
+                    continue;
+                }
+                // Earlier replays dated an odometer restored after a loss by the
+                // charge counter that restored it, later than it was stated. A row
+                // that differs only by its older time says no more.
+                if let Some(at) = input.payload[ODOMETER_TIME_KEY].as_i64()
+                    && let Ok(old) = serde_json::from_str::<Value>(payload)
+                    && let Some(kept) = old[ODOMETER_TIME_KEY].as_i64()
+                    && at < kept
+                {
+                    input.payload[ODOMETER_TIME_KEY] = Value::from(kept);
+                    if *payload
+                        == serde_json::to_string(&input.payload)
+                            .map_err(StoreError::SerializeObservation)?
+                    {
+                        // A later group sets it again.
+                        self.restored_odometer_ms = Some(at);
+                        continue;
+                    }
+                    input.payload[ODOMETER_TIME_KEY] = Value::from(at);
+                }
             }
             let received_at_ms =
                 batch.iter().map(|envelope| envelope.received_at_ms).fold(time_ms, i64::max);
             let result = HubStore::accept_observation_in_replay_transaction(
-                self.store,
+                ReplayFold {
+                    store: self.store,
+                    odometer_time_ms: self.restored_odometer_ms.take(),
+                },
                 self.transaction,
                 &input,
                 received_at_ms,
@@ -660,6 +690,7 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
             self.report.observations_inserted += usize::from(result.append.inserted);
             self.report.drives_closed += result.drives_closed;
             self.report.charges_closed += result.charges_closed;
+            self.newest = Some((time_ms, response));
         }
         Ok(())
     }
