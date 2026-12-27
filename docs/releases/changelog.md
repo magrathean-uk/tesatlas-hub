@@ -28,6 +28,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- `control pause`, `control resume` and `control settings` now hold when the Hub,
+  or its setup, is talking to Tesla at that moment. Before, the Hub could write
+  its earlier copy of the car's settings back, so it went on reading a car
+  although the command had answered `paused`. The same could undo every other
+  setting except `suspend_min`.
 - When the recorder edits or removes stored positions, including those in a
   recent drive or charge, the Hub can now schedule fresh history for a paired
   App. A correction can wait for the next full comparison and the daily
