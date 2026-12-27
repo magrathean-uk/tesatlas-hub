@@ -348,6 +348,14 @@ service log for pack errors.
 The service notes a failed or refused publication only while it runs. A Hub
 whose service is stopped fails `recording` anyway.
 
+With imported history and continuous recording, the first parked position that
+the Hub records can temporarily make the imported head unavailable if that head
+has not yet been planned alongside the Hub's own records. It can also become
+unavailable when the recorder closes a period of coverage, because a head
+planned for different coverage is not offered. While continuous recording is
+active, allow the automatic retry to plan the head again. If the problem
+persists, use the delivery checks above and follow the reported `reason`.
+
 ### Run it every five minutes
 
 Alarm after two failures in a row: a restart or a short wait can fail one check.

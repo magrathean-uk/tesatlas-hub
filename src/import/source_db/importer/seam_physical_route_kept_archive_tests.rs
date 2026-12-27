@@ -705,6 +705,48 @@ fn backup_conversion_refused_at_the_swap_leaves_no_unnamed_generation() {
     }
 }
 
+/// An imported car's offer across the start of always-on recording: the head
+/// planned beside the first unsealed Hub rows is served after a restart, the
+/// recorder's seal refuses it, and the kept archive plans it again.
+#[test]
+fn imported_offer_survives_restart_and_is_replanned_after_the_always_on_seal() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_history(), None);
+    PhysicalClient::bootstrap(&paired(&fixture), &fixture).expect("offered after the import");
+    crate::db::begin_always_on_era(&fixture.store.open().expect("catalogue"), T - MINUTE)
+        .expect("always-on start");
+    let drive = HUB_ID_BASE + 1;
+    hub_rows(&fixture, &[(drive, T, T + 10 * MINUTE)], &[(HUB_ID_BASE + 1, drive, T + 5 * MINUTE)]);
+    assert!(matches!(handback(&fixture), HandbackPhysicalOutcome::Published(_)));
+
+    let Fixture { _temporary, store, binding, car, gate, cursor_key } = fixture;
+    drop(gate);
+    drop(store);
+    let store = HubStore::open_existing(_temporary.path()).expect("the store reopens");
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let fixture = Fixture { _temporary, store, binding, car, gate, cursor_key };
+    let env = paired(&fixture);
+    PhysicalClient::bootstrap(&env, &fixture).expect("served after the restart");
+
+    let sealed = crate::db::seal_always_on_coverage(
+        &fixture.store.open().expect("catalogue"),
+        T + HOUR,
+        &Default::default(),
+    )
+    .expect("always-on seal");
+    assert_eq!(sealed.sealed.len(), 1);
+    assert_eq!(
+        PhysicalClient::bootstrap(&env, &fixture).err(),
+        Some(axum::http::StatusCode::NOT_ACCEPTABLE),
+        "the head planned with the earlier coverage is refused"
+    );
+    assert!(matches!(handback(&fixture), HandbackPhysicalOutcome::Published(_)));
+    let fresh = PhysicalClient::bootstrap(&env, &fixture).expect("offered again");
+    assert!(fresh.mirror.drives.contains_key(&10), "the imported history stays");
+    assert!(fresh.mirror.drives.contains_key(&drive), "with the recorded drive");
+}
+
 // Decode admission counts the decoded size (e99bd93f): a refused decode
 // leaves the kept pair, the head and the scratch untouched and retries.
 #[test]
