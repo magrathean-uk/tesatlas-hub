@@ -1078,12 +1078,12 @@ impl HubStore {
         )
     }
 
-    /// Records `snapshot_id` as a physical head of the vehicle that the
-    /// importer planned with the import seam (M03-T21), before it publishes
-    /// it, so a crash leaves at most an unused id. The list keeps only the
-    /// heads the store still holds, and this one. `coverage` is the digest of
-    /// the coverage the plan was made with (M03-T22): the head is served only
-    /// while the vehicle's coverage has that digest.
+    /// Records `snapshot_id` as a physical head of the vehicle that the importer
+    /// planned with the import seam (M03-T21), or built from the Hub's own rows
+    /// for a car never imported, before it publishes it, so a crash leaves at most
+    /// an unused id. The list keeps only the heads the store still holds, and this
+    /// one. `coverage` is the digest of the coverage the plan was made with
+    /// (M03-T22): the head is served only while the vehicle's coverage has it.
     pub(crate) fn record_physical_v3_seam_planned_with_coverage(
         &self,
         _publication_gate: &PublicationGate,

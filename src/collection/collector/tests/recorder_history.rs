@@ -150,6 +150,67 @@ async fn recorded_cars_without_a_database_import_offer_a_physical_bootstrap() {
     assert!(!reopened.has_handback_candidates().unwrap());
 }
 
+/// A new Hub offers a car's history at service start, before the first read of the
+/// car. The rows of that first read must not withdraw the offer.
+#[tokio::test]
+async fn a_head_published_before_the_cars_first_row_is_still_served_after_it() {
+    use crate::import::source_db::importer::{HandbackRunFile, publish_physical_handback};
+    use crate::runtime::operator::authority::HandbackGateClock;
+    let mut bed = TickBed::owner();
+    bed.scheduler.continuous_recording = true;
+    let id = 1_234_500_000_000_004;
+    // The setup of a new Hub stores the car without reading it.
+    finish_collection(
+        &bed.store,
+        &bed.cursor_key,
+        &ManualCollection {
+            vehicles: vec![core_vehicle(id, "online")],
+            snapshots: Vec::new(),
+            failures: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    bed.list(vec![core_vehicle(id, "online")]).await;
+    let car = bed.scheduler.vehicles[&core_id(id)].hub_id.unwrap();
+    assert!(!bed.store.import_seam_present(car).unwrap(), "the car has no row yet");
+
+    let lock = HandbackRunFile::open(bed._dir.path()).unwrap();
+    let run = lock.try_acquire().unwrap().unwrap();
+    let stop = Arc::default();
+    let clock = HandbackGateClock::new(&stop);
+    let outcomes = publish_physical_handback(&bed.store, &bed.cursor_key, &run, &clock).unwrap();
+    let first = bed
+        .store
+        .pending_physical_v3_control_admission_for_vehicle(car)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no physical head, publication returned {outcomes:?}"));
+
+    bed.advance(Duration::from_secs(60));
+    let mut fields = parked_fields();
+    fields["drive_state"]["latitude"] = json!(51.0);
+    fields["drive_state"]["longitude"] = json!(-2.0);
+    bed.scheduler.begin_tick();
+    let batch = TickBatch {
+        snapshots: vec![bed.read_item(id, fields)],
+        ..TickBatch::default()
+    };
+    assert!(matches!(
+        bed.commit(batch).await,
+        TickOutcome::Committed { wrote: true, .. }
+    ));
+    assert!(bed.store.import_seam_present(car).unwrap(), "the first read stored a row");
+
+    let served = bed
+        .store
+        .pending_physical_v3_control_admission_for_vehicle(car)
+        .unwrap()
+        .expect("the head is still served");
+    assert_eq!(served.receipt_id, first.receipt_id);
+    let delivery = bed.store.car_delivery(car).unwrap();
+    assert!(delivery.fetchable, "{delivery:?}");
+}
+
 /// The first message of a charge can lack a value the 1.4 schema requires.
 /// That one sample is left out; the charge and its other samples are
 /// published for a car that was never imported.
