@@ -944,6 +944,13 @@ const LEDGER: &[Pin] = &[
             "A head of a car that was never imported is now always recorded as planned, so it stays offered after the car's first row. The head and its packs are the same.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "a3e6567b9f49d0811125e6eb20b2bfc0f541ba84ed9c2b67d608826fd51584c7",
+        decision: Decision::NoOutputChange(
+            "Fleet replay now checks for a continuing AC charge before treating a dip in the counter as a reset, and dates an odometer by its own reading. This only changes new observations. Importing and publishing the same recorder rows still gives the same result.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1063,6 +1070,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "62d22ccc46ff73f2f86a81e2dff95ebe54713b11e234e5baf5fe739af258a391",
     "9ea028917ea4af73af92ad64f1f9f10541177bd0b20910e2a24ad60306165f06",
     "1c815af7a755306cbd5ebc39602520b439ed881c21ddd2cc34c2f3d2f0009ff2",
+    "aecdf9a3f4982744992f463ed543e10ba21a45ad693aa4a5efd4829afe354ea4",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

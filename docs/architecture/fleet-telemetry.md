@@ -42,13 +42,30 @@ samples through the same lifecycle that judges the Hub's own readings.
   recuperates. Drive power is positive while energy is used, so it is minus pack
   voltage times pack current, when both were reported within 30 seconds. Charger
   power is the AC or DC charging power signal.
+- During a known AC charge, successive readings can show a small decline in
+  the energy added. When both samples show power flowing, the car remains
+  connected and a new session could not have reached the reported total in
+  the time available, the Hub allows a fall of up to 0.10 kWh per reading
+  with the usual rounding tolerance. The lower reading must still be at least
+  1 kWh. The samples keep their readings. The running total keeps its peak.
+  The ordinary reset rules still apply to DC and unknown charger types.
+- A position takes the odometer only if the car stated it no more than ten
+  minutes, the offline gap, before that position. Other signals do not make it
+  newer. The older value stays in the merged state until another arrives, but
+  cannot set the start of a drive's distance. A recent one still can. Without
+  it, travel before the drive's first new odometer may be left out. Where the
+  odometer cannot measure the drive, the usual estimate from positions applies,
+  if there is enough movement. Not every distance changes or becomes more
+  accurate.
 - A charge takes its place from the parked position only when the odometer
   shows that the car has not moved, as for the Hub's own readings.
 - A replay starts from an empty state. Give it a recording from its start. A
   repeated replay, or one that completes a shorter one, stores nothing
   twice. A replay adds nothing older than the newest observation already stored.
-  To include an earlier message that was missing, replay the full recording into
-  an empty directory.
+  To include an earlier message that was missing, or to recalculate history
+  after a change to the replay rules, replay the full recording into an empty
+  directory. For recalculation, use the complete export, unchanged, from its
+  start. Replaying it into the old directory does not recalculate stored history.
 - Do not cut a recording between two messages of the same time or within
   30 seconds after a charge or a connection ends: the second part cannot change
   what the first one stored. The same holds after more than ten minutes of
