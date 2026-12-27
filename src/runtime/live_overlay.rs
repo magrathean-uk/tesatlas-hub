@@ -34,6 +34,7 @@ use crate::{
     hub_pack::{ProjectionBinding, cleanup_stale_pack_staging},
     source_db_reader::LiveSessionRows,
     manifest_signing::ManifestSigning,
+    platform::private_directory::{create_directory_all_durably, durable_sync_fd},
     protocol::{CursorKey, Sha256Digest},
     runtime::history_rebuild::{FoldCause, OverlayState},
     sync::physical_live::{
@@ -294,6 +295,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Persists the entries of `directory` with the platform's durable barrier.
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    crate::platform::file_attempts::note_directory_sync(directory);
+    let held = std::fs::File::open(directory)?;
+    durable_sync_fd(std::os::fd::AsFd::as_fd(&held)).map_err(|error| std::io::Error::from_raw_os_error(error.errno))
+}
+
 fn json_hash(json: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     json.hash(&mut hasher);
@@ -545,9 +553,17 @@ impl LiveOverlay {
         limits: LiveStepLimits,
         minimum_free_bytes: u64,
     ) -> Result<Self, OverlayError> {
-        std::fs::create_dir_all(dir).map_err(LiveStoreError::from)?;
         let packs_dir = dir.join("packs");
-        std::fs::create_dir_all(&packs_dir).map_err(LiveStoreError::from)?;
+        // Every directory a journalled pack is reached through, made here (new
+        // ones private, existing ones left as they are).
+        create_directory_all_durably(&packs_dir.join("sha256")).map_err(LiveStoreError::from)?;
+        // Retry the sync even for a directory that exists. A previous
+        // start may have stopped after creating it but before its parent
+        // was synced. Do this once, before opening the journal.
+        let holder = dir.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        for directory in [holder, dir, packs_dir.as_path()] {
+            sync_directory(directory).map_err(LiveStoreError::from)?;
+        }
         // A step that was cut short leaves its temporary files, and no other
         // sweep looks in this folder. Nothing builds a step before this returns.
         if cleanup_stale_pack_staging(&packs_dir).is_err() {
@@ -1404,6 +1420,58 @@ mod table_change_tests {
         }
         LiveOverlay::open(&dir).expect("overlay");
         assert!(leftovers.iter().all(|path| !path.exists()));
+    }
+
+    /// No live journal is made until the directory entries above it are
+    /// persisted, also when a failed start left some directories behind.
+    #[test]
+    fn live_pack_directory_failed_parent_sync_stops_every_open() {
+        use crate::platform::private_directory::with_directory_sync_faults;
+
+        let temp = crate::private_tempdir().expect("private test root");
+        let dir = temp.path().join("overlay");
+        for attempt in ["fresh", "retry"] {
+            let (opened, calls) = with_directory_sync_faults(|| LiveOverlay::open(&dir));
+            assert!(opened.is_err(), "{attempt}");
+            assert!(!calls.is_empty(), "{attempt}");
+            assert!(!dir.join("live.sqlite").exists(), "{attempt}");
+        }
+    }
+
+    /// Directories that are already there may never have been persisted.
+    #[test]
+    fn live_pack_directory_existing_tree_passes_the_parent_syncs() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        use crate::platform::private_directory::{with_directory_sync_faults, with_sync_observations};
+
+        let temp = crate::private_tempdir().expect("private test root");
+        let dir = temp.path().join("overlay");
+        let packs = dir.join("packs");
+        let objects = packs.join("sha256");
+        std::fs::create_dir_all(&objects).expect("existing tree");
+        for path in [&dir, &packs, &objects] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        }
+
+        let (opened, _) = with_directory_sync_faults(|| LiveOverlay::open(&dir));
+        assert!(opened.is_err());
+        assert!(!dir.join("live.sqlite").exists());
+
+        let (opened, events) = with_sync_observations(|| LiveOverlay::open(&dir));
+        opened.expect("overlay");
+        // The parents that hold the entries for `overlay`, `packs` and `sha256`.
+        for parent in [temp.path(), dir.as_path(), packs.as_path()] {
+            let facts = std::fs::metadata(parent).expect("parent");
+            assert!(
+                events.iter().any(|&(_, regular, device, inode)| !regular && device == facts.dev() && inode == facts.ino()),
+                "no barrier for {}",
+                parent.strip_prefix(temp.path()).expect("under the test root").display()
+            );
+        }
+        for path in [&dir, &packs, &objects] {
+            assert_eq!(std::fs::metadata(path).expect("directory").permissions().mode() & 0o777, 0o750);
+        }
     }
 
     /// Steps published in the same turn still wake the waiting Apps.
