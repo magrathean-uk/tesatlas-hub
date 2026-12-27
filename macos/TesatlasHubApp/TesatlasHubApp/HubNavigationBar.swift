@@ -32,11 +32,42 @@ private struct HubNavigationItem {
     let symbol: String
 }
 
+/// A toolbar destination that VoiceOver and the arrow keys treat as a tab.
+private final class HubNavigationButton: HubActionButton {
+    weak var owner: HubNavigationBar?
+
+    var showPhrase: String {
+        HubL10n.format("hub.HubNavigationBar.53.1462", fallback: "Show %1$@", arguments: [title])
+    }
+
+    /// The base resets the tooltip to the bare title on every appearance update.
+    override func updateHubAppearance() {
+        super.updateHubAppearance()
+        if !title.isEmpty { toolTip = showPhrase }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let key = event.specialKey
+        guard isEnabled, let owner, key == .leftArrow || key == .rightArrow,
+              event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else {
+            super.keyDown(with: event)
+            return
+        }
+        owner.moveSelection(from: self, rightwards: key == .rightArrow)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
+}
+
 /// One native toolbar control keeps every destination on the same baseline.
 final class HubNavigationBar: NSView {
     private let actions: HubNavigationActions
     private let stack = NSStackView()
-    private var buttons: [HubActionButton] = []
+    private var buttons: [HubNavigationButton] = []
     private var selectedSection: HubMainSection = .dashboard
     private let items = [
         HubNavigationItem(section: .dashboard, title: HubL10n.text("hub.AppDelegate.106.35", fallback: "Overview"), symbol: "house"),
@@ -54,7 +85,8 @@ final class HubNavigationBar: NSView {
         stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
         for (index, item) in items.enumerated() {
-            let button = HubActionButton(title: item.title, target: self, action: #selector(selectionChanged(_:)))
+            let button = HubNavigationButton(title: item.title, target: self, action: #selector(selectionChanged(_:)))
+            button.owner = self
             button.tag = index
             button.image = NSImage(systemSymbolName: item.symbol,
                                    accessibilityDescription: item.title)
@@ -63,9 +95,10 @@ final class HubNavigationBar: NSView {
             button.horizontalInset = 16
             button.iconBoxSize = 18
             button.hubStyle = .flat
-            button.toolTip = HubL10n.format("hub.HubNavigationBar.53.1462", fallback: "Show %1$@", arguments: [String(describing: item.title)])
+            button.setAccessibilityElement(true)
             button.setAccessibilityLabel(item.title)
             button.setAccessibilityRole(.radioButton)
+            button.setAccessibilitySubrole(.tabButton)
             button.wantsLayer = true
             button.layer?.cornerRadius = 8
             button.layer?.cornerCurve = .continuous
@@ -76,6 +109,11 @@ final class HubNavigationBar: NSView {
         }
         stack.setAccessibilityElement(false)
         addSubview(stack)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.tabGroup)
+        setAccessibilityLabel(HubL10n.text("hub.HubNavigationBar.navigation_label", fallback: "Navigation"))
+        setAccessibilityChildren(buttons)
+        setAccessibilityTabs(buttons)
         applyTitleSizing()
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -107,14 +145,16 @@ final class HubNavigationBar: NSView {
     }
 
     func select(_ section: HubMainSection) {
+        let changed = section != selectedSection
         selectedSection = section
         updateSelectionAppearance()
+        if changed { NSAccessibility.post(element: self, notification: .selectedChildrenChanged) }
     }
 
     func apply(snapshot: HubSnapshot, enabled: Bool) {
         for button in buttons {
             button.isEnabled = enabled
-            button.setAccessibilityHelp("\(snapshot.statusTitle). Show \(button.title).")
+            button.setAccessibilityHelp("\(snapshot.statusTitle). \(button.showPhrase).")
         }
     }
 
@@ -123,6 +163,17 @@ final class HubNavigationBar: NSView {
               buttons[index].isEnabled else { return }
         window?.initialFirstResponder = buttons[index]
         window?.makeFirstResponder(buttons[index])
+    }
+
+    /// Moves one tab in the direction seen on screen and stops at either end.
+    fileprivate func moveSelection(from button: HubNavigationButton, rightwards: Bool) {
+        let mirrored = stack.userInterfaceLayoutDirection == .rightToLeft
+        let index = button.tag + (rightwards != mirrored ? 1 : -1)
+        guard buttons.indices.contains(index), buttons[index].isEnabled else { return }
+        let next = buttons[index]
+        // Focus first so the controller still has the last word.
+        window?.makeFirstResponder(next)
+        _ = next.sendAction(next.action, to: next.target)
     }
 
     @objc private func selectionChanged(_ sender: HubActionButton) {
@@ -141,8 +192,11 @@ final class HubNavigationBar: NSView {
             let selected = items[index].section == selectedSection
             button.hubStyle = selected ? .navigationSelected : .flat
             button.updateHubAppearance()
-            button.setAccessibilityValue(selected ? HubL10n.text("hub.HubNavigationBar.selected", fallback: "Selected") : "")
+            button.setAccessibilitySelected(selected)
+            button.setAccessibilityValue(NSNumber(value: selected ? 1 : 0))
+            button.setAccessibilityValueDescription(selected ? HubL10n.text("hub.HubNavigationBar.selected", fallback: "Selected") : nil)
         }
+        setAccessibilitySelectedChildren(buttons.indices.filter { items[$0].section == selectedSection }.map { buttons[$0] })
     }
 
     @available(*, unavailable)
@@ -419,7 +473,7 @@ final class HubActivityView: HubCompactPageView, NSSearchFieldDelegate {
         logs.hubStyle = .neutral
         logs.hubFont = HubTypography.action
         logs.image = NSImage(systemSymbolName: "doc.text.magnifyingglass",
-                             accessibilityDescription: "Open detailed logs")
+                             accessibilityDescription: logs.title)
         logs.imagePosition = .imageLeading
         logs.heightAnchor.constraint(equalToConstant: 32).isActive = true
         let controls = NSStackView(views: [search, logs])

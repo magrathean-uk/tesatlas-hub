@@ -517,6 +517,9 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Mac app
 
+- When a toolbar section has focus, the left and right arrow keys move between
+  sections. The app tells VoiceOver which tab is selected. Tooltips and spoken
+  help keep their translated wording after a refresh.
 - Appearance offers System, Light and Dark. Logs open at the newest service entries and
   can be searched, the Activity and Settings pages scroll, and diagnostics counts only
   real checks.

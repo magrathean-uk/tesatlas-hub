@@ -157,6 +157,115 @@ final class HubUtilityWindowTests: XCTestCase {
         XCTAssertTrue(descendants(navigation).compactMap { $0 as? NSButton }.allSatisfy { $0.isEnabled })
     }
 
+    func testNavigationExposesOneTabGroupOfTabButtons() throws {
+        let (navigation, buttons) = navigationFixture()
+        XCTAssertEqual(buttons.count, 4)
+        let groups = descendants(navigation).filter { $0.accessibilityRole() == .tabGroup }
+        XCTAssertEqual(groups.count, 1)
+        let group = try XCTUnwrap(groups.first)
+        XCTAssertTrue(group.isAccessibilityElement())
+        XCTAssertEqual((group.accessibilityTabs() ?? []).map { ObjectIdentifier($0 as AnyObject) },
+                       buttons.map { ObjectIdentifier($0) })
+        for button in buttons {
+            XCTAssertEqual(button.accessibilityRole(), .radioButton)
+            XCTAssertEqual(button.accessibilitySubrole(), NSAccessibility.Subrole(rawValue: "AXTabButton"))
+        }
+    }
+
+    func testNavigationAccessibilitySelectionFollowsProgramAndClicks() throws {
+        var selections: [HubMainSection] = []
+        let (navigation, buttons) = navigationFixture { selections.append($0) }
+        let group = try XCTUnwrap(descendants(navigation).first { $0.accessibilityRole() == .tabGroup })
+        func assertSelected(_ index: Int, line: UInt = #line) {
+            XCTAssertEqual(buttons.map { ($0.accessibilityValue() as? NSNumber)?.intValue },
+                           buttons.indices.map { $0 == index ? 1 : 0 }, line: line)
+            XCTAssertEqual((group.accessibilitySelectedChildren() ?? []).map { ObjectIdentifier($0 as AnyObject) },
+                           [ObjectIdentifier(buttons[index])], line: line)
+        }
+
+        assertSelected(0)
+        navigation.select(.activity)
+        assertSelected(2)
+        XCTAssertEqual(selections, [])
+        buttons[1].performClick(nil)
+        assertSelected(1)
+        XCTAssertEqual(selections, [.vehicles])
+        XCTAssertTrue(buttons[3].accessibilityPerformPress())
+        assertSelected(3)
+        XCTAssertEqual(selections, [.vehicles, .settings])
+    }
+
+    func testNavigationTooltipSurvivesAppearanceUpdatesAndReachesStatusHelp() {
+        let (navigation, buttons) = navigationFixture()
+        for snapshot: HubSnapshot in [.previewRunning, .firstRun] {
+            navigation.apply(snapshot: snapshot, enabled: true)
+            navigation.select(.settings)
+            for button in buttons {
+                let tooltip = HubL10n.format("hub.HubNavigationBar.53.1462", fallback: "Show %1$@",
+                                             arguments: [button.title])
+                button.updateHubAppearance()
+                XCTAssertEqual(button.toolTip, tooltip)
+                let help = button.accessibilityHelp() ?? ""
+                XCTAssertTrue(help.contains(snapshot.statusTitle), help)
+                XCTAssertTrue(help.contains(tooltip), help)
+            }
+        }
+    }
+
+    func testNavigationArrowKeysSwitchOnceWithoutWrappingOrModifiers() throws {
+        var selections: [HubMainSection] = []
+        let (navigation, buttons) = navigationFixture { selections.append($0) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 492, height: 36),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = navigation
+        defer { window.close() }
+        // Hardware arrow events carry these two flags even with no modifier held.
+        let plain: NSEvent.ModifierFlags = [.numericPad, .function]
+        func press(on index: Int, right: Bool, extra: NSEvent.ModifierFlags = []) {
+            XCTAssertTrue(window.makeFirstResponder(buttons[index]))
+            buttons[index].keyDown(with: key(right ? "\u{F703}" : "\u{F702}", code: right ? 124 : 123,
+                                             modifiers: plain.union(extra)))
+        }
+
+        press(on: 0, right: false)
+        XCTAssertEqual(selections, [])
+        press(on: 0, right: true)
+        press(on: 1, right: true)
+        press(on: 2, right: true)
+        press(on: 3, right: true)
+        XCTAssertEqual(selections, [.vehicles, .activity, .settings])
+        press(on: 3, right: false)
+        XCTAssertEqual(selections, [.vehicles, .activity, .settings, .activity])
+
+        selections = []
+        for modifier: NSEvent.ModifierFlags in [.command, .option, .control, .shift] {
+            press(on: 2, right: false, extra: modifier)
+            press(on: 2, right: true, extra: modifier)
+        }
+        XCTAssertEqual(selections, [])
+
+        let stack = try XCTUnwrap(navigation.subviews.compactMap { $0 as? NSStackView }.first)
+        stack.userInterfaceLayoutDirection = .rightToLeft
+        press(on: 2, right: true)
+        press(on: 1, right: false)
+        XCTAssertEqual(selections, [.vehicles, .activity])
+        selections = []
+        XCTAssertTrue(window.makeFirstResponder(buttons[2]))
+        navigation.apply(snapshot: .previewRunning, enabled: false)
+        buttons[2].keyDown(with: key("\u{F702}", code: 123, modifiers: plain))
+        buttons[2].keyDown(with: key("\u{F703}", code: 124, modifiers: plain))
+        XCTAssertEqual(selections, [])
+        XCTAssertEqual(buttons.map { ($0.accessibilityValue() as? NSNumber)?.intValue }, [0, 0, 1, 0])
+    }
+
+    private func navigationFixture(select: @escaping (HubMainSection) -> Void = { _ in })
+        -> (HubNavigationBar, [HubActionButton]) {
+        let navigation = HubNavigationBar(actions: HubNavigationActions(select: select, diagnostics: {},
+            logs: {}, serviceDetails: {}, importSource: {}, connectTesla: {}, accountMenu: { NSMenu() }))
+        return (navigation, descendants(navigation).compactMap { $0 as? HubActionButton })
+    }
+
     func testAppChromeShowsBundledVersionWhenServiceReportsOlderRelease() throws {
         var snapshot = HubSnapshot.firstRun
         snapshot.version = "1.0.0"
