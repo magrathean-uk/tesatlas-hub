@@ -276,6 +276,64 @@ unused names or text from the input, but still shows on which days, and how
 much, the car reported. The counts cannot establish delivery or a bill, or how
 completely a drive is covered.
 
+## Summarise a Fleet Telemetry export
+
+```sh
+tesatlas-hub fleet-summary < synthetic.ndjson
+```
+
+Use this command to compare the drives, charges and totals that final exports
+produce. The example reads a synthetic export. Supply one complete
+[`receiver-v1`](../../protocol/profiles/receiver-v1/1.0.0/) export from its start,
+with one JSON envelope per line. Lines follow the same rules as for
+`fleet-count`. All envelopes must name the same car, including those the Hub
+skips.
+
+The command reads standard input and replays it into a database held only in
+memory. It reads no configuration or journal, even when you pass `--config`. It
+creates no files, including temporary files, and uses no live service or network.
+It keeps no history for a later run.
+
+The input can be at most 32 MiB, including line endings, with at most 120,000
+envelopes. Each envelope can be at most 256 KiB, excluding the line ending. The
+main in-memory SQLite database has a separate ceiling of 512 MiB. The whole
+export is sorted in memory, so the total memory of the process can be higher than
+512 MiB.
+
+On success, the command prints one compact JSON object and a newline. Its
+`format` is `tesatlas-fleet-summary-v1`. The other fields are as follows.
+
+| Field | Meaning |
+|---|---|
+| `supplied` | All valid envelopes, including skipped ones. |
+| `observations_inserted` | Observations stored by the replay. |
+| `drives_closed`, `charges_closed` | Closed drives and charges. |
+| `drive_open`, `charge_open` | Whether a drive or charge is still open. |
+| `distance_km` | Distance total in kilometres. |
+| `energy_added_kwh`, `energy_used_kwh` | Energy totals in kilowatt hours. |
+| `drive_elapsed_ms`, `charge_elapsed_ms` | Elapsed time of closed drives and charges in milliseconds. |
+
+Each distance and energy total has `known` and `sum`. `known` counts the closed
+sessions that have a value for that total. `sum` adds those values. It is `null`
+when none is known, while `0.0` is a known total of zero. These totals can
+therefore leave out closed sessions without a value.
+
+For each closed session the Hub subtracts the start time from the end time.
+It adds the elapsed milliseconds separately for drives and charges. A total is
+an integer, possibly `0`, or `null` if no session of that kind closed. Time
+spent stopped within a drive or paused within a charge counts towards the total.
+
+Open sessions are never included in any total.
+
+The command cannot tell whether an export is complete. Missing messages can
+change the result. It cannot show which signals were billed, establish a bill or
+set a spending limit.
+
+A failure exits with status 1 and prints one fixed line on standard error. The
+line repeats nothing from the input, and no partial summary is printed. A
+successful summary holds no identifiers, source values or timestamps. Its counts
+and totals still show how the car was used, so keep it private.
+
 ## Vehicle control
 
 `control` manages collection settings, paired devices, geofences and GPX export.

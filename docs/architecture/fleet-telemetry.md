@@ -254,6 +254,31 @@ counts still show when and how much a car reported.
 The counts cover one call. For a growing export, count the whole export again and
 replace the earlier counts. Adding them would count messages twice.
 
+## Summarising a final export
+
+`fleet_telemetry::replay::summarise_signal_lines` shows what a replay of one
+final export stores, without a data directory. The
+[`fleet-summary`](../guides/cli.md#summarise-a-fleet-telemetry-export) command
+prints its result. It reads lines as `fleet-count` does and sorts, merges and
+stores them in one transaction as `replay` does. All envelopes must name one car,
+skipped ones included.
+
+The store is a SQLite database held only in memory. The summary creates no files,
+including temporary files, and uses no live service or network. The directory
+rules of `replay` and `replay_settled` stay the same.
+
+The input can be at most 32 MiB, including line endings, with at most 120,000
+envelopes. Each envelope can be at most 256 KiB, excluding the line ending. The
+main in-memory SQLite database has a separate ceiling of 512 MiB. This is not a
+limit on the memory of the whole process, which can be higher. The whole export
+is also held in memory while it is sorted.
+
+Totals include only closed sessions. `drive_open` and `charge_open` show whether
+a session is still open. `drive_elapsed_ms` and `charge_elapsed_ms` add end time
+minus start time, so they include stops within a drive and pauses within a
+charging session. A summary cannot show that the export is complete or which
+signals were billed.
+
 ## Limits
 
 - When the end of a connection is never reported and a Park stated in a hole
@@ -324,8 +349,9 @@ parts of the replay cannot:
 
 ## What is not there
 
-- No listener, configuration, network access or login, and no command that runs
-  a replay. `fleet-count` only counts.
+- No listener, configuration, network access or login, and no command that
+  replays into a data directory. `fleet-count` only counts. `fleet-summary`
+  replays in memory and keeps no history.
 - No saved merged state between replays, so a later part of a recording cannot
   be replayed on its own.
 - Doors, windows, software updates, firmware version and vehicle configuration

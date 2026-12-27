@@ -481,6 +481,9 @@ pub enum Command {
     /// Count receiver-v1 Fleet Telemetry envelopes from standard input, one JSON envelope per line, and print one JSON object of counts by UTC day. No values or identifiers are printed. Reads no configuration or store, and uses no network.
     #[command(name = "fleet-count")]
     FleetCount,
+    /// Summarise one final receiver-v1 Fleet Telemetry export from standard input in memory and print one JSON object of totals. Reads no configuration or store, and uses no network.
+    #[command(name = "fleet-summary")]
+    FleetSummary,
     /// Print the data directory selected by the service configuration.
     #[command(hide = true)]
     ConfigDataDirectory,

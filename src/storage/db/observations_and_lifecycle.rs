@@ -834,14 +834,42 @@ impl HubStore {
         offline_drive_timeout: std::time::Duration,
         charges: &mut crate::lifecycle::ChargeLog,
     ) -> Result<OwnerObservationResult, StoreError> {
+        Self::accept_observation_in_replay_transaction(
+            Some(self),
+            transaction,
+            input,
+            received_at_ms,
+            car_id,
+            offline_drive_timeout,
+            charges,
+        )
+    }
+
+    /// The body of [`Self::accept_owner_observation_and_lifecycle_in_transaction`],
+    /// under the same transaction contract. Pass `None` only for a new in-memory
+    /// offline comparison, which has no store: it has no per-store fault hooks
+    /// and no recording space.
+    pub(crate) fn accept_observation_in_replay_transaction(
+        store: Option<&Self>,
+        transaction: &rusqlite::Transaction<'_>,
+        input: &ObservationInput,
+        received_at_ms: i64,
+        car_id: i64,
+        offline_drive_timeout: std::time::Duration,
+        charges: &mut crate::lifecycle::ChargeLog,
+    ) -> Result<OwnerObservationResult, StoreError> {
         input.validate()?;
         validate_timestamp("observation received_at_ms", received_at_ms)?;
         if car_id <= 0 {
             return Err(StoreError::InvalidLifecycleCarId);
         }
-        self.maybe_stream_fault(StreamFaultPoint::RawInsert)?;
+        if let Some(store) = store {
+            store.maybe_stream_fault(StreamFaultPoint::RawInsert)?;
+        }
         let appended = append_observation_in_transaction(transaction, input, received_at_ms)?;
-        self.maybe_stream_fault(StreamFaultPoint::LifecycleWrite)?;
+        if let Some(store) = store {
+            store.maybe_stream_fault(StreamFaultPoint::LifecycleWrite)?;
+        }
         let existing = load_lifecycle_state_in_transaction(transaction, input.vehicle_id)?;
         let mut state = match existing.as_ref() {
             Some(record) => crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
@@ -880,7 +908,10 @@ impl HubStore {
             )
             .map_err(StoreError::LifecycleProjection)?;
             #[cfg(target_os = "linux")]
-            let step = self.track_continuous_trip(step);
+            let step = match store {
+                Some(store) => store.track_continuous_trip(step),
+                None => step,
+            };
             state = step.state;
             quarantined |= step.quarantined;
             crate::lifecycle::merge_step_delta(&mut delta, step.delta);

@@ -4,7 +4,7 @@
 //! their own, through the same lifecycle that judges the Hub's own readings.
 //! Nothing here listens, logs in or reaches a network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::path::Path;
 
@@ -22,6 +22,10 @@ use super::decoder::{self, Envelope, Record, Seen};
 use crate::collection::window::ledger::create_private_dir;
 use crate::db::{HubStore, ObservationInput, SourceDescriptor, StoreError, VehicleDescriptor};
 use crate::lifecycle::{DEFAULT_OFFLINE_DRIVE_TIMEOUT, ODOMETER_TIME_KEY};
+
+#[path = "replay_summary.rs"]
+mod summary;
+pub use summary::{ReplaySummary, SummaryError, SummaryMeasure, summarise_signal_lines};
 
 const SOURCE_KIND: &str = "fleet_telemetry";
 const SOURCE_KEY: &str = "fleet-telemetry";
@@ -243,9 +247,24 @@ pub fn count_signals<T: AsRef<[u8]>>(
 /// let file = std::io::BufReader::new(std::fs::File::open(path)?);
 /// let counts = count_signal_lines(file)?;
 /// ```
-pub fn count_signal_lines(mut input: impl BufRead) -> Result<SignalCounts, SignalInputError> {
+pub fn count_signal_lines(input: impl BufRead) -> Result<SignalCounts, SignalInputError> {
     let mut counts = SignalCounts::default();
     let mut car = None;
+    visit_signal_lines(input, None, |envelope| -> Result<(), SignalInputError> {
+        counts.add_envelope(envelope, &mut car)?;
+        Ok(())
+    })?;
+    Ok(counts)
+}
+
+/// Give `visit` each line of `input` without its LF or CRLF, as
+/// [`count_signal_lines`] reads them. `max_bytes` limits the whole input, line
+/// endings included, and holds the error for input that is longer.
+fn visit_signal_lines<E: From<SignalInputError>>(
+    mut input: impl BufRead,
+    mut max_bytes: Option<(usize, E)>,
+    mut visit: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
     // The longest envelope and the CR of a CRLF. The line never grows past it.
     let longest = decoder::MAX_ENVELOPE_BYTES + 1;
     let mut line = Vec::with_capacity(longest);
@@ -253,29 +272,36 @@ pub fn count_signal_lines(mut input: impl BufRead) -> Result<SignalCounts, Signa
         let buffer = match input.fill_buf() {
             Ok(buffer) => buffer,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(SignalInputError::Read),
+            Err(_) => return Err(SignalInputError::Read.into()),
         };
         if buffer.is_empty() {
             break;
         }
         let end = buffer.iter().position(|&byte| byte == b'\n');
         let part = &buffer[..end.unwrap_or(buffer.len())];
+        let used = part.len() + usize::from(end.is_some());
+        if let Some((left, exceeded)) = max_bytes.take() {
+            let Some(left) = left.checked_sub(used) else {
+                return Err(exceeded);
+            };
+            max_bytes = Some((left, exceeded));
+        }
         if part.len() > longest - line.len() {
-            return Err(SignalCountError::from(ReplayError::Envelope).into());
+            let error = SignalCountError::from(ReplayError::Envelope);
+            return Err(SignalInputError::from(error).into());
         }
         line.extend_from_slice(part);
-        let used = part.len() + usize::from(end.is_some());
         input.consume(used);
         if end.is_some() {
             // The parser refuses a line that is still too long without a CR.
-            counts.add_envelope(line.strip_suffix(b"\r").unwrap_or(&line), &mut car)?;
+            visit(line.strip_suffix(b"\r").unwrap_or(&line))?;
             line.clear();
         }
     }
     if !line.is_empty() {
-        counts.add_envelope(&line, &mut car)?;
+        visit(&line)?;
     }
-    Ok(counts)
+    Ok(())
 }
 
 /// Apply `envelopes` to the store in `data_dir`, which must be empty or made by
@@ -376,11 +402,7 @@ fn apply(
 ) -> Result<ReplayReport, ReplayError> {
     // Judged before the sort, for a store that pins its export.
     let ordered = parsed.is_sorted_by_key(|envelope| envelope.timestamp_ms);
-    // The content breaks a tie, so the order of arrival never matters.
-    parsed.sort_by(|a, b| {
-        (a.timestamp_ms, &a.record, &a.txid).cmp(&(b.timestamp_ms, &b.record, &b.txid))
-    });
-    let resumed = connections::settle(&mut parsed);
+    let resumed = order_and_settle(&mut parsed);
     // Times from this one on are only read ahead.
     let limit_ms = parsed
         .last()
@@ -406,9 +428,78 @@ fn apply(
     let Some(first) = first else {
         return Ok(ReplayReport::default());
     };
+    let mut charges = crate::lifecycle::ChargeLog::default();
+    let report = write_replay(
+        &transaction,
+        Some(&store),
+        &parsed,
+        first,
+        &resumed,
+        limit_ms,
+        &mut charges,
+    )?;
+    if let Some(mark) = mark {
+        let value = serde_json::to_string(&mark).map_err(StoreError::SerializeObservation)?;
+        transaction
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)
+                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [EXPORT_KEY, value.as_str()],
+            )
+            .map_err(StoreError::LifecycleWrite)?;
+    }
+    transaction.commit().map_err(StoreError::LifecycleWrite)?;
+    charges.committed();
+    Ok(report)
+}
+
+/// [`replay`] into `connection`, a new migrated in-memory database. The caller
+/// has validated every envelope and that they name one car. No directory or
+/// export mark applies, no path is made and no charge line is said.
+fn replay_in_memory(
+    mut parsed: Vec<Envelope>,
+    connection: &mut rusqlite::Connection,
+) -> Result<ReplayReport, ReplayError> {
+    let resumed = order_and_settle(&mut parsed);
+    let Some(first) = parsed.first() else {
+        return Ok(ReplayReport::default());
+    };
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(StoreError::Begin)?;
+    // Dropped unsaid: nothing of this replay is kept.
+    let mut charges = crate::lifecycle::ChargeLog::default();
+    let report =
+        write_replay(&transaction, None, &parsed, first, &resumed, None, &mut charges)?;
+    transaction.commit().map_err(StoreError::LifecycleWrite)?;
+    Ok(report)
+}
+
+/// Put `parsed` in the order every replay applies, and return the times at which
+/// [`connections::settle`] says a connection resumed.
+fn order_and_settle(parsed: &mut [Envelope]) -> BTreeSet<i64> {
+    // The content breaks a tie, so the order of arrival never matters.
+    parsed.sort_by(|a, b| {
+        (a.timestamp_ms, &a.record, &a.txid).cmp(&(b.timestamp_ms, &b.record, &b.txid))
+    });
+    connections::settle(parsed)
+}
+
+/// Write the car and what `parsed` states before `limit_ms` in the caller's
+/// transaction, which the caller commits before it says `charges`. `first` is
+/// the earliest envelope, and `store` is absent for an in-memory replay.
+fn write_replay(
+    transaction: &Transaction<'_>,
+    store: Option<&HubStore>,
+    parsed: &[Envelope],
+    first: &Envelope,
+    resumed: &BTreeSet<i64>,
+    limit_ms: Option<i64>,
+    charges: &mut crate::lifecycle::ChargeLog,
+) -> Result<ReplayReport, ReplayError> {
     let (vin, first_received_at_ms) = (first.vin.clone(), first.received_at_ms);
     let (source, _) = HubStore::register_source_in_transaction(
-        &transaction,
+        transaction,
         &SourceDescriptor::new(SOURCE_KIND, SOURCE_KEY),
         first_received_at_ms,
     )?;
@@ -425,7 +516,7 @@ fn apply(
     let mut descriptor = VehicleDescriptor::new(source.source_id, vin.clone());
     descriptor.vin = Some(vin.clone());
     let vehicle = HubStore::register_vehicle_in_transaction(
-        &transaction,
+        transaction,
         &descriptor,
         first_received_at_ms,
         None,
@@ -448,7 +539,6 @@ fn apply(
     let mut accumulator = Accumulator::default();
     let mut newest = None;
     let mut applied = 0;
-    let mut charges = crate::lifecycle::ChargeLog::default();
     for batch in parsed.chunk_by(|a, b| a.timestamp_ms == b.timestamp_ms) {
         let time_ms = batch[0].timestamp_ms;
         if limit_ms.is_some_and(|limit| time_ms >= limit) {
@@ -503,13 +593,14 @@ fn apply(
         }
         let received_at_ms =
             batch.iter().map(|envelope| envelope.received_at_ms).fold(time_ms, i64::max);
-        let result = store.accept_owner_observation_and_lifecycle_in_transaction(
-            &transaction,
+        let result = HubStore::accept_observation_in_replay_transaction(
+            store,
+            transaction,
             &input,
             received_at_ms,
             CAR_ID,
             DEFAULT_OFFLINE_DRIVE_TIMEOUT,
-            &mut charges,
+            charges,
         )?;
         report.observations_inserted += usize::from(result.append.inserted);
         report.drives_closed += result.drives_closed;
@@ -517,20 +608,8 @@ fn apply(
     }
     if let Some((time_ms, response)) = newest {
         let clocks = accumulator.clocks();
-        keep_signal_times(&transaction, vehicle.vehicle_id, &vin, time_ms, response, clocks)?;
+        keep_signal_times(transaction, vehicle.vehicle_id, &vin, time_ms, response, clocks)?;
     }
-    if let Some(mark) = mark {
-        let value = serde_json::to_string(&mark).map_err(StoreError::SerializeObservation)?;
-        transaction
-            .execute(
-                "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)
-                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [EXPORT_KEY, value.as_str()],
-            )
-            .map_err(StoreError::LifecycleWrite)?;
-    }
-    transaction.commit().map_err(StoreError::LifecycleWrite)?;
-    charges.committed();
     Ok(report)
 }
 

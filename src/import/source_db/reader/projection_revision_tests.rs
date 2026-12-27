@@ -979,6 +979,13 @@ const LEDGER: &[Pin] = &[
             "Charge decisions are logged after the transaction commits. The log holds no more than 32 entries per transaction and has no effect on the rows, packs or the imported history.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "b989e402a1777cd572756c1ea1b4398071c7be2797345a62a59b8c917ce583bf",
+        decision: Decision::NoOutputChange(
+            "The in-memory Fleet summary reuses the observation transaction. File-backed callers keep their store hooks and the import projection is unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1103,6 +1110,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "526204695bcb0b70981a2502bf557464539637a4e6a0d041b86d6bf130815aad",
     "ea522744020537035d82d08257a49de1f31ca3d2b6275060d13019b25cf683c2",
     "492089f4195eb2e5c9093ca23162ff88fd3713e9bfbe8a17f5a0793140526c96",
+    "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

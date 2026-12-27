@@ -68,6 +68,14 @@ async fn run_cli(cli: Cli) -> ExitCode {
             &mut std::io::stderr().lock(),
         );
     }
+    // So is `fleet-summary`: its replay stays in memory.
+    if matches!(&cli.command, Command::FleetSummary) {
+        return fleet_summary::run(
+            std::io::stdin().lock(),
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        );
+    }
     use tesatlas_hub::runtime::development_event_log as dev;
     if dev::initialize().is_err() {
         eprintln!("tesatlas-hub: development journal unavailable");

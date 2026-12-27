@@ -1732,6 +1732,7 @@ impl StoreCommand {
             | Command::Status
             | Command::RecordingCheck
             | Command::FleetCount
+            | Command::FleetSummary
             | Command::ConfigDataDirectory
             | Command::Control { .. }
             | Command::Collector { .. }
