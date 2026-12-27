@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The rolling input of an in-memory summary whose envelopes come in time order.
-//! It holds only what a later envelope can still change or has yet to settle.
+//! The rolling input of a replay whose envelopes come in time order: an
+//! in-memory summary, or the settled part of an export. It holds only what a
+//! later envelope can still change or has yet to settle.
 
 use std::collections::BTreeSet;
 
 use rusqlite::Transaction;
 
-use super::summary::replay_failure;
-use super::{Envelope, ReplayReport, ReplayWriter, SummaryError, connections};
+use super::{
+    Envelope, HubStore, ReplayError, ReplayReport, ReplayWriter, SettledReplayError, connections,
+};
 use crate::lifecycle::ChargeLog;
 
 /// How far the newest time advances before more is settled and written, so that
@@ -16,9 +18,12 @@ use crate::lifecycle::ChargeLog;
 const PUMP_MS: i64 = 10 * 1000;
 
 /// The caller has validated every envelope it gives and that they name one car.
-/// It commits `transaction` after [`Ordered::finish`], or not at all.
+/// It commits `transaction` after [`Ordered::finish`] or
+/// [`Ordered::finish_settled`], or not at all.
 pub(super) struct Ordered<'a, 'db> {
     transaction: &'a Transaction<'db>,
+    /// Absent for an in-memory replay.
+    store: Option<&'a HubStore>,
     /// What has not been written, in time order.
     pending: Vec<Envelope>,
     /// How many at the start of `pending` have their connections settled.
@@ -26,16 +31,17 @@ pub(super) struct Ordered<'a, 'db> {
     resumed: BTreeSet<i64>,
     settler: connections::Settler,
     writer: Option<ReplayWriter<'a, 'db>>,
-    /// Dropped unsaid: nothing of this replay is kept.
+    /// To be said only after the commit, and only of what is kept.
     charges: ChargeLog,
     /// The newest time when more was last settled, at first the earliest time.
     pumped_ms: Option<i64>,
 }
 
 impl<'a, 'db> Ordered<'a, 'db> {
-    pub(super) fn new(transaction: &'a Transaction<'db>) -> Self {
+    pub(super) fn new(transaction: &'a Transaction<'db>, store: Option<&'a HubStore>) -> Self {
         Self {
             transaction,
+            store,
             pending: Vec::new(),
             settled: 0,
             resumed: BTreeSet::new(),
@@ -47,11 +53,11 @@ impl<'a, 'db> Ordered<'a, 'db> {
     }
 
     /// Take the next envelope the parser kept. A time before that of the one
-    /// before it is [`SummaryError::Order`].
-    pub(super) fn push(&mut self, envelope: Envelope) -> Result<(), SummaryError> {
+    /// before it is [`SettledReplayError::Order`].
+    pub(super) fn push(&mut self, envelope: Envelope) -> Result<(), SettledReplayError> {
         let newest_ms = envelope.timestamp_ms;
         if self.pending.last().is_some_and(|last| newest_ms < last.timestamp_ms) {
-            return Err(SummaryError::Order);
+            return Err(SettledReplayError::Order);
         }
         self.pending.push(envelope);
         let pumped_ms = *self.pumped_ms.get_or_insert(newest_ms);
@@ -63,20 +69,34 @@ impl<'a, 'db> Ordered<'a, 'db> {
     }
 
     /// Settle and write what is still held, as the end of the recording.
-    pub(super) fn finish(mut self) -> Result<ReplayReport, SummaryError> {
+    pub(super) fn finish(mut self) -> Result<ReplayReport, ReplayError> {
         if !self.pending.is_empty() {
             self.settle(self.pending.len() - self.settled);
             self.write(None)?;
         }
-        match self.writer {
-            Some(writer) => writer.finish().map_err(replay_failure),
-            None => Ok(ReplayReport::default()),
+        self.close().map(|(report, _)| report)
+    }
+
+    /// Write only what is settled by the newest time taken, as the end of an
+    /// export that is still growing. The rest is dropped unwritten.
+    pub(super) fn finish_settled(mut self) -> Result<(ReplayReport, ChargeLog), ReplayError> {
+        if let Some(newest_ms) = self.pending.last().map(|last| last.timestamp_ms) {
+            self.pump(newest_ms)?;
         }
+        self.close()
+    }
+
+    fn close(self) -> Result<(ReplayReport, ChargeLog), ReplayError> {
+        let report = match self.writer {
+            Some(writer) => writer.finish()?,
+            None => ReplayReport::default(),
+        };
+        Ok((report, self.charges))
     }
 
     /// Settle and write what no envelope from `newest_ms` on can change. Every
     /// time before `newest_ms` is complete.
-    fn pump(&mut self, newest_ms: i64) -> Result<(), SummaryError> {
+    fn pump(&mut self, newest_ms: i64) -> Result<(), ReplayError> {
         let before_ms = newest_ms.saturating_sub(connections::RECONNECT_MS);
         let count = self.pending[self.settled..]
             .partition_point(|envelope| envelope.timestamp_ms < before_ms);
@@ -106,16 +126,15 @@ impl<'a, 'db> Ordered<'a, 'db> {
 
     /// Give the writer all that is settled, to write what is before `limit_ms`.
     /// Something must be settled.
-    fn write(&mut self, limit_ms: Option<i64>) -> Result<(), SummaryError> {
+    fn write(&mut self, limit_ms: Option<i64>) -> Result<(), ReplayError> {
         let writer = match &mut self.writer {
             Some(writer) => writer,
-            none => none.insert(
-                ReplayWriter::new(self.transaction, None, &self.pending[0])
-                    .map_err(replay_failure)?,
-            ),
+            none => none.insert(ReplayWriter::new(
+                self.transaction,
+                self.store,
+                &self.pending[0],
+            )?),
         };
-        writer
-            .write(&self.pending[..self.settled], &self.resumed, limit_ms, &mut self.charges)
-            .map_err(replay_failure)
+        writer.write(&self.pending[..self.settled], &self.resumed, limit_ms, &mut self.charges)
     }
 }

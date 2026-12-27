@@ -12,7 +12,9 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use super::decoder::{self, Envelope, Seen};
-use super::{HubStore, ReplayError, ReplayReport, SignalCountError, SignalInputError};
+use super::{
+    HubStore, ReplayError, ReplayReport, SettledReplayError, SignalCountError, SignalInputError,
+};
 use crate::hub_pack::{ProjectionCharge, ProjectionDrive};
 use crate::lifecycle::OpenSessionState;
 
@@ -147,17 +149,20 @@ pub fn summarise_ordered_signal_lines(
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| SummaryError::Store)?;
-    let mut ordered = super::ordered::Ordered::new(&transaction);
+    let mut ordered = super::ordered::Ordered::new(&transaction, None);
     let mut kept = false;
     let supplied = visit_envelopes(input, MAX_BYTES, MAX_LINES, |envelope| {
         kept = true;
-        ordered.push(envelope)
+        ordered.push(envelope).map_err(|error| match error {
+            SettledReplayError::Order => SummaryError::Order,
+            SettledReplayError::Replay(error) => replay_failure(error),
+        })
     })?;
     let summary = ReplaySummary { supplied, ..ReplaySummary::default() };
     if !kept {
         return Ok(summary);
     }
-    let report = ordered.finish()?;
+    let report = ordered.finish().map_err(replay_failure)?;
     transaction.commit().map_err(|_| SummaryError::Store)?;
     total(&connection, &report, summary)
 }
@@ -197,7 +202,7 @@ fn visit_envelopes(
     Ok(supplied as u64)
 }
 
-pub(super) fn replay_failure(error: ReplayError) -> SummaryError {
+fn replay_failure(error: ReplayError) -> SummaryError {
     match error {
         ReplayError::Envelope => SummaryError::Envelope,
         ReplayError::Vehicle => SummaryError::Vehicle,

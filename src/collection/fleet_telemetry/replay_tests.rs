@@ -730,6 +730,67 @@ fn replay_settled_recovers_after_a_failed_extension() {
     assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
 }
 
+#[test]
+fn replay_settled_holds_an_equal_time_group_until_one_millisecond_past_it() {
+    let at = |offset: i64, data: Value| signals(T0 + offset, data);
+    let mut all = vec![
+        at(0, json!({"Soc": number(50.0)})),
+        at(1_000, json!({"Soc": number(49.0)})),
+        at(1_000, json!({"InsideTemp": number(21.0)})),
+        at(61_000, json!({"Soc": number(48.0)})),
+    ];
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    for (newest, settled) in [(None, 1), (Some(61_001), 3)] {
+        all.extend(newest.map(|offset| at(offset, json!({"Soc": number(47.0)}))));
+        assert_eq!(replay_settled(&all, &data_dir).unwrap().observations_inserted, 1);
+        let (fresh, _, _) = run(&all[..settled]);
+        assert_eq!(history(&data_dir), history(&store_dir(&fresh)), "{settled}");
+        assert_eq!(states(&data_dir), states(&store_dir(&fresh)), "{settled}");
+    }
+}
+
+#[test]
+fn replay_settled_takes_each_newly_settled_time_from_a_short_push() {
+    // Two messages of each second.
+    let all: Vec<Vec<u8>> = (0..=75)
+        .flat_map(|second| {
+            let at = T0 + second * 1_000;
+            [
+                signals(at, json!({"Soc": number(90.0 - second as f64 * 0.5)})),
+                signals(at, json!({"InsideTemp": number(second as f64)})),
+            ]
+        })
+        .collect();
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    // Every newest second across more than ten, each in a call that opens the store afresh.
+    for newest in 61..=75 {
+        let half = 2 * newest + 1;
+        let report = replay_settled(&all[..half], &data_dir).unwrap();
+        assert_eq!(report.observations_inserted, 1, "newest {newest}");
+        assert_eq!(latest(&data_dir, &report)["climate_state"]["inside_temp"], (newest - 61) as f64);
+
+        // The other message of the newest time settles nothing, nor does a repeat.
+        let before = everything(&data_dir);
+        for _ in 0..2 {
+            let again = replay_settled(&all[..=half], &data_dir).unwrap();
+            assert_eq!(again.observations_inserted, 0, "newest {newest}");
+            assert_eq!(everything(&data_dir), before, "newest {newest}");
+        }
+
+        let fresh = tempfile::tempdir().unwrap();
+        let fresh_dir = store_dir(&fresh);
+        let report = replay_settled(&all[..=half], &fresh_dir).unwrap();
+        assert_eq!(report.observations_inserted, newest - 60, "newest {newest}");
+        assert_eq!(history(&data_dir), history(&fresh_dir), "newest {newest}");
+        assert_eq!(states(&data_dir), states(&fresh_dir), "newest {newest}");
+    }
+    let report = replay(&all, &data_dir).unwrap();
+    let (whole_home, _, whole) = run(&all);
+    assert_same_history(&data_dir, &report, &store_dir(&whole_home), &whole);
+}
+
 /// Both modes refuse `recording` and change no row.
 fn assert_refused(recording: &[Vec<u8>], data_dir: &Path, case: &str) {
     let before = everything(data_dir);

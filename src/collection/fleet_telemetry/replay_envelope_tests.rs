@@ -56,14 +56,25 @@ fn a_transaction_id_follows_the_schema() {
     }
 }
 
-/// Changes no row of an existing store and, without one, creates nothing.
+/// Changes no row of an existing store, with or without a marked export, and
+/// puts nothing in a directory that is absent or empty.
 fn assert_settled_rejects(recording: &[Vec<u8>], expected: fn(&SettledReplayError) -> bool) {
     let home = tempfile::tempdir().unwrap();
     let data_dir = store_dir(&home);
     assert!(expected(&replay_settled(recording, &data_dir).unwrap_err()));
     assert!(!data_dir.exists());
+    std::fs::create_dir(&data_dir).unwrap();
+    assert!(expected(&replay_settled(recording, &data_dir).unwrap_err()));
+    assert_eq!(std::fs::read_dir(&data_dir).unwrap().count(), 0);
 
     replay(&drive(T0)[..3], &data_dir).unwrap();
+    let before = everything(&data_dir);
+    assert!(expected(&replay_settled(recording, &data_dir).unwrap_err()));
+    assert_eq!(everything(&data_dir), before);
+
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    assert!(replay_settled(&drive(T0)[..6], &data_dir).unwrap().observations_inserted > 0);
     let before = everything(&data_dir);
     assert!(expected(&replay_settled(recording, &data_dir).unwrap_err()));
     assert_eq!(everything(&data_dir), before);
@@ -83,6 +94,37 @@ fn replay_settled_rejects_invalid_or_mixed_car_context_before_writing() {
     let other = String::from_utf8(status(T0 + 20 * MINUTE, "CONNECTED")).unwrap();
     mixed.push(other.replace(VIN, "5YJ3E1EA7KF000002").into());
     assert_settled_rejects(&mixed, |error| matches!(error, SettledReplayError::Replay(ReplayError::Vehicle)));
+}
+
+#[test]
+fn replay_settled_judges_envelopes_then_directory_then_car_then_order() {
+    // Out of order, and on a marked store also a changed prefix.
+    let mut unordered = drive(T0);
+    unordered.swap(2, 3);
+    let mut mixed = unordered.clone();
+    let other = String::from_utf8(status(T0 + 20 * MINUTE, "CONNECTED")).unwrap();
+    mixed.push(other.replace(VIN, "5YJ3E1EA7KF000002").into());
+    let mut invalid = mixed.clone();
+    invalid.push(envelope(T0 + 20 * MINUTE, "V", json!({"data": "far"})));
+    assert_settled_rejects(&mixed, |error| matches!(error, SettledReplayError::Replay(ReplayError::Vehicle)));
+    assert_settled_rejects(&invalid, |error| matches!(error, SettledReplayError::Replay(ReplayError::Envelope)));
+
+    // A directory that holds something else.
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("synthetic");
+    std::fs::write(&file, b"synthetic").unwrap();
+    for recording in [&unordered, &mixed] {
+        assert!(matches!(
+            replay_settled(recording, home.path()),
+            Err(SettledReplayError::Replay(ReplayError::DataDirectory))
+        ));
+    }
+    assert!(matches!(
+        replay_settled(&invalid, home.path()),
+        Err(SettledReplayError::Replay(ReplayError::Envelope))
+    ));
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&file).unwrap(), b"synthetic");
 }
 
 #[test]

@@ -200,6 +200,13 @@ in a private replay directory. Each call takes the whole export again,
 from the same unedited start, with new messages appended in time order. Equal
 times are allowed.
 
+The Hub checks the whole export before opening the store. It then decodes the
+messages again as it writes them. It can release older decoded messages as time
+advances. It usually holds about 70 seconds of them, including the minute needed
+to decide which readings belong together. A burst of messages, a large group
+with one timestamp or many connection identifiers can still take more memory.
+The caller keeps the original bytes. Each call still reads from the start.
+
 The first call that stores settled rows marks the directory. Every later call
 there, to `replay_settled` or `replay`, must supply the whole earlier envelope
 sequence first, in the same order and with the exact same bytes. This includes
@@ -328,9 +335,9 @@ signals were billed.
   charge whose counter comes back can be split.
 - With no message at all for more than ten minutes, a drive ends at its last
   reading, also if the car stayed in Drive.
-- The whole recording is held in memory, so memory grows with it. Time grows
-  with the number of message times. All of them are stored in one transaction: a
-  replay that fails or is stopped stores nothing, and has to be run again.
+- The final `replay` call holds the whole decoded recording in memory to sort it.
+  Each call to `replay` or `replay_settled` uses one transaction. A failed call
+  leaves earlier commits intact and must be repeated.
 - A recording that starts after a charge began, and never states the charging
   state, stores no charge.
 - AC and DC charging are told apart by the signals the car sends; `ChargeAmps`

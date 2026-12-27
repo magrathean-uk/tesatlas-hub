@@ -268,6 +268,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   bill. The new `tesatlas-hub fleet-count` command prints such counts as JSON
   for an NDJSON export on standard input. See
   [the CLI reference](../guides/cli.md#count-a-fleet-telemetry-export).
+- When reading a growing Fleet export, `replay_settled` now releases earlier
+  decoded messages as it goes. Each call checks the complete input before
+  opening the store and commits its changes together.
 - The new `tesatlas-hub fleet-summary` command replays one final export from
   standard input in memory. It prints counts and totals of closed drives and
   charges, including their elapsed time, and shows whether either is still open.
