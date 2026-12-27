@@ -228,6 +228,16 @@ final class HubUtilityWindowTests: XCTestCase {
                                              modifiers: plain.union(extra)))
         }
 
+        // Diagnostics can take control while the last enabled presentation is still on screen.
+        navigation.allowsSelection = { false }
+        press(on: 0, right: true)
+        XCTAssertTrue(window.firstResponder === buttons[0])
+        buttons[1].performClick(nil)
+        XCTAssertFalse(buttons[1].accessibilityPerformPress())
+        XCTAssertEqual(selections, [])
+        XCTAssertEqual(buttons.map { ($0.accessibilityValue() as? NSNumber)?.intValue }, [1, 0, 0, 0])
+        navigation.allowsSelection = { true }
+
         press(on: 0, right: false)
         XCTAssertEqual(selections, [])
         press(on: 0, right: true)

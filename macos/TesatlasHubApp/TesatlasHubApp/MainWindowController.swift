@@ -152,6 +152,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         dashboardView = HubDashboardView(actions: makeDashboardActions())
         vehiclesView = HubVehiclesView(actions: makeVehicleActions())
         navigationBar = HubNavigationBar(actions: makeNavigationActions())
+        navigationBar.allowsSelection = { [weak self] in self?.navigationAvailable == true }
         activityPage = HubActivityView(actions: makeNavigationActions())
         settingsPage = HubSettingsView(actions: makeNavigationActions())
         mainToolbar = HubMainToolbar(navigationBar: navigationBar)
@@ -1598,10 +1599,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func setAccountWorkflowActive(_ active: Bool,
                                           refreshOnDeactivation: Bool = true) {
         accountWorkflowActive = active
-        let mutableActionsAvailable = serviceTransition == nil
-            && !initialRefreshPending
-            && !active && !serviceDetailsMutationPending
-            && lifecycleIdle
+        let mutableActionsAvailable = actionsAvailable
         stopButton.isEnabled = mutableActionsAvailable
         restartButton.isEnabled = mutableActionsAvailable
         installButton.isEnabled = mutableActionsAvailable

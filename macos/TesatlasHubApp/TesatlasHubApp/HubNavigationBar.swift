@@ -57,7 +57,7 @@ private final class HubNavigationButton: HubActionButton {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard isEnabled else { return false }
+        guard isEnabled, owner?.allowsSelection() == true else { return false }
         performClick(nil)
         return true
     }
@@ -66,6 +66,8 @@ private final class HubNavigationButton: HubActionButton {
 /// One native toolbar control keeps every destination on the same baseline.
 final class HubNavigationBar: NSView {
     private let actions: HubNavigationActions
+    /// A pending operation can block a tab change before the buttons redraw.
+    var allowsSelection: () -> Bool = { true }
     private let stack = NSStackView()
     private var buttons: [HubNavigationButton] = []
     private var selectedSection: HubMainSection = .dashboard
@@ -98,7 +100,7 @@ final class HubNavigationBar: NSView {
             button.setAccessibilityElement(true)
             button.setAccessibilityLabel(item.title)
             button.setAccessibilityRole(.radioButton)
-            button.setAccessibilitySubrole(.tabButton)
+            button.setAccessibilitySubrole(NSAccessibility.Subrole(rawValue: "AXTabButton"))
             button.wantsLayer = true
             button.layer?.cornerRadius = 8
             button.layer?.cornerCurve = .continuous
@@ -169,7 +171,7 @@ final class HubNavigationBar: NSView {
     fileprivate func moveSelection(from button: HubNavigationButton, rightwards: Bool) {
         let mirrored = stack.userInterfaceLayoutDirection == .rightToLeft
         let index = button.tag + (rightwards != mirrored ? 1 : -1)
-        guard buttons.indices.contains(index), buttons[index].isEnabled else { return }
+        guard allowsSelection(), buttons.indices.contains(index), buttons[index].isEnabled else { return }
         let next = buttons[index]
         // Focus first so the controller still has the last word.
         window?.makeFirstResponder(next)
@@ -177,7 +179,7 @@ final class HubNavigationBar: NSView {
     }
 
     @objc private func selectionChanged(_ sender: HubActionButton) {
-        guard items.indices.contains(sender.tag) else { return }
+        guard sender.isEnabled, allowsSelection(), items.indices.contains(sender.tag) else { return }
         select(items[sender.tag].section)
         actions.select(items[sender.tag].section)
     }
