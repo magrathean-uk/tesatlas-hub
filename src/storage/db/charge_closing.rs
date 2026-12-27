@@ -171,7 +171,12 @@ pub(super) fn close_charges_in_transaction(
         // a continuation's session fee is waived. With no start coordinates,
         // any fence's price could.
         let priced = |fence: &crate::lifecycle::GeofenceFence| {
-            fence.cost_per_unit.unwrap_or(0.0) != 0.0
+            // A missing time rate can be supplied later. Only a stated
+            // zero rate rules out a time charge at such a fence.
+            match fence.cost_per_unit {
+                Some(rate) => rate != 0.0,
+                None => fence.billing_type == Some(crate::hub_pack::GeofenceBillingType::PerMinute),
+            }
         };
         let may_cost = match row.cost {
             Some(cost) => cost != 0.0,

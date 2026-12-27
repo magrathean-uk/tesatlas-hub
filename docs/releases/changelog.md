@@ -187,7 +187,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   zero power and reporting that it has finished. Once the first charge has
   ended, the Hub now leaves out an empty repeat when the readings show no
   energy or power and no cost applies. It keeps timed charges that cost
-  money. Existing history and imported charges stay as they were.
+  money or still need a rate. Existing history and imported charges stay
+  as they were.
 - One low reading of the car's energy counter while a charge is paused or complete no
   longer splits the charge or counts its energy twice. As for a running charge, the
   fall now waits for the next charge reading. Two low readings in a row are still read

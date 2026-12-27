@@ -1793,12 +1793,25 @@ fn empty_close(
 ) -> (CostHarness, i64) {
     let harness = CostHarness::new();
     harness.fence(3, "F3", 10.0, billing, rate, None);
+    let id = empty_commit(&harness, continues, added, used, peak, stored_cost);
+    (harness, id)
+}
+
+/// The commit of [`empty_close`], over whatever fence the harness holds.
+fn empty_commit(
+    harness: &CostHarness,
+    continues: bool,
+    added: Option<f64>,
+    used: Option<f64>,
+    peak: Option<f64>,
+    stored_cost: Option<f64>,
+) -> i64 {
     let id = crate::db::hub_ids::HUB_ID_BASE;
     if let Some(cost) = stored_cost {
         let mut stored = cost_row(id, None, None, None, None);
         stored.end_date_ms = None;
         stored.cost = Some(cost);
-        store_charge_row(&harness, &stored);
+        store_charge_row(harness, &stored);
     }
     let mut row = cost_row(id, used, added, Some(false), None);
     row.continues_plug_in = Some(continues);
@@ -1814,7 +1827,47 @@ fn empty_close(
         delta.charge_samples.push(sample);
     }
     harness.commit_delta(&delta);
-    (harness, id)
+    id
+}
+
+#[test]
+fn empty_continuation_is_kept_when_a_per_minute_rate_is_missing() {
+    let zero = Some(0.0);
+    let harness = CostHarness::new();
+    harness.imported_fence(3, 10.0, Some(per_minute()), None, None);
+    let id = empty_commit(&harness, true, zero, zero, zero, None);
+    let samples = vec![(0, zero, Some(7.20)), (10 * COST_MIN, zero, Some(7.20))];
+    assert_eq!(
+        empty_billing(&harness),
+        vec![(id, zero, zero, None, None, (Some(10.0005), Some(20.0)))]
+    );
+    assert_eq!(empty_samples(&harness, id), samples);
+    // The owner supplies the rate later: the connected minutes cost money.
+    harness.fence(3, "F3", 10.0, per_minute(), 0.25, None);
+    harness
+        .store
+        .recalculate_missing_charge_costs(harness.vehicle.vehicle_id, 3)
+        .expect("fill");
+    assert_eq!(harness.charge(id).cost, Some(2.50));
+    assert_eq!(empty_samples(&harness, id), samples);
+}
+
+#[test]
+fn empty_continuation_free_or_priced_by_energy_is_not_kept() {
+    let zero = Some(0.0);
+    // An explicit zero rate is free by the minute too.
+    let (harness, id) = empty_close(per_minute(), 0.0, true, zero, zero, zero, None);
+    assert_eq!(empty_billing(&harness), vec![]);
+    assert_eq!(empty_samples(&harness, id), vec![]);
+    // A fence with no billing type and no price defaults to energy when the
+    // owner adds a price without naming a type: no energy used, nothing to pay.
+    for billing in [None, Some(kwh())] {
+        let harness = CostHarness::new();
+        harness.imported_fence(3, 10.0, billing, None, None);
+        let id = empty_commit(&harness, true, zero, zero, zero, None);
+        assert_eq!(empty_billing(&harness), vec![], "{billing:?}");
+        assert_eq!(empty_samples(&harness, id), vec![], "{billing:?}");
+    }
 }
 
 #[test]

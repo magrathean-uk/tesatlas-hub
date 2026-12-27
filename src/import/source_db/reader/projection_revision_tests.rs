@@ -958,6 +958,13 @@ const LEDGER: &[Pin] = &[
             "Only the close of new Hub charges can drop an empty continuation. Pricing is in a separate module with the same rules for existing charges. Counts and log times describe new observations. The same imported rows and existing history still produce the same packs.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "de8b7ea20a9012e24965c84e5a5d69c7aea65f6d6b2f06f2273b81cfa7352b2e",
+        decision: Decision::NoOutputChange(
+            "An unpriced timed continuation of a new Hub charge can later receive a cost. The retention check at close leaves imports, stored charges and their projection unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1079,6 +1086,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1c815af7a755306cbd5ebc39602520b439ed881c21ddd2cc34c2f3d2f0009ff2",
     "aecdf9a3f4982744992f463ed543e10ba21a45ad693aa4a5efd4829afe354ea4",
     "a870272e491da3e15435c88c84631d1881d08bcc64a8e10d1184ad70855f3328",
+    "526204695bcb0b70981a2502bf557464539637a4e6a0d041b86d6bf130815aad",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
