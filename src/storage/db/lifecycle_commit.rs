@@ -239,12 +239,17 @@ impl HubStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(StoreError::LifecycleWrite)?;
-            let car = patch.into_car(
+            let mut car = patch.into_car(
                 commit.car_id,
                 existing.as_ref(),
                 fallback_name,
                 fallback_vin,
             );
+            if existing.is_none()
+                && let Some((_, stored)) = load_car_settings_row(transaction, commit.vehicle_id)?
+            {
+                car.settings = stored;
+            }
             let car_json =
                 serde_json::to_string(&car).map_err(StoreError::SerializeLifecycleRow)?;
             let car_name = car.name.clone();

@@ -513,13 +513,14 @@ fn materialise_lifecycle_for_collection_provider(
         let registered = store.register_vehicle(&descriptor, received_at_ms)?;
         let car_id = projection_car_id_for_vehicle(store, registered.vehicle_id, vehicle.id.get())?;
         let mut live_settings = vehicle.settings.clone();
-        // A live car's suspend length is final (C3 R60): no model lookup. A row an
-        // earlier Hub version left unresolved gets the Hub default once, before
-        // the upsert marks it resolved. Imported rows and owner-set values are
-        // never changed.
-        store.resolve_car_suspend_min(registered.vehicle_id)?;
+        // A live car's suspend length is final (C3 R60): no model lookup. The write
+        // below keeps a stored row: the owner may have changed it while setup
+        // waited for Tesla. Only Fleet turns the stream off.
         live_settings.suspend_min_resolved = true;
-        store.upsert_car_settings(registered.vehicle_id, car_id, &live_settings)?;
+        store.keep_or_add_car_settings(registered.vehicle_id, car_id, &live_settings)?;
+        if provider == CollectorProvider::Fleet && !live_settings.use_streaming_api {
+            store.turn_car_streaming_off(registered.vehicle_id)?;
+        }
         let latest_snapshot = collection
             .snapshots
             .iter()
@@ -918,7 +919,7 @@ fn publish_compatibility_snapshots_for_provider_guarded(
         check_optional_write(guard, "publication-seed-car")?;
         store.persist_materialised_car_if_absent(registered.vehicle_id, &seed_car)?;
         check_optional_write(guard, "publication-settings")?;
-        store.upsert_car_settings(registered.vehicle_id, selected_car_id, &vehicle.settings)?;
+        store.keep_or_add_car_settings(registered.vehicle_id, selected_car_id, &vehicle.settings)?;
         let identity = Registered {
             hub_id: registered.vehicle_id,
             source_id: source.source_id,

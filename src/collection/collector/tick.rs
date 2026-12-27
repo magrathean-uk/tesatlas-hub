@@ -644,13 +644,11 @@ fn store_discovery_in_transaction(
         }
         crate::db::DiscoveryAction::Deliver => {
             let mut live = vehicle.settings.clone();
-            // A live car's suspend length is final (C3 R60): no model lookup. A
-            // row an earlier Hub left unresolved gets the Hub default first, since
-            // the upsert below marks the row resolved and would otherwise keep
-            // that row's own value for good.
-            HubStore::resolve_car_suspend_min_in_transaction(transaction, registered.hub_id)?;
+            // A live car's suspend length is final (C3 R60): no model lookup. The
+            // write below keeps a stored row: the owner may have changed it after
+            // `vehicle.settings` was read.
             live.suspend_min_resolved = true;
-            HubStore::upsert_car_settings_in_transaction(
+            HubStore::keep_or_add_car_settings_in_transaction(
                 transaction,
                 registered.hub_id,
                 registered.pack_car_id,
@@ -770,13 +768,11 @@ fn finish_collection_in_transaction(
         };
         let identity = &registered[&id];
         let mut live = latest.vehicle.settings.clone();
-        // A live car's suspend length is final (C3 R60): no model lookup. A row an
-        // earlier Hub version left unresolved gets the Hub default once, before
-        // the upsert marks it resolved (R60); imported rows and owner-set values
-        // are never changed.
-        HubStore::resolve_car_suspend_min_in_transaction(transaction, identity.hub_id)?;
+        // A live car's suspend length is final (C3 R60): no model lookup. The write
+        // below keeps a stored row, so imported and owner-set values never change,
+        // not even those set during this tick's requests.
         live.suspend_min_resolved = true;
-        HubStore::upsert_car_settings_in_transaction(
+        HubStore::keep_or_add_car_settings_in_transaction(
             transaction,
             identity.hub_id,
             identity.pack_car_id,
@@ -1291,7 +1287,7 @@ async fn commit_tick(
                             &seed_car,
                         )?;
                         check_optional_write(guard, "publication-settings")?;
-                        HubStore::upsert_car_settings_in_transaction(
+                        HubStore::keep_or_add_car_settings_in_transaction(
                             transaction,
                             identity.hub_id,
                             identity.pack_car_id,

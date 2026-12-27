@@ -930,6 +930,13 @@ const LEDGER: &[Pin] = &[
             "Items that no code used are gone: four constants of the updates stream, one constructor of credential candidates and three location errors that nothing returned. No code that reads, folds or writes history changed.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "c6fb99beaec94b25abade277fc9729812cd473adeb27019b9399f41c94e455e2",
+        decision: Decision::NoOutputChange(
+            "The running collector and setup no longer replace a car's stored settings with the copy they read earlier, and a new car record takes the stored settings. No code that reads, folds or publishes the recorder's rows changed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1047,6 +1054,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
     "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
     "62d22ccc46ff73f2f86a81e2dff95ebe54713b11e234e5baf5fe739af258a391",
+    "9ea028917ea4af73af92ad64f1f9f10541177bd0b20910e2a24ad60306165f06",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

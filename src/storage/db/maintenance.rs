@@ -219,9 +219,58 @@ impl HubStore {
         Ok(true)
     }
 
-    /// Replace operator-controlled settings exactly. Collector discovery uses
-    /// `upsert_car_settings`, which preserves an already-resolved suspend
-    /// value; this path is the explicit owner override.
+    /// [`Self::keep_or_add_car_settings_in_transaction`] on its own transaction.
+    pub(crate) fn keep_or_add_car_settings(
+        &self,
+        vehicle_id: Uuid,
+        car_id: i64,
+        settings: &ProjectionCarSettings,
+    ) -> Result<(), StoreError> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        Self::keep_or_add_car_settings_in_transaction(&transaction, vehicle_id, car_id, settings)?;
+        transaction.commit().map_err(StoreError::Query)?;
+        Ok(())
+    }
+
+    /// The write of a car's settings by the running collector and by setup.
+    /// `settings` is a copy they read before their requests went out, so the stored
+    /// row may hold what the owner set since then, such as a pause. A stored row
+    /// therefore keeps its settings, and only a car without one gets the copy. A row
+    /// an earlier Hub left unresolved gets the Hub's default suspend length first
+    /// (C3 R60).
+    pub(crate) fn keep_or_add_car_settings_in_transaction(
+        transaction: &Transaction<'_>,
+        vehicle_id: Uuid,
+        car_id: i64,
+        settings: &ProjectionCarSettings,
+    ) -> Result<bool, StoreError> {
+        Self::resolve_car_suspend_min_in_transaction(transaction, vehicle_id)?;
+        let stored = load_car_settings_row(transaction, vehicle_id)?;
+        let settings = stored.as_ref().map_or(settings, |(_, stored)| stored);
+        Self::upsert_car_settings_in_transaction(transaction, vehicle_id, car_id, settings)
+    }
+
+    /// Turn a car's stream off, as the setup of a Fleet car does, and leave every
+    /// other stored setting as it is.
+    pub(crate) fn turn_car_streaming_off(&self, vehicle_id: Uuid) -> Result<(), StoreError> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        if let Some((car_id, mut settings)) = load_car_settings_row(&transaction, vehicle_id)? {
+            settings.use_streaming_api = false;
+            Self::upsert_car_settings_in_transaction(&transaction, vehicle_id, car_id, &settings)?;
+        }
+        transaction.commit().map_err(StoreError::Query)?;
+        Ok(())
+    }
+
+    /// Replace operator-controlled settings exactly. The running collector and
+    /// setup use `keep_or_add_car_settings`, which keeps a stored row; this path
+    /// is the explicit owner override.
     pub fn replace_car_settings(
         &self,
         vehicle_id: Uuid,
@@ -347,8 +396,8 @@ impl HubStore {
     }
 
     /// [`Self::persist_materialised_car_if_absent`] inside the caller's
-    /// transaction, which owns the commit (C3 R5). Returns whether a row was
-    /// inserted.
+    /// transaction, which owns the commit (C3 R5). A new record takes the car's
+    /// stored settings, when it has any. Returns whether a row was inserted.
     pub(crate) fn persist_materialised_car_if_absent_in_transaction(
         transaction: &Transaction<'_>,
         vehicle_id: Uuid,
@@ -357,7 +406,11 @@ impl HubStore {
         if vehicle_id.is_nil() {
             return Err(StoreError::NilVehicleId);
         }
-        let car_json = serde_json::to_string(car).map_err(StoreError::SerializeLifecycleRow)?;
+        let mut car = car.clone();
+        if let Some((_, stored)) = load_car_settings_row(transaction, vehicle_id)? {
+            car.settings = stored;
+        }
+        let car_json = serde_json::to_string(&car).map_err(StoreError::SerializeLifecycleRow)?;
         let inserted = transaction
             .execute(
                 "INSERT INTO materialised_cars(vehicle_id, car_id, car_json)
