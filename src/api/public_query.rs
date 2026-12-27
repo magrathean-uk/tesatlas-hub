@@ -480,24 +480,27 @@ pub(crate) fn bounded_public_page<T: Serialize + PageItem>(
     fetched_has_more: bool,
     next_cursor: impl Fn((i64, i64)) -> String,
 ) -> Result<Option<PublicPage<T>>, serde_json::Error> {
+    let mut scratch = Vec::new();
     let mut row_bytes = 0;
     let mut retained = 0;
     let mut cursor_after_retained = None;
     for (index, item) in items.iter().enumerate() {
-        let candidate_bytes = row_bytes + usize::from(index > 0) + serde_json::to_vec(item)?.len();
-        let cursor =
-            (fetched_has_more || index + 1 < items.len()).then(|| next_cursor(item.page_key()));
-        let envelope_bytes = serde_json::to_vec(&PublicPage::<T> {
+        scratch.clear();
+        serde_json::to_writer(&mut scratch, item)?;
+        row_bytes += usize::from(index > 0) + scratch.len();
+
+        let envelope = PublicPage::<T> {
             items: Vec::new(),
-            next_cursor: cursor.clone(),
-        })?
-        .len();
-        if candidate_bytes + envelope_bytes > MAX_PUBLIC_PAGE_BYTES {
+            next_cursor: (fetched_has_more || index + 1 < items.len())
+                .then(|| next_cursor(item.page_key())),
+        };
+        scratch.clear();
+        serde_json::to_writer(&mut scratch, &envelope)?;
+        if row_bytes + scratch.len() > MAX_PUBLIC_PAGE_BYTES {
             break;
         }
-        row_bytes = candidate_bytes;
         retained = index + 1;
-        cursor_after_retained = cursor;
+        cursor_after_retained = envelope.next_cursor;
     }
     if retained == 0 && !items.is_empty() {
         return Ok(None);
