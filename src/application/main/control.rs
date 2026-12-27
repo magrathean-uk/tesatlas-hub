@@ -59,6 +59,15 @@ async fn run_cli(cli: Cli) -> ExitCode {
         let config_path = cli.config.clone().unwrap_or_else(default_config_path);
         return ExitCode::from(answer_recording_check(&config_path, &mut std::io::stdout().lock()));
     }
+    // `fleet-count` likewise: it reads standard input, writes only its answer
+    // or one diagnostic, and needs no configuration.
+    if matches!(&cli.command, Command::FleetCount) {
+        return fleet_count::run(
+            std::io::stdin().lock(),
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        );
+    }
     use tesatlas_hub::runtime::development_event_log as dev;
     if dev::initialize().is_err() {
         eprintln!("tesatlas-hub: development journal unavailable");

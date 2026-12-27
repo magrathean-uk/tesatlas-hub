@@ -5,6 +5,7 @@
 //! Nothing here listens, logs in or reaches a network.
 
 use std::collections::BTreeMap;
+use std::io::BufRead;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
@@ -95,6 +96,17 @@ pub enum SignalCountError {
     Overflow,
 }
 
+/// Why [`count_signal_lines`] failed.
+#[derive(Debug, Error)]
+pub enum SignalInputError {
+    /// The reader failed. Its error is dropped, as it can hold a path or data.
+    #[error("the signal input could not be read")]
+    Read,
+    /// What was read cannot be counted.
+    #[error("the signal input could not be counted")]
+    Count(#[from] SignalCountError),
+}
+
 /// What was supplied to a replay. It holds counts, days and the names of
 /// signals the Hub uses, and nothing else from the envelopes. Entries are those
 /// of the parsed JSON. Parsing may already have collapsed duplicate keys of an
@@ -132,6 +144,32 @@ pub struct FieldCount {
 }
 
 impl SignalCounts {
+    /// Validate and count one envelope. `car` is that of the envelopes before
+    /// it. After a failure the counts are incomplete and must be discarded.
+    fn add_envelope(
+        &mut self,
+        envelope: &[u8],
+        car: &mut Option<String>,
+    ) -> Result<(), SignalCountError> {
+        let mut day = 0;
+        let mut failure = None;
+        let parsed = decoder::parse_seen(envelope, &mut |seen| {
+            if failure.is_none() {
+                failure = self.add(seen, car, &mut day).err();
+            }
+        })?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        count(&mut self.supplied, 1)?;
+        let kind = match parsed.map(|envelope| envelope.record) {
+            None => &mut self.skipped,
+            Some(Record::Connection { .. }) => &mut self.connectivity,
+            Some(Record::Signals(_)) => &mut self.data,
+        };
+        count(kind, 1)
+    }
+
     /// `car` and `day` are those of the envelope being read.
     fn add(
         &mut self,
@@ -187,23 +225,55 @@ pub fn count_signals<T: AsRef<[u8]>>(
     let mut counts = SignalCounts::default();
     let mut car = None;
     for envelope in envelopes {
-        let mut day = 0;
-        let mut failure = None;
-        let parsed = decoder::parse_seen(envelope.as_ref(), &mut |seen| {
-            if failure.is_none() {
-                failure = counts.add(seen, &mut car, &mut day).err();
-            }
-        })?;
-        if let Some(failure) = failure {
-            return Err(failure);
-        }
-        count(&mut counts.supplied, 1)?;
-        let kind = match parsed.map(|envelope| envelope.record) {
-            None => &mut counts.skipped,
-            Some(Record::Connection { .. }) => &mut counts.connectivity,
-            Some(Record::Signals(_)) => &mut counts.data,
+        counts.add_envelope(envelope.as_ref(), &mut car)?;
+    }
+    Ok(counts)
+}
+
+/// [`count_signals`] for newline-delimited JSON: one receiver-v1 envelope on each
+/// line, ended by LF or CRLF. The last line may have no ending. Input with no
+/// bytes gives zero counts, while an empty line is an invalid envelope.
+///
+/// A line may hold as many bytes as an envelope, its ending not included. One
+/// line at a time is kept, apart from the reader's own buffer, so the length of
+/// the input does not add to the memory used. It reads to the end of the input
+/// or to the first failure, and a failure returns no counts.
+///
+/// ```text
+/// let file = std::io::BufReader::new(std::fs::File::open(path)?);
+/// let counts = count_signal_lines(file)?;
+/// ```
+pub fn count_signal_lines(mut input: impl BufRead) -> Result<SignalCounts, SignalInputError> {
+    let mut counts = SignalCounts::default();
+    let mut car = None;
+    // The longest envelope and the CR of a CRLF. The line never grows past it.
+    let longest = decoder::MAX_ENVELOPE_BYTES + 1;
+    let mut line = Vec::with_capacity(longest);
+    loop {
+        let buffer = match input.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(SignalInputError::Read),
         };
-        count(kind, 1)?;
+        if buffer.is_empty() {
+            break;
+        }
+        let end = buffer.iter().position(|&byte| byte == b'\n');
+        let part = &buffer[..end.unwrap_or(buffer.len())];
+        if part.len() > longest - line.len() {
+            return Err(SignalCountError::from(ReplayError::Envelope).into());
+        }
+        line.extend_from_slice(part);
+        let used = part.len() + usize::from(end.is_some());
+        input.consume(used);
+        if end.is_some() {
+            // The parser refuses a line that is still too long without a CR.
+            counts.add_envelope(line.strip_suffix(b"\r").unwrap_or(&line), &mut car)?;
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        counts.add_envelope(&line, &mut car)?;
     }
     Ok(counts)
 }
