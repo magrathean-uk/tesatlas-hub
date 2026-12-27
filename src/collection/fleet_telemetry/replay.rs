@@ -20,7 +20,7 @@ use super::connections;
 use super::decoder::{self, Envelope, Record, Seen};
 use crate::collection::window::ledger::create_private_dir;
 use crate::db::{HubStore, ObservationInput, SourceDescriptor, StoreError, VehicleDescriptor};
-use crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT;
+use crate::lifecycle::{DEFAULT_OFFLINE_DRIVE_TIMEOUT, ODOMETER_TIME_KEY};
 
 const SOURCE_KIND: &str = "fleet_telemetry";
 const SOURCE_KEY: &str = "fleet-telemetry";
@@ -394,7 +394,11 @@ fn apply(
         let (mut response, online) = accumulator.apply(time_ms, &records, later);
         response.insert("vin".to_owned(), Value::from(vin.clone()));
         newest = Some((time_ms, response.clone()));
-        let input = ObservationInput {
+        // Rows before the newest stored time are not submitted again.
+        if stored.as_ref().is_some_and(|(stored_ms, _)| time_ms < *stored_ms) {
+            continue;
+        }
+        let mut input = ObservationInput {
             source_id: source.source_id,
             vehicle_id: vehicle.vehicle_id,
             observed_at_ms: time_ms,
@@ -407,12 +411,22 @@ fn apply(
         };
         // The newest stored time is submitted again only if it now says more:
         // even a row the store already has would mark the export as changed.
-        if let Some((stored_ms, payload)) = &stored
-            && (time_ms < *stored_ms
-                || (time_ms == *stored_ms
-                    && *payload
-                        == serde_json::to_string(&input.payload)
-                            .map_err(StoreError::SerializeObservation)?))
+        let repeated = stored.as_ref().filter(|(stored_ms, _)| time_ms == *stored_ms);
+        // A row stored before the odometer hint existed has not changed without it.
+        if let Some((_, payload)) = repeated
+            && *payload
+                == serde_json::to_string(&input.payload)
+                    .map_err(StoreError::SerializeObservation)?
+        {
+            continue;
+        }
+        if let Some(&at) = accumulator.clocks().get("odometer") {
+            input.payload[ODOMETER_TIME_KEY] = Value::from(at);
+        }
+        if let Some((_, payload)) = repeated
+            && *payload
+                == serde_json::to_string(&input.payload)
+                    .map_err(StoreError::SerializeObservation)?
         {
             continue;
         }
