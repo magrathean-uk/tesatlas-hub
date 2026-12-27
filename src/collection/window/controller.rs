@@ -21,7 +21,7 @@ use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
     coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
-    lineage_publication_due, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
+    lineage_publication_probe, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
     seal_always_on_coverage, store_holds_login,
 };
 
@@ -1308,16 +1308,18 @@ impl WindowController {
             .is_some_and(|dir| coverage_unreconciled_pending(&dir))
     }
 
-    pub(crate) fn publication_due(&self, bootstrap: bool) -> bool {
+    /// Whether a publication is due, and the imported heads that an always-on
+    /// recorder's first parked position now refuses, by vehicle.
+    pub(crate) fn publication_due(&self, bootstrap: bool) -> (bool, Vec<(uuid::Uuid, String)>) {
         let Some(dir) = self.data_dir() else {
-            return false;
+            return (false, Vec::new());
         };
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
             .unwrap_or(0);
-        lineage_publication_due(&dir, now_ms, bootstrap && self.is_always_on())
+        lineage_publication_probe(&dir, now_ms, bootstrap && self.is_always_on())
     }
 
     /// A window open in the store with no window open on this host is the

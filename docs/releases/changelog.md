@@ -33,6 +33,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   its earlier copy of the car's settings back, so it went on reading a car
   although the command had answered `paused`. The same could undo every other
   setting except `suspend_min`.
+- When always-on recording starts after an import, the first parked position
+  can interrupt access to the imported history. The Hub now asks to prepare
+  that history again without waiting for a drive to end. It still checks the
+  imported history and keeps unfinished recording out of the prepared files.
 - A new Hub no longer withdraws a car's history from a paired App after the first
   read of the car. If the Hub had prepared the history before that read,
   `status` said `head_refused` until a drive or charge closed, a new state of the

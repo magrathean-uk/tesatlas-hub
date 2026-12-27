@@ -1732,6 +1732,29 @@ fn lineage_rebase_spawn_due(due: bool, running: &mut Vec<JoinHandle<()>>) -> boo
     due && running.is_empty()
 }
 
+/// The imported head last published for, one for each vehicle, so a pass that
+/// leaves a head unplanned is not started again for it. A restart forgets it.
+#[derive(Default)]
+struct ImportedHeadWakes(std::collections::BTreeMap<uuid::Uuid, String>);
+
+impl ImportedHeadWakes {
+    /// [`lineage_rebase_spawn_due`], also due for a head not yet tried. The
+    /// heads count as tried only when a publication starts.
+    fn spawn_due(
+        &mut self,
+        due: bool,
+        heads: Vec<(uuid::Uuid, String)>,
+        running: &mut Vec<JoinHandle<()>>,
+    ) -> bool {
+        let new = heads.iter().any(|(vehicle, head)| self.0.get(vehicle) != Some(head));
+        let spawn = lineage_rebase_spawn_due(due || new, running);
+        if spawn {
+            self.0.extend(heads);
+        }
+        spawn
+    }
+}
+
 /// First wait before a publication that did not complete runs again.
 const PUBLICATION_RETRY_FIRST: Duration = Duration::from_secs(60);
 /// Longest wait between such retries.
@@ -1854,6 +1877,7 @@ impl SupervisorThread {
                 let mut publications = Vec::new();
                 let publication_stop = worker_stop;
                 let mut retry = PublicationRetry::new();
+                let mut imported_wakes = ImportedHeadWakes::default();
                 spawn_handback_publication(
                     controller.data_dir(),
                     &mut publications,
@@ -1908,8 +1932,14 @@ impl SupervisorThread {
                     // first closure. Leave a failed publication on its own
                     // retry timer. Explicit rebase requests retain theirs.
                     let bootstrap = retry.wait(std::time::Instant::now()).is_none();
-                    if lineage_rebase_spawn_due(controller.publication_due(bootstrap), &mut publications)
-                    {
+                    let (due, mut imported) = controller.publication_due(bootstrap);
+                    // Without the cursor key no head is planned, so none is tried.
+                    if !imported.is_empty() && !controller.data_dir().is_some_and(|dir| {
+                        crate::legacy_owner_credentials::cursor_key_path(&dir).exists()
+                    }) {
+                        imported.clear();
+                    }
+                    if imported_wakes.spawn_due(due, imported, &mut publications) {
                         spawn_handback_publication(
                             controller.data_dir(),
                             &mut publications,
@@ -2712,6 +2742,26 @@ mod lineage_rebase_tests {
             "a finished thread no longer counts as running"
         );
         assert!(finished.is_empty(), "and it is dropped from the list");
+    }
+
+    #[test]
+    fn imported_head_wake_runs_once_for_each_head() {
+        let vehicle = uuid::Uuid::from_u128(1);
+        let heads = |head: &str| vec![(vehicle, head.to_owned())];
+        let mut wakes = ImportedHeadWakes::default();
+        let (running, release) = running_thread();
+        let mut busy = vec![running];
+        assert!(!wakes.spawn_due(false, heads("first"), &mut busy), "busy");
+        drop(release);
+        let mut idle = Vec::new();
+        assert!(wakes.spawn_due(false, heads("first"), &mut idle), "not marked while busy");
+        assert!(!wakes.spawn_due(false, heads("first"), &mut idle), "already tried");
+        assert!(wakes.spawn_due(true, heads("first"), &mut idle), "other work stays due");
+        assert!(wakes.spawn_due(false, heads("second"), &mut idle), "a new head");
+        assert_eq!(wakes.0.len(), 1, "one head for each vehicle");
+        for thread in busy {
+            thread.join().expect("publication thread");
+        }
     }
 
     #[test]
