@@ -378,6 +378,7 @@ fn apply(
     let mut accumulator = Accumulator::default();
     let mut newest = None;
     let mut applied = 0;
+    let mut charges = crate::lifecycle::ChargeLog::default();
     for batch in parsed.chunk_by(|a, b| a.timestamp_ms == b.timestamp_ms) {
         let time_ms = batch[0].timestamp_ms;
         if limit_ms.is_some_and(|limit| time_ms >= limit) {
@@ -438,6 +439,7 @@ fn apply(
             received_at_ms,
             CAR_ID,
             DEFAULT_OFFLINE_DRIVE_TIMEOUT,
+            &mut charges,
         )?;
         report.observations_inserted += usize::from(result.append.inserted);
         report.drives_closed += result.drives_closed;
@@ -458,6 +460,7 @@ fn apply(
             .map_err(StoreError::LifecycleWrite)?;
     }
     transaction.commit().map_err(StoreError::LifecycleWrite)?;
+    charges.committed();
     Ok(report)
 }
 

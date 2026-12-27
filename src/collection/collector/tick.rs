@@ -457,6 +457,7 @@ struct TickTxOutput {
     /// commit.
     no_data_appended: Vec<(VehicleId, i64)>,
     report: Option<ManualCollectionReport>,
+    charges: crate::lifecycle::ChargeLog,
 }
 
 /// How a tick's commit ended (C3 R5, R6).
@@ -661,7 +662,7 @@ fn store_discovery_in_transaction(
                     &input,
                     item.received_at_ms,
                     registered.pack_car_id,
-                    commit.offline_drive_timeout,
+                    commit.offline_drive_timeout, &mut output.charges,
                 )?
                 .append
                 .inserted;
@@ -746,7 +747,7 @@ fn finish_collection_in_transaction(
             &input,
             item.received_at_ms,
             identity.pack_car_id,
-            commit.offline_drive_timeout,
+            commit.offline_drive_timeout, &mut output.charges,
         )?;
         if result.append.inserted {
             report.observations_inserted += 1;
@@ -790,7 +791,7 @@ fn finish_collection_in_transaction(
         )?;
         let materialised = materialise_vehicle_lifecycle_with(
             store,
-            Some(transaction),
+            Some((transaction, &mut output.charges)),
             identity.hub_id,
             identity.pack_car_id,
             latest.received_at_ms,
@@ -933,7 +934,7 @@ fn write_tick_in_transaction(
             identity,
             observed_at_ms,
             event.event,
-            commit.offline_drive_timeout,
+            commit.offline_drive_timeout, &mut output.charges,
         )?;
         if is_no_data {
             output.no_data_appended.push((event.vehicle.id, observed_at_ms));
@@ -1315,6 +1316,7 @@ async fn commit_tick(
         }
     };
     if wrote {
+        output.charges.committed();
         for id in recovered.keys() {
             scheduler.failed_snapshots.remove(id);
         }

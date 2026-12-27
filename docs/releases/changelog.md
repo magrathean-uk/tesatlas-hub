@@ -193,6 +193,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   energy or power and no cost applies. It keeps timed charges that cost
   money or still need a rate. Existing history and imported charges stay
   as they were.
+- The Hub reports a charge opening, closing or being discarded only after
+  the store accepts the transaction. For more than 32 changes in one
+  transaction, the log gives the first 32 and a count of the rest.
 - One low reading of the car's energy counter while a charge is paused or complete no
   longer splits the charge or counts its energy twice. As for a running charge, the
   fall now waits for the next charge reading. Two low readings in a row are still read

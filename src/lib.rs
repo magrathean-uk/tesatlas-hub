@@ -219,6 +219,22 @@ pub(crate) mod test_log_capture {
             .insert(thread::current().id(), Vec::new());
     }
 
+    /// Capture this thread using the shared subscriber. A private
+    /// subscriber can miss the first event at a call site when another
+    /// test reaches it at the same time.
+    pub(crate) fn during(action: impl FnOnce()) -> String {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                disarm();
+            }
+        }
+        arm();
+        let _guard = Guard;
+        action();
+        read()
+    }
+
     /// What this thread has logged since `arm`.
     pub(crate) fn read() -> String {
         let buffers = BUFFERS

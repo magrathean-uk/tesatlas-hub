@@ -31,8 +31,11 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let counts = Self::commit_lifecycle_delta_in_transaction(&transaction, commit)?;
+        let mut charges = crate::lifecycle::ChargeLog::default();
+        let counts =
+            Self::commit_lifecycle_delta_in_transaction(&transaction, commit, &mut charges)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        charges.committed();
         Ok(counts)
     }
 
@@ -49,9 +52,16 @@ impl HubStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         let mut stats = ClosePageStats::default();
-        let (positions, samples, _charges) =
-            Self::commit_lifecycle_delta_paged(&transaction, commit, page_rows, &mut stats)?;
+        let mut charges = crate::lifecycle::ChargeLog::default();
+        let (positions, samples, _charges) = Self::commit_lifecycle_delta_paged(
+            &transaction,
+            commit,
+            page_rows,
+            &mut stats,
+            &mut charges,
+        )?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        charges.committed();
         Ok((positions, samples, stats))
     }
 
@@ -111,6 +121,7 @@ impl HubStore {
     pub(crate) fn commit_lifecycle_delta_in_transaction(
         transaction: &Transaction<'_>,
         commit: &LifecycleCommit<'_>,
+        charge_log: &mut crate::lifecycle::ChargeLog,
     ) -> Result<LifecycleCommitCounts, StoreError> {
         let mut stats = ClosePageStats::default();
         let (positions, charge_samples, charges) = Self::commit_lifecycle_delta_paged(
@@ -118,6 +129,7 @@ impl HubStore {
             commit,
             crate::lifecycle::K_CLOSE_PAGE_ROWS,
             &mut stats,
+            charge_log,
         )?;
         Ok(LifecycleCommitCounts {
             charges,
@@ -135,6 +147,7 @@ impl HubStore {
         commit: &LifecycleCommit<'_>,
         page_rows: usize,
         stats: &mut ClosePageStats,
+        charge_log: &mut crate::lifecycle::ChargeLog,
     ) -> Result<(usize, usize, usize), StoreError> {
         let mut delta = commit.delta.clone();
         let session = crate::lifecycle::OpenSessionState::decode(commit.open_session_json)
@@ -607,11 +620,11 @@ impl HubStore {
         enqueue_address_jobs(transaction, commit.vehicle_id, &delta)?;
         prune_processed_observations(transaction, commit.vehicle_id, commit.last_observation_id)?;
 
-        // Said here, after the writes above, and not by the pure steps. The
-        // caller can still write more and commit later: if that fails, the
-        // replay says the line again.
-        for transition in &delta.charge_transitions {
-            transition.log();
+        // Held for whoever commits to say. Pushed after the last fallible write,
+        // so a failed commit of this delta, rolled back to a savepoint or not,
+        // holds none of its lines.
+        for transition in delta.charge_transitions {
+            charge_log.push(transition, &discarded_charge_ids);
         }
 
         Ok((positions_written, samples_written, delta.charges.len()))
