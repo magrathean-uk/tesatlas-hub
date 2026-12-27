@@ -523,8 +523,8 @@ struct ReplayWriter<'a, 'db> {
     source_id: Uuid,
     /// The time and payload of the row stored before this replay.
     stored: Option<(i64, String)>,
-    /// The odometer time rebuilt at that row when it was not submitted again,
-    /// for the next row that is.
+    /// The original odometer time at the last stored row. Use it when
+    /// completing that row, or on the next new row if it was unchanged.
     restored_odometer_ms: Option<i64>,
     accumulator: Accumulator,
     /// The time and response of the latest row submitted.
@@ -633,18 +633,21 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
             // The newest stored time is submitted again only if it now says more:
             // even a row the store already has would mark the export as changed.
             let repeated = self.stored.as_ref().filter(|(stored_ms, _)| time_ms == *stored_ms);
-            // A row stored before the odometer hint existed has not changed without it.
-            if let Some((_, payload)) = repeated
-                && *payload
+            let odometer_ms = self.accumulator.clocks().get("odometer").copied();
+            if let Some((_, payload)) = repeated {
+                // Another signal can complete the stored millisecond without
+                // refreshing its odometer. Recover its age before either a
+                // correction to this row or an extension after a repeat.
+                self.restored_odometer_ms = odometer_ms.filter(|at| *at < time_ms);
+                // A row from before the hint can match only without it.
+                if *payload
                     == serde_json::to_string(&input.payload)
                         .map_err(StoreError::SerializeObservation)?
-            {
-                // A store from before the hint can also have a later clock
-                // for a restored odometer. Leave the stored clocks alone.
-                self.restored_odometer_ms = self.accumulator.clocks().get("odometer").copied();
-                continue;
+                {
+                    continue;
+                }
             }
-            if let Some(&at) = self.accumulator.clocks().get("odometer") {
+            if let Some(at) = odometer_ms {
                 input.payload[ODOMETER_TIME_KEY] = Value::from(at);
             }
             if let Some((_, payload)) = repeated {
@@ -656,7 +659,7 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
                 // Earlier replays dated an odometer restored after a loss by the
                 // charge counter that restored it, later than it was stated. A row
                 // that differs only by its older time says no more.
-                if let Some(at) = input.payload[ODOMETER_TIME_KEY].as_i64()
+                if let Some(at) = odometer_ms
                     && let Ok(old) = serde_json::from_str::<Value>(payload)
                     && let Some(kept) = old[ODOMETER_TIME_KEY].as_i64()
                     && at < kept
@@ -666,8 +669,6 @@ impl<'a, 'db> ReplayWriter<'a, 'db> {
                         == serde_json::to_string(&input.payload)
                             .map_err(StoreError::SerializeObservation)?
                     {
-                        // A later group sets it again.
-                        self.restored_odometer_ms = Some(at);
                         continue;
                     }
                     input.payload[ODOMETER_TIME_KEY] = Value::from(at);

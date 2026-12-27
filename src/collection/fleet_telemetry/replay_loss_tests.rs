@@ -470,8 +470,13 @@ fn charge_restore_odometer_upgrade_extends_a_redated_store_by_one_mile() {
         let (_home, _, fresh) = run(&recording);
         assert_a_charge_and_one_mile(&fresh, departure, &format!("fresh, {at_d:?}"));
         // Upgraded while the restored charge is open, and after its unplug.
-        for cut in [unplugged - 1, unplugged] {
-            let case = format!("{cut}, {at_d:?}");
+        for (cut, tyre_at) in [
+            (unplugged - 1, None),
+            (unplugged, None),
+            (unplugged - 1, Some(BACK + SECOND)),
+            (unplugged, Some(BACK + 2 * MINUTE)),
+        ] {
+            let case = format!("{cut}, {at_d:?}, {tyre_at:?}");
             let home = tempfile::tempdir().unwrap();
             let data_dir = store_dir(&home);
             let report = replay(&explicit[..cut], &data_dir).unwrap();
@@ -483,7 +488,11 @@ fn charge_restore_odometer_upgrade_extends_a_redated_store_by_one_mile() {
                 super::reconnects::remove_odometer_hint(&store.open().unwrap());
             }
             assert_changes_nothing(&recording[..cut], &data_dir);
-
+            // A new tyre pressure can complete the last stored millisecond.
+            let mut recording = recording.clone();
+            if let Some(at) = tyre_at {
+                recording.insert(cut, signals(at, json!({"TpmsPressureFl": number(2.9)})));
+            }
             let report = replay(&recording, &data_dir).unwrap();
             let upgraded = stored(&data_dir, &report);
             assert_a_charge_and_one_mile(&upgraded, departure, &case);

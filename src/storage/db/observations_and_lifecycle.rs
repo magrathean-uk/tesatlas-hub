@@ -37,8 +37,8 @@ pub(crate) struct ReplayFold<'a> {
     /// Absent only for a new in-memory offline comparison, which has no store:
     /// it has no per-store fault hooks and no recording space.
     pub(crate) store: Option<&'a HubStore>,
-    /// When the odometer was stated, as a replay rebuilt it at a stored row it
-    /// did not submit again. It can only move an odometer watermark back.
+    /// The odometer time recovered from the last stored group, even when a
+    /// new signal completes it. It can only move the odometer watermark back.
     pub(crate) odometer_time_ms: Option<i64>,
 }
 
