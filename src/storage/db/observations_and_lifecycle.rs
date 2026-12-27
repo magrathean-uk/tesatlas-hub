@@ -1328,7 +1328,11 @@ impl HubStore {
             return Err(StoreError::InvalidDriveQueryCursor);
         }
         let (before_start_ms, before_drive_id) = before.unwrap_or((i64::MAX, i64::MAX));
+        #[cfg(not(test))]
         let mut connection = self.open_read_only_connection()?;
+        // Test only (issue #466): this may be the connection of an earlier page.
+        #[cfg(test)]
+        let mut connection = self.drive_page_connection()?;
         // One deferred read transaction: the drives and their coverage come
         // from the same snapshot (REV-CX-R5 ISS-A1332).
         let transaction = connection.transaction().map_err(StoreError::Query)?;
@@ -1361,6 +1365,8 @@ impl HubStore {
         drop(statement);
         let drives = with_stored_coverage(&transaction, vehicle_id, drives, with_coverage)?;
         transaction.commit().map_err(StoreError::Query)?;
+        #[cfg(test)]
+        connection.keep();
         Ok(drives)
     }
 

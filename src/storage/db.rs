@@ -427,6 +427,8 @@ pub(crate) struct StoreInstrumentation {
     outbox_page_faults: std::sync::atomic::AtomicUsize,
     /// Full pack verifications made by physical v3 admission (M03-T03).
     pub(crate) physical_v3_pack_verifications: std::sync::atomic::AtomicUsize,
+    /// The kept connection of the drive page experiment (issue #466).
+    drive_page_reader: drive_page_reader::DrivePageReader,
 }
 
 /// Test only (G2-6 6A fix round 2, R5): which per-vehicle read of the
@@ -1584,6 +1586,8 @@ macro_rules! next_observation_id_sql {
 mod device_grants;
 mod refresh_memory;
 mod geocoder_provider_state;
+#[cfg(test)]
+mod drive_page_reader;
 
 pub use device_grants::{
     PairedDeviceListing, PairingScope, PendingPairingListing, VehicleScope, VehicleVisibility,

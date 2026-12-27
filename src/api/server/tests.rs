@@ -87,6 +87,9 @@ mod readiness;
 #[path = "tests/public_history.rs"]
 mod public_history;
 
+#[path = "tests/drive_page_reader.rs"]
+mod drive_page_reader;
+
 #[path = "tests/discovery.rs"]
 mod discovery_tests;
 

@@ -645,6 +645,7 @@
         "src/api/server/tests/device_credentials.rs",
         "src/api/server/tests/discovery.rs",
         "src/api/server/tests/drive_byte_budget.rs",
+        "src/api/server/tests/drive_page_reader.rs",
         "src/api/server/tests/lineage_manifest.rs",
         "src/api/server/tests/live_wait.rs",
         "src/api/server/tests/pack_delivery.rs",
