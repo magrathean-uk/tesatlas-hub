@@ -48,8 +48,9 @@ already have, run only the `git sparse-checkout set` line. It removes unchanged
 records from the folder and leaves the history alone.
 `git sparse-checkout disable` brings the records back.
 
-The commands below work without the records, except the gate itself, which loads
-its build lock and settings from `workspace/scripts/dev/`.
+The commands below do not need the records, and neither does a dry run of the
+gate. Only a real gate run does: it loads its build lock and settings from
+`workspace/scripts/dev/`.
 
 ### Repository checks
 
