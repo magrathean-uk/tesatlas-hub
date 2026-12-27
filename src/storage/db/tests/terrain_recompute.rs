@@ -801,6 +801,7 @@ fn c9_st76_lifecycle_rewrite() {
             },
             1,
             &mut stats,
+            &mut Default::default(),
         )
         .unwrap();
         assert_eq!(result.0, 3);
@@ -917,6 +918,7 @@ fn c9_st76_lifecycle_rewrite() {
             },
             1,
             &mut stats,
+            &mut Default::default(),
         )
         .unwrap();
         assert_eq!(result.0, 2);

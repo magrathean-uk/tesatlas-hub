@@ -582,17 +582,19 @@ fn materialise_vehicle_lifecycle(
 }
 
 /// [`materialise_vehicle_lifecycle`] on the caller's transaction when one is
-/// given (C3 R5, the tick transaction owns the commit), else on transactions of
-/// its own.
+/// given (C3 R5, the tick transaction owns the commit, and its charge lines),
+/// else on transactions of its own.
 fn materialise_vehicle_lifecycle_with(
     store: &HubStore,
-    transaction: Option<&rusqlite::Transaction<'_>>,
+    transaction: Option<(&rusqlite::Transaction<'_>, &mut crate::lifecycle::ChargeLog)>,
     vehicle_id: Uuid,
     car_id: i64,
     received_at_ms: i64,
 ) -> Result<LifecycleMaterialisationReport, CollectorError> {
-    let existing = match transaction {
-        Some(transaction) => HubStore::lifecycle_state_in_transaction(transaction, vehicle_id)?,
+    let existing = match &transaction {
+        Some((transaction, _)) => {
+            HubStore::lifecycle_state_in_transaction(transaction, vehicle_id)?
+        }
         None => store.load_lifecycle_state(vehicle_id)?,
     };
     let mut state = match existing.as_ref() {
@@ -615,8 +617,8 @@ fn materialise_vehicle_lifecycle_with(
     // Incremental lifecycle: do not rehydrate full open child collections here.
     // Aggregates + lifecycle_open_rows keep close/materialization correct.
 
-    let observations = match transaction {
-        Some(transaction) => HubStore::observations_after_in_transaction(
+    let observations = match &transaction {
+        Some((transaction, _)) => HubStore::observations_after_in_transaction(
             transaction,
             vehicle_id,
             state.last_observation_id,
@@ -684,8 +686,8 @@ fn materialise_vehicle_lifecycle_with(
         delta: &total_delta,
     };
     let counts = match transaction {
-        Some(transaction) => {
-            HubStore::commit_lifecycle_delta_in_transaction(transaction, &commit)?
+        Some((transaction, charges)) => {
+            HubStore::commit_lifecycle_delta_in_transaction(transaction, &commit, charges)?
         }
         None => store.commit_lifecycle_delta_counted(&commit)?,
     };
@@ -788,6 +790,7 @@ fn append_hub_lifecycle_event_in_transaction(
     observed_at_ms: i64,
     event: &str,
     offline_drive_timeout: Duration,
+    charges: &mut crate::lifecycle::ChargeLog,
 ) -> Result<(), CollectorError> {
     store.accept_owner_observation_and_lifecycle_in_transaction(
         transaction,
@@ -803,6 +806,7 @@ fn append_hub_lifecycle_event_in_transaction(
         observed_at_ms,
         identity.pack_car_id,
         offline_drive_timeout,
+        charges,
     )?;
     Ok(())
 }

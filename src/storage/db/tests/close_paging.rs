@@ -562,6 +562,7 @@ fn closing_sessions_reuses_child_and_sync_statements() {
                 updated_at_ms: R88_T0 + 120_000,
                 delta: &delta,
             },
+            &mut Default::default(),
         )
         .unwrap();
         tx.commit().unwrap();
@@ -657,7 +658,12 @@ fn closing_pages_reuse_space_and_roll_back_the_whole_route() {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        let failed = HubStore::commit_lifecycle_delta_in_transaction(&tx, &commit).unwrap_err();
+        let failed = HubStore::commit_lifecycle_delta_in_transaction(
+            &tx,
+            &commit,
+            &mut Default::default(),
+        )
+        .unwrap_err();
         assert!(
             failed.to_string().contains("close interrupted"),
             "{failed:?}"

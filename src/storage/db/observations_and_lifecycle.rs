@@ -489,16 +489,19 @@ impl HubStore {
             let state = crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
                 .map_err(|_| StoreError::InvalidLifecycleSession)?;
             if state.last_reach.as_deref() != Some(discovered.as_str()) && record.car_id > 0 {
+                let mut charges = crate::lifecycle::ChargeLog::default();
                 self.accept_owner_observation_and_lifecycle_in_transaction(
                     &transaction,
                     input,
                     received_at_ms,
                     record.car_id,
                     offline_drive_timeout,
+                    &mut charges,
                 )?;
                 transaction
                     .commit()
                     .map_err(StoreError::AppendObservation)?;
+                charges.committed();
                 return Ok(true);
             }
         }
@@ -743,6 +746,7 @@ impl HubStore {
         let encoded = state
             .encode()
             .map_err(|_| StoreError::InvalidLifecycleSession)?;
+        let mut charges = crate::lifecycle::ChargeLog::default();
         let counts = Self::commit_lifecycle_delta_in_transaction(
             &transaction,
             &LifecycleCommit {
@@ -754,6 +758,7 @@ impl HubStore {
                 updated_at_ms: received_at_ms,
                 delta: &delta,
             },
+            &mut charges,
         )?;
         self.maybe_stream_fault(StreamFaultPoint::WatermarkUpdate)?;
         accept_stream_timestamp_in_transaction(
@@ -763,6 +768,7 @@ impl HubStore {
         )?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        charges.committed();
         Ok((
             StreamObservationResult::Committed {
                 observation_id: appended.observation.observation_id,
@@ -801,20 +807,24 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        let mut charges = crate::lifecycle::ChargeLog::default();
         let result = self.accept_owner_observation_and_lifecycle_in_transaction(
             &transaction,
             input,
             received_at_ms,
             car_id,
             offline_drive_timeout,
+            &mut charges,
         )?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        charges.committed();
         Ok(result)
     }
 
     /// Join the caller's transaction without opening or committing another one.
-    /// The caller must roll back on error and owns the final commit/fault boundary.
+    /// The caller must roll back on error and owns the final commit/fault boundary,
+    /// and says `charges` only after that commit.
     pub(crate) fn accept_owner_observation_and_lifecycle_in_transaction(
         &self,
         transaction: &rusqlite::Transaction<'_>,
@@ -822,6 +832,7 @@ impl HubStore {
         received_at_ms: i64,
         car_id: i64,
         offline_drive_timeout: std::time::Duration,
+        charges: &mut crate::lifecycle::ChargeLog,
     ) -> Result<OwnerObservationResult, StoreError> {
         input.validate()?;
         validate_timestamp("observation received_at_ms", received_at_ms)?;
@@ -894,6 +905,7 @@ impl HubStore {
                 updated_at_ms: received_at_ms,
                 delta: &delta,
             },
+            charges,
         )?;
         Ok(OwnerObservationResult {
             append: appended,

@@ -972,6 +972,13 @@ const LEDGER: &[Pin] = &[
             "A read-only supervisor check requests publication when an imported car gains its first parked position. The existing planner and admission rules still supply the same history for the same rows and coverage.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "4546f1c07d85a54afe958212c187fc7f37ed9d37c74ab763afc2885baf5c149c",
+        decision: Decision::NoOutputChange(
+            "Charge decisions are logged after the transaction commits. The log holds no more than 32 entries per transaction and has no effect on the rows, packs or the imported history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1095,6 +1102,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a870272e491da3e15435c88c84631d1881d08bcc64a8e10d1184ad70855f3328",
     "526204695bcb0b70981a2502bf557464539637a4e6a0d041b86d6bf130815aad",
     "ea522744020537035d82d08257a49de1f31ca3d2b6275060d13019b25cf683c2",
+    "492089f4195eb2e5c9093ca23162ff88fd3713e9bfbe8a17f5a0793140526c96",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

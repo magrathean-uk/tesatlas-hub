@@ -2526,3 +2526,87 @@ fn a_restart_keeps_the_phase_count_and_energy_across_two_phase_switches() {
         assert_eq!(rest.state.encode().unwrap(), whole.state.encode().unwrap());
     }
 }
+
+mod charge_log_bound {
+    use crate::lifecycle::{ChargeLog, ChargeTransition};
+    use std::collections::HashSet;
+
+    /// A row id that must never reach a log line.
+    const ROW_ID: i64 = 987_654_321;
+
+    fn closed(rule: &'static str) -> ChargeTransition {
+        ChargeTransition {
+            charging_state: "Complete",
+            source: "full",
+            power_kw: Some(7.5),
+            since_last_sample_s: Some(120),
+            closed_id: Some(ROW_ID),
+            ..ChargeTransition::new(false, rule)
+        }
+    }
+
+    /// What the log says after a charge transaction commits.
+    fn committed_log(charges: ChargeLog) -> String {
+        crate::test_log_capture::during(|| charges.committed())
+    }
+
+    fn assert_fields(line: &str, rule: &str) {
+        let rule = format!("rule=\"{rule}\"");
+        for word in [
+            "collector.decision",
+            rule.as_str(),
+            "charging_state=\"Complete\"",
+            "source=\"full\"",
+            "power_kw=7.5",
+            "since_last_sample_s=120",
+        ] {
+            assert!(line.contains(word), "{word}: {line}");
+        }
+        for identifier in ["closed_id", "987654321"] {
+            assert!(!line.contains(identifier), "{line}");
+        }
+    }
+
+    #[test]
+    fn holds_32_lines_and_counts_the_rest() {
+        for (pushed, omitted) in [(32, 0), (35, 3)] {
+            let mut charges = ChargeLog::default();
+            for _ in 0..pushed {
+                charges.push(closed("complete"), &HashSet::new());
+            }
+            assert_eq!((charges.lines.len(), charges.omitted), (32, omitted));
+
+            let logs = committed_log(charges);
+            let lines = logs
+                .lines()
+                .filter(|line| line.contains("charge closed"))
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 32, "{logs}");
+            for line in lines {
+                assert_fields(line, "complete");
+            }
+            let summary = logs
+                .lines()
+                .filter(|line| line.contains("charge lines omitted"))
+                .collect::<Vec<_>>();
+            assert_eq!(summary.len(), usize::from(omitted > 0), "{logs}");
+            if let [line] = summary.as_slice() {
+                assert!(line.ends_with("charge lines omitted omitted=3"), "{line}");
+            }
+            assert_eq!(logs.lines().count(), 32 + summary.len(), "{logs}");
+        }
+    }
+
+    #[test]
+    fn a_discarded_continuation_is_not_also_said_as_closed() {
+        let mut charges = ChargeLog::default();
+        charges.push(closed("gap"), &HashSet::from([ROW_ID]));
+        assert!(matches!(charges.lines.as_slice(), [line] if line.discarded));
+
+        let logs = committed_log(charges);
+        assert_eq!(logs.lines().count(), 1, "{logs}");
+        assert!(logs.contains("charge discarded"), "{logs}");
+        assert!(!logs.contains("charge closed"), "{logs}");
+        assert_fields(logs.trim_end(), "gap");
+    }
+}

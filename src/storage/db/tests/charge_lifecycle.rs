@@ -138,19 +138,159 @@ fn st64_a_closed_charge_is_labelled_from_its_start_coordinates() {
     assert_eq!(history.charges[1].geofence, None);
 }
 
-/// What is logged while `f` runs on this thread.
-fn charge_log_of(f: impl FnOnce()) -> String {
-    let file = crate::private_tempdir().expect("tempdir");
-    let path = file.path().join("log");
-    let writer = std::fs::File::create(&path).expect("log file");
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_ansi(false)
-        .with_writer(std::sync::Mutex::new(writer))
-        .finish();
-    tracing::callsite::rebuild_interest_cache();
-    tracing::subscriber::with_default(subscriber, f);
-    std::fs::read_to_string(path).expect("log")
+use crate::test_log_capture::during as charge_log_of;
+
+fn charge_transition_lines(logs: &str) -> Vec<&str> {
+    logs.lines()
+        .filter(|line| line.contains("charge opened") || line.contains("charge closed"))
+        .collect()
+}
+
+#[test]
+fn rolled_back_charge_owner_writes_log_each_transition_only_after_the_retry_commits() {
+    let temp = crate::private_tempdir().expect("tempdir");
+    let mut store = HubStore::initialize(temp.path()).expect("store");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let samples = charge_sequence();
+
+    for (index, words) in [
+        (0, ["charge opened", "rule=\"charging\""]),
+        (3, ["charge closed", "rule=\"complete\""]),
+    ] {
+        if index == 3 {
+            let logs = charge_log_of(|| {
+                feed_owner_samples(&store, &source, &vehicle, &samples[1..3]);
+            });
+            assert!(charge_transition_lines(&logs).is_empty(), "{logs}");
+        }
+        let input = drive_store_input(&source, &vehicle, &samples[index]);
+        let received_at_ms = samples[index].observed_at_ms;
+        let before = store
+            .load_lifecycle_state(vehicle.vehicle_id)
+            .expect("load")
+            .map(|record| record.open_session_json);
+        let rows_before = open_charge_sample_rows(&store, &vehicle);
+
+        store.inject_stream_fault(StreamFaultPoint::Commit);
+        let logs = charge_log_of(|| {
+            let error = store
+                .accept_owner_observation_and_lifecycle(&input, received_at_ms, 1)
+                .expect_err("commit fault");
+            assert!(matches!(error, StoreError::InjectedStreamFault(_)), "{error}");
+        });
+        assert!(charge_transition_lines(&logs).is_empty(), "{logs}");
+
+        drop(store);
+        store = HubStore::open_existing(temp.path()).expect("reopen");
+        let after = store
+            .load_lifecycle_state(vehicle.vehicle_id)
+            .expect("load")
+            .map(|record| record.open_session_json);
+        assert_eq!(after, before);
+        assert_eq!(open_charge_sample_rows(&store, &vehicle), rows_before);
+        let history = store
+            .materialised_history(vehicle.vehicle_id)
+            .expect("history");
+        assert!(history.charges.is_empty());
+        assert!(history.charge_samples.is_empty());
+
+        let logs = charge_log_of(|| {
+            store
+                .accept_owner_observation_and_lifecycle(&input, received_at_ms, 1)
+                .expect("retry");
+        });
+        let lines = charge_transition_lines(&logs);
+        assert_eq!(lines.len(), 1, "{logs}");
+        for word in words {
+            assert!(lines[0].contains(word), "{word}: {}", lines[0]);
+        }
+
+        let logs = charge_log_of(|| {
+            store
+                .accept_owner_observation_and_lifecycle(&input, received_at_ms, 1)
+                .expect("duplicate");
+        });
+        assert!(charge_transition_lines(&logs).is_empty(), "{logs}");
+
+        let history = store
+            .materialised_history(vehicle.vehicle_id)
+            .expect("history");
+        if index == 0 {
+            assert!(history.charges.is_empty());
+            assert_eq!(open_charge_sample_rows(&store, &vehicle), 1);
+        } else {
+            assert_eq!(history.charges.len(), 1);
+            assert_eq!(history.charges[0].charge_energy_added, Some(4.0));
+            assert_eq!(history.charge_samples.len(), 4);
+            assert_eq!(open_charge_sample_rows(&store, &vehicle), 0);
+        }
+    }
+}
+
+#[test]
+fn rolled_back_charge_stream_close_logs_only_after_the_retry_commits() {
+    use crate::lifecycle::charge_tests::{MIN, T0};
+    use crate::lifecycle::drive_tests::frame;
+    let temp = crate::private_tempdir().expect("tempdir");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    feed_owner_samples(&store, &source, &vehicle, &charge_sequence()[..2]);
+    // Motion on the stream closes the charge the owner samples opened.
+    let moving = frame(3, T0 + 4 * MIN, Some("D"), Some(35), 10.0, Some(1000.0));
+    let input = drive_store_input(&source, &vehicle, &moving);
+    let received_at_ms = moving.observed_at_ms;
+
+    let mut writer = store.stream_observation_writer().expect("writer");
+    store.inject_stream_fault(StreamFaultPoint::Commit);
+    let logs = charge_log_of(|| {
+        let error = writer
+            .accept(&input, received_at_ms, 1)
+            .expect_err("commit fault");
+        assert!(matches!(error, StoreError::InjectedStreamFault(_)), "{error}");
+    });
+    assert!(charge_transition_lines(&logs).is_empty(), "{logs}");
+    assert!(!writer.last_commit_closed_session());
+    drop(writer);
+    drop(store);
+
+    let store = HubStore::open_existing(temp.path()).expect("reopen");
+    assert_eq!(open_charge_sample_rows(&store, &vehicle), 2);
+    assert_eq!(store.stream_watermark(vehicle.vehicle_id).expect("watermark"), None);
+    assert!(
+        store
+            .materialised_history(vehicle.vehicle_id)
+            .expect("history")
+            .charges
+            .is_empty()
+    );
+
+    let mut writer = store.stream_observation_writer().expect("writer");
+    let logs = charge_log_of(|| {
+        assert!(matches!(
+            writer.accept(&input, received_at_ms, 1).expect("retry"),
+            StreamObservationResult::Committed { .. }
+        ));
+    });
+    let lines = charge_transition_lines(&logs);
+    assert_eq!(lines.len(), 1, "{logs}");
+    for word in ["charge closed", "rule=\"motion\"", "source=\"stream\""] {
+        assert!(lines[0].contains(word), "{word}: {}", lines[0]);
+    }
+    assert!(writer.last_commit_closed_session());
+
+    let logs = charge_log_of(|| {
+        assert_eq!(
+            writer.accept(&input, received_at_ms, 1).expect("duplicate"),
+            StreamObservationResult::IgnoredDuplicate
+        );
+    });
+    assert!(charge_transition_lines(&logs).is_empty(), "{logs}");
+    let history = store
+        .materialised_history(vehicle.vehicle_id)
+        .expect("history");
+    assert_eq!(history.charges.len(), 1);
+    assert_eq!(history.charge_samples.len(), 2);
+    assert_eq!(open_charge_sample_rows(&store, &vehicle), 0);
 }
 
 #[test]

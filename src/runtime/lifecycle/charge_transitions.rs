@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // How a charge row closes, and what is said about each open and close. The
-// steps record a transition in the delta; the store logs it when it commits,
-// so a replay of the pure function says nothing.
+// steps record a transition in the delta; the store holds it in a
+// [`ChargeLog`] that is said after the commit, so a replay of the pure
+// function and a rolled back transaction say nothing.
 
 /// One charge that opened or closed. Fixed words and two numbers only: a log
 /// line made of it names no car, place or account.
@@ -14,6 +15,52 @@ pub struct ChargeTransition {
     source: &'static str,
     power_kw: Option<f64>,
     since_last_sample_s: Option<i64>,
+    /// The row a close ended, never logged.
+    closed_id: Option<i64>,
+    /// The store kept no history row for this close.
+    discarded: bool,
+}
+
+/// The most charge lines one transaction holds; the rest are only counted.
+const K_CHARGE_LOG_LINES: usize = 32;
+
+/// The charge lines of one transaction, held until it commits. Dropping it says
+/// nothing.
+#[derive(Debug, Default)]
+pub(crate) struct ChargeLog {
+    lines: Vec<ChargeTransition>,
+    omitted: usize,
+}
+
+impl ChargeLog {
+    pub(crate) fn push(
+        &mut self,
+        mut transition: ChargeTransition,
+        discarded_ids: &std::collections::HashSet<i64>,
+    ) {
+        if self.lines.len() < K_CHARGE_LOG_LINES {
+            transition.discarded = transition
+                .closed_id
+                .is_some_and(|id| discarded_ids.contains(&id));
+            self.lines.push(transition);
+        } else {
+            self.omitted += 1;
+        }
+    }
+
+    /// Say the lines. Only for a transaction whose commit succeeded.
+    pub(crate) fn committed(self) {
+        for transition in &self.lines {
+            transition.log();
+        }
+        if self.omitted > 0 {
+            tracing::info!(
+                target: "collector.decision",
+                omitted = self.omitted,
+                "charge lines omitted"
+            );
+        }
+    }
 }
 
 impl ChargeTransition {
@@ -26,10 +73,12 @@ impl ChargeTransition {
             source: "none",
             power_kw: None,
             since_last_sample_s: None,
+            closed_id: None,
+            discarded: false,
         }
     }
 
-    pub(crate) fn log(&self) {
+    fn log(&self) {
         let Self {
             opened,
             rule,
@@ -37,8 +86,16 @@ impl ChargeTransition {
             source,
             power_kw,
             since_last_sample_s,
+            discarded,
+            ..
         } = *self;
-        if opened {
+        if discarded {
+            tracing::info!(
+                target: "collector.decision",
+                rule, charging_state, source, power_kw, since_last_sample_s,
+                "charge discarded"
+            );
+        } else if opened {
             tracing::info!(
                 target: "collector.decision",
                 rule, charging_state, source, power_kw, since_last_sample_s,
@@ -161,8 +218,9 @@ fn close_open_charge(
             .push((charge_id, latitude, longitude));
     }
     delta.open_charge_samples.extend(closed.samples);
-    delta
-        .charge_transitions
-        .push(ChargeTransition::new(false, rule));
+    delta.charge_transitions.push(ChargeTransition {
+        closed_id: Some(charge_id),
+        ..ChargeTransition::new(false, rule)
+    });
     Ok(())
 }

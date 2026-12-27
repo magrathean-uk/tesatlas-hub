@@ -273,12 +273,15 @@ pub fn record_coverage_handback(
             ],
         )?;
     }
+    let mut charges = crate::lifecycle::ChargeLog::default();
     close_open_sessions_at_handback(
         &transaction,
         &|_| window.closed_at_ms,
         HandbackPolicy::Window,
+        &mut charges,
     )?;
     transaction.commit()?;
+    charges.committed();
     Ok(true)
 }
 
@@ -361,6 +364,7 @@ fn close_open_sessions_at_handback(
     transaction: &Transaction<'_>,
     at_ms: &dyn Fn(&str) -> i64,
     policy: HandbackPolicy,
+    charges: &mut crate::lifecycle::ChargeLog,
 ) -> Result<HashSet<String>, CoverageError> {
     let vehicles: Vec<(String, String)> = {
         let mut statement = transaction.prepare(
@@ -380,7 +384,8 @@ fn close_open_sessions_at_handback(
             continue;
         };
         if policy == HandbackPolicy::Window {
-            match close_vehicle_at_handback(transaction, vehicle_id, source_id, at_ms(&vehicle)) {
+            let at = at_ms(&vehicle);
+            match close_vehicle_at_handback(transaction, vehicle_id, source_id, at, charges) {
                 // As before, a window leaves an undecodable session alone.
                 Ok(()) | Err(HandbackCloseError::Decode(_)) => continue,
                 Err(error) => return Err(CoverageError::Lifecycle(error.to_string())),
@@ -390,8 +395,9 @@ fn close_open_sessions_at_handback(
         // Roll back the synthetic event and any partial materialisation together.
         // A savepoint failure still aborts the outer coverage transaction.
         transaction.execute_batch("SAVEPOINT handback_vehicle")?;
+        let at = at_ms(&vehicle);
         if let Err(error) =
-            close_vehicle_at_handback(transaction, vehicle_id, source_id, at_ms(&vehicle))
+            close_vehicle_at_handback(transaction, vehicle_id, source_id, at, charges)
         {
             transaction.execute_batch("ROLLBACK TO handback_vehicle")?;
             let kind = match error {
@@ -420,6 +426,7 @@ fn close_vehicle_at_handback(
     vehicle_id: Uuid,
     source_id: Uuid,
     at: i64,
+    charges: &mut crate::lifecycle::ChargeLog,
 ) -> Result<(), HandbackCloseError> {
     let Some(record) = load_lifecycle_state_in_transaction(transaction, vehicle_id)
         .map_err(|error| HandbackCloseError::Store("LoadLifecycleState", error))?
@@ -490,6 +497,7 @@ fn close_vehicle_at_handback(
             updated_at_ms: at.max(record.updated_at_ms),
             delta: &delta,
         },
+        charges,
     )
     .map_err(|error| HandbackCloseError::Store("CommitLifecycleDelta", error))?;
     Ok(())
@@ -623,6 +631,7 @@ pub fn seal_restored_open_windows(
         sealed += 1;
         last_ends = Some((ends, closed_ms));
     }
+    let mut charges = crate::lifecycle::ChargeLog::default();
     if running.is_none()
         && let Some((ends, closed_ms)) = last_ends
     {
@@ -630,9 +639,11 @@ pub fn seal_restored_open_windows(
             &transaction,
             &|vehicle| ends.get(vehicle).and_then(Value::as_i64).unwrap_or(closed_ms),
             HandbackPolicy::Window,
+            &mut charges,
         )?;
     }
     transaction.commit()?;
+    charges.committed();
     Ok(sealed)
 }
 
@@ -766,11 +777,13 @@ pub fn end_always_on_recording(
         return Ok(None);
     }
     let mut report = AlwaysOnSealReport::default();
+    let mut charges = crate::lifecycle::ChargeLog::default();
     if always_on_sealing_ready(&transaction)? {
         let deferred = close_open_sessions_at_handback(
             &transaction,
             &|_| now_ms,
             HandbackPolicy::AlwaysOn,
+            &mut charges,
         )?;
         for (vehicle, mark) in always_on_vehicle_marks(&transaction)? {
             if deferred.contains(&vehicle) {
@@ -808,6 +821,7 @@ pub fn end_always_on_recording(
     }
     transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])?;
     transaction.commit()?;
+    charges.committed();
     Ok(Some(report))
 }
 

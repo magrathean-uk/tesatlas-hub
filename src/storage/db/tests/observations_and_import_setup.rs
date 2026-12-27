@@ -1863,6 +1863,7 @@ fn owner_observation_joins_caller_transaction_for_atomic_receipts() {
                 10_001,
                 1,
                 crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT,
+                &mut Default::default(),
             )
             .expect("accept inside outer transaction");
         assert!(result.append.inserted);
