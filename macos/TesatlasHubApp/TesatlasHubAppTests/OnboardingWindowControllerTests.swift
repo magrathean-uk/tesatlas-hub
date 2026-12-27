@@ -881,9 +881,10 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(Darwin.mkfifo(fifo.path, S_IRUSR | S_IWUSR), 0)
         // Run off the test thread: a call that blocks on the FIFO fails here instead of hanging the run.
         let finished = DispatchSemaphore(value: 0)
-        var refused = false
+        let refused = LockedValue(false)
         DispatchQueue.global().async {
-            refused = (try? HubAppLog.writePrivateReport("private", to: fifo)) == nil
+            let failed = (try? HubAppLog.writePrivateReport("private", to: fifo)) == nil
+            refused.withValue { $0 = failed }
             finished.signal()
         }
         guard finished.wait(timeout: .now() + 5) == .success else {
@@ -892,7 +893,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
             if unblock >= 0 { Darwin.close(unblock) }
             return XCTFail("writing a report to a FIFO blocked")
         }
-        XCTAssertTrue(refused)
+        XCTAssertTrue(refused.value)
     }
 
     func testHostedXCTestLogsStayOutOfTheUserLogDirectory() {
@@ -983,12 +984,14 @@ final class OnboardingWindowControllerTests: XCTestCase {
         let log = HubAppLog(fileURL: file)
         // Run off the test thread: a call that blocks on the FIFO fails here instead of hanging the run.
         let finished = DispatchSemaphore(value: 0)
-        var recent: String?
-        var tail: String?
+        let recent = LockedValue<String?>(nil)
+        let tail = LockedValue<String?>(nil)
         DispatchQueue.global().async {
             log.record("must.not.block", category: "test")
-            recent = log.recentText()
-            tail = HubController.logTail(of: file, maximumBytes: 4096)
+            let text = log.recentText()
+            recent.withValue { $0 = text }
+            let end = HubController.logTail(of: file, maximumBytes: 4096)
+            tail.withValue { $0 = end }
             finished.signal()
         }
         guard finished.wait(timeout: .now() + 5) == .success else {
@@ -996,8 +999,8 @@ final class OnboardingWindowControllerTests: XCTestCase {
             if unblock >= 0 { Darwin.close(unblock) }
             return XCTFail("reading or writing the diagnostics log blocked on a FIFO")
         }
-        XCTAssertEqual(recent, HubAppLog.unavailableText)
-        XCTAssertNil(tail)
+        XCTAssertEqual(recent.value, HubAppLog.unavailableText)
+        XCTAssertNil(tail.value)
     }
 
     func testStateBranchesByPathAndProviderAndBackTracks() {
@@ -1809,8 +1812,8 @@ final class OnboardingWindowControllerTests: XCTestCase {
         // absent, Connect Tesla writes the default configuration and starts Hub, shows the setup
         // page meanwhile, and then says plainly that Hub runs and waits for a collection window:
         // no error line, no sign-in action, Done as the primary. No Tesla page opens.
-        var completions: [HubOnboardingCompletion] = []
-        let rig = try freshMacRig(onComplete: { completions.append($0) })
+        let completions = LockedValue<[HubOnboardingCompletion]>([])
+        let rig = try freshMacRig(onComplete: { value in completions.withValue { $0.append(value) } })
         defer { try? FileManager.default.removeItem(at: rig.home) }
         let (onboarding, runner, service, agent, controller) =
             (rig.onboarding, rig.runner, rig.service, rig.agent, rig.controller)
@@ -1854,7 +1857,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertNil(controller.ownerSignInStartStage, "the service answered: no unfinished start is left")
 
         done.performClick(nil)
-        XCTAssertEqual(completions, [.configured], "Done closes set-up")
+        XCTAssertEqual(completions.value, [.configured], "Done closes set-up")
         XCTAssertEqual(service.calls.filter { $0.hasPrefix("run:") }, ["run:start"],
                        "Done leaves the service untouched")
         XCTAssertEqual(runner.count("window"), 1)

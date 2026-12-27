@@ -35,20 +35,19 @@ extension HubControllerTests {
         // Many threads ask at once: exactly one owner is admitted each round.
         let authority = HubLifecycleAuthority()
         for _ in 0..<25 {
-            let lock = NSLock()
-            var admitted: [HubLifecycleToken] = []
-            var refused = 0
+            let admitted = LockedValue<[HubLifecycleToken]>([])
+            let refused = LockedValue(0)
             DispatchQueue.concurrentPerform(iterations: 64) { index in
                 let family = HubLifecycleFamily.allCases[index % HubLifecycleFamily.allCases.count]
                 switch authority.acquire(family) {
-                case let .success(token): lock.lock(); admitted.append(token); lock.unlock()
-                case .failure: lock.lock(); refused += 1; lock.unlock()
+                case let .success(token): admitted.withValue { $0.append(token) }
+                case .failure: refused.withValue { $0 += 1 }
                 }
             }
-            XCTAssertEqual(admitted.count, 1, "exactly one of 64 simultaneous requests is admitted")
-            XCTAssertEqual(refused, 63)
-            XCTAssertEqual(authority.capabilities.owner, admitted.first?.family)
-            XCTAssertTrue(authority.settle(try XCTUnwrap(admitted.first)) {})
+            XCTAssertEqual(admitted.value.count, 1, "exactly one of 64 simultaneous requests is admitted")
+            XCTAssertEqual(refused.value, 63)
+            XCTAssertEqual(authority.capabilities.owner, admitted.value.first?.family)
+            XCTAssertTrue(authority.settle(try XCTUnwrap(admitted.value.first)) {})
             XCTAssertTrue(authority.capabilities.isIdle)
         }
 
@@ -84,11 +83,11 @@ extension HubControllerTests {
             return token
         }()
         XCTAssertTrue(authority.advance(first, to: "policy"))
-        var delivered = 0
-        XCTAssertTrue(authority.settle(first) { delivered += 1 })
-        XCTAssertEqual(delivered, 1)
-        XCTAssertFalse(authority.settle(first) { delivered += 1 }, "a duplicate settlement is ignored")
-        XCTAssertEqual(delivered, 1)
+        let delivered = LockedValue(0)
+        XCTAssertTrue(authority.settle(first) { delivered.withValue { $0 += 1 } })
+        XCTAssertEqual(delivered.value, 1)
+        XCTAssertFalse(authority.settle(first) { delivered.withValue { $0 += 1 } }, "a duplicate settlement is ignored")
+        XCTAssertEqual(delivered.value, 1)
 
         guard case let .success(second) = authority.acquire(.start) else { return XCTFail("not admitted when idle") }
         XCTAssertGreaterThan(second.generation, first.generation, "the generation advances")
@@ -147,20 +146,20 @@ extension HubControllerTests {
         let rig = LifecycleRig(loaded: true)
         let mine = rig.owner
         let other = rig.otherOwner()
-        var result: Result<String, Error>?
-        rig.controller.run(arguments: ["service", "pause"], owner: mine) { result = $0 }
+        let result = LockedValue<Result<String, Error>?>(nil)
+        rig.controller.run(arguments: ["service", "pause"], owner: mine) { value in result.withValue { $0 = value } }
         rig.scheduler.advance(by: 0)
-        XCTAssertNotNil(result)
+        XCTAssertNotNil(result.value)
         XCTAssertTrue(rig.controller.restartDutyOutstanding)
         XCTAssertTrue(rig.controller.restartRecordHeld(by: mine))
         XCTAssertFalse(rig.controller.restartRecordHeld(by: other))
         let commands = rig.launchctlEvents
 
         // Another owner can neither consume the duty ...
-        var recovery: Result<String, Error>?
-        rig.controller.recoverAfterPause(owner: other) { recovery = $0 }
+        let recovery = LockedValue<Result<String, Error>?>(nil)
+        rig.controller.recoverAfterPause(owner: other) { value in recovery.withValue { $0 = value } }
         rig.scheduler.advance(by: 0)
-        guard case let .success(note)? = recovery else { return XCTFail("a foreign recovery is a no-op") }
+        guard case let .success(note)? = recovery.value else { return XCTFail("a foreign recovery is a no-op") }
         XCTAssertEqual(note, "")
         XCTAssertEqual(rig.launchctlEvents, commands, "no recovery command was issued for another owner")
         XCTAssertTrue(rig.controller.restartDutyOutstanding, "the duty is still outstanding")
@@ -169,27 +168,27 @@ extension HubControllerTests {
         rig.controller.releaseRestartRecord(owner: other)
         XCTAssertTrue(rig.controller.restartDutyOutstanding)
         for action in ["stop", "remove", "start", "restart", "pause"] {
-            var outcome: Result<String, Error>?
-            rig.controller.run(arguments: ["service", action], owner: other) { outcome = $0 }
+            let outcome = LockedValue<Result<String, Error>?>(nil)
+            rig.controller.run(arguments: ["service", action], owner: other) { value in outcome.withValue { $0 = value } }
             rig.scheduler.advance(by: 0)
-            guard case .failure? = outcome else { return XCTFail("\(action) by another owner must be refused") }
+            guard case .failure? = outcome.value else { return XCTFail("\(action) by another owner must be refused") }
             XCTAssertTrue(rig.controller.restartDutyOutstanding, action)
             XCTAssertEqual(rig.launchctlEvents, commands, "\(action) issued no command")
         }
-        var reconcileOutcome: HubReconcileOutcome?
+        let reconcileOutcome = LockedValue<HubReconcileOutcome?>(nil)
         rig.controller.reconcile(owner: other, ensure: { try rig.agent.ensureInstalled(requireConfig: false) }) {
-            reconcileOutcome = $0
+            value in reconcileOutcome.withValue { $0 = value }
         }
         rig.scheduler.advance(by: 0)
-        XCTAssertNotNil(reconcileOutcome)
+        XCTAssertNotNil(reconcileOutcome.value)
         XCTAssertFalse(rig.events.contains("ensure"), "a foreign reconcile writes nothing while the duty is held")
         XCTAssertTrue(rig.controller.restartDutyOutstanding)
 
         // The owner can: its recovery runs the one typed attempt and clears the record.
-        var own: Result<String, Error>?
-        rig.controller.recoverAfterPause(owner: mine) { own = $0 }
+        let own = LockedValue<Result<String, Error>?>(nil)
+        rig.controller.recoverAfterPause(owner: mine) { value in own.withValue { $0 = value } }
         rig.scheduler.advance(by: 0)
-        XCTAssertNotNil(own)
+        XCTAssertNotNil(own.value)
         XCTAssertFalse(rig.controller.restartDutyOutstanding)
         XCTAssertFalse(rig.controller.restartRecordHeld(by: mine))
     }
@@ -246,11 +245,11 @@ extension HubControllerTests {
             let rig = try Rig(exit.options)
             defer { rig.tearDown() }
             exit.arrange(rig)
-            var completions = 0
-            exit.run(rig) { completions += 1 }
+            let completions = LockedValue(0)
+            exit.run(rig) { completions.withValue { $0 += 1 } }
             rig.drain()
-            spinUntil(2) { completions >= 1 }
-            XCTAssertEqual(completions, 1, "\(exit.label): one completion")
+            spinUntil(2) { completions.value >= 1 }
+            XCTAssertEqual(completions.value, 1, "\(exit.label): one completion")
             XCTAssertEqual(rig.acquisitions(exit.family), 1, "\(exit.label)")
             XCTAssertEqual(rig.releases(exit.family), 1, "\(exit.label): released exactly once")
             XCTAssertTrue(rig.capabilities.isIdle, "\(exit.label): the lifecycle is open again")
@@ -280,13 +279,13 @@ extension HubControllerTests {
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: runner, serviceRunner: OwnerService())
         runner.hold("control")
-        var childResult: Result<String, Error>?
-        operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { childResult = $0 }
+        let childResult = LockedValue<Result<String, Error>?>(nil)
+        operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { value in childResult.withValue { $0 = value } }
         XCTAssertEqual(authority.childCount(token), 1)
 
-        var settled = 0
-        operation.settle { settled += 1 }
-        XCTAssertEqual(settled, 0, "the owner is not released while its child is still running")
+        let settled = LockedValue(0)
+        operation.settle { settled.withValue { $0 += 1 } }
+        XCTAssertEqual(settled.value, 0, "the owner is not released while its child is still running")
         XCTAssertEqual(authority.capabilities.owner, .signOut)
         XCTAssertFalse(authority.advance(token, to: "late"), "a settling owner starts no further phase")
         operation.run(["--config", "/x/config.toml", "status"]) { _ in }
@@ -297,8 +296,8 @@ extension HubControllerTests {
 
         // The child is reaped (its timeout termination has finished): only now it releases.
         runner.release("control")
-        XCTAssertNotNil(childResult)
-        XCTAssertEqual(settled, 1)
+        XCTAssertNotNil(childResult.value)
+        XCTAssertEqual(settled.value, 1)
         XCTAssertTrue(authority.capabilities.isIdle)
         XCTAssertEqual(authority.journal.filter { if case .released = $0 { return true } else { return false } }.count, 1)
     }
@@ -317,16 +316,16 @@ extension HubControllerTests {
         runner.results["control"] = .failure(HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, quiescence))
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: runner, serviceRunner: OwnerService())
-        var childResult: Result<String, Error>?
-        operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { childResult = $0 }
-        guard case let .failure(error)? = childResult, case HubActionError.commandNotQuiescent = error else {
-            return XCTFail("the failure is reported to the caller at once: \(String(describing: childResult))")
+        let childResult = LockedValue<Result<String, Error>?>(nil)
+        operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { value in childResult.withValue { $0 = value } }
+        guard case let .failure(error)? = childResult.value, case HubActionError.commandNotQuiescent = error else {
+            return XCTFail("the failure is reported to the caller at once: \(String(describing: childResult.value))")
         }
         XCTAssertEqual(authority.childCount(token), 1, "the child is still counted: it may still write")
 
-        var settled = 0
-        operation.settle { settled += 1 }
-        XCTAssertEqual(settled, 0, "the owner is not released while the child cannot be shown gone")
+        let settled = LockedValue(0)
+        operation.settle { settled.withValue { $0 += 1 } }
+        XCTAssertEqual(settled.value, 0, "the owner is not released while the child cannot be shown gone")
         XCTAssertEqual(authority.capabilities.owner, .signOut)
         for family in [HubLifecycleFamily.delete, .start, .account] {
             guard case .failure(.busy(.signOut)) = authority.acquire(family) else {
@@ -335,7 +334,7 @@ extension HubControllerTests {
         }
 
         quiescence.childReaped()
-        XCTAssertEqual(settled, 1, "released exactly once, when the child is gone")
+        XCTAssertEqual(settled.value, 1, "released exactly once, when the child is gone")
         XCTAssertTrue(authority.capabilities.isIdle)
         XCTAssertEqual(authority.childCount(token), 0)
     }
@@ -373,15 +372,14 @@ extension HubControllerTests {
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: runner, serviceRunner: OwnerService())
         operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { _ in }
-        let lock = NSLock()
-        var deliveries: [Bool] = []
-        operation.settle { lock.lock(); deliveries.append(Thread.isMainThread); lock.unlock() }
-        XCTAssertTrue(deliveries.isEmpty, "not delivered while the child may still write")
+        let deliveries = LockedValue<[Bool]>([])
+        operation.settle { deliveries.withValue { $0.append(Thread.isMainThread) } }
+        XCTAssertTrue(deliveries.value.isEmpty, "not delivered while the child may still write")
 
         DispatchQueue.global(qos: .utility).async { quiescence.childReaped() }
-        spinUntil(5) { lock.lock(); defer { lock.unlock() }; return !deliveries.isEmpty }
+        spinUntil(5) { !deliveries.value.isEmpty }
         spinBriefly(0.1)
-        lock.lock(); let seen = deliveries; lock.unlock()
+        let seen = deliveries.value
         XCTAssertEqual(seen, [true], "delivered exactly once, on the main thread")
         XCTAssertTrue(authority.capabilities.isIdle)
         XCTAssertEqual(authority.childCount(token), 0)
@@ -423,22 +421,22 @@ extension HubControllerTests {
         guard case let .success(token) = authority.acquire(.start) else { return XCTFail("not admitted") }
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: OwnerRunner(), serviceRunner: rig.controller)
-        var startResult: Result<String, Error>?
-        operation.service(["service", "start"]) { startResult = $0 }
+        let startResult = LockedValue<Result<String, Error>?>(nil)
+        operation.service(["service", "start"]) { value in startResult.withValue { $0 = value } }
         rig.scheduler.advance(by: 0)
-        guard case let .failure(error)? = startResult else { return XCTFail("the start did not fail: \(String(describing: startResult))") }
+        guard case let .failure(error)? = startResult.value else { return XCTFail("the start did not fail: \(String(describing: startResult.value))") }
         XCTAssertTrue(error.localizedDescription.contains("could not be stopped"), error.localizedDescription)
         XCTAssertEqual(authority.childCount(token), 1, "the preflight child may still write: it stays counted")
 
-        var settled = 0
-        operation.settle { settled += 1 }
-        XCTAssertEqual(settled, 0, "the Start owner is not released")
+        let settled = LockedValue(0)
+        operation.settle { settled.withValue { $0 += 1 } }
+        XCTAssertEqual(settled.value, 0, "the Start owner is not released")
         guard case .failure(.busy(.start)) = authority.acquire(.delete) else {
             return XCTFail("Delete was admitted while the preflight child may still run")
         }
 
         quiescence.childReaped()
-        XCTAssertEqual(settled, 1, "released exactly once, when the child is gone")
+        XCTAssertEqual(settled.value, 1, "released exactly once, when the child is gone")
         XCTAssertTrue(authority.capabilities.isIdle)
         guard case .success = authority.acquire(.delete) else { return XCTFail("Delete after the child is gone") }
     }
@@ -452,15 +450,15 @@ extension HubControllerTests {
         service.loaded = .unknown(HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, quiescence))
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: OwnerRunner(), serviceRunner: service)
-        var states = 0
-        operation.loadedState { _ in states += 1 }
-        XCTAssertEqual(states, 1, "reported at once")
+        let states = LockedValue(0)
+        operation.loadedState { _ in states.withValue { $0 += 1 } }
+        XCTAssertEqual(states.value, 1, "reported at once")
         XCTAssertEqual(authority.childCount(token), 1, "the launchctl child may still run")
-        var settled = 0
-        operation.settle { settled += 1 }
-        XCTAssertEqual(settled, 0)
+        let settled = LockedValue(0)
+        operation.settle { settled.withValue { $0 += 1 } }
+        XCTAssertEqual(settled.value, 0)
         quiescence.childReaped()
-        XCTAssertEqual(settled, 1)
+        XCTAssertEqual(settled.value, 1)
         XCTAssertTrue(authority.capabilities.isIdle)
     }
 
@@ -530,15 +528,15 @@ extension HubControllerTests {
         operation.run(["--config", "/x/config.toml", "setup"]) { _ in }
         XCTAssertEqual(authority.childCount(token), 1, "the setup child may still write")
 
-        var settled = 0
-        operation.settle { settled += 1 }
+        let settled = LockedValue(0)
+        operation.settle { settled.withValue { $0 += 1 } }
         XCTAssertEqual(service.count("recover"), 0, "the Hub is not started again while the setup child may still write")
-        XCTAssertEqual(settled, 0)
+        XCTAssertEqual(settled.value, 0)
         XCTAssertEqual(authority.capabilities.owner, .account)
 
         quiescence.childReaped()
         XCTAssertEqual(service.count("recover"), 1, "the owed start runs once the child is gone")
-        XCTAssertEqual(settled, 1)
+        XCTAssertEqual(settled.value, 1)
         XCTAssertTrue(authority.capabilities.isIdle)
     }
 
@@ -557,17 +555,17 @@ extension HubControllerTests {
         runner.hold("status")
         operation.run(["--config", "/x/config.toml", "status"]) { _ in }
         XCTAssertEqual(authority.childCount(token), 2)
-        var recovered: [Result<String, Error>] = []
-        operation.recoverAfterPause { recovered.append($0) }
+        let recovered = LockedValue<[Result<String, Error>]>([])
+        operation.recoverAfterPause { value in recovered.withValue { $0.append(value) } }
         XCTAssertEqual(service.count("recover"), 0, "no start while the doctor child may still write")
-        XCTAssertTrue(recovered.isEmpty)
+        XCTAssertTrue(recovered.value.isEmpty)
 
         quiescence.childReaped()
         XCTAssertEqual(service.count("recover"), 0, "nor while another child of the owner is still running")
-        XCTAssertTrue(recovered.isEmpty)
+        XCTAssertTrue(recovered.value.isEmpty)
         XCTAssertTrue(runner.release("status"))
         XCTAssertEqual(service.count("recover"), 1, "the owed start runs when the last other child has gone")
-        XCTAssertEqual(recovered.count, 1)
+        XCTAssertEqual(recovered.value.count, 1)
         operation.settle {}
         XCTAssertTrue(authority.capabilities.isIdle)
     }
@@ -646,16 +644,16 @@ extension HubControllerTests {
         runner.results["control"] = .failure(HubActionError.commandTimedOut)
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: runner, serviceRunner: OwnerService())
-        var childResult: Result<String, Error>?
-        operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { childResult = $0 }
-        XCTAssertNotNil(childResult)
+        let childResult = LockedValue<Result<String, Error>?>(nil)
+        operation.run(["--config", "/x/config.toml", "control", "sign-out"]) { value in childResult.withValue { $0 = value } }
+        XCTAssertNotNil(childResult.value)
         XCTAssertEqual(authority.childCount(token), 0, "a reaped child is released with its result")
         // A "not quiescent" error whose child has in fact gone does not hold anything either.
         let quiet = HubChildQuiescence()
         runner.results["status"] = .failure(HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, quiet))
-        var second: Result<String, Error>?
-        operation.run(["--config", "/x/config.toml", "status"]) { second = $0 }
-        XCTAssertNotNil(second)
+        let second = LockedValue<Result<String, Error>?>(nil)
+        operation.run(["--config", "/x/config.toml", "status"]) { value in second.withValue { $0 = value } }
+        XCTAssertNotNil(second.value)
         XCTAssertEqual(authority.childCount(token), 0, "an already quiescent child is released at once")
     }
 
@@ -699,19 +697,19 @@ extension HubControllerTests {
         }
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: SilentRunner(), serviceRunner: rig.controller)
-        var paused: Result<String, Error>?
-        rig.controller.run(arguments: ["service", "pause"], owner: token) { paused = $0 }
+        let paused = LockedValue<Result<String, Error>?>(nil)
+        rig.controller.run(arguments: ["service", "pause"], owner: token) { value in paused.withValue { $0 = value } }
         rig.scheduler.advance(by: 0)
-        XCTAssertNotNil(paused)
+        XCTAssertNotNil(paused.value)
         XCTAssertTrue(rig.controller.restartRecordHeld(by: token), "the pause owes a start to this owner")
         let commandsBefore = rig.launchctlEvents
 
-        var delivered = 0
-        operation.settle { delivered += 1 }
+        let delivered = LockedValue(0)
+        operation.settle { delivered.withValue { $0 += 1 } }
         rig.scheduler.advance(by: 0)
         XCTAssertGreaterThan(rig.launchctlEvents.count, commandsBefore.count, "the owed start was attempted at settlement")
         XCTAssertFalse(rig.controller.restartDutyOutstanding, "the duty is settled before the release")
-        XCTAssertEqual(delivered, 1)
+        XCTAssertEqual(delivered.value, 1)
         XCTAssertTrue(authority.capabilities.isIdle, "released exactly once, after the recovery")
     }
 
@@ -758,22 +756,21 @@ extension HubControllerTests {
         // can both succeed are never both successes.
         for iteration in 0..<400 {
             let authority = HubLifecycleAuthority()
-            let lock = NSLock()
-            var admitted: HubLifecycleToken?
-            var entry: HubLifecycleAuthority.ClosingEntry?
+            let admitted = LockedValue<HubLifecycleToken?>(nil)
+            let entry = LockedValue<HubLifecycleAuthority.ClosingEntry?>(nil)
             DispatchQueue.concurrentPerform(iterations: 2) { index in
                 if index == 0 {
-                    if case let .success(token) = authority.acquire(.signOut) { lock.lock(); admitted = token; lock.unlock() }
+                    if case let .success(token) = authority.acquire(.signOut) { admitted.withValue { $0 = token } }
                 } else {
                     let result = authority.beginClosing()
-                    lock.lock(); entry = result; lock.unlock()
+                    entry.withValue { $0 = result }
                 }
             }
-            if admitted != nil {
-                XCTAssertEqual(entry, .refused, "iteration \(iteration): closing was accepted over a foreground owner")
+            if admitted.value != nil {
+                XCTAssertEqual(entry.value, .refused, "iteration \(iteration): closing was accepted over a foreground owner")
                 XCTAssertEqual(authority.capabilities.state, .open, "iteration \(iteration)")
             } else {
-                XCTAssertEqual(entry, .entered(ownerHeld: false), "iteration \(iteration)")
+                XCTAssertEqual(entry.value, .entered(ownerHeld: false), "iteration \(iteration)")
                 XCTAssertEqual(authority.capabilities.state, .closing, "iteration \(iteration)")
             }
         }
@@ -785,14 +782,14 @@ extension HubControllerTests {
         let authority = HubLifecycleAuthority()
         guard case let .success(token) = authority.acquire(.start) else { return XCTFail("a fresh authority admits") }
         XCTAssertTrue(authority.beginChild(token))
-        var delivered = 0
-        XCTAssertTrue(authority.settle(token) { delivered += 1 })
+        let delivered = LockedValue(0)
+        XCTAssertTrue(authority.settle(token) { delivered.withValue { $0 += 1 } })
         XCTAssertEqual(authority.childCount(token), 1, "the outstanding child holds the release")
-        XCTAssertEqual(delivered, 0)
+        XCTAssertEqual(delivered.value, 0)
         XCTAssertFalse(authority.beginChild(token), "a settling owner registers no further child")
         XCTAssertEqual(authority.childCount(token), 1)
         authority.endChild(token)
-        XCTAssertEqual(delivered, 1, "delivered once, after the last child")
+        XCTAssertEqual(delivered.value, 1, "delivered once, after the last child")
         XCTAssertTrue(authority.capabilities.isIdle)
     }
 
@@ -815,11 +812,11 @@ extension HubControllerTests {
         rig.runner.hold("control")
         let operation = HubLifecycleOperation(token: newer, authority: rig.controller.lifecycle,
                                               commandRunner: rig.runner, serviceRunner: rig.service)
-        var late = 0
-        operation.run(["--config", rig.configPath.path, "control", "sign-out"]) { _ in late += 1 }
+        let late = LockedValue(0)
+        operation.run(["--config", rig.configPath.path, "control", "sign-out"]) { _ in late.withValue { $0 += 1 } }
         rig.runner.duplicates = ["control"]
         rig.runner.release("control")
-        XCTAssertEqual(late, 1, "the child ends once even when its callback repeats")
+        XCTAssertEqual(late.value, 1, "the child ends once even when its callback repeats")
         XCTAssertEqual(rig.runner.names.count, commandsBefore.count + 1, "only the one command was launched")
         XCTAssertTrue(rig.controller.lifecycle.isCurrent(newer), "the newer owner is untouched")
         XCTAssertEqual(rig.capabilities.owner, .start)
@@ -828,9 +825,9 @@ extension HubControllerTests {
         // After the newer owner settles, an operation of the old token launches nothing.
         releaseForeign(rig, newer)
         let beforeStale = rig.runner.names
-        var staleOutcome: Result<String, Error>?
-        operation.run(["--config", rig.configPath.path, "status"]) { staleOutcome = $0 }
-        guard case .failure? = staleOutcome else { return XCTFail("a settled operation launched a child") }
+        let staleOutcome = LockedValue<Result<String, Error>?>(nil)
+        operation.run(["--config", rig.configPath.path, "status"]) { value in staleOutcome.withValue { $0 = value } }
+        guard case .failure? = staleOutcome.value else { return XCTFail("a settled operation launched a child") }
         XCTAssertEqual(rig.runner.names, beforeStale)
     }
 
@@ -1237,15 +1234,15 @@ extension HubControllerTests {
         let rig = try Rig(.init(loaded: .loaded, change: .replaced))
         defer { rig.tearDown() }
         let foreign = try acquireForeign(rig)
-        var completions = 0
-        rig.controller.reconcileLaunchAgent { completions += 1 }
-        rig.controller.reconcileLaunchAgent { completions += 1 }
+        let completions = LockedValue(0)
+        rig.controller.reconcileLaunchAgent { completions.withValue { $0 += 1 } }
+        rig.controller.reconcileLaunchAgent { completions.withValue { $0 += 1 } }
         XCTAssertEqual(rig.events.all, [], "no writer step while another owner holds the lifecycle")
-        XCTAssertEqual(completions, 0)
+        XCTAssertEqual(completions.value, 0)
         releaseForeign(rig, foreign)
-        spinUntil(3) { completions == 2 }
+        spinUntil(3) { completions.value == 2 }
         rig.drain()
-        XCTAssertEqual(completions, 2, "every coalesced caller hears exactly one completion")
+        XCTAssertEqual(completions.value, 2, "every coalesced caller hears exactly one completion")
         XCTAssertEqual(rig.events.all.filter { $0 == "ensure" }.count, 1, "one coalesced run")
         XCTAssertEqual(rig.acquisitions(.reconcile), 1)
 
@@ -1254,14 +1251,14 @@ extension HubControllerTests {
         let stopRig = try Rig(.init(loaded: .loaded, change: .replaced))
         defer { stopRig.tearDown() }
         let held = try acquireForeign(stopRig)
-        var reconciled = 0
-        stopRig.controller.reconcileLaunchAgent { reconciled += 1 }
+        let reconciled = LockedValue(0)
+        stopRig.controller.reconcileLaunchAgent { reconciled.withValue { $0 += 1 } }
         releaseForeign(stopRig, held)
         var stopped: Result<Void, Error>?
         stopRig.controller.stopHub { stopped = $0 }
-        spinUntil(3) { stopped != nil && reconciled == 1 }
+        spinUntil(3) { stopped != nil && reconciled.value == 1 }
         stopRig.drain()
-        XCTAssertEqual(reconciled, 1, "the caller still hears its completion")
+        XCTAssertEqual(reconciled.value, 1, "the caller still hears its completion")
         XCTAssertFalse(stopRig.events.all.contains("ensure"), "the stale request wrote nothing")
         XCTAssertFalse(stopRig.service.calls.contains("reconcile"))
         XCTAssertEqual(stopRig.service.count("run:restart"), 0, "and restarted nothing")
@@ -1271,13 +1268,13 @@ extension HubControllerTests {
         let removeRig = try Rig(.init(loaded: .loaded, change: .replaced))
         defer { removeRig.tearDown() }
         let third = try acquireForeign(removeRig)
-        var done = 0
-        removeRig.controller.reconcileLaunchAgent { done += 1 }
+        let done = LockedValue(0)
+        removeRig.controller.reconcileLaunchAgent { done.withValue { $0 += 1 } }
         removeRig.agent.installed = false
         releaseForeign(removeRig, third)
-        spinUntil(3) { done == 1 }
+        spinUntil(3) { done.value == 1 }
         removeRig.drain()
-        XCTAssertEqual(done, 1)
+        XCTAssertEqual(done.value, 1)
         XCTAssertFalse(removeRig.events.all.contains("ensure"), "the file is no longer installed: nothing is written")
     }
 
@@ -1289,14 +1286,14 @@ extension HubControllerTests {
         rig.service.hold("start")
         rig.controller.prepareFleetHub { _ in }
         XCTAssertEqual(rig.service.heldKeys, ["start"], "the Start is in the gap after the pause")
-        var done = 0
-        rig.controller.reconcileLaunchAgent { done += 1 }
+        let done = LockedValue(0)
+        rig.controller.reconcileLaunchAgent { done.withValue { $0 += 1 } }
         XCTAssertFalse(rig.service.calls.contains("reconcile"), "reconcile did not run between the phases")
         XCTAssertFalse(rig.events.all.contains("ensure"))
-        XCTAssertEqual(done, 0)
+        XCTAssertEqual(done.value, 0)
         rig.drain()
-        spinUntil(3) { done == 1 }
-        XCTAssertEqual(done, 1)
+        spinUntil(3) { done.value == 1 }
+        XCTAssertEqual(done.value, 1)
         XCTAssertEqual(rig.acquisitions(.account), 1)
         XCTAssertEqual(rig.acquisitions(.reconcile), 1, "it ran once the account owner was done")
     }
@@ -1363,9 +1360,9 @@ extension HubControllerTests {
                                                         passwordFile: "/p", acceptSchemaEvidence: true) {
             if case .failure = $0 { refused += 1 }
         }
-        var reconciled = false
-        rig.controller.reconcileLaunchAgent { reconciled = true }
-        XCTAssertTrue(reconciled, "reconcile adds no work and says so")
+        let reconciled = LockedValue(false)
+        rig.controller.reconcileLaunchAgent { reconciled.withValue { $0 = true } }
+        XCTAssertTrue(reconciled.value, "reconcile adds no work and says so")
         XCTAssertEqual(refused, expected)
         XCTAssertEqual(rig.signature(), before, "nothing ran after the data step")
         XCTAssertFalse(rig.controller.performPreferenceWrite {})
@@ -1478,25 +1475,24 @@ extension HubControllerTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let quiescence = HubChildQuiescence()
         quiescence.childMayRun()
-        let lock = NSLock()
-        var launched: [(arguments: [String], stdin: String)] = []
+        let launched = LockedValue<[(arguments: [String], stdin: String)]>([])
         let runner: SourceServerImporter.DiscoveryRunner = { arguments, stdin, _, completion in
-            lock.lock(); launched.append((arguments, stdin)); lock.unlock()
+            launched.withValue { $0.append((arguments, stdin)) }
             completion(.failure(HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, quiescence)))
         }
-        var outcomes: [Result<SourceServerImportSession, Error>] = []
+        let outcomes = LockedValue<[Result<SourceServerImportSession, Error>]>([])
         SourceServerImporter.connect(host: "server.local", user: "user", port: 22,
                                         authentication: .key(identityFile: nil), usePasswordlessSudo: false,
-                                        temporaryRoot: root, runDiscovery: runner) { outcomes.append($0) }
-        spinUntil(5) { !outcomes.isEmpty }
-        XCTAssertEqual(outcomes.count, 1)
-        lock.lock(); let seen = launched; lock.unlock()
+                                        temporaryRoot: root, runDiscovery: runner) { value in outcomes.withValue { $0.append(value) } }
+        spinUntil(5) { !outcomes.value.isEmpty }
+        XCTAssertEqual(outcomes.value.count, 1)
+        let seen = launched.value
         XCTAssertEqual(seen.count, 1, "the discovery ran through the injected runner, not a real ssh")
         XCTAssertTrue(seen.first?.arguments.contains("user@server.local") ?? false, "\(String(describing: seen.first?.arguments))")
         XCTAssertTrue(seen.first?.stdin.contains("docker") ?? false, "the discovery script is what is fed to the process")
-        guard case let .failure(error)? = outcomes.first,
+        guard case let .failure(error)? = outcomes.value.first,
               case let HubActionError.commandNotQuiescent(inner, held) = error else {
-            return XCTFail("the SSH process may still run, so the failure must carry it: \(String(describing: outcomes.first))")
+            return XCTFail("the SSH process may still run, so the failure must carry it: \(String(describing: outcomes.value.first))")
         }
         XCTAssertTrue(held === quiescence)
         XCTAssertEqual((inner as? SourceSSHDiagnostic)?.reasonCode, "process_not_stopped")
@@ -1505,9 +1501,9 @@ extension HubControllerTests {
         quiescence.childReaped()
         SourceServerImporter.connect(host: "server.local", user: "user", port: 22,
                                         authentication: .key(identityFile: nil), usePasswordlessSudo: false,
-                                        temporaryRoot: root, runDiscovery: runner) { outcomes.append($0) }
-        spinUntil(5) { outcomes.count == 2 }
-        guard case let .failure(second)? = outcomes.last else { return XCTFail("no second outcome") }
+                                        temporaryRoot: root, runDiscovery: runner) { value in outcomes.withValue { $0.append(value) } }
+        spinUntil(5) { outcomes.value.count == 2 }
+        guard case let .failure(second)? = outcomes.value.last else { return XCTFail("no second outcome") }
         XCTAssertEqual((second as? SourceSSHDiagnostic)?.reasonCode, "process_not_stopped", "\(second)")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [],
                        "the temporary secrets directory of each failed discovery is removed")

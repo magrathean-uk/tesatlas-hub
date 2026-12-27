@@ -287,8 +287,8 @@ final class BackupSettingsTests: XCTestCase {
                        .finished(generation: "g-1"))
 
         let backend = FakeMaintenanceBackend()
-        var pending: [() -> Void] = []
-        let view = makeView(backend, scheduled: { _, work in pending.append(work) })
+        let pending = LockedValue<[@MainActor @Sendable () -> Void]>([])
+        let view = makeView(backend, scheduled: { _, work in pending.withValue { $0.append(work) } })
         view.backUpNowButton.performClick(nil)
         try XCTUnwrap(backend.backUpNowCompletion)(.stillRunning)
         XCTAssertEqual(view.runState, .stillRunning)
@@ -308,10 +308,10 @@ final class BackupSettingsTests: XCTestCase {
         done.lastAttempt = finishedAt
         backend.statusAnswers = [.success(running), .failure(HubActionError.commandTimedOut), .success(done)]
         for _ in 0..<3 {
-            XCTAssertEqual(pending.count, 1)
-            pending.removeFirst()()
+            XCTAssertEqual(pending.value.count, 1)
+            pending.withValue({ $0.removeFirst() })()
         }
-        XCTAssertTrue(pending.isEmpty, "polling stops when the run has ended")
+        XCTAssertTrue(pending.value.isEmpty, "polling stops when the run has ended")
         XCTAssertEqual(view.runState, .finished(generation: "generation-9"))
         XCTAssertTrue(view.backUpNowButton.isEnabled)
     }
@@ -320,19 +320,19 @@ final class BackupSettingsTests: XCTestCase {
     /// run and reports only the earlier generation (or nothing). That is not a success.
     func testAStoppedHubEndsTheBackupWatchAsUnconfirmed() throws {
         let backend = FakeMaintenanceBackend()
-        var pending: [() -> Void] = []
-        let view = makeView(backend, scheduled: { _, work in pending.append(work) })
+        let pending = LockedValue<[@MainActor @Sendable () -> Void]>([])
+        let view = makeView(backend, scheduled: { _, work in pending.withValue { $0.append(work) } })
         view.backUpNowButton.performClick(nil)
         try XCTUnwrap(backend.backUpNowCompletion)(.stillRunning)
         backend.statusAnswers = Array(repeating: .failure(HubActionError.commandTimedOut),
                                       count: BackupSettingsView.pollFailureLimit + 2)
         var polls = 0
-        while !pending.isEmpty, polls < BackupSettingsView.pollFailureLimit + 2 {
-            pending.removeFirst()()
+        while !pending.value.isEmpty, polls < BackupSettingsView.pollFailureLimit + 2 {
+            pending.withValue({ $0.removeFirst() })()
             polls += 1
         }
         XCTAssertEqual(polls, BackupSettingsView.pollFailureLimit, "the watch is bounded")
-        XCTAssertTrue(pending.isEmpty)
+        XCTAssertTrue(pending.value.isEmpty)
         XCTAssertEqual(view.runState, .unconfirmed)
         XCTAssertTrue(view.backUpNowButton.isEnabled)
     }
@@ -351,16 +351,16 @@ final class BackupSettingsTests: XCTestCase {
         for (name, afterRestart) in [("earlier generation", previous), ("no state", HubBackupStatus()),
                                      ("earlier failure", staleFailure)] {
             let backend = FakeMaintenanceBackend()
-            var pending: [() -> Void] = []
-            let view = makeView(backend, scheduled: { _, work in pending.append(work) })
+            let pending = LockedValue<[@MainActor @Sendable () -> Void]>([])
+            let view = makeView(backend, scheduled: { _, work in pending.withValue { $0.append(work) } })
             view.backUpNowButton.performClick(nil)
             try XCTUnwrap(backend.backUpNowCompletion)(.stillRunning)
             backend.statusAnswers = [.failure(HubActionError.commandTimedOut), .success(afterRestart)]
             for _ in 0..<2 {
-                XCTAssertEqual(pending.count, 1, name)
-                pending.removeFirst()()
+                XCTAssertEqual(pending.value.count, 1, name)
+                pending.withValue({ $0.removeFirst() })()
             }
-            XCTAssertTrue(pending.isEmpty, name)
+            XCTAssertTrue(pending.value.isEmpty, name)
             XCTAssertEqual(view.runState, .unconfirmed, name)
             XCTAssertFalse(view.progressLabel.stringValue.contains("finished"), name)
             XCTAssertEqual(view.progressLabel.stringValue,
@@ -420,12 +420,12 @@ final class BackupSettingsTests: XCTestCase {
         running.enabled = true
         running.configured = true
         backend.statusAnswers = [.success(running)]
-        var pending = 0
-        let view = makeView(backend, scheduled: { _, _ in pending += 1 })
+        let pending = LockedValue(0)
+        let view = makeView(backend, scheduled: { _, _ in pending.withValue { $0 += 1 } })
         view.reload()
         XCTAssertEqual(view.runState, .stillRunning)
         XCTAssertTrue(labels(view.rowsStack).contains("A backup is running now"))
-        XCTAssertEqual(pending, 1)
+        XCTAssertEqual(pending.value, 1)
         XCTAssertFalse(view.backUpNowButton.isEnabled)
     }
 
@@ -725,12 +725,12 @@ final class BackupSettingsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: hub.home) }
         let before = try Data(contentsOf: hub.config)
         let password = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
-        var calls: [[String]] = []
-        var inputs: [String] = []
+        let calls = LockedValue<[[String]]>([])
+        let inputs = LockedValue<[String]>([])
         let store = HubServiceBackupPasswordStore { arguments, input in
             XCTAssertFalse(Thread.isMainThread)
-            calls.append(arguments)
-            if let input { inputs.append(input) }
+            calls.withValue { $0.append(arguments) }
+            if let input { inputs.withValue { $0.append(input) } }
             return .success(password + "\n")
         }
         let generated = expectation(description: "password delivered")
@@ -740,8 +740,8 @@ final class BackupSettingsTests: XCTestCase {
             generated.fulfill()
         }
         wait(for: [generated], timeout: 3)
-        XCTAssertEqual(calls, [["generate-backup-password"]])
-        XCTAssertEqual(inputs, [])
+        XCTAssertEqual(calls.value, [["generate-backup-password"]])
+        XCTAssertEqual(inputs.value, [])
         XCTAssertEqual(try Data(contentsOf: hub.config), before)
 
         for answer in ["", "warning: something\n" + password, "ABCD-EFGH", password.lowercased()] {
@@ -902,13 +902,13 @@ final class BackupSettingsTests: XCTestCase {
         try legacyFile(name)
         let oldFile = try Data(contentsOf: name)
         let store = FakePasswordStore()
-        var refuse = true
+        let refuse = LockedValue(true)
         let backend = HubControllerMaintenance(controller: hub.controller, passwordStore: store, validateEdit: { before, after in
             XCTAssertEqual(before, config)
             XCTAssertEqual(after.components(separatedBy: "[ backup ]").count, 2)
             XCTAssertFalse(after.contains("[backup]"))
             XCTAssertEqual(store.stores, 0)
-            if refuse { throw HubMaintenanceError.backupConfigEditRefused }
+            if refuse.value { throw HubMaintenanceError.backupConfigEditRefused }
         })
         var edited = try backend.loadBackupSchedule().get()
         XCTAssertEqual(edited.keep, 4)
@@ -919,7 +919,7 @@ final class BackupSettingsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: name), oldFile)
         XCTAssertEqual(store.stores, 0)
 
-        refuse = false
+        refuse.withValue { $0 = false }
         _ = try backend.saveBackupSchedule(edited, password: nil).get()
         let written = try String(contentsOf: hub.config, encoding: .utf8)
         XCTAssertTrue(written.contains("[ backup ] # keep this header"))
@@ -945,23 +945,23 @@ final class BackupSettingsTests: XCTestCase {
     /// The app hands the password to the bundled service on standard input only; it never
     /// stores it itself and never puts it in an argument (DEC-123 option A).
     func testTheServiceStoreHandsThePasswordOnStandardInputOnly() throws {
-        var calls: [([String], String?)] = []
-        var answer = "{\"backupPassword\":\"stored\"}\n"
+        let calls = LockedValue<[([String], String?)]>([])
+        let answer = LockedValue("{\"backupPassword\":\"stored\"}\n")
         let store = HubServiceBackupPasswordStore { arguments, input in
-            calls.append((arguments, input))
-            return .success(answer)
+            calls.withValue { $0.append((arguments, input)) }
+            return .success(answer.value)
         }
         let password = "correct horse battery staple"
         try store.store(Array(password.utf8), account: "/Hub/backup-password")
-        XCTAssertEqual(calls.last?.0, ["backup-password", "store", "--account", "/Hub/backup-password"])
-        XCTAssertEqual(calls.last?.1, password + "\n")
-        XCTAssertFalse(calls.last!.0.contains { $0.contains(password) })
-        answer = "{\"backupPassword\":\"different\"}"
+        XCTAssertEqual(calls.value.last?.0, ["backup-password", "store", "--account", "/Hub/backup-password"])
+        XCTAssertEqual(calls.value.last?.1, password + "\n")
+        XCTAssertFalse(calls.value.last!.0.contains { $0.contains(password) })
+        answer.withValue { $0 = "{\"backupPassword\":\"different\"}" }
         XCTAssertEqual(try store.compare(Array(password.utf8), account: "unattended-backup"), .different)
-        answer = "{\"backupPassword\":\"present\"}"
+        answer.withValue { $0 = "{\"backupPassword\":\"present\"}" }
         XCTAssertTrue(try store.hasPassword(account: "unattended-backup"))
-        XCTAssertNil(calls.last?.1, "status sends no password")
-        answer = "{\"backupPassword\":\"stored-elsewhere\"}"
+        XCTAssertNil(calls.value.last?.1, "status sends no password")
+        answer.withValue { $0 = "{\"backupPassword\":\"stored-elsewhere\"}" }
         XCTAssertThrowsError(try store.store(Array(password.utf8), account: "/Hub/backup-password"))
         let refusing = HubServiceBackupPasswordStore { _, _ in
             .failure(HubActionError.commandFailed("the Keychain refused to save the backup password"))
@@ -1085,20 +1085,20 @@ final class BackupSettingsTests: XCTestCase {
         let oldBytes = try Data(contentsOf: oldFile)
         let running = HubBackupSchedule(config: config)
         let store = FakePasswordStore()
-        var writeFails = true
+        let writeFails = LockedValue(true)
         let backend = HubControllerMaintenance(controller: hub.controller, passwordStore: store, writeConfig: { data, url in
             let next = HubBackupSchedule(config: String(decoding: data, as: UTF8.self))
             let account = try XCTUnwrap(next.passwordFile)
             XCTAssertEqual(store.items[account], Array("synthetic next recovery password".utf8))
             XCTAssertEqual(try Data(contentsOf: oldFile), oldBytes)
-            if writeFails { throw CocoaError(.fileWriteNoPermission) }
+            if writeFails.value { throw CocoaError(.fileWriteNoPermission) }
             try HubController.writeDurablePrivateFile(data, to: url)
         })
         XCTAssertThrowsError(try backend.saveBackupSchedule(running, password: "synthetic next recovery password").get())
         XCTAssertEqual(try String(contentsOf: hub.config, encoding: .utf8), config)
         XCTAssertEqual(try Data(contentsOf: oldFile), oldBytes)
 
-        writeFails = false
+        writeFails.withValue { $0 = false }
         let saved = try backend.saveBackupSchedule(running, password: "synthetic next recovery password").get()
         XCTAssertEqual(saved.passwordSource, "keychain")
         XCTAssertNotEqual(saved.passwordFile, running.passwordFile)

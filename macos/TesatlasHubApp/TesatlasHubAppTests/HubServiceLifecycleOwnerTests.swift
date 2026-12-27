@@ -32,12 +32,12 @@ extension HubServiceLifecycleTests {
     func testEveryTerminationRouteUsesTheControllerOwner() throws {
         let rig = try OwnerRig(.init(loaded: .loaded))
         defer { rig.tearDown() }
-        var terminated = 0
-        let appDelegate = delegate(for: rig, terminated: { _ in terminated += 1 })
+        let terminated = LockedValue(0)
+        let appDelegate = delegate(for: rig, terminated: { _ in terminated.withValue { $0 += 1 } })
 
         // AppMenuQuit forwards to the shared terminate.
         appDelegate.quitApplication(nil)
-        XCTAssertEqual(terminated, 1, "AppMenuQuit enters the shared terminate")
+        XCTAssertEqual(terminated.value, 1, "AppMenuQuit enters the shared terminate")
 
         // Idle: every route allows it.
         XCTAssertTrue(HubApplication.mayTerminate(windows: [], controller: rig.controller))
@@ -92,8 +92,8 @@ extension HubServiceLifecycleTests {
         defer { rig.tearDown() }
         let replies = Replies()
         rig.service.hold("reconcile")
-        var reconciled = 0
-        rig.controller.reconcileLaunchAgent { reconciled += 1 }
+        let reconciled = LockedValue(0)
+        rig.controller.reconcileLaunchAgent { reconciled.withValue { $0 += 1 } }
         XCTAssertEqual(rig.capabilities.owner, .reconcile)
         XCTAssertFalse(rig.service.restartDutyOutstanding, "no restart record exists yet")
         XCTAssertFalse(rig.controller.restartDutyOutstanding)
@@ -105,7 +105,7 @@ extension HubServiceLifecycleTests {
         rig.drain()
         spinUntil(3) { !replies.values.isEmpty }
         XCTAssertEqual(replies.values.count, 1)
-        XCTAssertEqual(reconciled, 1)
+        XCTAssertEqual(reconciled.value, 1)
     }
 
     func testAcceptedQuitBlocksNewAdmissionsAndDrainsOwnedCleanup() throws {
@@ -121,9 +121,9 @@ extension HubServiceLifecycleTests {
         let directory = try XCTUnwrap(rig.connector.directories.first)
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
         guard case let .success(background) = rig.controller.lifecycle.acquire(.reconcile) else { return XCTFail("no owner") }
-        var queuedReconcile = 0
+        let queuedReconcile = LockedValue(0)
         rig.agent.installed = true
-        rig.controller.reconcileLaunchAgent { queuedReconcile += 1 }
+        rig.controller.reconcileLaunchAgent { queuedReconcile.withValue { $0 += 1 } }
 
         let replies = Replies()
         let appDelegate = delegate(for: rig, replies: replies)
@@ -145,7 +145,7 @@ extension HubServiceLifecycleTests {
         XCTAssertEqual(refreshed, 1)
         XCTAssertEqual(rig.runner.count("status"), 0, "no observer subprocess once closing")
         XCTAssertFalse(rig.controller.performPreferenceWrite {})
-        XCTAssertEqual(queuedReconcile, 1, "the queued reconciliation was dropped and answered")
+        XCTAssertEqual(queuedReconcile.value, 1, "the queued reconciliation was dropped and answered")
         XCTAssertFalse(rig.events.all.contains("ensure"))
         XCTAssertEqual(rig.controller.registeredMigrationSessionCount, 0, "prepared sessions were closed")
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path), "and their directory removed")
@@ -175,9 +175,10 @@ extension HubServiceLifecycleTests {
         XCTAssertEqual(reply, .terminateLater)
         // Settled from another thread, and the settlement announced twice.
         let settled = expectation(description: "settled off the main thread")
+        let controller: HubController = rig.controller
         DispatchQueue.global().async {
-            rig.controller.lifecycle.settle(background) {}
-            rig.controller.whenLifecycleSettled {}
+            controller.lifecycle.settle(background) {}
+            controller.whenLifecycleSettled {}
             settled.fulfill()
         }
         wait(for: [settled], timeout: 3)
@@ -287,31 +288,31 @@ extension HubServiceLifecycleTests {
         guard case let .success(foreground) = rig.controller.lifecycle.acquire(.signOut) else { return XCTFail("not admitted") }
         // A reconcile requested while the foreground owner holds the lifecycle is queued (F7-5).
         rig.agent.installed = true
-        var queuedReconcile = 0
-        rig.controller.reconcileLaunchAgent { queuedReconcile += 1 }
-        XCTAssertEqual(queuedReconcile, 0, "queued, not answered")
+        let queuedReconcile = LockedValue(0)
+        rig.controller.reconcileLaunchAgent { queuedReconcile.withValue { $0 += 1 } }
+        XCTAssertEqual(queuedReconcile.value, 0, "queued, not answered")
         XCTAssertEqual(rig.service.count("reconcile"), 0)
 
         XCTAssertEqual(rig.controller.beginClosing(), .refused)
         XCTAssertEqual(rig.controller.registeredMigrationSessionCount, 1, "the prepared session stays open")
         XCTAssertEqual(rig.capabilities.state, .open)
-        XCTAssertEqual(queuedReconcile, 0, "a refused closing does not discard the queued reconcile")
+        XCTAssertEqual(queuedReconcile.value, 0, "a refused closing does not discard the queued reconcile")
 
         // It is still queued: when the foreground owner is gone it runs, once.
         rig.controller.lifecycle.settle(foreground) {}
-        spinUntil(5) { queuedReconcile >= 1 }
+        spinUntil(5) { queuedReconcile.value >= 1 }
         spinBriefly(0.1)
-        XCTAssertEqual(queuedReconcile, 1)
+        XCTAssertEqual(queuedReconcile.value, 1)
         XCTAssertEqual(rig.service.count("reconcile"), 1, "the kept reconcile was carried out")
         rig.drain()
 
         // An entered closing discards a queued reconcile without running it.
         guard case let .success(background) = rig.controller.lifecycle.acquire(.reconcile) else { return XCTFail("not admitted") }
-        var discarded = 0
-        rig.controller.reconcileLaunchAgent { discarded += 1 }
-        XCTAssertEqual(discarded, 0)
+        let discarded = LockedValue(0)
+        rig.controller.reconcileLaunchAgent { discarded.withValue { $0 += 1 } }
+        XCTAssertEqual(discarded.value, 0)
         XCTAssertEqual(rig.controller.beginClosing(), .entered(ownerHeld: true))
-        XCTAssertEqual(discarded, 1, "an entered closing answers the queued reconcile at once")
+        XCTAssertEqual(discarded.value, 1, "an entered closing answers the queued reconcile at once")
         XCTAssertEqual(rig.service.count("reconcile"), 1, "and does not run it")
         XCTAssertEqual(rig.controller.registeredMigrationSessionCount, 0, "an entered closing closes the prepared session")
         rig.controller.lifecycle.settle(background) {}
@@ -522,18 +523,18 @@ extension HubServiceLifecycleTests {
         let quiescence = HubChildQuiescence()
         quiescence.childMayRun()
         rig.service.results["restart"] = .failure(HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, quiescence))
-        var reconciled = 0
-        rig.controller.reconcileLaunchAgent { reconciled += 1 }
+        let reconciled = LockedValue(0)
+        rig.controller.reconcileLaunchAgent { reconciled.withValue { $0 += 1 } }
         spinUntil(5) { rig.service.count("reconcile") == 1 }
         spinBriefly(0.2)
-        XCTAssertEqual(reconciled, 0, "the reconciliation is not complete while its preflight child may still run")
+        XCTAssertEqual(reconciled.value, 0, "the reconciliation is not complete while its preflight child may still run")
         XCTAssertEqual(rig.capabilities.owner, .reconcile)
         guard case .failure(.busy(.reconcile)) = rig.controller.lifecycle.acquire(.delete) else {
             return XCTFail("Delete was admitted while the reconcile child may still run")
         }
         quiescence.childReaped()
-        spinUntil(5) { reconciled == 1 }
-        XCTAssertEqual(reconciled, 1)
+        spinUntil(5) { reconciled.value == 1 }
+        XCTAssertEqual(reconciled.value, 1)
         XCTAssertTrue(rig.capabilities.isIdle)
     }
 
@@ -667,10 +668,10 @@ extension HubServiceLifecycleTests {
         quiescence.childMayRun()
         defer { quiescence.childReaped() }
         rig.launchctl.failNext("print", with: Self.stuckCommand(quiescence))
-        var outcome: HubReconcileOutcome?
-        rig.controller.reconcile(owner: rig.owner, ensure: { try rig.agent.ensureInstalled(requireConfig: false) }) { outcome = $0 }
+        let outcome = LockedValue<HubReconcileOutcome?>(nil)
+        rig.controller.reconcile(owner: rig.owner, ensure: { try rig.agent.ensureInstalled(requireConfig: false) }) { value in outcome.withValue { $0 = value } }
         rig.scheduler.advance(by: 0)
-        guard let outcome else { return XCTFail("the reconcile did not answer") }
+        guard let outcome = outcome.value else { return XCTFail("the reconcile did not answer") }
         XCTAssertTrue(outcome.pendingQuiescence === quiescence, "the query's process may still run: \(outcome)")
         XCTAssertEqual(rig.launchctlEvents, ["print"], "an unknown state changes nothing")
 
@@ -680,11 +681,11 @@ extension HubServiceLifecycleTests {
         plain.agent.change = .replaced
         plain.agent.installed = true
         plain.launchctl.failNext("print", with: HubActionError.commandTimedOut)
-        var second: HubReconcileOutcome?
-        plain.controller.reconcile(owner: plain.owner, ensure: { try plain.agent.ensureInstalled(requireConfig: false) }) { second = $0 }
+        let second = LockedValue<HubReconcileOutcome?>(nil)
+        plain.controller.reconcile(owner: plain.owner, ensure: { try plain.agent.ensureInstalled(requireConfig: false) }) { value in second.withValue { $0 = value } }
         plain.scheduler.advance(by: 0)
-        guard case .stateCheckFailed? = second else { return XCTFail("an ordinary query failure is reported: \(String(describing: second))") }
-        XCTAssertNil(second?.pendingQuiescence)
+        guard case .stateCheckFailed? = second.value else { return XCTFail("an ordinary query failure is reported: \(String(describing: second.value))") }
+        XCTAssertNil(second.value?.pendingQuiescence)
     }
 
     func testAReconcileWhoseStateQueryCannotBeStoppedKeepsTheOwnerOfTheControllerHeld() {
@@ -697,19 +698,19 @@ extension HubServiceLifecycleTests {
         let controller = HubController(environment: [:], commandRunner: QuietRunner(), serviceRunner: rig.controller,
                                        launchAgent: rig.agent, dataRemover: nil, homeDirectory: HubTestScratch.directory,
                                        serviceInstalledOverride: true)
-        var reconciled = 0
-        controller.reconcileLaunchAgent { reconciled += 1 }
+        let reconciled = LockedValue(0)
+        controller.reconcileLaunchAgent { reconciled.withValue { $0 += 1 } }
         spinUntil(5) { controller.lifecycleCapabilities.childHeld }
         XCTAssertEqual(controller.lifecycleCapabilities.owner, .reconcile)
         XCTAssertTrue(controller.lifecycleCapabilities.childHeld)
         spinBriefly(0.2)
-        XCTAssertEqual(reconciled, 0, "the reconciliation is not complete while its query child may still run")
+        XCTAssertEqual(reconciled.value, 0, "the reconciliation is not complete while its query child may still run")
         guard case .failure(.busy(.reconcile)) = controller.lifecycle.acquire(.delete) else {
             return XCTFail("Delete was admitted while the query child may still run")
         }
         quiescence.childReaped()
-        spinUntil(5) { reconciled == 1 }
-        XCTAssertEqual(reconciled, 1)
+        spinUntil(5) { reconciled.value == 1 }
+        XCTAssertEqual(reconciled.value, 1)
         XCTAssertTrue(controller.lifecycleCapabilities.isIdle)
     }
 
@@ -720,14 +721,14 @@ extension HubServiceLifecycleTests {
             let report = HubServiceRestartReport(original: Self.stuckCommand(original), outcome: .unconfirmed,
                                                  recoveryFailure: Self.stuckCommand(recovery))
             guard let held = HubActionError.pendingQuiescence(of: report) else { return XCTFail("a report with two live children is pending") }
-            var released = 0
-            held.whenQuiescent { released += 1 }
+            let released = LockedValue(0)
+            held.whenQuiescent { released.withValue { $0 += 1 } }
             (firstReapedFirst ? original : recovery).childReaped()
             XCTAssertFalse(held.isQuiescent, "one of the two children is still running (\(firstReapedFirst))")
-            XCTAssertEqual(released, 0)
+            XCTAssertEqual(released.value, 0)
             (firstReapedFirst ? recovery : original).childReaped()
             XCTAssertTrue(held.isQuiescent)
-            XCTAssertEqual(released, 1, "released exactly once, when the last one is gone")
+            XCTAssertEqual(released.value, 1, "released exactly once, when the last one is gone")
             XCTAssertNil(HubActionError.pendingQuiescence(of: report))
         }
         // One live child is reported as itself, whichever of the two it is.

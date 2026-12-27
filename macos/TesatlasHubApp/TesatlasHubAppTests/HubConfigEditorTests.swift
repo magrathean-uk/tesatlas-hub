@@ -64,14 +64,14 @@ final class HubConfigEditorTests: XCTestCase {
         let config = folder.appendingPathComponent("config.toml")
         let original = "data_dir = \"/d\"\n[geocoder]\nenabled = false\n"
         try original.write(to: config, atomically: true, encoding: .utf8)
-        var checked: [String] = []
+        let checked = LockedValue<[String]>([])
         let controller = HubController(homeDirectory: home, serviceInstalledOverride: false, configCheck: { candidate in
-            checked.append((try? String(contentsOf: candidate, encoding: .utf8)) ?? "")
+            checked.withValue { $0.append((try? String(contentsOf: candidate, encoding: .utf8)) ?? "") }
             throw HubConfigEditor.Refusal.refusedByHub
         })
         XCTAssertThrowsError(try controller.setAddressLookup(true))
-        XCTAssertEqual(checked.count, 1)
-        XCTAssertTrue(checked.first?.contains("enabled = true") == true, "the Hub is shown the edited text")
+        XCTAssertEqual(checked.value.count, 1)
+        XCTAssertTrue(checked.value.first?.contains("enabled = true") == true, "the Hub is shown the edited text")
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), original)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["config.toml"],
                        "the private copy is removed")

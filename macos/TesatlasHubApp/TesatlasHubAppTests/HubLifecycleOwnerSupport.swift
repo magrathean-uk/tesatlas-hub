@@ -112,7 +112,7 @@ final class OwnerService: HubServiceControlling, @unchecked Sendable {
         let action = arguments.last ?? ""
         record("run:" + action, owner)
         let result = results[action] ?? .success("")
-        let finish = { [self] in
+        let finish: @Sendable () -> Void = { [self] in
             lock.lock()
             if action == "pause", case .success = result { recordOwner = owner }
             else if ["start", "restart", "stop", "remove"].contains(action), recordOwner == owner { recordOwner = nil }
@@ -152,7 +152,7 @@ final class OwnerService: HubServiceControlling, @unchecked Sendable {
         record("reconcile", owner)
         let change: HubLaunchAgentChange
         do { change = try ensure() } catch { completion(.writerFailed(error)); return }
-        let finish: () -> Void = { [self] in
+        let finish: @Sendable () -> Void = { [self] in
             guard change != .unchanged, case .loaded = loaded else { completion(.completed); return }
             run(arguments: ["service", "restart"], owner: owner) { result in
                 if case let .failure(error) = result { completion(.restartFailed(error)) } else { completion(.completed) }
@@ -266,15 +266,25 @@ final class RecordingBarrier: HubRestorationBarrier, @unchecked Sendable {
 
 /// The SSH connection double: it creates real import sessions (a directory with its owner
 /// lock, a process that is never launched) so cleanup is observable on disk.
-final class OwnerConnector {
+final class OwnerConnector: Sendable {
     let root: URL
-    private let lock = NSLock()
-    private var heldThunks: [() -> Void] = []
-    private var shouldHold = false
-    private(set) var callCount = 0
-    private(set) var created: [SourceServerImportSession] = []
-    private(set) var directories: [URL] = []
-    var failure: Error?
+    private struct State: Sendable {
+        var heldThunks: [@Sendable () -> Void] = []
+        var shouldHold = false
+        var callCount = 0
+        var created: [SourceServerImportSession] = []
+        var directories: [URL] = []
+        var failure: Error?
+    }
+    private let state = LockedValue(State())
+
+    var callCount: Int { state.value.callCount }
+    var created: [SourceServerImportSession] { state.value.created }
+    var directories: [URL] { state.value.directories }
+    var failure: Error? {
+        get { state.value.failure }
+        set { state.withValue { $0.failure = newValue } }
+    }
 
     init() throws {
         root = HubTestScratch.directory
@@ -282,11 +292,14 @@ final class OwnerConnector {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     }
 
-    func hold() { lock.lock(); shouldHold = true; lock.unlock() }
-    var isHolding: Bool { lock.lock(); defer { lock.unlock() }; return !heldThunks.isEmpty }
+    func hold() { state.withValue { $0.shouldHold = true } }
+    var isHolding: Bool { !state.value.heldThunks.isEmpty }
 
     func releaseAll() {
-        lock.lock(); let thunks = heldThunks; heldThunks = []; lock.unlock()
+        let thunks = state.withValue { state in
+            defer { state.heldThunks = [] }
+            return state.heldThunks
+        }
         thunks.forEach { $0() }
     }
 
@@ -297,8 +310,8 @@ final class OwnerConnector {
 
     var connector: HubMigrationConnector {
         { [unowned self] _, _, _, _, _, completion in
-            lock.lock(); callCount += 1; lock.unlock()
-            let finish: () -> Void = { [self] in
+            state.withValue { $0.callCount += 1 }
+            let finish: @Sendable () -> Void = { [self] in
                 if let failure { completion(.failure(failure)); return }
                 do {
                     let owner = try SourceImportDirectoryOwner.create(in: root)
@@ -310,16 +323,20 @@ final class OwnerConnector {
                         tunnel: Process(),
                         temporaryDirectory: owner.directory,
                         directoryOwner: owner)
-                    lock.lock(); created.append(session); directories.append(owner.directory); lock.unlock()
+                    state.withValue {
+                        $0.created.append(session)
+                        $0.directories.append(owner.directory)
+                    }
                     completion(.success(session))
                 } catch {
                     completion(.failure(error))
                 }
             }
-            lock.lock()
-            let held = shouldHold
-            if held { shouldHold = false; heldThunks.append(finish) }
-            lock.unlock()
+            let held = state.withValue { state in
+                let held = state.shouldHold
+                if held { state.shouldHold = false; state.heldThunks.append(finish) }
+                return held
+            }
             if !held { finish() }
         }
     }
@@ -337,7 +354,8 @@ final class OwnerRig {
     let connector: OwnerConnector
     let status = HubStatusProcessLifecycle()
     private(set) var controller: HubController!
-    private(set) var cleanerCalls = 0
+    private let cleaner = LockedValue(0)
+    var cleanerCalls: Int { cleaner.value }
 
     var configPath: URL { home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml") }
     var markerPath: URL { configPath.deletingLastPathComponent().appendingPathComponent(".teslamate-handover-pending") }
@@ -397,7 +415,7 @@ final class OwnerRig {
             migrationStartupReadinessMaxAttempts: 3,
             statusLifecycle: status,
             restorationBarrier: options.realBarrier ? HubWindowRestorationBarrier() : barrier,
-            staleImportCleaner: { [unowned self] in cleanerCalls += 1; return .init() },
+            staleImportCleaner: { [cleaner] in cleaner.withValue { $0 += 1 }; return .init() },
             migrationConnector: connector.connector)
     }
 
@@ -459,6 +477,7 @@ func isLifecycleRefusal(_ error: Error) -> Bool {
 
 /// A main window over an `OwnerRig`: every confirmation, error, reveal and termination is a
 /// recording seam. Nothing here reaches Finder, the real preferences or the process.
+@MainActor
 final class WindowOwnerRig {
     let rig: OwnerRig
     private(set) var window: MainWindowController!
@@ -513,7 +532,7 @@ final class WindowOwnerRig {
     func buttons(in view: NSView?) -> [NSButton] {
         var result = allViews(view).compactMap { $0 as? NSButton }
         if view === view?.window?.contentView {
-            result += (view?.window?.toolbar?.items.compactMap(\.view) ?? []).flatMap { allViews($0).compactMap { $0 as? NSButton } }
+            result += (view?.window?.toolbar?.items.compactMap { $0.view } ?? []).flatMap { allViews($0).compactMap { $0 as? NSButton } }
         }
         return result
     }
@@ -546,7 +565,7 @@ final class WindowOwnerRig {
 /// Answers the alerts that go through `HubUIPresentation` (the account menu's Disconnect
 /// confirmation, error alerts).
 @MainActor
-final class RecordingAlertPresenter: HubAlertPresenting {
+final class RecordingAlertPresenter: @MainActor HubAlertPresenting {
     var answer: NSApplication.ModalResponse = .alertSecondButtonReturn
     private(set) var errors: [Error] = []
     private(set) var informations: [NSAlert] = []

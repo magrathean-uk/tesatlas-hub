@@ -790,7 +790,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         let config = try prepareAwaitingHandover(in: home, previousIntervalSeconds: 60)
         let events = OnboardingEvents()
         let scheduler = ManualOnboardingScheduler()
-        var now = Date(timeIntervalSince1970: 100)
+        let now = LockedValue(Date(timeIntervalSince1970: 100))
         let runner = OnboardingRunner(events: events, statusResults: [
             .success(readinessStatus(ready: false, collectorInstanceID: nil)),
             .success(readinessStatus(ready: false, collectorInstanceID: nil)),
@@ -808,7 +808,7 @@ final class OnboardingHubControllerTests: XCTestCase {
             migrationStartupReadinessPollInterval: 1,
             migrationStartupReadinessTimeout: 1,
             migrationStartupReadinessMaxAttempts: 3,
-            migrationStartupReadinessNow: { now },
+            migrationStartupReadinessNow: { now.value },
             migrationStartupReadinessSchedule: scheduler.schedule
         )
         let finished = expectation(description: "readiness deadline expires")
@@ -821,7 +821,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         }
 
         XCTAssertEqual(scheduler.pendingCount, 1)
-        now = Date(timeIntervalSince1970: 101)
+        now.withValue { $0 = Date(timeIntervalSince1970: 101) }
         scheduler.runNext()
         wait(for: [finished], timeout: 1)
         XCTAssertTrue(controller.hasPendingMigrationHandover)
@@ -1107,21 +1107,22 @@ private final class OnboardingEvents {
     }
 }
 
-private final class ManualOnboardingScheduler {
-    private var pending: [() -> Void] = []
+private final class ManualOnboardingScheduler: Sendable {
+    private let pending = LockedValue<[@Sendable () -> Void]>([])
 
-    var pendingCount: Int { pending.count }
+    var pendingCount: Int { pending.value.count }
 
     func schedule(after _: TimeInterval, action: @escaping @Sendable () -> Void) {
-        pending.append(action)
+        pending.withValue { $0.append(action) }
     }
 
     func runNext() {
-        guard !pending.isEmpty else {
+        // Taken out under the lock and run outside it: a poll schedules the next one.
+        guard let next = pending.withValue({ $0.isEmpty ? nil : $0.removeFirst() }) else {
             XCTFail("no scheduled readiness poll")
             return
         }
-        pending.removeFirst()()
+        next()
     }
 }
 

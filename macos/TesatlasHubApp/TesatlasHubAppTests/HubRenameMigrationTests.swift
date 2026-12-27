@@ -95,13 +95,13 @@ final class HubRenameMigrationTests: XCTestCase {
     }
 
     func testADeferralShowsTheStepsOwnReason() {
-        let outcome = HubRenameMigration.handOver(run: { _ in (75, self.report("deferred", detail: "window claim held")) },
+        let outcome = HubRenameMigration.handOver(run: { _ in (75, HubRenameMigrationTests.report("deferred", detail: "window claim held")) },
                                                   installAgent: { XCTFail("not after a deferral") },
                                                   prepareLogs: {})
         XCTAssertEqual(outcome, .retry("window claim held"))
     }
 
-    nonisolated private func report(_ status: String, install: Bool = false, start: Bool = false, detail: String? = nil) -> Data {
+    nonisolated private static func report(_ status: String, install: Bool = false, start: Bool = false, detail: String? = nil) -> Data {
         var object: [String: Any] = ["status": status, "install": install, "start": start]
         if let detail { object["detail"] = detail }
         return try! JSONSerialization.data(withJSONObject: object)
@@ -112,7 +112,7 @@ final class HubRenameMigrationTests: XCTestCase {
         var steps: [String] = []
         let outcome = HubRenameMigration.handOver(run: { arguments in
             runs.append(arguments)
-            return arguments.count == 1 ? (0, self.report("prepared", install: true, start: true)) : (0, self.report("done"))
+            return arguments.count == 1 ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true)) : (0, HubRenameMigrationTests.report("done"))
         }, installAgent: { steps.append("install") }, prepareLogs: { steps.append("logs") })
         XCTAssertEqual(outcome, .proceed)
         XCTAssertEqual(runs, [["migrate-names"], ["migrate-names", "--complete", "--start"]])
@@ -125,33 +125,33 @@ final class HubRenameMigrationTests: XCTestCase {
         // Runs only if the main run loop turns while the attempt is under way.
         DispatchQueue.main.async { mainTurned.signal() }
         var pumps = 0
-        var ranOnMain: Bool?
-        var stepsShown: [String] = []
+        let ranOnMain = LockedValue<Bool?>(nil)
+        let stepsShown = LockedValue<[String]>([])
         let outcome = HubRenameMigration.waitOffMain(on: DispatchQueue(label: "hand-over test"), {
             () -> (HubRenameMigration.Outcome, Bool) in
-            ranOnMain = Thread.isMainThread
+            ranOnMain.withValue { $0 = Thread.isMainThread }
             let saw = mainTurned.wait(timeout: .now() + 5) == .success
             let outcome = HubRenameMigration.handOver(run: { arguments in
-                arguments.count == 1 ? (0, self.report("prepared", install: true, start: true)) : (0, self.report("done"))
-            }, installAgent: {}, prepareLogs: {}, step: { stepsShown.append($0) })
+                arguments.count == 1 ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true)) : (0, HubRenameMigrationTests.report("done"))
+            }, installAgent: {}, prepareLogs: {}, step: { value in stepsShown.withValue { $0.append(value) } })
             return (outcome, saw)
         }, pump: {
             pumps += 1
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
         })
-        XCTAssertEqual(ranOnMain, false, "the attempt runs off the main thread")
+        XCTAssertEqual(ranOnMain.value, false, "the attempt runs off the main thread")
         XCTAssertTrue(outcome.1, "the main run loop kept turning while the attempt waited")
         XCTAssertGreaterThan(pumps, 0)
         XCTAssertEqual(outcome.0, .proceed)
-        XCTAssertEqual(stepsShown, [HubRenameMigration.preparingMessage, HubRenameMigration.startingMessage])
+        XCTAssertEqual(stepsShown.value, [HubRenameMigration.preparingMessage, HubRenameMigration.startingMessage])
     }
 
     func testAFailedServingCheckSaysWhyInPlainWordsAndNamesTheCertificate() {
         let reason = "the Hub service answers on its listener with a different TLS certificate from the one in its configuration; restart the Hub service, and if that does not help, renew the LAN certificate"
         let outcome = HubRenameMigration.handOver(run: { arguments in
             arguments.count == 1
-                ? (0, self.report("prepared", install: true, start: true))
-                : (1, self.report("failed", detail: reason))
+                ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true))
+                : (1, HubRenameMigrationTests.report("failed", detail: reason))
         }, installAgent: {}, prepareLogs: {})
         guard case let .retry(detail) = outcome else { return XCTFail("a failed check is offered again") }
         XCTAssertTrue(detail.hasPrefix("The Hub service answers"), detail)
@@ -165,7 +165,7 @@ final class HubRenameMigrationTests: XCTestCase {
         var runs: [[String]] = []
         let outcome = HubRenameMigration.handOver(run: { arguments in
             runs.append(arguments)
-            return arguments.count == 1 ? (0, self.report("prepared", install: true)) : (0, self.report("done"))
+            return arguments.count == 1 ? (0, HubRenameMigrationTests.report("prepared", install: true)) : (0, HubRenameMigrationTests.report("done"))
         }, installAgent: {}, prepareLogs: { XCTFail("no logs without a start") })
         XCTAssertEqual(outcome, .proceed)
         XCTAssertEqual(runs.last, ["migrate-names", "--complete"])
@@ -173,7 +173,7 @@ final class HubRenameMigrationTests: XCTestCase {
 
     func testNothingToHandOverProceedsAfterOneRun() {
         var runs = 0
-        let outcome = HubRenameMigration.handOver(run: { _ in runs += 1; return (0, self.report("inert")) },
+        let outcome = HubRenameMigration.handOver(run: { _ in runs += 1; return (0, HubRenameMigrationTests.report("inert")) },
                                                   installAgent: { XCTFail("nothing to install") },
                                                   prepareLogs: {})
         XCTAssertEqual(outcome, .proceed)
@@ -181,11 +181,11 @@ final class HubRenameMigrationTests: XCTestCase {
     }
 
     func testADeferredOrFailedStepIsOfferedAgainAndNeverProceeds() {
-        let deferred = HubRenameMigration.handOver(run: { _ in (75, self.report("deferred")) },
+        let deferred = HubRenameMigration.handOver(run: { _ in (75, HubRenameMigrationTests.report("deferred")) },
                                                    installAgent: { XCTFail("not after a deferral") },
                                                    prepareLogs: {})
         guard case .retry = deferred else { return XCTFail("a deferral is retried") }
-        let failed = HubRenameMigration.handOver(run: { _ in (1, self.report("failed", detail: "disk full")) },
+        let failed = HubRenameMigration.handOver(run: { _ in (1, HubRenameMigrationTests.report("failed", detail: "disk full")) },
                                                  installAgent: { XCTFail("not after a failure") },
                                                  prepareLogs: {})
         XCTAssertEqual(failed, .retry("Disk full."), "the step's own reason, as a sentence")
@@ -198,19 +198,19 @@ final class HubRenameMigrationTests: XCTestCase {
     func testAFailedInstallOrStartIsRetriedAndTheSecondAttemptFinishes() {
         struct WriteFailed: Error {}
         var attempt = 0
-        let first = HubRenameMigration.handOver(run: { _ in (0, self.report("prepared", install: true, start: true)) },
+        let first = HubRenameMigration.handOver(run: { _ in (0, HubRenameMigrationTests.report("prepared", install: true, start: true)) },
                                                 installAgent: { throw WriteFailed() },
                                                 prepareLogs: {})
         guard case .retry = first else { return XCTFail("a failed install is retried") }
         let second = HubRenameMigration.handOver(run: { arguments in
             attempt += 1
             return arguments.count == 1
-                ? (0, self.report("prepared", install: true, start: true))
-                : (1, self.report("failed", detail: "not ready"))
+                ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true))
+                : (1, HubRenameMigrationTests.report("failed", detail: "not ready"))
         }, installAgent: {}, prepareLogs: {})
         XCTAssertEqual(second, .retry("Not ready."))
         let third = HubRenameMigration.handOver(run: { arguments in
-            arguments.count == 1 ? (0, self.report("prepared", install: true, start: true)) : (0, self.report("done"))
+            arguments.count == 1 ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true)) : (0, HubRenameMigrationTests.report("done"))
         }, installAgent: {}, prepareLogs: {})
         XCTAssertEqual(third, .proceed)
         XCTAssertEqual(attempt, 2)
@@ -221,8 +221,8 @@ final class HubRenameMigrationTests: XCTestCase {
             + "the Hub service is running but cannot serve its history (catalogue_unavailable)"
         let outcome = HubRenameMigration.handOver(run: { arguments in
             arguments.count == 1
-                ? (0, self.report("prepared", install: true, start: true))
-                : (1, self.report("failed", detail: fault))
+                ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true))
+                : (1, HubRenameMigrationTests.report("failed", detail: fault))
         }, installAgent: {}, prepareLogs: {})
         XCTAssertEqual(outcome, .retry(HubRenameMigration.sentence(fault)))
     }
@@ -235,7 +235,7 @@ final class HubRenameMigrationTests: XCTestCase {
         var runs: [[String]] = []
         let completing = HubRenameMigration.handOver(run: { arguments in
             runs.append(arguments)
-            return arguments.count == 1 ? (0, self.report("prepared", install: true, start: true)) : nil
+            return arguments.count == 1 ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true)) : nil
         }, installAgent: {}, prepareLogs: {})
         XCTAssertEqual(completing, .retry(HubRenameMigration.inProgressMessage))
         XCTAssertEqual(runs.count, 2)
@@ -287,11 +287,11 @@ final class HubRenameMigrationTests: XCTestCase {
     /// one kept alive by autoreleased references without the attempt's own pool
     /// (no pool drains before `application.run()`), fails here (REV-CX-DOCK-REOPEN 3).
     func testTheProgressWindowClosesOnEveryOutcomeBeforeAnyAlert() {
-        let nothingToDo: ([String]) -> (Int32, Data)? = { _ in (0, self.report("inert")) }
+        let nothingToDo: ([String]) -> (Int32, Data)? = { _ in (0, HubRenameMigrationTests.report("inert")) }
         let handedOver: ([String]) -> (Int32, Data)? = { arguments in
-            arguments.count == 1 ? (0, self.report("prepared", install: true, start: true)) : (0, self.report("done"))
+            arguments.count == 1 ? (0, HubRenameMigrationTests.report("prepared", install: true, start: true)) : (0, HubRenameMigrationTests.report("done"))
         }
-        let refused: ([String]) -> (Int32, Data)? = { _ in (1, self.report("failed", detail: "not ready")) }
+        let refused: ([String]) -> (Int32, Data)? = { _ in (1, HubRenameMigrationTests.report("failed", detail: "not ready")) }
         let cases: [(name: String, runs: [([String]) -> (Int32, Data)?], tryAgain: Bool,
                      expected: [String], retried: Bool?)] = [
             ("nothing to do", [nothingToDo], false, ["begin", "end", "closed"], false),
@@ -301,21 +301,21 @@ final class HubRenameMigrationTests: XCTestCase {
              ["begin", "end", "closed", "alert", "begin", "end", "closed"], true),
         ]
         for item in cases {
-            var effects: [String] = []
+            let effects = LockedValue<[String]>([])
             var runs = item.runs
             var observers: [NSObjectProtocol] = []
             weak var shown: NSWindow?
             let progress = HubRenameMigration.Progress(modal: .init(
                 begin: { window in
-                    effects.append("begin")
+                    effects.withValue { $0.append("begin") }
                     shown = window
                     XCTAssertFalse(window.isReleasedWhenClosed, "\(item.name): the app owns the window, not AppKit")
                     observers.append(NotificationCenter.default.addObserver(
                         forName: NSWindow.willCloseNotification, object: window, queue: nil
-                    ) { _ in effects.append("closed") })
+                    ) { _ in effects.withValue { $0.append("closed") } })
                 },
                 run: {},
-                end: { effects.append("end") }))
+                end: { effects.withValue { $0.append("end") } }))
             let retried = HubRenameMigration.attemptUntilDone({
                 let run = runs.removeFirst()
                 let outcome = HubRenameMigration.withProgress(progress) {
@@ -328,16 +328,16 @@ final class HubRenameMigrationTests: XCTestCase {
             }, offerRetry: { _ in
                 XCTAssertNil(progress.window, "\(item.name): no progress window under the alert")
                 XCTAssertNil(shown, "\(item.name): the window is released before the alert")
-                effects.append("alert")
+                effects.withValue { $0.append("alert") }
                 return item.tryAgain
             })
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             XCTAssertEqual(retried, item.retried, item.name)
-            XCTAssertEqual(effects, item.expected, item.name)
+            XCTAssertEqual(effects.value, item.expected, item.name)
             XCTAssertNil(progress.window, "\(item.name): nothing left open")
             XCTAssertNil(shown, "\(item.name): nothing left alive")
             progress.hide()
-            XCTAssertEqual(effects, item.expected, "\(item.name): hiding again does nothing")
+            XCTAssertEqual(effects.value, item.expected, "\(item.name): hiding again does nothing")
         }
     }
 

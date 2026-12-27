@@ -11,9 +11,9 @@ import XCTest
 /// No Hub binary, Tesla page, network, Keychain or pasteboard is used; no window is shown.
 @MainActor
 final class FleetSignInFlowTests: XCTestCase {
-    private static let secret = "fictional-fleet-secret/7Qx-91"
-    private static let clientID = "c0ffee00-1111-4222-8333-444455556666"
-    private static let redirect = "https://example.com/tesla/callback"
+    private nonisolated static let secret = "fictional-fleet-secret/7Qx-91"
+    private nonisolated static let clientID = "c0ffee00-1111-4222-8333-444455556666"
+    private nonisolated static let redirect = "https://example.com/tesla/callback"
     private static let domain = "example.com"
     private static let code = "EU_fictional_code_5b2"
 
@@ -1175,11 +1175,11 @@ final class FleetSignInFlowTests: XCTestCase {
     /// Runs one controller verb and expects the refusal for a missing consent.
     private static func expectRefused(_ verb: (@escaping @Sendable (Result<Int, Error>) -> Void) -> Void,
                                       file: StaticString = #filePath, line: UInt = #line) throws {
-        var outcome: Result<Int, Error>?
-        verb { outcome = $0 }
+        let outcome = LockedValue<Result<Int, Error>?>(nil)
+        verb { value in outcome.withValue { $0 = value } }
         let deadline = Date().addingTimeInterval(2)
-        while outcome == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        guard case let .failure(error)? = outcome else { return XCTFail("not refused: \(String(describing: outcome))", file: file, line: line) }
+        while outcome.value == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        guard case let .failure(error)? = outcome.value else { return XCTFail("not refused: \(String(describing: outcome.value))", file: file, line: line) }
         XCTAssertEqual(error.localizedDescription,
                        "Accept the cost of polling on the consent page first. Nothing was sent to Tesla.", file: file, line: line)
     }
@@ -1380,6 +1380,7 @@ private final class FleetFlowService: HubServiceControlling, @unchecked Sendable
     func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
 }
 
+@MainActor
 private final class Fixture {
     let home: URL
     let runner: FleetFlowRunner
@@ -1387,7 +1388,7 @@ private final class Fixture {
     let controller: HubController
     let window: OnboardingWindowController
 
-    static func preflight(_ state: String?) -> String {
+    nonisolated static func preflight(_ state: String?) -> String {
         guard let state else { return #"{"status":"ready","state":"idle","version":"1"}"# }
         return #"{"status":"ready","state":"\#(state)","version":"1","provider":"fleet","collectorEnabled":false}"#
     }

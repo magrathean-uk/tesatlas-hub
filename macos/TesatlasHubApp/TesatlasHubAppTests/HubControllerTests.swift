@@ -311,7 +311,7 @@ final class HubControllerTests: XCTestCase {
 
         let expectation = expectation(description: "actions rejected")
         var failures = 0
-        let done: (Result<Void, Error>) -> Void = { result in
+        let done: @MainActor @Sendable (Result<Void, Error>) -> Void = { result in
             if case .failure = result { failures += 1 }
             if failures == 8 { expectation.fulfill() }
         }
@@ -528,8 +528,10 @@ final class HubControllerTests: XCTestCase {
             revealed.fulfill()
         }
         let modalChecked = expectation(description: "navigation stays queued with onboarding open")
+        // The controller is not Sendable, so the block reads it through a main-actor closure.
+        let shownDetails: @MainActor @Sendable () -> ServiceDetailsWindowController? = { dashboard.detailsWindow }
         RunLoop.main.perform(inModes: [.default]) {
-            XCTAssertNil(dashboard.detailsWindow)
+            MainActor.assumeIsolated { XCTAssertNil(shownDetails()) }
             modalChecked.fulfill()
         }
         wait(for: [modalChecked], timeout: 2)
@@ -3012,7 +3014,7 @@ final class HubControllerTests: XCTestCase {
     }
 
     private func freshMac(timeout: TimeInterval = 5, attempts: Int = 3,
-                          now: @escaping @Sendable () -> Date = Date.init,
+                          now: @escaping @Sendable () -> Date = { Date() },
                           schedule: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, action in
                               DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
                           }) throws -> FreshMac {
@@ -3281,16 +3283,16 @@ final class HubControllerTests: XCTestCase {
     }
 
     func testFreshMacReadinessDeadlineBoundsEveryStatusCommand() throws {
-        var now = Date(timeIntervalSince1970: 1_000)
-        let mac = try freshMac(timeout: 5, attempts: 100, now: { now }, schedule: { delay, action in
-            now += delay
+        let now = LockedValue(Date(timeIntervalSince1970: 1_000))
+        let mac = try freshMac(timeout: 5, attempts: 100, now: { now.value }, schedule: { delay, action in
+            now.withValue { $0 += delay }
             DispatchQueue.main.async(execute: action)
         })
         defer { try? FileManager.default.removeItem(at: mac.home) }
 
         // Each request takes 2 s on the test clock and the job does not answer yet: every request
         // is bounded by what is left, none is sent after the deadline, and the start is removed.
-        mac.runner.onWindowStatus = { now += 2 }
+        mac.runner.onWindowStatus = { now.withValue { $0 += 2 } }
         mac.runner.windowStatusProvider = { .failure(Self.notRunning) }
         let (first, outcome) = pressConnectTesla(mac.controller, label: "slow, not running")
         XCTAssertEqual(failureText(outcome, "slow, not running"), Self.deadlineLine)
@@ -3304,7 +3306,7 @@ final class HubControllerTests: XCTestCase {
         settle(first, mac.controller)
 
         // An answer that arrives after the deadline counts as none.
-        mac.runner.onWindowStatus = { now += 6 }
+        mac.runner.onWindowStatus = { now.withValue { $0 += 6 } }
         mac.runner.windowStatusProvider = { mac.model.windowStatus() }
         let (second, late) = pressConnectTesla(mac.controller, label: "late answer")
         XCTAssertEqual(failureText(late, "late answer"), Self.deadlineLine)
@@ -3643,7 +3645,7 @@ final class HubControllerTests: XCTestCase {
                 let controller = signInController(runner, events: events, home: home)
                 let finished = expectation(description: label)
                 var delivered = 0
-                let completion: (Result<Void, Error>) -> Void = { result in
+                let completion: @MainActor @Sendable (Result<Void, Error>) -> Void = { result in
                     delivered += 1
                     defer { finished.fulfill() }
                     guard case let .failure(error) = result else { return XCTFail("\(label): shown as success") }
@@ -3749,9 +3751,9 @@ final class HubControllerTests: XCTestCase {
         guard case let .success(token) = authority.acquire(.account) else { return XCTFail("not admitted") }
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: OwnerRunner(), serviceRunner: OwnerService())
-        var settled = 0
-        operation.settle { settled += 1 }
-        XCTAssertEqual(settled, 1)
+        let settled = LockedValue(0)
+        operation.settle { settled.withValue { $0 += 1 } }
+        XCTAssertEqual(settled.value, 1)
         XCTAssertFalse(operation.isLive)
         guard case .success = authority.acquire(.start) else { return XCTFail("the next owner was not admitted") }
 
@@ -3767,7 +3769,7 @@ final class HubControllerTests: XCTestCase {
         quiescence.childReaped()
         spinBriefly()
         XCTAssertEqual(delivered, 0, "a stale sign-in shows nothing")
-        XCTAssertEqual(settled, 1, "the earlier settlement is not repeated")
+        XCTAssertEqual(settled.value, 1, "the earlier settlement is not repeated")
         XCTAssertEqual(authority.capabilities.owner, .start, "the later owner is not released")
         XCTAssertEqual(authority.journal.filter { if case .released = $0 { return true } else { return false } }.count, 1)
     }
@@ -4017,8 +4019,8 @@ final class HubControllerTests: XCTestCase {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let controller = signInController(runner, events: events, home: home)
-        var now = Date(timeIntervalSince1970: 1_000_000)
-        controller.ownerDiscoveryRetryClock = { now }
+        let now = LockedValue(Date(timeIntervalSince1970: 1_000_000))
+        controller.ownerDiscoveryRetryClock = { now.value }
         controller.ownerDiscoveryRetryScheduler = { _, _ in }
         func signIn() {
             let failed = expectation(description: "discovery failed")
@@ -4027,10 +4029,10 @@ final class HubControllerTests: XCTestCase {
         }
 
         signIn()
-        XCTAssertEqual(controller.ownerDiscoveryRetryDeadline, now.addingTimeInterval(600))
-        now = now.addingTimeInterval(599)
+        XCTAssertEqual(controller.ownerDiscoveryRetryDeadline, now.value.addingTimeInterval(600))
+        now.withValue { $0 = $0.addingTimeInterval(599) }
         XCTAssertTrue(controller.canRetryOwnerDiscovery)
-        now = now.addingTimeInterval(1)
+        now.withValue { $0 = $0.addingTimeInterval(1) }
         XCTAssertFalse(controller.canRetryOwnerDiscovery)
         XCTAssertNil(controller.ownerDiscoveryRetryDeadline)
         let setupRuns = events.values.filter { $0 == "setup" }.count
@@ -4046,7 +4048,7 @@ final class HubControllerTests: XCTestCase {
         // A retry that fails again keeps the first deadline; discard drops the grant.
         signIn()
         let deadline = controller.ownerDiscoveryRetryDeadline
-        now = now.addingTimeInterval(60)
+        now.withValue { $0 = $0.addingTimeInterval(60) }
         let again = expectation(description: "failed again")
         controller.retryOwnerDiscovery { _ in again.fulfill() }
         wait(for: [again], timeout: 2)
@@ -4194,20 +4196,20 @@ final class HubControllerTests: XCTestCase {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let controller = signInController(runner, events: events, home: home)
-        var now = Date(timeIntervalSince1970: 2_000_000)
-        var scheduled: [(TimeInterval, () -> Void)] = []
-        controller.ownerDiscoveryRetryClock = { now }
-        controller.ownerDiscoveryRetryScheduler = { scheduled.append(($0, $1)) }
+        let now = LockedValue(Date(timeIntervalSince1970: 2_000_000))
+        let scheduled = LockedValue<[(TimeInterval, @MainActor @Sendable () -> Void)]>([])
+        controller.ownerDiscoveryRetryClock = { now.value }
+        controller.ownerDiscoveryRetryScheduler = { first, second in scheduled.withValue { $0.append((first, second)) } }
         func fireScheduled() {
-            let due = scheduled
-            scheduled = []
+            let due = scheduled.value
+            scheduled.withValue { $0 = [] }
             due.forEach { $0.1() }
         }
         let failed = expectation(description: "discovery failed")
         controller.configureTeslaAccount(grant: Self.codeGrant) { _ in failed.fulfill() }
         wait(for: [failed], timeout: 2)
         let deadline = try XCTUnwrap(controller.ownerDiscoveryRetryDeadline)
-        XCTAssertEqual(scheduled.map(\.0), [600])
+        XCTAssertEqual(scheduled.value.map(\.0), [600])
 
         let onboarding = OnboardingWindowController(controller: controller, initialRoute: .legacy, onComplete: { _ in })
         defer { onboarding.close() }
@@ -4215,14 +4217,14 @@ final class HubControllerTests: XCTestCase {
         spinUntil(3) { self.shownText(in: onboarding).contains(HubOwnerDiscoveryFailure(code: "window_closed").localizedDescription) }
         XCTAssertEqual(controller.ownerDiscoveryRetryDeadline, deadline)
 
-        now = deadline.addingTimeInterval(-1)
+        now.withValue { $0 = deadline.addingTimeInterval(-1) }
         fireScheduled()
         XCTAssertEqual(controller.ownerDiscoveryRetryDeadline, deadline, "an early firing keeps the grant")
-        XCTAssertFalse(scheduled.isEmpty, "and schedules the expiry again")
+        XCTAssertFalse(scheduled.value.isEmpty, "and schedules the expiry again")
 
         let posted = expectation(forNotification: HubController.ownerDiscoveryRetryExpiredNotification, object: controller)
         onboarding.setBusy(true, operation: .setup)
-        now = deadline
+        now.withValue { $0 = deadline }
         fireScheduled()
         wait(for: [posted], timeout: 2)
         XCTAssertNil(controller.ownerDiscoveryRetryDeadline, "the grant is dropped while onboarding is busy")
@@ -4248,7 +4250,8 @@ final class HubControllerTests: XCTestCase {
         defer { idle.close() }
         try retryButton(in: idle).performClick(nil)
         spinUntil(3) { self.shownText(in: idle).contains(HubOwnerDiscoveryFailure(code: "window_closed").localizedDescription) }
-        now = try XCTUnwrap(controller.ownerDiscoveryRetryDeadline)
+        let lastDeadline = try XCTUnwrap(controller.ownerDiscoveryRetryDeadline)
+        now.withValue { $0 = lastDeadline }
         fireScheduled()
         spinUntil(2) { self.shownText(in: idle).contains(Self.expiredLine) }
         XCTAssertTrue(shownText(in: idle).contains(Self.expiredLine))
@@ -4264,10 +4267,10 @@ final class HubControllerTests: XCTestCase {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let controller = signInController(runner, events: events, home: home)
-        var now = Date(timeIntervalSince1970: 3_000_000)
-        var scheduled: [() -> Void] = []
-        controller.ownerDiscoveryRetryClock = { now }
-        controller.ownerDiscoveryRetryScheduler = { scheduled.append($1) }
+        let now = LockedValue(Date(timeIntervalSince1970: 3_000_000))
+        let scheduled = LockedValue<[@MainActor @Sendable () -> Void]>([])
+        controller.ownerDiscoveryRetryClock = { now.value }
+        controller.ownerDiscoveryRetryScheduler = { _, fire in scheduled.withValue { $0.append(fire) } }
         func failDiscovery() {
             let failed = expectation(description: "discovery failed")
             controller.configureTeslaAccount(grant: Self.codeGrant) { _ in failed.fulfill() }
@@ -4319,9 +4322,9 @@ final class HubControllerTests: XCTestCase {
         var lateAfterExpiry: Result<Void, Error>?
         controller.retryOwnerDiscovery { lateAfterExpiry = $0 }
         spinUntil(2) { runner.held.count == 1 }
-        now = deadline
-        scheduled.forEach { $0() }
-        scheduled = []
+        now.withValue { $0 = deadline }
+        scheduled.value.forEach { $0() }
+        scheduled.withValue { $0 = [] }
         XCTAssertNil(controller.ownerDiscoveryRetryDeadline)
         runner.releaseHeld(.success(Self.failedReport("discovery_refused")))
         spinUntil(2) { lateAfterExpiry != nil && controller.lifecycleCapabilities.isIdle }
@@ -4646,8 +4649,8 @@ final class HubControllerTests: XCTestCase {
 
     func testProcessExecutorStreamsLinesAndRetainsSuccessfulOutput() {
         let finished = expectation(description: "streamed process completed")
-        var lines: [String] = []
-        var events: [String] = []
+        let lines = LockedValue<[String]>([])
+        let events = LockedValue<[String]>([])
         HubProcessExecutor.run(
             executable: URL(fileURLWithPath: "/bin/sh"),
             arguments: [
@@ -4655,17 +4658,17 @@ final class HubControllerTests: XCTestCase {
                 "/usr/bin/printf 'fi'; /bin/sleep 0.05; "
                     + "/usr/bin/printf 'rst\\n'; /usr/bin/printf 'last-without-newline'"
             ],
-            onOutputLine: {
-                lines.append($0)
-                events.append("line:\($0)")
+            onOutputLine: { line in
+                lines.withValue { $0.append(line) }
+                events.withValue { $0.append("line:\(line)") }
             }
         ) { result in
-            events.append("completion")
+            events.withValue { $0.append("completion") }
             switch result {
             case let .success(output):
                 XCTAssertEqual(output, "first\nlast-without-newline")
-                XCTAssertEqual(lines, ["first", "last-without-newline"])
-                XCTAssertEqual(events, [
+                XCTAssertEqual(lines.value, ["first", "last-without-newline"])
+                XCTAssertEqual(events.value, [
                     "line:first",
                     "line:last-without-newline",
                     "completion"
@@ -4681,16 +4684,16 @@ final class HubControllerTests: XCTestCase {
     func testProcessExecutorStreamingRetainsFailureOutput() {
         let finished = expectation(description: "streamed process failure completed")
         let progress = #"{"event":"migration_progress","completedRows":2,"totalRows":4}"#
-        var lines: [String] = []
+        let lines = LockedValue<[String]>([])
         HubProcessExecutor.run(
             executable: URL(fileURLWithPath: "/bin/sh"),
             arguments: ["-c", "/usr/bin/printf '%s\\n' '\(progress)'; /usr/bin/printf 'failure-detail' >&2; exit 7"],
-            onOutputLine: { lines.append($0) }
+            onOutputLine: { value in lines.withValue { $0.append(value) } }
         ) { result in
             guard case let .failure(error) = result else {
                 return XCTFail("failing process unexpectedly succeeded")
             }
-            XCTAssertTrue(lines.contains(progress))
+            XCTAssertTrue(lines.value.contains(progress))
             XCTAssertTrue(error.localizedDescription.contains(progress))
             XCTAssertTrue(error.localizedDescription.contains("failure-detail"))
             finished.fulfill()
@@ -5756,7 +5759,7 @@ private final class LifecycleCallRecorder {
 }
 
 private extension HubDashboardActions {
-    static let noOp = HubDashboardActions(
+    static var noOp: HubDashboardActions { HubDashboardActions(
         start: {},
         stop: {},
         restart: {},
@@ -5765,17 +5768,19 @@ private extension HubDashboardActions {
         vehicle: HubVehicleCardActions(select: { _ in }, command: { _, _ in }),
         serviceDetails: {},
         dataFolder: {}
-    )
+    ) }
 }
 
 private extension HubVehicleCardActions {
-    static let noOp = HubVehicleCardActions(select: { _ in }, command: { _, _ in })
+    static var noOp: HubVehicleCardActions { HubVehicleCardActions(select: { _ in }, command: { _, _ in }) }
 }
 
 private extension HubNavigationActions {
-    static let noOp = HubNavigationActions(select: { _ in }, diagnostics: {}, logs: {},
-                                           serviceDetails: {}, importSource: {}, connectTesla: {},
-                                           accountMenu: { NSMenu() })
+    static var noOp: HubNavigationActions {
+        HubNavigationActions(select: { _ in }, diagnostics: {}, logs: {},
+                             serviceDetails: {}, importSource: {}, connectTesla: {},
+                             accountMenu: { NSMenu() })
+    }
 }
 
 private final class CountingRunner: HubCommandRunning, @unchecked Sendable {
@@ -5982,20 +5987,13 @@ private final class MutatingFailureRunner: HubCommandRunning, @unchecked Sendabl
     }
 }
 
-private final class EventRecorder {
-    private let lock = NSLock()
-    private var events: [String] = []
+private final class EventRecorder: Sendable {
+    private let events = LockedValue<[String]>([])
 
-    var values: [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return events
-    }
+    var values: [String] { events.value }
 
     func append(_ event: String) {
-        lock.lock()
-        events.append(event)
-        lock.unlock()
+        events.withValue { $0.append(event) }
     }
 }
 

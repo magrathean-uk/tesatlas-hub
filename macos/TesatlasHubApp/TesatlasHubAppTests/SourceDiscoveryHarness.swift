@@ -23,8 +23,7 @@ enum SourceScriptShell {
 enum SourceDiscoveryHarness {
     static func execute(environment: [String: String], scriptFile: URL) -> Result<String, Error> {
         let done = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var outcome: Result<String, Error>?
+        let outcome = LockedValue<Result<String, Error>?>(nil)
         let completionQuiescence = HubChildQuiescence()
         completionQuiescence.childMayRun()
         HubProcessExecutor.run(executable: SourceScriptShell.executable,
@@ -34,14 +33,13 @@ enum SourceDiscoveryHarness {
                 if case let .failure(HubActionError.commandNotQuiescent(_, pending)) = result, !pending.isQuiescent {
                     pending.whenQuiescent { completionQuiescence.childReaped() }
                 } else { completionQuiescence.childReaped() }
-                lock.lock(); outcome = result; lock.unlock(); done.signal()
+                outcome.withValue { $0 = result }; done.signal()
             }
         guard done.wait(timeout: .now() + 35) == .success else {
             return .failure(completionQuiescence.isQuiescent ? HubActionError.commandTimedOut
                 : HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, completionQuiescence))
         }
-        lock.lock(); defer { lock.unlock() }
-        return outcome!
+        return outcome.value!
     }
 
     struct Observation {

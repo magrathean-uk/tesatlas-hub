@@ -18,7 +18,7 @@ extension OnboardingWindowControllerTests {
         /// Alerts that go through `HubUIPresentation` are answered with their second button.
         var presenter = false
         let effect: (WindowOwnerRig) -> Bool
-        let invoke: (OnboardingWindowControllerTests, WindowOwnerRig, _ conflict: @escaping @Sendable () -> Void) throws -> Void
+        let invoke: (OnboardingWindowControllerTests, WindowOwnerRig, _ conflict: @escaping () -> Void) throws -> Void
     }
 
     func assertEntry(_ route: EntryRoute, file: StaticString = #filePath, line: UInt = #line) throws {
@@ -572,7 +572,7 @@ extension OnboardingWindowControllerTests {
             XCTAssertEqual(item.title, "Import History…")
             XCTAssertTrue(item.target === delegate, "the menu item targets the application delegate")
             let action = try XCTUnwrap(item.action)
-            func chooseImport() { _ = NSApp.sendAction(action, to: item.target, from: item) }
+            @MainActor func chooseImport() { _ = NSApp.sendAction(action, to: item.target, from: item) }
             func delegateOnboarding() -> (MainWindowController, OnboardingWindowController)? {
                 guard let main = Mirror(reflecting: delegate).descendant("mainWindowController") as? MainWindowController,
                       let onboarding = Mirror(reflecting: main).descendant("activeModalController") as? OnboardingWindowController

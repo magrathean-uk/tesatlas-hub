@@ -92,7 +92,7 @@ extension OnboardingWindowControllerTests {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             XCTAssertEqual(onboarding.localHistoryReportForTests?.schemaRecognised, false)
             XCTAssertFalse(onboarding.localHistoryReportForTests?.mayImport ?? true)
-            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            @MainActor func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
             let views = onboarding.window?.contentView.map(descendants) ?? []
             XCTAssertTrue(views.contains { $0.identifier?.rawValue == "hub.import.notRecognised" })
             let texts = views.compactMap { ($0 as? NSTextField)?.stringValue }
