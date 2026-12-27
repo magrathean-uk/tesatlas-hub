@@ -33,6 +33,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   its earlier copy of the car's settings back, so it went on reading a car
   although the command had answered `paused`. The same could undo every other
   setting except `suspend_min`.
+- A new Hub no longer withdraws a car's history from a paired App after the first
+  read of the car. If the Hub had prepared the history before that read,
+  `status` said `head_refused` until a drive or charge closed, a new state of the
+  car had waited six hours, or the Hub restarted.
 - When the recorder edits or removes stored positions, including those in a
   recent drive or charge, the Hub can now schedule fresh history for a paired
   App. A correction can wait for the next full comparison and the daily

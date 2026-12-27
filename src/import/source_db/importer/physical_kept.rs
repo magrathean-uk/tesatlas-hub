@@ -1653,7 +1653,11 @@ fn finish_vehicle_handback(
         HandbackPlan::Changed(changed) => {
             let head = changed.head.take().expect("built head");
             let snapshot = head.snapshot_id;
-            if basis.seam_present {
+            // A recorded car's history is the Hub's own, so this head is planned
+            // from all of it. The collector can store the car's first row at any
+            // time from here on. The head is then served only with this record,
+            // and a new plan can be hours away.
+            if basis.seam_present || kept.is_none() {
                 store.record_physical_v3_seam_planned_with_coverage(
                     gate, vehicle_id, snapshot, &coverage,
                 )?;

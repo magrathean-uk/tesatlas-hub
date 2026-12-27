@@ -937,6 +937,13 @@ const LEDGER: &[Pin] = &[
             "The running collector and setup no longer replace a car's stored settings with the copy they read earlier, and a new car record takes the stored settings. No code that reads, folds or publishes the recorder's rows changed.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "4e981553546988040974d675bc8693d542d7d8e3fc7d776e5faf0a3a5711058b",
+        decision: Decision::NoOutputChange(
+            "A head of a car that was never imported is now always recorded as planned, so it stays offered after the car's first row. The head and its packs are the same.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1055,6 +1062,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
     "62d22ccc46ff73f2f86a81e2dff95ebe54713b11e234e5baf5fe739af258a391",
     "9ea028917ea4af73af92ad64f1f9f10541177bd0b20910e2a24ad60306165f06",
+    "1c815af7a755306cbd5ebc39602520b439ed881c21ddd2cc34c2f3d2f0009ff2",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
