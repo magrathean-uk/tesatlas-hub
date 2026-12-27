@@ -986,6 +986,20 @@ const LEDGER: &[Pin] = &[
             "The in-memory Fleet summary reuses the observation transaction. File-backed callers keep their store hooks and the import projection is unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "408dd7cfd6ec92c1306fbc8b53c35f92c16a7c7e40dacd3e207d43641aad7681",
+        decision: Decision::NoOutputChange(
+            "When an offline Fleet replay extends an older recording, it can pass the time of the previous odometer reading to the first new observation. Only the replay supplies that time. Neither the rows read from recorder history nor their projection into packs change.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "1cdda560d1db1385edbb97285623b974101a9821becbfe79696893756065042f",
+        decision: Decision::NoOutputChange(
+            "The shared observation writer documents the case where a signal completes a stored Fleet message. Only the offline replay supplies a corrected odometer time for that case. The history reader, imported rows and their packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1111,6 +1125,8 @@ const LEDGER_CHAIN: &[&str] = &[
     "ea522744020537035d82d08257a49de1f31ca3d2b6275060d13019b25cf683c2",
     "492089f4195eb2e5c9093ca23162ff88fd3713e9bfbe8a17f5a0793140526c96",
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
+    "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
+    "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

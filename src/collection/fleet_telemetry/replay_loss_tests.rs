@@ -345,6 +345,164 @@ fn the_end_of_the_connection_the_recording_began_in_loses_the_car() {
     assert_eq!(latest(&store_dir(&home), &report)["drive_state"], Value::Null);
 }
 
+/// When the connection is back, an hour after it was lost during a charge.
+const BACK: i64 = T0 + 61 * MINUTE + SECOND;
+
+/// A parked charge at 1000 miles whose connection is lost for an hour. The
+/// counter has risen when it is back, and no odometer comes with it.
+fn charge_restored_after_an_hour() -> Vec<Vec<u8>> {
+    vec![
+        link(T0 - SECOND, "CONNECTED", "a"),
+        signals(
+            T0,
+            json!({"DetailedChargeState": detailed("Charging"), "DCChargingEnergyIn": number(5.0),
+                   "Gear": gear("P"), "Location": place(0), "Odometer": number(1000.0)}),
+        ),
+        counter(T0 + MINUTE, 5.5),
+        link(T0 + MINUTE + SECOND, "DISCONNECTED", "a"),
+        link(BACK, "CONNECTED", "b"),
+        counter(BACK + SECOND, 6.0),
+        state(BACK + 2 * MINUTE, "Disconnected"),
+    ]
+}
+
+/// D at `departure`, moving 25 seconds later at the first of three odometer
+/// readings, a minute apart, and then Park.
+fn drive_off(recording: &mut Vec<Vec<u8>>, departure: i64, miles: [f64; 3]) {
+    recording.push(signals(departure, json!({"Gear": gear("D")})));
+    for (step, miles) in (0..).zip(miles) {
+        recording.push(signals(
+            departure + 25 * SECOND + step * MINUTE,
+            json!({"Location": place(step), "VehicleSpeed": number(30.0),
+                   "Odometer": number(miles)}),
+        ));
+    }
+    recording.push(signals(
+        departure + 3 * MINUTE,
+        json!({"Gear": gear("P"), "VehicleSpeed": number(0.0)}),
+    ));
+}
+
+/// One charge of the whole counter, and one drive of one mile.
+fn assert_a_charge_and_one_mile(stored: &Stored, departure: i64, case: &str) {
+    assert_eq!(charges(stored), [(T0, BACK + 2 * MINUTE, 6.0)], "{case}");
+    assert_eq!(stored.drives.len(), 1, "{case}: {:?}", stored.drives);
+    let drive = &stored.drives[0];
+    assert_eq!(drive["start_date_ms"], departure, "{case}");
+    assert_eq!(drive["end_date_ms"], departure + 3 * MINUTE, "{case}");
+    let distance = drive["distance_km"].as_f64().unwrap();
+    assert!((distance - 1.609344).abs() < 1e-6, "{case}: {distance} km");
+}
+
+#[test]
+fn charge_restore_odometer_keeps_its_old_time_into_the_next_drive() {
+    let mut recording = charge_restored_after_an_hour();
+    // Before the unplug, the car is still charging at the odometer it had.
+    let (home, report, _) = run(&recording[..recording.len() - 1]);
+    let restored = latest(&store_dir(&home), &report);
+    assert_eq!(restored["charge_state"]["charging_state"], "Charging");
+    assert_eq!(restored["vehicle_state"]["odometer"], 1000.0);
+
+    let departure = BACK + 4 * MINUTE;
+    drive_off(&mut recording, departure, [1030.0, 1030.5, 1031.0]);
+    let (_home, report, stored) = run(&recording);
+    assert_eq!((report.drives_closed, report.charges_closed), (1, 1));
+    assert_a_charge_and_one_mile(&stored, departure, "whole");
+}
+
+#[test]
+fn charge_restore_odometer_keeps_its_old_time_across_a_restart_and_a_repeat() {
+    let mut recording = charge_restored_after_an_hour();
+    let unplugged = recording.len();
+    let departure = BACK + 4 * MINUTE;
+    drive_off(&mut recording, departure, [1030.0, 1030.5, 1031.0]);
+    // Restarted while the restored charge is open, and after its unplug.
+    for cut in [unplugged - 1, unplugged] {
+        let home = tempfile::tempdir().unwrap();
+        let data_dir = store_dir(&home);
+        replay(&recording[..cut], &data_dir).unwrap();
+        let report = replay(&recording, &data_dir).unwrap();
+        assert_a_charge_and_one_mile(&stored(&data_dir, &report), departure, &cut.to_string());
+        assert_changes_nothing(&recording, &data_dir);
+    }
+}
+
+#[test]
+fn charge_restore_odometer_gives_way_to_one_the_car_sends() {
+    // When the car sends its unchanged odometer, and when D follows, both
+    // after the connection is back. The last D is more than ten minutes after
+    // the counter rose, so only the odometer's own time makes it recent.
+    for (sent, departure) in [
+        (0, 4 * MINUTE),
+        (SECOND, 4 * MINUTE),
+        (3 * MINUTE, 4 * MINUTE),
+        (8 * MINUTE, 12 * MINUTE),
+    ] {
+        let mut recording = charge_restored_after_an_hour();
+        recording.push(signals(BACK + sent, json!({"Odometer": number(1000.0)})));
+        // The first moving reading is 0.2 miles on, so one mile needs the
+        // odometer sent before D.
+        drive_off(&mut recording, BACK + departure, [1000.2, 1000.5, 1001.0]);
+        let (_home, _, stored) = run(&recording);
+        assert_a_charge_and_one_mile(&stored, BACK + departure, &sent.to_string());
+    }
+}
+
+#[test]
+fn charge_restore_odometer_upgrade_extends_a_redated_store_by_one_mile() {
+    let recording = charge_restored_after_an_hour();
+    let unplugged = recording.len();
+    // As earlier programs stored it: the odometer dated at the risen counter.
+    let mut explicit = recording.clone();
+    explicit[unplugged - 2] = signals(
+        BACK + SECOND,
+        json!({"DCChargingEnergyIn": number(6.0), "Odometer": number(1000.0)}),
+    );
+    let departure = BACK + 4 * MINUTE;
+    // No odometer at D, or one in the same millisecond.
+    for (at_d, miles) in [(None, 1030.0), (Some(1030.0), 1030.2)] {
+        let mut recording = recording.clone();
+        drive_off(&mut recording, departure, [miles, 1030.5, 1031.0]);
+        if let Some(odometer) = at_d {
+            recording[unplugged] =
+                signals(departure, json!({"Gear": gear("D"), "Odometer": number(odometer)}));
+        }
+        let (_home, _, fresh) = run(&recording);
+        assert_a_charge_and_one_mile(&fresh, departure, &format!("fresh, {at_d:?}"));
+        // Upgraded while the restored charge is open, and after its unplug.
+        for (cut, tyre_at) in [
+            (unplugged - 1, None),
+            (unplugged, None),
+            (unplugged - 1, Some(BACK + SECOND)),
+            (unplugged, Some(BACK + 2 * MINUTE)),
+        ] {
+            let case = format!("{cut}, {at_d:?}, {tyre_at:?}");
+            let home = tempfile::tempdir().unwrap();
+            let data_dir = store_dir(&home);
+            let report = replay(&explicit[..cut], &data_dir).unwrap();
+            let store = HubStore::initialize(&data_dir).unwrap();
+            let old = store.current_observations_for_vehicle(report.vehicle_id).unwrap();
+            assert_eq!(old[0].payload[ODOMETER_TIME_KEY], BACK + SECOND, "{case}");
+            // Cover both formats. Earlier stores had no time on the observation.
+            if cut == unplugged {
+                super::reconnects::remove_odometer_hint(&store.open().unwrap());
+            }
+            assert_changes_nothing(&recording[..cut], &data_dir);
+            // A new tyre pressure can complete the last stored millisecond.
+            let mut recording = recording.clone();
+            if let Some(at) = tyre_at {
+                recording.insert(cut, signals(at, json!({"TpmsPressureFl": number(2.9)})));
+            }
+            let report = replay(&recording, &data_dir).unwrap();
+            let upgraded = stored(&data_dir, &report);
+            assert_a_charge_and_one_mile(&upgraded, departure, &case);
+            assert_eq!(upgraded.drives, fresh.drives, "{case}");
+            assert_eq!(upgraded.charges, fresh.charges, "{case}");
+            assert_changes_nothing(&recording, &data_dir);
+        }
+    }
+}
+
 #[test]
 fn a_replay_that_fails_stores_no_part_of_the_recording() {
     let home = tempfile::tempdir().unwrap();

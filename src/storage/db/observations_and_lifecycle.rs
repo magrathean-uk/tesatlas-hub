@@ -31,6 +31,17 @@ pub(crate) fn before_drive_coverage_read(callback: impl FnOnce() + 'static) {
     BEFORE_DRIVE_COVERAGE_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(callback)));
 }
 
+/// What [`HubStore::accept_observation_in_replay_transaction`] takes besides
+/// the observation itself.
+pub(crate) struct ReplayFold<'a> {
+    /// Absent only for a new in-memory offline comparison, which has no store:
+    /// it has no per-store fault hooks and no recording space.
+    pub(crate) store: Option<&'a HubStore>,
+    /// The odometer time recovered from the last stored group, even when a
+    /// new signal completes it. It can only move the odometer watermark back.
+    pub(crate) odometer_time_ms: Option<i64>,
+}
+
 /// Pair each drive with its stored elevation coverage, read on the caller's
 /// transaction, or with `None` when coverage was not asked for.
 #[allow(clippy::type_complexity)]
@@ -835,7 +846,7 @@ impl HubStore {
         charges: &mut crate::lifecycle::ChargeLog,
     ) -> Result<OwnerObservationResult, StoreError> {
         Self::accept_observation_in_replay_transaction(
-            Some(self),
+            ReplayFold { store: Some(self), odometer_time_ms: None },
             transaction,
             input,
             received_at_ms,
@@ -846,11 +857,9 @@ impl HubStore {
     }
 
     /// The body of [`Self::accept_owner_observation_and_lifecycle_in_transaction`],
-    /// under the same transaction contract. Pass `None` only for a new in-memory
-    /// offline comparison, which has no store: it has no per-store fault hooks
-    /// and no recording space.
+    /// under the same transaction contract.
     pub(crate) fn accept_observation_in_replay_transaction(
-        store: Option<&Self>,
+        replay: ReplayFold<'_>,
         transaction: &rusqlite::Transaction<'_>,
         input: &ObservationInput,
         received_at_ms: i64,
@@ -863,6 +872,7 @@ impl HubStore {
         if car_id <= 0 {
             return Err(StoreError::InvalidLifecycleCarId);
         }
+        let store = replay.store;
         if let Some(store) = store {
             store.maybe_stream_fault(StreamFaultPoint::RawInsert)?;
         }
@@ -883,6 +893,16 @@ impl HubStore {
             at > received_at_ms.saturating_add(crate::lifecycle::K_SKEW_MS)
         }) {
             state.last_observed_at_ms = Some(input.observed_at_ms.min(received_at_ms));
+        }
+        // An earlier replay could date a restored odometer later than it was
+        // stated, which would let an old reading start a drive.
+        if let Some(at) = replay.odometer_time_ms
+            && state
+                .last_odometer_fact_ms
+                .or(state.last_vehicle_timestamp_ms)
+                .is_some_and(|kept| at < kept)
+        {
+            state.last_odometer_fact_ms = Some(at);
         }
         // Incremental path: no full open-child rehydrate per observation.
         let observations = observations_after_id_in_transaction(

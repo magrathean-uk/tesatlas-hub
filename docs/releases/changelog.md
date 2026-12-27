@@ -257,10 +257,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   checks for a continuing charge before treating such a fall as a reset.
   Existing history stays as recorded.
 - In a [Fleet replay](../architecture/fleet-telemetry.md), a position uses an
-  odometer reading at most ten minutes old. A tyre pressure update no longer
-  makes the reading look new. A drive may lose some distance before the first
-  new reading. To recalculate earlier drives, replay the complete, unchanged
-  export into an empty directory.
+  odometer reading at most ten minutes old. A tyre pressure update or a rise
+  in the charge counter after a lost connection no longer makes an old reading
+  look new. This can leave out travel before the first new reading of a drive.
+  To recalculate earlier drives, replay the complete, unchanged export into an
+  empty directory.
 - A library function now counts the recorded or synthetic Fleet Telemetry
   messages it is given, with signal entries for each UTC day, to help compare
   export settings. It writes nothing. The counts cannot establish delivery or a

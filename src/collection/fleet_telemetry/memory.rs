@@ -25,7 +25,8 @@ pub(super) struct AcrossLoss {
 #[derive(Clone, Copy)]
 struct Charge {
     counter: f64,
-    odometer: Option<f64>,
+    /// The odometer with the time the car stated it.
+    odometer: Option<(f64, i64)>,
 }
 
 impl AcrossLoss {
@@ -35,7 +36,7 @@ impl AcrossLoss {
         &mut self,
         charging: bool,
         ended: bool,
-        odometer: Option<f64>,
+        odometer: Option<(f64, i64)>,
         gear: Option<&'static str>,
     ) {
         self.gear = gear.or(self.gear);
@@ -91,10 +92,10 @@ impl AcrossLoss {
     }
 
     /// Some when the counter has risen since a loss during a charge, which shows
-    /// that the car is charging, with the odometer of that loss. A repeated
-    /// value shows nothing. A counter that has restarted is another charge's, so
-    /// what was kept of the old one goes.
-    pub(super) fn shows_charging(&mut self, counter: f64) -> Option<Option<f64>> {
+    /// that the car is charging, with the odometer of that loss and its time. A
+    /// repeated value shows nothing. A counter that has restarted is another
+    /// charge's, so what was kept of the old one goes.
+    pub(super) fn shows_charging(&mut self, counter: f64) -> Option<Option<(f64, i64)>> {
         if self.charging.is_some_and(|before| counter_restarted(before.counter, counter)) {
             self.charging = None;
         }
