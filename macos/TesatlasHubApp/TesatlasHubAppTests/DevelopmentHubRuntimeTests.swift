@@ -299,21 +299,21 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let configuration = try XCTUnwrap(DevelopmentHubConfiguration.from(environment: fixture.environment))
         let unloadedFailure = HubActionError.commandExited(
             113, "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())")
-        var loaded = true
-        var calls: [[String]] = []
-        var preflights = 0
+        let loaded = LockedValue(true)
+        let calls = LockedValue<[[String]]>([])
+        let preflights = LockedValue(0)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
                 if executable.path != "/bin/launchctl" {
-                    preflights += 1
+                    preflights.withValue { $0 += 1 }
                     completion(.failure(HubActionError.commandFailed("preflight stops the start")))
                     return
                 }
-                calls.append(arguments)
+                calls.withValue { $0.append(arguments) }
                 switch arguments.first {
-                case "print": completion(loaded ? .success("") : .failure(unloadedFailure))
-                case "bootout": loaded = false; completion(.success(""))
+                case "print": completion(loaded.value ? .success("") : .failure(unloadedFailure))
+                case "bootout": loaded.withValue { $0 = false }; completion(.success(""))
                 default: completion(.success(""))
                 }
             }
@@ -326,8 +326,8 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             paused.fulfill()
         }
         wait(for: [paused], timeout: 2)
-        XCTAssertTrue(calls.contains(["bootout", "gui/\(getuid())/\(configuration.serviceLabel)"]))
-        XCTAssertFalse(calls.contains { $0.first == "disable" }, "a pause never disables")
+        XCTAssertTrue(calls.value.contains(["bootout", "gui/\(getuid())/\(configuration.serviceLabel)"]))
+        XCTAssertFalse(calls.value.contains { $0.first == "disable" }, "a pause never disables")
         XCTAssertTrue(controller.restartDutyOutstanding)
 
         // A second pause keeps the first record (the job is unloaded by now).
@@ -340,7 +340,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let recovered = expectation(description: "recovery")
         controller.recoverAfterPause(owner: developmentOwner) { _ in recovered.fulfill() }
         wait(for: [recovered], timeout: 2)
-        XCTAssertEqual(preflights, 1)
+        XCTAssertEqual(preflights.value, 1)
         XCTAssertFalse(controller.restartDutyOutstanding)
 
         // A record showing the job unloaded owes nothing.
@@ -348,29 +348,29 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         controller.run(arguments: ["service", "pause"], owner: developmentOwner) { _ in unloadedPause.fulfill() }
         wait(for: [unloadedPause], timeout: 2)
         XCTAssertFalse(controller.restartDutyOutstanding)
-        let before = preflights
+        let before = preflights.value
         let noRecovery = expectation(description: "no start owed")
         controller.recoverAfterPause(owner: developmentOwner) { result in
             if case let .success(note) = result { XCTAssertEqual(note, "") } else { XCTFail("nothing owed") }
             noRecovery.fulfill()
         }
         wait(for: [noRecovery], timeout: 2)
-        XCTAssertEqual(preflights, before)
+        XCTAssertEqual(preflights.value, before)
 
         // Release clears a record without a command.
-        loaded = true
+        loaded.withValue { $0 = true }
         let pausedAgain = expectation(description: "pause again")
         controller.run(arguments: ["service", "pause"], owner: developmentOwner) { _ in pausedAgain.fulfill() }
         wait(for: [pausedAgain], timeout: 2)
         XCTAssertTrue(controller.restartDutyOutstanding)
-        var settled = 0
-        controller.whenRestartDutySettled { settled += 1 }
+        let settled = LockedValue(0)
+        controller.whenRestartDutySettled { settled.withValue { $0 += 1 } }
         controller.releaseRestartRecord(owner: developmentOwner)
-        XCTAssertEqual(settled, 1)
+        XCTAssertEqual(settled.value, 1)
         XCTAssertFalse(controller.restartDutyOutstanding)
 
         // Remove and Delete are refused with no launchctl command.
-        let callsBefore = calls.count
+        let callsBefore = calls.value.count
         let remove = expectation(description: "remove refused")
         controller.run(arguments: ["service", "remove"], owner: developmentOwner) { result in
             guard case let .failure(error) = result else { XCTFail("development removed the production service"); remove.fulfill(); return }
@@ -384,7 +384,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             delete.fulfill()
         }
         wait(for: [remove, delete], timeout: 2)
-        XCTAssertEqual(calls.count, callsBefore)
+        XCTAssertEqual(calls.value.count, callsBefore)
     }
 
     func testDevelopmentServicePlansStartStopAndRestartWithoutProductionLabel() {
@@ -413,11 +413,11 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let configuration = try XCTUnwrap(DevelopmentHubConfiguration.from(
             environment: fixture.environment
         ))
-        var calls: [(URL, [String])] = []
+        let calls = LockedValue<[(URL, [String])]>([])
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
-                calls.append((executable, arguments))
+                calls.withValue { $0.append((executable, arguments)) }
                 completion(.failure(HubActionError.commandFailed(
                     "standalone source-run Serve requires every collector path to be disabled"
                 )))
@@ -436,14 +436,14 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [rejected], timeout: 1)
-        XCTAssertEqual(calls.count, 1)
-        XCTAssertEqual(calls[0].0, configuration.binary)
-        XCTAssertEqual(calls[0].1, [
+        XCTAssertEqual(calls.value.count, 1)
+        XCTAssertEqual(calls.value[0].0, configuration.binary)
+        XCTAssertEqual(calls.value[0].1, [
             "--config", configuration.config.path,
             "serve-preflight", "--mode", "standalone"
         ])
         XCTAssertFalse(FileManager.default.fileExists(atPath: configuration.plist.path))
-        XCTAssertFalse(calls.contains { $0.0.path == "/bin/launchctl" })
+        XCTAssertFalse(calls.value.contains { $0.0.path == "/bin/launchctl" })
     }
 
     func testInvalidHistoryOnlyControlStopsBeforeServePreflightOrLaunch() throws {
@@ -456,11 +456,11 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         try Data("unexpected\n".utf8).write(to: marker, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
                                               ofItemAtPath: marker.path)
-        var calls: [(URL, [String])] = []
+        let calls = LockedValue<[(URL, [String])]>([])
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
-                calls.append((executable, arguments))
+                calls.withValue { $0.append((executable, arguments)) }
                 completion(.success(""))
             }
         )
@@ -470,7 +470,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             rejected.fulfill()
         }
         wait(for: [rejected], timeout: 1)
-        XCTAssertTrue(calls.isEmpty)
+        XCTAssertTrue(calls.value.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: configuration.plist.path))
     }
 
@@ -481,11 +481,11 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             environment: fixture.environment
         ))
         try HistoryOnlyControl.write(for: configuration.config)
-        var calls: [(URL, [String])] = []
+        let calls = LockedValue<[(URL, [String])]>([])
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
-                calls.append((executable, arguments))
+                calls.withValue { $0.append((executable, arguments)) }
                 completion(.failure(HubActionError.commandFailed("configuration rejected")))
             }
         )
@@ -495,8 +495,8 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             rejected.fulfill()
         }
         wait(for: [rejected], timeout: 1)
-        XCTAssertEqual(calls.count, 1)
-        let preflight = try XCTUnwrap(calls.first)
+        XCTAssertEqual(calls.value.count, 1)
+        let preflight = try XCTUnwrap(calls.value.first)
         XCTAssertEqual(preflight.1, ["--config", configuration.config.path,
                                      "serve-preflight", "--mode", "standalone", "--history-only"])
     }
@@ -508,20 +508,20 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             environment: fixture.environment
         ))
         let service = "gui/\(getuid())/\(configuration.serviceLabel)"
-        var calls: [(URL, [String])] = []
-        var launchPlanCompleted = false
-        var httpsChecks = 0
+        let calls = LockedValue<[(URL, [String])]>([])
+        let launchPlanCompleted = LockedValue(false)
+        let httpsChecks = LockedValue(0)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
-                calls.append((executable, arguments))
+                calls.withValue { $0.append((executable, arguments)) }
                 if executable == configuration.binary && arguments.contains("serve-preflight") {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
                 } else if executable == configuration.binary {
                     completion(.success(#"{"status":"ok","ready":true}"#))
                 } else if arguments == ["print", service] {
-                    if launchPlanCompleted {
-                        completion(.success(self.runningLaunchctlOutput(
+                    if launchPlanCompleted.value {
+                        completion(.success(DevelopmentHubRuntimeTests.runningLaunchctlOutput(
                             configuration: configuration,
                             pid: 4102
                         )))
@@ -532,7 +532,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
                         )))
                     }
                 } else if arguments == ["bootstrap", "gui/\(getuid())", configuration.plist.path] {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else {
                     completion(.success(""))
@@ -545,7 +545,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
                 XCTAssertEqual(pid, 4102)
                 XCTAssertEqual(selected, configuration)
                 XCTAssertEqual(timeout, 5)
-                httpsChecks += 1
+                httpsChecks.withValue { $0 += 1 }
                 completion(true)
             }
         )
@@ -559,7 +559,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [started], timeout: 1)
-        XCTAssertEqual(calls.map(\.1), [
+        XCTAssertEqual(calls.value.map(\.1), [
             [
                 "--config", configuration.config.path,
                 "serve-preflight", "--mode", "standalone"
@@ -571,7 +571,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             ["print", service],
             ["--config", configuration.config.path, "status"]
         ])
-        XCTAssertEqual(httpsChecks, 2)
+        XCTAssertEqual(httpsChecks.value, 2)
         XCTAssertTrue(FileManager.default.fileExists(atPath: configuration.plist.path))
         XCTAssertEqual(configuration.plist.deletingLastPathComponent(), fixture.root)
         XCTAssertEqual(try permissions(of: configuration.plist), 0o600)
@@ -585,35 +585,35 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             environment: fixture.environment
         ))
         let service = "gui/\(getuid())/\(configuration.serviceLabel)"
-        var launchPlanCompleted = false
-        var cleanupRequested = false
-        var statusChecks = 0
+        let launchPlanCompleted = LockedValue(false)
+        let cleanupRequested = LockedValue(false)
+        let statusChecks = LockedValue(0)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
                 if executable == configuration.binary, arguments.contains("serve-preflight") {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
                 } else if executable == configuration.binary {
-                    statusChecks += 1
+                    statusChecks.withValue { $0 += 1 }
                     completion(.success(#"{"status":"ok","ready":false,"readinessReason":"catalogue_unavailable"}"#))
-                } else if arguments == ["print", service], !launchPlanCompleted {
+                } else if arguments == ["print", service], !launchPlanCompleted.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments.first == "bootstrap" {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else if arguments == ["bootout", service] {
-                    cleanupRequested = true
+                    cleanupRequested.withValue { $0 = true }
                     completion(.success(""))
-                } else if arguments == ["print", service], cleanupRequested {
+                } else if arguments == ["print", service], cleanupRequested.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments == ["print", service] {
-                    completion(.success(self.runningLaunchctlOutput(
+                    completion(.success(DevelopmentHubRuntimeTests.runningLaunchctlOutput(
                         configuration: configuration,
                         pid: 4103
                     )))
@@ -639,8 +639,8 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [rejected], timeout: 1)
-        XCTAssertEqual(statusChecks, 3)
-        XCTAssertTrue(cleanupRequested)
+        XCTAssertEqual(statusChecks.value, 3)
+        XCTAssertTrue(cleanupRequested.value)
     }
 
     func testStartupCleanupThatCannotStopItsCommandKeepsItsQuiescence() throws {
@@ -653,7 +653,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let quiescence = HubChildQuiescence()
         quiescence.childMayRun()
         defer { quiescence.childReaped() }
-        var launchPlanCompleted = false
+        let launchPlanCompleted = LockedValue(false)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
@@ -661,18 +661,18 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
                 } else if executable == configuration.binary {
                     completion(.success(#"{"status":"ok","ready":false}"#))
-                } else if arguments == ["print", service], !launchPlanCompleted {
+                } else if arguments == ["print", service], !launchPlanCompleted.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments.first == "bootstrap" {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else if arguments == ["bootout", service] {
                     completion(.failure(HubActionError.commandNotQuiescent(HubActionError.commandTimedOut, quiescence)))
                 } else if arguments == ["print", service] {
-                    completion(.success(self.runningLaunchctlOutput(configuration: configuration, pid: 4105)))
+                    completion(.success(DevelopmentHubRuntimeTests.runningLaunchctlOutput(configuration: configuration, pid: 4105)))
                 } else {
                     completion(.success(""))
                 }
@@ -707,36 +707,36 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             environment: fixture.environment
         ))
         let service = "gui/\(getuid())/\(configuration.serviceLabel)"
-        var launchPlanCompleted = false
-        var cleanupRequested = false
-        var statusChecks = 0
-        var httpsChecks = 0
+        let launchPlanCompleted = LockedValue(false)
+        let cleanupRequested = LockedValue(false)
+        let statusChecks = LockedValue(0)
+        let httpsChecks = LockedValue(0)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
                 if executable == configuration.binary, arguments.contains("serve-preflight") {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
                 } else if executable == configuration.binary {
-                    statusChecks += 1
+                    statusChecks.withValue { $0 += 1 }
                     completion(.success(#"{"status":"ok","ready":true}"#))
-                } else if arguments == ["print", service], !launchPlanCompleted {
+                } else if arguments == ["print", service], !launchPlanCompleted.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments.first == "bootstrap" {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else if arguments == ["bootout", service] {
-                    cleanupRequested = true
+                    cleanupRequested.withValue { $0 = true }
                     completion(.success(""))
-                } else if arguments == ["print", service], cleanupRequested {
+                } else if arguments == ["print", service], cleanupRequested.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments == ["print", service] {
-                    completion(.success(self.runningLaunchctlOutput(
+                    completion(.success(DevelopmentHubRuntimeTests.runningLaunchctlOutput(
                         configuration: configuration,
                         pid: 4103
                     )))
@@ -747,7 +747,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             readinessPollInterval: 0,
             readinessMaxAttempts: 3,
             readinessSchedule: { _, action in action() },
-            httpsProbe: { _, _, _, completion in httpsChecks += 1; completion(false) }
+            httpsProbe: { _, _, _, completion in httpsChecks.withValue { $0 += 1 }; completion(false) }
         )
         let rejected = expectation(description: "persistent unready status rejected")
 
@@ -762,9 +762,9 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [rejected], timeout: 1)
-        XCTAssertEqual(statusChecks, 3)
-        XCTAssertEqual(httpsChecks, 3)
-        XCTAssertTrue(cleanupRequested)
+        XCTAssertEqual(statusChecks.value, 3)
+        XCTAssertEqual(httpsChecks.value, 3)
+        XCTAssertTrue(cleanupRequested.value)
     }
 
     func testPersistentStartupFailurePastDeadlineUnloadsBeforeCompletion() throws {
@@ -774,38 +774,38 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             environment: fixture.environment
         ))
         let service = "gui/\(getuid())/\(configuration.serviceLabel)"
-        var now: TimeInterval = 100
-        var launchPlanCompleted = false
-        var cleanupRequested = false
-        var completionObservedCleanup = false
-        var statusTimeouts: [TimeInterval] = []
+        let now = LockedValue<TimeInterval>(100)
+        let launchPlanCompleted = LockedValue(false)
+        let cleanupRequested = LockedValue(false)
+        let completionObservedCleanup = LockedValue(false)
+        let statusTimeouts = LockedValue<[TimeInterval]>([])
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, timeout, completion in
                 if executable == configuration.binary, arguments.contains("serve-preflight") {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
                 } else if executable == configuration.binary {
-                    statusTimeouts.append(timeout)
-                    now += 61
+                    statusTimeouts.withValue { $0.append(timeout) }
+                    now.withValue { $0 += 61 }
                     completion(.success(#"{"status":"ok","ready":false}"#))
-                } else if arguments == ["print", service], !launchPlanCompleted {
+                } else if arguments == ["print", service], !launchPlanCompleted.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments.first == "bootstrap" {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else if arguments == ["bootout", service] {
-                    cleanupRequested = true
+                    cleanupRequested.withValue { $0 = true }
                     completion(.success(""))
-                } else if arguments == ["print", service], cleanupRequested {
+                } else if arguments == ["print", service], cleanupRequested.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments == ["print", service] {
-                    completion(.success(self.runningLaunchctlOutput(
+                    completion(.success(DevelopmentHubRuntimeTests.runningLaunchctlOutput(
                         configuration: configuration,
                         pid: 4104
                     )))
@@ -817,12 +817,12 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             readinessMaxAttempts: 121,
             readinessTimeout: 60,
             readinessSchedule: { _, action in action() },
-            readinessClock: { now }
+            readinessClock: { now.value }
         )
         let rejected = expectation(description: "deadline failure completes after unload")
 
         controller.run(arguments: ["service", "start"], owner: developmentOwner) { result in
-            completionObservedCleanup = cleanupRequested
+            completionObservedCleanup.withValue { $0 = cleanupRequested.value }
             guard case let .failure(error) = result else {
                 XCTFail("persistent failure past the deadline reported success")
                 rejected.fulfill()
@@ -833,9 +833,9 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [rejected], timeout: 1)
-        XCTAssertEqual(statusTimeouts, [30])
-        XCTAssertTrue(cleanupRequested)
-        XCTAssertTrue(completionObservedCleanup,
+        XCTAssertEqual(statusTimeouts.value, [30])
+        XCTAssertTrue(cleanupRequested.value)
+        XCTAssertTrue(completionObservedCleanup.value,
                       "the app-facing completion must not unlock until bootout has finished")
     }
 
@@ -850,29 +850,29 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             .write(to: configuration.standardErrorLog)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
                                               ofItemAtPath: configuration.standardErrorLog.path)
-        var launchPlanCompleted = false
-        var cleanupRequested = false
-        var statusChecks = 0
+        let launchPlanCompleted = LockedValue(false)
+        let cleanupRequested = LockedValue(false)
+        let statusChecks = LockedValue(0)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
                 if executable == configuration.binary, arguments.contains("serve-preflight") {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
                 } else if executable == configuration.binary {
-                    statusChecks += 1
+                    statusChecks.withValue { $0 += 1 }
                     completion(.success(#"{"status":"ok","ready":true}"#))
-                } else if arguments == ["print", service], !launchPlanCompleted {
+                } else if arguments == ["print", service], !launchPlanCompleted.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments.first == "bootstrap" {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else if arguments == ["bootout", service] {
-                    cleanupRequested = true
+                    cleanupRequested.withValue { $0 = true }
                     completion(.success(""))
-                } else if arguments == ["print", service], cleanupRequested {
+                } else if arguments == ["print", service], cleanupRequested.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
@@ -908,8 +908,8 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [rejected], timeout: 1)
-        XCTAssertEqual(statusChecks, 0)
-        XCTAssertTrue(cleanupRequested)
+        XCTAssertEqual(statusChecks.value, 0)
+        XCTAssertTrue(cleanupRequested.value)
     }
 
     func testStartSurfacesLifetimeLockFailure() throws {
@@ -923,25 +923,25 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             .write(to: configuration.standardErrorLog)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
                                               ofItemAtPath: configuration.standardErrorLog.path)
-        var launchPlanCompleted = false
-        var cleanupRequested = false
+        let launchPlanCompleted = LockedValue(false)
+        let cleanupRequested = LockedValue(false)
         let controller = DevelopmentLaunchctlServiceController(
             configuration: configuration,
             processRunner: { executable, arguments, _, completion in
                 if executable == configuration.binary, arguments.contains("serve-preflight") {
                     completion(.success(#"{"status":"ready","mode":"standalone"}"#))
-                } else if arguments == ["print", service], !launchPlanCompleted {
+                } else if arguments == ["print", service], !launchPlanCompleted.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
                     )))
                 } else if arguments.first == "bootstrap" {
-                    launchPlanCompleted = true
+                    launchPlanCompleted.withValue { $0 = true }
                     completion(.success(""))
                 } else if arguments == ["bootout", service] {
-                    cleanupRequested = true
+                    cleanupRequested.withValue { $0 = true }
                     completion(.success(""))
-                } else if arguments == ["print", service], cleanupRequested {
+                } else if arguments == ["print", service], cleanupRequested.value {
                     completion(.failure(HubActionError.commandExited(
                         113,
                         "Could not find service \"\(configuration.serviceLabel)\" in domain for user gui: \(getuid())"
@@ -972,7 +972,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         }
 
         wait(for: [rejected], timeout: 1)
-        XCTAssertTrue(cleanupRequested)
+        XCTAssertTrue(cleanupRequested.value)
     }
 
     func testDevelopmentLaunchAgentPropagatesExactServeAndTraceEnvironment() throws {
@@ -1214,12 +1214,12 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let fixture = try makeFixture(createConfig: true, mode: .standalone)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let configuration = try XCTUnwrap(DevelopmentHubConfiguration.from(environment: fixture.environment))
-        var liveReady = false
-        var probeChecks = 0
+        let liveReady = LockedValue(false)
+        let probeChecks = LockedValue(0)
         let service = DevelopmentLaunchctlServiceController(configuration: configuration,
             processRunner: { _, _, _, completion in
-                completion(.success(self.runningLaunchctlOutput(configuration: configuration, pid: 4102)))
-            }, httpsProbe: { _, _, _, completion in probeChecks += 1; completion(liveReady) })
+                completion(.success(DevelopmentHubRuntimeTests.runningLaunchctlOutput(configuration: configuration, pid: 4102)))
+            }, httpsProbe: { _, _, _, completion in probeChecks.withValue { $0 += 1 }; completion(liveReady.value) })
         let runner = DevelopmentStatusRunner(result: .success("""
         {"status":"ok","version":"\(HubRelease.bundledVersion)","database":{"path":"\(fixture.state.path)/catalogue.sqlite3","bytes":2040000000},"ready":true,"credentials":{"present":true},"vehicles":[{"vehicleId":"B4C070D1-4C7C-4E01-BD5D-AC56F42A77B5","displayName":"Existing"}]}
         """))
@@ -1234,7 +1234,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             unavailable.fulfill()
         }
         wait(for: [unavailable], timeout: 1)
-        liveReady = true
+        liveReady.withValue { $0 = true }
         let ready = expectation(description: "trusted HTTPS restores running")
         controller.refresh { snapshot in
             XCTAssertEqual(snapshot.health, .running)
@@ -1256,7 +1256,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             failed.fulfill()
         }
         wait(for: [failed], timeout: 1)
-        XCTAssertEqual(probeChecks, 3)
+        XCTAssertEqual(probeChecks.value, 3)
     }
 
     func testReadinessCertificatePinEnforcesHostIdentityAndExpiry() throws {
@@ -1304,14 +1304,14 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         window = MainWindowController(controller: controller) { snapshot in
             XCTAssertEqual(snapshot.health, .degraded)
             XCTAssertTrue(snapshot.statusUnavailable)
-            func labels(_ view: NSView?) -> [String] {
+            @MainActor func labels(_ view: NSView?) -> [String] {
                 guard let view else { return [] }
                 return ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap { labels($0) }
             }
             let copy = labels(window?.window?.contentView)
             XCTAssertTrue(copy.contains("Vehicle status unavailable"))
             XCTAssertFalse(copy.contains("No vehicles yet"))
-            func buttons(_ view: NSView?) -> [NSButton] {
+            @MainActor func buttons(_ view: NSView?) -> [NSButton] {
                 guard let view else { return [] }
                 return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons($0) }
             }
@@ -1454,9 +1454,9 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             (.ready(loadedDigest, "04102"), false), (.ready(loadedDigest, "malformed"), false),
             (.redirect, false), (.oversized, false), (.invalidBody, false)]
         for (response, expected) in cases {
-            var requests = 0
+            let requests = LockedValue(0)
             ReadinessURLProtocol.handler = { instance in
-                requests += 1
+                requests.withValue { $0 += 1 }
                 XCTAssertEqual(instance.request.httpMethod, "GET")
                 XCTAssertEqual(instance.request.url?.path, "/readyz")
                 XCTAssertNil(instance.request.value(forHTTPHeaderField: "Authorization"))
@@ -1490,7 +1490,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
             DevelopmentHubHTTPSReadiness.probe(configuration: configuration, processID: 4102, timeout: 1,
                 sessionConfiguration: settings) { ready in XCTAssertEqual(ready, expected); done.fulfill() }
             wait(for: [done], timeout: 2)
-            XCTAssertEqual(requests, 1, "the transport must not follow a redirect")
+            XCTAssertEqual(requests.value, 1, "the transport must not follow a redirect")
         }
         // Listener URL, certificate, live PID and ready body are unchanged; the
         // admitted non-TLS configuration differs from the server's loaded bytes.
@@ -1517,18 +1517,18 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let settings = URLSessionConfiguration.ephemeral; settings.protocolClasses = [ReadinessURLProtocol.self]
         let done = expectation(description: "HTTPS readiness deadline")
         done.assertForOverFulfill = true
-        var completions = 0
+        let completions = LockedValue(0)
         let started = ProcessInfo.processInfo.systemUptime
         DevelopmentHubHTTPSReadiness.probe(configuration: configuration, processID: 4102, timeout: 0.15,
             sessionConfiguration: settings) { ready in
-                completions += 1; XCTAssertFalse(ready); done.fulfill()
+                completions.withValue { $0 += 1 }; XCTAssertFalse(ready); done.fulfill()
             }
         wait(for: [done], timeout: 1)
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 1)
         let settled = expectation(description: "cancellation callbacks settled")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
         wait(for: [settled], timeout: 1)
-        XCTAssertEqual(completions, 1)
+        XCTAssertEqual(completions.value, 1)
     }
 
     func testShutdownTerminatesOnlyOwnedStatusReadsAndRejectsNewStatusLaunches() throws {
@@ -1608,8 +1608,8 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let environment: [String: String]
     }
 
-    nonisolated private func runningLaunchctlOutput(configuration: DevelopmentHubConfiguration,
-                                        pid: Int) -> String {
+    nonisolated private static func runningLaunchctlOutput(configuration: DevelopmentHubConfiguration,
+                                                           pid: Int) -> String {
         """
         gui/\(getuid())/\(configuration.serviceLabel) = {
             state = running
@@ -1676,7 +1676,11 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
 }
 
 private final class ReadinessURLProtocol: URLProtocol {
-    static var handler: ((ReadinessURLProtocol) -> Void)?
+    private static let storedHandler = LockedValue<(@Sendable (ReadinessURLProtocol) -> Void)?>(nil)
+    static var handler: (@Sendable (ReadinessURLProtocol) -> Void)? {
+        get { storedHandler.value }
+        set { storedHandler.withValue { $0 = newValue } }
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Self.handler?(self) }

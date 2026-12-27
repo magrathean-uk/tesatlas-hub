@@ -4,39 +4,36 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+/// The windows, alerts and save panels before a test, and the check that it left none behind.
 @MainActor
-final class HubVisualSnapshotTests: XCTestCase {
-    private var baselineWindowCount = 0
-    private var baselineAlertCount = 0
+private final class PreviewBaseline {
+    private var windowCount = 0
+    private var alertCount = 0
     private var alertRecorder = HubPreviewAlertRecorder()
     private var panelRecorder = HubPreviewPanelRecorder()
-    private var baselinePanelCount = 0
+    private var panelCount = 0
     private var previousAlertPresenter: HubAlertPresenting?
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        baselineWindowCount = appWindows.count
+    func record() {
+        windowCount = appWindows.count
         alertRecorder = HubPreviewAlertRecorder()
         panelRecorder = HubPreviewPanelRecorder()
         previousAlertPresenter = HubUIPresentation.replaceAlertPresenterForTesting(alertRecorder)
-        baselineAlertCount = alertRecorder.totalInvocations
-        baselinePanelCount = panelRecorder.savePanelRequests
+        alertCount = alertRecorder.totalInvocations
+        panelCount = panelRecorder.savePanelRequests
         // The Fleet scene is drawn with the Fleet switch on; the shipped default stays off.
         HubFleetOnboarding.isOffered = true
     }
 
-    override func tearDownWithError() throws {
+    func check() {
         HubFleetOnboarding.isOffered = HubFleetOnboarding.offeredByDefault
-        defer {
-            _ = HubUIPresentation.replaceAlertPresenterForTesting(previousAlertPresenter)
-            try? super.tearDownWithError()
-        }
+        defer { _ = HubUIPresentation.replaceAlertPresenterForTesting(previousAlertPresenter) }
         let remainingWindows = appWindows.map { "\(type(of: $0)): \($0.title), visible=\($0.isVisible)" }
-        XCTAssertEqual(appWindows.count, baselineWindowCount,
+        XCTAssertEqual(appWindows.count, windowCount,
                        "preview rendering must return AppKit windows to their baseline: \(remainingWindows)")
-        XCTAssertEqual(alertRecorder.totalInvocations, baselineAlertCount,
+        XCTAssertEqual(alertRecorder.totalInvocations, alertCount,
                        "preview rendering must not invoke an alert presenter")
-        XCTAssertEqual(panelRecorder.savePanelRequests, baselinePanelCount,
+        XCTAssertEqual(panelRecorder.savePanelRequests, panelCount,
                        "preview rendering must not invoke a save-panel presenter")
     }
 
@@ -44,6 +41,24 @@ final class HubVisualSnapshotTests: XCTestCase {
         // macOS lazily retains an invisible Text Input UI service window after
         // rendering native titlebars. It is not an app window or leaked sheet.
         NSApp.windows.filter { !(String(describing: type(of: $0)) == "TUINSWindow" && !$0.isVisible) }
+    }
+}
+
+@MainActor
+final class HubVisualSnapshotTests: XCTestCase {
+    private let baseline = PreviewBaseline()
+
+    // Synchronous on purpose: the check must run before the run loop can close a leaked window.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let baseline = self.baseline
+        MainActor.assumeIsolated { baseline.record() }
+    }
+
+    override func tearDownWithError() throws {
+        let baseline = self.baseline
+        MainActor.assumeIsolated { baseline.check() }
+        try? super.tearDownWithError()
     }
 
     func testEveryPreviewSceneRendersANonEmptyNativeSurface() throws {

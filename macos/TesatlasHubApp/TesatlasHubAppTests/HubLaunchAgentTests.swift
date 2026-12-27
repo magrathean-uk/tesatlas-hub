@@ -17,7 +17,7 @@ final class HubLaunchAgentTests: XCTestCase {
     private let xcTestEnvironment = ["XCTestConfigurationFilePath": "/dev/null"]
     private let neverTheRealHome = URL(fileURLWithPath: "/var/empty/tesatlas-never-the-real-home", isDirectory: true)
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         // The bundle walk refuses a link and an external-volume path (the Darwin folder is neither), the
         // Library walk refuses everything below the Darwin folder: root and fixture home come from different places.
         root = HubTestScratch.fixtureRoot("LaunchAgentTests")
@@ -29,7 +29,7 @@ final class HubLaunchAgentTests: XCTestCase {
         config = try makeConfig()
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         for folder in [root, home].compactMap({ $0 }) {
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
             try? FileManager.default.removeItem(at: folder)
@@ -74,9 +74,9 @@ final class HubLaunchAgentTests: XCTestCase {
     private func writer(_ configuration: HubLaunchAgentConfiguration? = nil,
                         realHome: URL? = nil,
                         environment: [String: String] = [:],
-                        hook: ((String) -> Void)? = nil,
+                        hook: (@Sendable (String) -> Void)? = nil,
                         hooks: HubFileSystemHooks = .system,
-                        temporaryName: (() -> String)? = nil) -> HubLaunchAgentWriter {
+                        temporaryName: (@Sendable () -> String)? = nil) -> HubLaunchAgentWriter {
         let value = configuration ?? self.configuration()
         if let temporaryName {
             return HubLaunchAgentWriter(configuration: { value }, environment: environment,
@@ -497,7 +497,8 @@ final class HubLaunchAgentTests: XCTestCase {
         let redirected = root.appendingPathComponent("redirected", isDirectory: true)
         try makeDirectory(redirected, mode: 0o700)
         let held = home.appendingPathComponent("Library/LaunchAgents-held", isDirectory: true)
-        let swap: (String) -> Void = { [self] opened in
+        let launchAgents = self.launchAgents
+        let swap: @Sendable (String) -> Void = { opened in
             guard opened == launchAgents.path else { return }
             try? FileManager.default.moveItem(at: launchAgents, to: held)
             try? FileManager.default.createSymbolicLink(at: launchAgents, withDestinationURL: redirected)
@@ -643,13 +644,13 @@ final class HubLaunchAgentTests: XCTestCase {
         _ = try writer().ensureInstalled(requireConfig: true)
         try writer().prepareLogsForBootstrap()
         let before = snapshot(home)
-        var hookCalls = 0
-        let guarded = writer(realHome: home, environment: xcTestEnvironment, hook: { _ in hookCalls += 1 })
+        let hookCalls = LockedValue(0)
+        let guarded = writer(realHome: home, environment: xcTestEnvironment, hook: { _ in hookCalls.withValue { $0 += 1 } })
         XCTAssertThrowsError(try guarded.ensureInstalled(requireConfig: true))
         XCTAssertThrowsError(try guarded.prepareLogsForBootstrap())
         XCTAssertThrowsError(try guarded.validateRemovable())
         XCTAssertThrowsError(try guarded.removeInstalled())
-        XCTAssertEqual(hookCalls, 0)
+        XCTAssertEqual(hookCalls.value, 0)
         XCTAssertEqual(snapshot(home), before)
         XCTAssertTrue(FileManager.default.fileExists(atPath: plist.path))
     }
@@ -657,10 +658,10 @@ final class HubLaunchAgentTests: XCTestCase {
     func testIsInstalledIsFalseForRealHomeUnderXCTest() throws {
         _ = try writer().ensureInstalled(requireConfig: true)
         XCTAssertTrue(writer().isInstalled)
-        var hookCalls = 0
-        let guarded = writer(realHome: home, environment: xcTestEnvironment, hook: { _ in hookCalls += 1 })
+        let hookCalls = LockedValue(0)
+        let guarded = writer(realHome: home, environment: xcTestEnvironment, hook: { _ in hookCalls.withValue { $0 += 1 } })
         XCTAssertFalse(guarded.isInstalled)
-        XCTAssertEqual(hookCalls, 0)
+        XCTAssertEqual(hookCalls.value, 0)
         // Outside an XCTest host the same identities are not refused.
         XCTAssertTrue(writer(realHome: home, environment: [:]).isInstalled)
     }

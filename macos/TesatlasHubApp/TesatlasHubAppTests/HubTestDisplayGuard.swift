@@ -15,13 +15,14 @@ struct HubTestScreen: Equatable {
     var isBuiltIn: Bool
 }
 
+@MainActor
 enum HubTestDisplayGuard {
     /// Where `frame` must be moved to, or nil when it may stay.
     /// Built-in display online: a frame that touches any non-built-in screen is centred
     /// inside the built-in display's visible frame (top-left aligned when larger).
     /// No built-in display online: a frame that touches any screen is moved right of all
     /// screens, so it is outside every screen's visible frame.
-    static func relocatedOrigin(for frame: CGRect, screens: [HubTestScreen]) -> CGPoint? {
+    nonisolated static func relocatedOrigin(for frame: CGRect, screens: [HubTestScreen]) -> CGPoint? {
         guard !frame.isEmpty, !frame.isNull, !screens.isEmpty else { return nil }
         if let builtIn = screens.first(where: { $0.isBuiltIn }) {
             let others = screens.filter { !$0.isBuiltIn }
@@ -40,7 +41,7 @@ enum HubTestDisplayGuard {
         return CGPoint(x: farRight + 200, y: frame.origin.y)
     }
 
-    private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+    nonisolated private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         let i = a.intersection(b)
         return !i.isNull && i.width > 0 && i.height > 0
     }
@@ -55,13 +56,13 @@ enum HubTestDisplayGuard {
     }
 
     /// The system's own answer for one display; a screen without a display number is not built-in.
-    static func isBuiltIn(displayNumber: UInt32?, query: (UInt32) -> Bool = { CGDisplayIsBuiltin($0) != 0 }) -> Bool {
+    nonisolated static func isBuiltIn(displayNumber: UInt32?, query: (UInt32) -> Bool = { CGDisplayIsBuiltin($0) != 0 }) -> Bool {
         displayNumber.map(query) ?? false
     }
 
     /// The screens consulted by placement. Tests replace it; production of the guard
     /// reads the live displays.
-    static var screensProvider: () -> [HubTestScreen] = currentScreens
+    static var screensProvider: @MainActor () -> [HubTestScreen] = currentScreens
     /// Called for every window the guard looked at (ordering entry or sweep). Tests only.
     static var inspectionObserver: ((NSWindow) -> Void)?
     private(set) static var isInstalled = false
@@ -70,7 +71,7 @@ enum HubTestDisplayGuard {
 
     /// A sheet is positioned by AppKit on its parent, so the guard never moves one. AppKit reports
     /// `isSheet` only while the sheet is attached, and `sheetParent` once a parent holds it.
-    static func travelsWithParent(isSheet: Bool, hasSheetParent: Bool) -> Bool {
+    nonisolated static func travelsWithParent(isSheet: Bool, hasSheetParent: Bool) -> Bool {
         isSheet || hasSheetParent
     }
 
@@ -110,19 +111,16 @@ enum HubTestDisplayGuard {
 
     static func keepHostAlive() {
         guard hostKeeper == nil, NSApp != nil else { return }
-        let create = {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
-                                  styleMask: [.borderless], backing: .buffered, defer: true)
-            window.isReleasedWhenClosed = false
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.hasShadow = false
-            window.collectionBehavior = [.ignoresCycle, .stationary]
-            makeInvisible(window)
-            hostKeeper = window
-            window.orderFrontRegardless()
-        }
-        if Thread.isMainThread { create() } else { DispatchQueue.main.sync(execute: create) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.collectionBehavior = [.ignoresCycle, .stationary]
+        makeInvisible(window)
+        hostKeeper = window
+        window.orderFrontRegardless()
     }
 
     static func sweep() {
@@ -153,18 +151,19 @@ enum HubTestDisplayGuard {
             }
             method_exchangeImplementations(a, b)
         }
-        if let observer = CFRunLoopObserverCreateWithHandler(
+        // The observer runs on the main run loop, so its handler is on the main actor.
+        let observer = CFRunLoopObserverCreateWithHandler(
             kCFAllocatorDefault,
             CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.afterWaiting.rawValue,
             true, 0
-        ) { _, _ in sweep() } {
-            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-        }
+        ) { _, _ in MainActor.assumeIsolated { sweep() } }
+        if let observer { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        // AppKit posts these on the main thread, and without a queue the block runs where they are posted.
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification,
                      NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification,
                      NSWindow.didExposeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
-                if let window = note.object as? NSWindow { place(window) }
+                if let window = note.object as? NSWindow { MainActor.assumeIsolated { _ = place(window) } }
             }
         }
     }
@@ -198,6 +197,10 @@ extension NSWindow {
 final class HubTestBundleMain: NSObject {
     override init() {
         super.init()
-        HubTestDisplayGuard.install()
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { HubTestDisplayGuard.install() }
+        } else {
+            DispatchQueue.main.sync { MainActor.assumeIsolated { HubTestDisplayGuard.install() } }
+        }
     }
 }

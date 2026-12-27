@@ -114,9 +114,9 @@ final class BrokenDriveRepairTests: XCTestCase {
 
     func testScheduleAndUndo() throws {
         let (backend, _) = try loaded()
-        var requests: [HubRepairInputRequest] = []
+        let requests = LockedValue<[HubRepairInputRequest]>([])
         let view = make(backend, input: { request in
-            requests.append(request)
+            requests.withValue { $0.append(request) }
             return HubRepairInputAnswer(text: request.prefill)
         })
         view.reload()
@@ -141,7 +141,7 @@ final class BrokenDriveRepairTests: XCTestCase {
 
         backend.actAnswers = [.success(.undone(restoredRows: 12))]
         view.undoButton.performClick(nil)
-        XCTAssertEqual(requests.last?.prefill, "7", "Undo offers the batch just made")
+        XCTAssertEqual(requests.value.last?.prefill, "7", "Undo offers the batch just made")
         XCTAssertEqual(backend.acts.last?.0, .undo(.batch(7)))
         XCTAssertEqual(view.messageLabel.stringValue, "Undone. Rows restored: 12.")
 
@@ -159,29 +159,29 @@ final class BrokenDriveRepairTests: XCTestCase {
         XCTAssertEqual(backend.acts.map(\.0), [.automatic(on: false, phoneWitness: false)])
 
         (backend, _) = try loaded(automatic: false)
-        var alerts: [NSAlert] = []
-        var answer = NSApplication.ModalResponse.alertFirstButtonReturn
-        let asking = make(backend, alert: { alerts.append($0); return answer })
+        let alerts = LockedValue<[NSAlert]>([])
+        let answer = LockedValue(NSApplication.ModalResponse.alertFirstButtonReturn)
+        let asking = make(backend, alert: { value in alerts.withValue { $0.append(value) }; return answer.value })
         asking.reload()
         XCTAssertEqual(asking.automaticButton.title, "Turn on automatic repairs…")
         XCTAssertEqual(asking.shownRows.first?.value, "Off")
         XCTAssertEqual(asking.shownRows.dropFirst().first?.value, "Not scheduled")
         asking.automaticButton.performClick(nil)
-        XCTAssertEqual(alerts.count, 1)
-        XCTAssertEqual(alerts[0].buttons[0].keyEquivalent, "\r", "Cancel answers Return")
+        XCTAssertEqual(alerts.value.count, 1)
+        XCTAssertEqual(alerts.value[0].buttons[0].keyEquivalent, "\r", "Cancel answers Return")
         XCTAssertTrue(backend.acts.isEmpty, "Cancel changes nothing")
-        answer = .alertSecondButtonReturn
+        answer.withValue { $0 = .alertSecondButtonReturn }
         asking.automaticButton.performClick(nil)
         XCTAssertEqual(backend.acts.map(\.0), [.automatic(on: true, phoneWitness: true)])
     }
 
     func testEntriesAreCheckedBeforeAnyVerbRuns() throws {
         let (backend, _) = try loaded()
-        var typed = ""
-        var entity = HubRepairEntity.drive
-        let view = make(backend, input: { _ in HubRepairInputAnswer(text: typed, entity: entity) })
+        let typed = LockedValue("")
+        let entity = LockedValue(HubRepairEntity.drive)
+        let view = make(backend, input: { _ in HubRepairInputAnswer(text: typed.value, entity: entity.value) })
         view.reload()
-        typed = "12, x"
+        typed.withValue { $0 = "12, x" }
         view.attestButton.performClick(nil)
         view.protectButton.performClick(nil)
         view.undoButton.performClick(nil)
@@ -189,14 +189,14 @@ final class BrokenDriveRepairTests: XCTestCase {
         XCTAssertTrue(backend.acts.isEmpty)
         XCTAssertEqual(view.messageLabel.stringValue, "That entry is not valid. Check it and try again.")
 
-        typed = "12, 15 21,12"
+        typed.withValue { $0 = "12, 15 21,12" }
         view.attestButton.performClick(nil)
         XCTAssertEqual(backend.acts.last?.0, .attest([12, 15, 21]))
-        typed = "9"
-        entity = .position
+        typed.withValue { $0 = "9" }
+        entity.withValue { $0 = .position }
         view.protectButton.performClick(nil)
         XCTAssertEqual(backend.acts.last?.0, .protect(entity: .position, id: 9))
-        typed = key.uppercased()
+        typed.withValue { $0 = key.uppercased() }
         view.undoButton.performClick(nil)
         XCTAssertEqual(backend.acts.last?.0, .undo(.component(key)))
         view.retryButton.performClick(nil)
@@ -206,12 +206,12 @@ final class BrokenDriveRepairTests: XCTestCase {
 
     func testAClosedOwnerGateAndAMissingCarRunNothing() throws {
         let (backend, _) = try loaded()
-        var asked = 0
-        let gated = make(backend, allowed: { false }, input: { _ in asked += 1; return nil })
+        let asked = LockedValue(0)
+        let gated = make(backend, allowed: { false }, input: { _ in asked.withValue { $0 += 1 }; return nil })
         gated.reload()
         gated.checkNowButton.performClick(nil)
         gated.attestButton.performClick(nil)
-        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(asked.value, 0)
         XCTAssertTrue(backend.acts.isEmpty)
         let open = make(backend)
         open.reload()
@@ -263,18 +263,18 @@ final class BrokenDriveRepairTests: XCTestCase {
 
     func testPromptsNameTheCarAndCancellingKeepsTheSelectionAndSummary() throws {
         let (backend, summary) = try loaded()
-        var requests: [HubRepairInputRequest] = []
-        let view = make(backend, input: { requests.append($0); return nil })
+        let requests = LockedValue<[HubRepairInputRequest]>([])
+        let view = make(backend, input: { value in requests.withValue { $0.append(value) }; return nil })
         view.reload()
         view.retryButton.performClick(nil)
         view.undoButton.performClick(nil)
-        XCTAssertEqual(requests.count, 2)
-        for request in requests {
+        XCTAssertEqual(requests.value.count, 2)
+        for request in requests.value {
             XCTAssertTrue(request.info.contains("Car: Model Y"), request.info)
         }
-        XCTAssertTrue(requests[0].info.contains("Set-aside repairs for this car: 4."), requests[0].info)
-        XCTAssertTrue(requests[1].info.contains("Repairs in effect for this car: 5."), requests[1].info)
-        XCTAssertTrue(requests[1].info.contains("Hub does not list earlier batches"), "no reference is invented")
+        XCTAssertTrue(requests.value[0].info.contains("Set-aside repairs for this car: 4."), requests.value[0].info)
+        XCTAssertTrue(requests.value[1].info.contains("Repairs in effect for this car: 5."), requests.value[1].info)
+        XCTAssertTrue(requests.value[1].info.contains("Hub does not list earlier batches"), "no reference is invented")
         XCTAssertTrue(backend.acts.isEmpty)
         XCTAssertEqual(view.summary, summary)
         XCTAssertFalse(view.shownRows.isEmpty)

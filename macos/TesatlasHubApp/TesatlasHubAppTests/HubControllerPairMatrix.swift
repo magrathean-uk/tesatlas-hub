@@ -9,9 +9,20 @@ import XCTest
 /// ordered case holds the first operation at a boundary through its real controller API,
 /// asks for the second through its real API, and requires no effect from the second.
 extension HubControllerTests {
-    private final class Box {
-        var completions = 0
-        var signIn: HubAccountSignIn?
+    private final class Box: Sendable {
+        private struct State: Sendable {
+            var completions = 0
+            var signIn: HubAccountSignIn?
+        }
+        private let state = LockedValue(State())
+        var completions: Int {
+            get { state.value.completions }
+            set { state.withValue { $0.completions = newValue } }
+        }
+        var signIn: HubAccountSignIn? {
+            get { state.value.signIn }
+            set { state.withValue { $0.signIn = newValue } }
+        }
     }
 
     private struct Held {
@@ -166,7 +177,7 @@ extension HubControllerTests {
 
     private func asks() -> [Ask] {
         let grant = TeslaAuthCodeGrant(code: "c", codeVerifier: String(repeating: "v", count: 64), redirectURI: "tesla://auth/callback")
-        func outcome(_ done: @escaping @Sendable (Bool) -> Void) -> (Result<Void, Error>) -> Void {
+        func outcome(_ done: @escaping @Sendable (Bool) -> Void) -> @Sendable (Result<Void, Error>) -> Void {
             { if case .failure = $0 { done(true) } else { done(false) } }
         }
         return [
@@ -239,16 +250,16 @@ extension HubControllerTests {
 
                 // 2. The second is asked for; nothing it could do happens.
                 let before = rig.signature()
-                var answered: Bool?
-                second.invoke(rig) { answered = $0 }
+                let answered = LockedValue<Bool?>(nil)
+                second.invoke(rig) { value in answered.withValue { $0 = value } }
                 if second.deferred {
                     if first.family == .delete {
-                        XCTAssertEqual(answered, false, "\(label): reconciliation adds no work once Delete owns the lifecycle")
+                        XCTAssertEqual(answered.value, false, "\(label): reconciliation adds no work once Delete owns the lifecycle")
                     } else {
-                        XCTAssertNil(answered, "\(label): a deferred request waits")
+                        XCTAssertNil(answered.value, "\(label): a deferred request waits")
                     }
                 } else {
-                    XCTAssertEqual(answered, true, "\(label): refused at once")
+                    XCTAssertEqual(answered.value, true, "\(label): refused at once")
                 }
                 XCTAssertEqual(rig.signature(), before, "\(label): the second operation had an effect")
                 XCTAssertEqual(rig.capabilities.owner, first.family, "\(label): the owner is unchanged")
@@ -266,8 +277,8 @@ extension HubControllerTests {
 
                 // 4. What the second asked for.
                 if second.deferred {
-                    spinUntil(2) { answered != nil }
-                    XCTAssertEqual(answered, false, "\(label): the deferred request hears exactly one completion")
+                    spinUntil(2) { answered.value != nil }
+                    XCTAssertEqual(answered.value, false, "\(label): the deferred request hears exactly one completion")
                     let ensured = rig.events.all.contains("ensure")
                     if first.family == .delete {
                         XCTAssertFalse(ensured, "\(label): nothing is written once the data step has run")
@@ -279,23 +290,23 @@ extension HubControllerTests {
                     }
                 } else if first.family == .delete {
                     XCTAssertEqual(rig.capabilities.state, .deleted, label)
-                    var again: Bool?
+                    let again = LockedValue<Bool?>(nil)
                     let afterDelete = rig.signature()
-                    second.invoke(rig) { again = $0 }
-                    XCTAssertEqual(again, true, "\(label): nothing is admitted after a completed Delete")
+                    second.invoke(rig) { value in again.withValue { $0 = value } }
+                    XCTAssertEqual(again.value, true, "\(label): nothing is admitted after a completed Delete")
                     XCTAssertEqual(rig.signature(), afterDelete, label)
                 } else {
                     let admittedBefore = rig.acquisitions(second.family)
                     // Sign-out is also refused, before admission, while a migration handover is
                     // pending: that is its own reviewed rule, not the lifecycle's.
                     let handoverRule = second.family == .signOut && rig.markerExists
-                    var retried: Bool?
-                    second.invoke(rig) { retried = $0 }
+                    let retried = LockedValue<Bool?>(nil)
+                    second.invoke(rig) { value in retried.withValue { $0 = value } }
                     if !handoverRule {
                         XCTAssertEqual(rig.acquisitions(second.family), admittedBefore + 1,
                                        "\(label): the refused request is admitted once the first has settled")
                     }
-                    _ = retried
+                    _ = retried.value
                     rig.drain()
                     XCTAssertNil(rig.capabilities.owner, "\(label): the retry also settled")
                 }

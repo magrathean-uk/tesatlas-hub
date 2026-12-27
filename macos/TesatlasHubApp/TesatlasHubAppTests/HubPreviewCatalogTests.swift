@@ -87,14 +87,14 @@ final class HubPreviewCatalogTests: XCTestCase {
 
     func testPreviewRecorderRefusesRecoveryAndDelete() {
         let recorder = HubPreviewOperationRecorder()
-        var recovery: Result<String, Error>?
-        var deletion: Result<HubDataRemovalReport, Error>?
+        let recovery = LockedValue<Result<String, Error>?>(nil)
+        let deletion = LockedValue<Result<HubDataRemovalReport, Error>?>(nil)
         let owner = makeLifecycleToken()
-        recorder.recoverAfterPause(owner: owner) { recovery = $0 }
+        recorder.recoverAfterPause(owner: owner) { value in recovery.withValue { $0 = value } }
         recorder.releaseRestartRecord(owner: owner)
-        recorder.deleteHubAndData(owner: owner) { deletion = $0 }
-        guard case let .failure(recoveryError)? = recovery,
-              case let .failure(deletionError)? = deletion else {
+        recorder.deleteHubAndData(owner: owner) { value in deletion.withValue { $0 = value } }
+        guard case let .failure(recoveryError)? = recovery.value,
+              case let .failure(deletionError)? = deletion.value else {
             XCTFail("the preview recorder must refuse recovery and deletion")
             return
         }
@@ -102,9 +102,9 @@ final class HubPreviewCatalogTests: XCTestCase {
         XCTAssertEqual(deletionError.localizedDescription, HubActionError.preview.localizedDescription)
         XCTAssertEqual(recorder.calls, [.recoverAfterPause, .releaseRestartRecord, .deleteHubAndData])
         XCTAssertFalse(recorder.restartDutyOutstanding)
-        var settled = false
-        recorder.whenRestartDutySettled { settled = true }
-        XCTAssertTrue(settled, "the preview settles immediately")
+        let settled = LockedValue(false)
+        recorder.whenRestartDutySettled { settled.withValue { $0 = true } }
+        XCTAssertTrue(settled.value, "the preview settles immediately")
     }
 
     private func assertInertFixture(_ snapshot: HubSnapshot,
@@ -217,7 +217,7 @@ final class HubPreviewLogRecorder: HubAppLogging, @unchecked Sendable {
 }
 
 @MainActor
-final class HubPreviewAlertRecorder: HubAlertPresenting {
+final class HubPreviewAlertRecorder: @MainActor HubAlertPresenting {
     private(set) var errorPresentations = 0
     private(set) var informationPresentations = 0
     private(set) var responseRequests = 0

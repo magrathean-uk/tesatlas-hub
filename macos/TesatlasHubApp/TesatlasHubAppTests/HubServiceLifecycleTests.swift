@@ -13,31 +13,31 @@ final class HubServiceLifecycleTests: XCTestCase {
     // MARK: - launchctl adapter
 
     func testDefaultLaunchctlRunnerRefusesUnderXCTestWithoutSpawning() {
-        var spawns = 0
-        let runner = HubLaunchctlRunner(spawn: { _, _ in spawns += 1 })
-        var result: Result<String, Error>?
-        runner.run(arguments: ["print", "gui/501/x"], timeout: 30) { result = $0 }
-        guard case .failure? = result else { return XCTFail("a test host must not run launchctl") }
-        XCTAssertEqual(spawns, 0)
+        let spawns = LockedValue(0)
+        let runner = HubLaunchctlRunner(spawn: { _, _ in spawns.withValue { $0 += 1 } })
+        let result = LockedValue<Result<String, Error>?>(nil)
+        runner.run(arguments: ["print", "gui/501/x"], timeout: 30) { value in result.withValue { $0 = value } }
+        guard case .failure? = result.value else { return XCTFail("a test host must not run launchctl") }
+        XCTAssertEqual(spawns.value, 0)
     }
 
     func testDefaultLaunchctlRunnerForwardsBoundedDeadlineToSpawn() {
-        var recorded: [HubLaunchctlInvocation] = []
-        var completions: [(Result<String, Error>) -> Void] = []
-        var now: UInt64 = 5_000_000_000
+        let recorded = LockedValue<[HubLaunchctlInvocation]>([])
+        let completions = LockedValue<[@Sendable (Result<String, Error>) -> Void]>([])
+        let now = LockedValue<UInt64>(5_000_000_000)
         let runner = HubLaunchctlRunner(
-            spawn: { invocation, completion in recorded.append(invocation); completions.append(completion) },
+            spawn: { invocation, completion in recorded.withValue { $0.append(invocation) }; completions.withValue { $0.append(completion) } },
             environment: [:],
-            uptime: { now }
+            uptime: { now.value }
         )
         XCTAssertEqual(runner.cleanupReserve, 1.0, accuracy: 0.0001)
 
-        var outcomes: [Result<String, Error>] = []
-        runner.run(arguments: ["print", "S"], timeout: 30) { outcomes.append($0) }
+        let outcomes = LockedValue<[Result<String, Error>]>([])
+        runner.run(arguments: ["print", "S"], timeout: 30) { value in outcomes.withValue { $0.append(value) } }
         // The spawn runs later (queue delay); the deadline must not renew.
-        now += 7_000_000_000
-        runner.run(arguments: ["enable", "S"], timeout: 12.5) { outcomes.append($0) }
-        let first = recorded[0]
+        now.withValue { $0 += 7_000_000_000 }
+        runner.run(arguments: ["enable", "S"], timeout: 12.5) { value in outcomes.withValue { $0.append(value) } }
+        let first = recorded.value[0]
         XCTAssertEqual(first.executable, URL(fileURLWithPath: "/bin/launchctl"))
         XCTAssertEqual(first.arguments, ["print", "S"])
         XCTAssertEqual(first.waitLimit, 29, accuracy: 0.0001)
@@ -46,7 +46,7 @@ final class HubServiceLifecycleTests: XCTestCase {
         XCTAssertEqual(first.waitDeadlineUptimeNanoseconds, 5_000_000_000 + 29_000_000_000)
         XCTAssertEqual(first.finalDeadlineUptimeNanoseconds, 5_000_000_000 + 30_000_000_000,
                        "the whole budget (wait plus cleanup) ends at entry plus the caller's timeout")
-        let second = recorded[1]
+        let second = recorded.value[1]
         XCTAssertEqual(second.waitLimit, 11.5, accuracy: 0.0001)
         XCTAssertEqual(second.waitDeadlineUptimeNanoseconds, 12_000_000_000 + 11_500_000_000,
                        "the deadline is fixed at adapter entry")
@@ -54,17 +54,17 @@ final class HubServiceLifecycleTests: XCTestCase {
 
         // At or below the cleanup reserve nothing is spawned.
         for timeout in [1.0, 0.5, 0.0, -3.0] {
-            runner.run(arguments: ["print", "S"], timeout: timeout) { outcomes.append($0) }
+            runner.run(arguments: ["print", "S"], timeout: timeout) { value in outcomes.withValue { $0.append(value) } }
         }
-        XCTAssertEqual(recorded.count, 2)
-        XCTAssertEqual(outcomes.count, 4)
-        for outcome in outcomes {
+        XCTAssertEqual(recorded.value.count, 2)
+        XCTAssertEqual(outcomes.value.count, 4)
+        for outcome in outcomes.value {
             guard case let .failure(error) = outcome, case HubActionError.commandTimedOut = error else {
                 return XCTFail("a budget at or below the reserve is a timeout without a spawn")
             }
         }
-        completions[0](.success("a")); completions[0](.success("b"))
-        XCTAssertEqual(outcomes.count, 5, "an adapter completion is delivered once")
+        completions.value[0](.success("a")); completions.value[0](.success("b"))
+        XCTAssertEqual(outcomes.value.count, 5, "an adapter completion is delivered once")
     }
 
     // MARK: - Run limit on an injected clock
@@ -308,7 +308,7 @@ final class HubServiceLifecycleTests: XCTestCase {
         // The wait deadline is already behind us: the child is never started.
         let process = Process()
         let finished = expectation(description: "refused")
-        var outcome: Result<String, Error>?
+        let outcome = LockedValue<Result<String, Error>?>(nil)
         let past = DispatchTime(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds - 1_000_000_000)
         HubProcessExecutor.run(
             executable: URL(fileURLWithPath: "/bin/sleep"),
@@ -319,11 +319,11 @@ final class HubServiceLifecycleTests: XCTestCase {
             terminationGrace: 0.05,
             outputDrainTimeout: 0.05,
             processFactory: { process }
-        ) { result in outcome = result; finished.fulfill() }
+        ) { result in outcome.withValue { $0 = result }; finished.fulfill() }
         wait(for: [finished], timeout: 5)
         defer { Self.killSurvivor(process) }
-        guard case let .failure(error)? = outcome, case HubActionError.commandTimedOut = error else {
-            return XCTFail("an expired spawn is a timeout: \(String(describing: outcome))")
+        guard case let .failure(error)? = outcome.value, case HubActionError.commandTimedOut = error else {
+            return XCTFail("an expired spawn is a timeout: \(String(describing: outcome.value))")
         }
         XCTAssertEqual(process.processIdentifier, 0, "no child may be started after the deadline")
     }
@@ -463,24 +463,24 @@ final class HubServiceLifecycleTests: XCTestCase {
     func testQuiescenceIsReachedOnlyWhenTheChildIsReapedAndWaitersRunOnce() {
         let idle = HubChildQuiescence()
         XCTAssertTrue(idle.isQuiescent, "no child was ever started")
-        var calls = 0
-        idle.whenQuiescent { calls += 1 }
-        XCTAssertEqual(calls, 1, "an already quiescent state calls back at once")
+        let calls = LockedValue(0)
+        idle.whenQuiescent { calls.withValue { $0 += 1 } }
+        XCTAssertEqual(calls.value, 1, "an already quiescent state calls back at once")
 
         let quiescence = HubChildQuiescence()
         quiescence.childMayRun()
-        var order: [String] = []
-        quiescence.whenQuiescent { order.append("first") }
-        quiescence.whenQuiescent { order.append("second") }
+        let order = LockedValue<[String]>([])
+        quiescence.whenQuiescent { order.withValue { $0.append("first") } }
+        quiescence.whenQuiescent { order.withValue { $0.append("second") } }
         XCTAssertFalse(quiescence.isQuiescent, "a launched child may still write")
-        XCTAssertEqual(order, [])
+        XCTAssertEqual(order.value, [])
         quiescence.childReaped()
         XCTAssertTrue(quiescence.isQuiescent)
-        XCTAssertEqual(order, ["first", "second"], "each waiter runs once, in order")
+        XCTAssertEqual(order.value, ["first", "second"], "each waiter runs once, in order")
         quiescence.childReaped()
-        XCTAssertEqual(order, ["first", "second"], "a repeated event runs nobody again")
-        quiescence.whenQuiescent { order.append("late") }
-        XCTAssertEqual(order, ["first", "second", "late"])
+        XCTAssertEqual(order.value, ["first", "second"], "a repeated event runs nobody again")
+        quiescence.whenQuiescent { order.withValue { $0.append("late") } }
+        XCTAssertEqual(order.value, ["first", "second", "late"])
     }
 
     func testExecutorSpawnFailureIsAPlainFailureBecauseNoChildExists() {
@@ -742,12 +742,12 @@ final class HubServiceLifecycleTests: XCTestCase {
             for action in ["stop", "restart"] {
                 let rig = LifecycleRig(loaded: true)
                 rig.launchctl.unloadDelay = seconds
-                var result: Result<String, Error>?
-                rig.start(action) { result = $0 }
+                let result = LockedValue<Result<String, Error>?>(nil)
+                rig.start(action) { value in result.withValue { $0 = value } }
                 rig.scheduler.advance(by: seconds - 1)
-                XCTAssertNil(result, "\(action) must still be waiting at \(seconds - 1) s")
+                XCTAssertNil(result.value, "\(action) must still be waiting at \(seconds - 1) s")
                 rig.scheduler.advance(by: 2)
-                guard case .success? = result else { return XCTFail("\(action) at \(seconds) s: \(String(describing: result))") }
+                guard case .success? = result.value else { return XCTFail("\(action) at \(seconds) s: \(String(describing: result.value))") }
             }
         }
     }
@@ -755,12 +755,12 @@ final class HubServiceLifecycleTests: XCTestCase {
     func testUnloadPollFailsAt300SecondsWithStopMessage() {
         let rig = LifecycleRig(loaded: true)
         rig.launchctl.unloadDelay = .infinity
-        var result: Result<String, Error>?
-        rig.start("stop") { result = $0 }
+        let result = LockedValue<Result<String, Error>?>(nil)
+        rig.start("stop") { value in result.withValue { $0 = value } }
         rig.scheduler.advance(by: 299)
-        XCTAssertNil(result)
+        XCTAssertNil(result.value)
         rig.scheduler.advance(by: 2)
-        guard case let .failure(error)? = result else { return XCTFail("the deadline must fail the stop") }
+        guard case let .failure(error)? = result.value else { return XCTFail("the deadline must fail the stop") }
         XCTAssertTrue(error.localizedDescription.contains("Hub service did not finish stopping."))
         XCTAssertTrue(error.localizedDescription.contains("will not start at login"),
                       "an intentional stop says the Hub is already disabled")
@@ -769,10 +769,10 @@ final class HubServiceLifecycleTests: XCTestCase {
         // A pause has no login sentence.
         let pause = LifecycleRig(loaded: true)
         pause.launchctl.unloadDelay = .infinity
-        var pauseResult: Result<String, Error>?
-        pause.start("pause") { pauseResult = $0 }
+        let pauseResult = LockedValue<Result<String, Error>?>(nil)
+        pause.start("pause") { value in pauseResult.withValue { $0 = value } }
         pause.scheduler.advance(by: 301)
-        guard case let .failure(pauseError)? = pauseResult else { return XCTFail("pause deadline") }
+        guard case let .failure(pauseError)? = pauseResult.value else { return XCTFail("pause deadline") }
         XCTAssertFalse(pauseError.localizedDescription.contains("login"))
     }
 
@@ -783,15 +783,15 @@ final class HubServiceLifecycleTests: XCTestCase {
         let start = rig.clock.now
         rig.launchctl.unloadDelay = .infinity
         rig.launchctl.elapse = { arguments in arguments.first == "print" && rig.launchctl.calls.count == 1 ? 100 : 0 }
-        var result: Result<String, Error>?
-        var failedAt: TimeInterval = 0
-        rig.start("pause") { result = $0; failedAt = rig.clock.now }
+        let result = LockedValue<Result<String, Error>?>(nil)
+        let failedAt = LockedValue<TimeInterval>(0)
+        rig.start("pause") { value in result.withValue { $0 = value }; failedAt.withValue { $0 = rig.clock.now } }
         rig.scheduler.advance(by: 450)
-        guard case let .failure(error)? = result else { return XCTFail("the poll must end at the share") }
+        guard case let .failure(error)? = result.value else { return XCTFail("the poll must end at the share") }
         XCTAssertTrue(error.localizedDescription.contains("Hub service did not finish stopping."),
                       "the poll itself reports the deadline, not a command time-out: \(error.localizedDescription)")
-        XCTAssertGreaterThanOrEqual(failedAt - start, 389)
-        XCTAssertLessThan(failedAt - start, 392, "the poll ended at the 390 s share, not at 100 + 300 s")
+        XCTAssertGreaterThanOrEqual(failedAt.value - start, 389)
+        XCTAssertLessThan(failedAt.value - start, 392, "the poll ended at the 390 s share, not at 100 + 300 s")
     }
 
     func testPollSpacingIsTenthSecondThenOneSecond() {
@@ -892,10 +892,10 @@ final class HubServiceLifecycleTests: XCTestCase {
             for recoveryFindsLoaded in [false, true] {
                 let label = "\(duty) \(action) recoveryLoaded=\(recoveryFindsLoaded)"
                 let rig = dutyRig(duty, action: action, recoveryFindsLoaded: recoveryFindsLoaded)
-                var result: Result<String, Error>?
-                rig.start(action) { result = $0 }
+                let result = LockedValue<Result<String, Error>?>(nil)
+                rig.start(action) { value in result.withValue { $0 = value } }
                 rig.scheduler.advance(by: 400)
-                guard case let .failure(error)? = result else {
+                guard case let .failure(error)? = result.value else {
                     XCTFail("\(label): expected the original failure", file: file, line: line)
                     continue
                 }
@@ -941,10 +941,10 @@ final class HubServiceLifecycleTests: XCTestCase {
         rig.launchctl.override = { arguments, index in
             arguments.first == "print" && index == 2 ? .result(.failure(LifecycleRig.unloadedFailure)) : nil
         }
-        var result: Result<String, Error>?
-        rig.start("restart") { result = $0 }
+        let result = LockedValue<Result<String, Error>?>(nil)
+        rig.start("restart") { value in result.withValue { $0 = value } }
         rig.scheduler.advance(by: 5)
-        guard case let .failure(error)? = result, let report = error as? HubServiceRestartReport else {
+        guard case let .failure(error)? = result.value, let report = error as? HubServiceRestartReport else {
             return XCTFail("expected a restart report")
         }
         XCTAssertTrue(report.isUnconfirmed)
@@ -986,11 +986,11 @@ final class HubServiceLifecycleTests: XCTestCase {
             if calls <= 3 { return 30 }
             return rig.clock.now >= start + 389 ? 30 : 0
         }
-        var result: Result<String, Error>?
-        rig.start("restart") { result = $0 }
+        let result = LockedValue<Result<String, Error>?>(nil)
+        rig.start("restart") { value in result.withValue { $0 = value } }
         rig.scheduler.advance(by: 700)
-        guard case let .failure(error)? = result, error is HubServiceRestartReport else {
-            return XCTFail("expected a failed restart with a recovery report: \(String(describing: result))")
+        guard case let .failure(error)? = result.value, error is HubServiceRestartReport else {
+            return XCTFail("expected a failed restart with a recovery report: \(String(describing: result.value))")
         }
         let calls = rig.launchctl.calls
         XCTAssertEqual(calls.prefix(3).map { $0.arguments.first }, ["print", "enable", "bootout"])
@@ -1055,14 +1055,14 @@ final class HubServiceLifecycleTests: XCTestCase {
     func testCompletionRunsExactlyOnceAfterRecovery() {
         let rig = LifecycleRig(loaded: true)
         rig.launchctl.failNext("bootout", with: HubActionError.commandFailed("bootout failed"))
-        var order: [String] = []
+        let order = LockedValue<[String]>([])
         rig.controller.run(arguments: ["service", "restart"], owner: rig.owner) { _ in
-            order.append("completion@\(rig.launchctlEvents.count)")
+            order.withValue { $0.append("completion@\(rig.launchctlEvents.count)") }
         }
-        XCTAssertEqual(order.count, 1)
+        XCTAssertEqual(order.value.count, 1)
         // The completion saw the whole recovery: print, kickstart -k, print after the failure.
         XCTAssertEqual(rig.launchctlEvents.suffix(3), ["print", "kickstart -k", "print"])
-        XCTAssertEqual(order, ["completion@\(rig.launchctlEvents.count)"])
+        XCTAssertEqual(order.value, ["completion@\(rig.launchctlEvents.count)"])
     }
 
     func testPauseRecordLifecycle() {
@@ -1143,17 +1143,17 @@ final class HubServiceLifecycleTests: XCTestCase {
     func testReleaseRestartRecordClearsWithoutACommand() {
         let rig = LifecycleRig(loaded: true)
         _ = rig.run("pause")
-        var settled = 0
-        rig.controller.whenRestartDutySettled { settled += 1 }
-        XCTAssertEqual(settled, 0)
+        let settled = LockedValue(0)
+        rig.controller.whenRestartDutySettled { settled.withValue { $0 += 1 } }
+        XCTAssertEqual(settled.value, 0)
         rig.events.removeAll()
         rig.controller.releaseRestartRecord(owner: rig.owner)
-        XCTAssertEqual(settled, 1)
+        XCTAssertEqual(settled.value, 1)
         XCTAssertFalse(rig.controller.restartDutyOutstanding)
         XCTAssertEqual(rig.events, [])
-        var immediately = 0
-        rig.controller.whenRestartDutySettled { immediately += 1 }
-        XCTAssertEqual(immediately, 1)
+        let immediately = LockedValue(0)
+        rig.controller.whenRestartDutySettled { immediately.withValue { $0 += 1 } }
+        XCTAssertEqual(immediately.value, 1)
     }
 
     func testUnconfirmedRecoveryReportsByRefreshedStatus() throws {
@@ -1253,10 +1253,10 @@ final class HubServiceLifecycleTests: XCTestCase {
         // deadline
         let deadline = LifecycleRig(loaded: true)
         deadline.launchctl.unloadDelay = .infinity
-        var result: Result<HubDataRemovalReport, Error>?
-        deadline.startDelete { result = $0 }
+        let result = LockedValue<Result<HubDataRemovalReport, Error>?>(nil)
+        deadline.startDelete { value in result.withValue { $0 = value } }
         deadline.scheduler.advance(by: 301)
-        guard case let .failure(deadlineError)? = result else { return XCTFail("deadline") }
+        guard case let .failure(deadlineError)? = result.value else { return XCTFail("deadline") }
         XCTAssertTrue(deadlineError.localizedDescription.contains("Hub service did not finish stopping."))
         XCTAssertTrue(deadlineError.localizedDescription.contains("Nothing was deleted. The Hub will not start at login. Try again in a few minutes."))
         for rig in [disable, bootout, deadline] {
@@ -1335,11 +1335,11 @@ final class HubServiceLifecycleTests: XCTestCase {
             let rig = LifecycleRig(loaded: scenario.loaded)
             rig.agent.change = scenario.change
             rig.agent.installed = true
-            var outcome: HubReconcileOutcome?
-            rig.controller.reconcile(owner: rig.owner, ensure: { try rig.agent.ensureInstalled(requireConfig: false) }) { outcome = $0 }
+            let outcome = LockedValue<HubReconcileOutcome?>(nil)
+            rig.controller.reconcile(owner: rig.owner, ensure: { try rig.agent.ensureInstalled(requireConfig: false) }) { value in outcome.withValue { $0 = value } }
             rig.scheduler.advance(by: 0)
-            guard case .completed? = outcome else {
-                XCTFail("reconcile completes: \(String(describing: outcome)) for \(scenario)")
+            guard case .completed? = outcome.value else {
+                XCTFail("reconcile completes: \(String(describing: outcome.value)) for \(scenario)")
                 continue
             }
             let starts = rig.launchctlEvents.filter { $0 == "bootstrap" || $0.hasPrefix("kickstart") }
@@ -1370,14 +1370,14 @@ final class HubServiceLifecycleTests: XCTestCase {
         waitUntilHeld(held)
         XCTAssertNotNil(held.pending, "the restart must have reached its bootout")
 
-        var deleteResult: Result<HubDataRemovalReport, Error>?
-        rig.startDelete { deleteResult = $0 }
-        XCTAssertNil(deleteResult, "Delete waits for the restart that is already in flight")
+        let deleteResult = LockedValue<Result<HubDataRemovalReport, Error>?>(nil)
+        rig.startDelete { value in deleteResult.withValue { $0 = value } }
+        XCTAssertNil(deleteResult.value, "Delete waits for the restart that is already in flight")
         XCTAssertFalse(rig.launchctlEvents.contains("disable"), "no Delete command while the restart is in flight")
 
         held.complete(.failure(HubActionError.commandFailed("bootout failed")))
         wait(for: [reconciled], timeout: 5)
-        guard case .success? = deleteResult else { return XCTFail("Delete failed: \(String(describing: deleteResult))") }
+        guard case .success? = deleteResult.value else { return XCTFail("Delete failed: \(String(describing: deleteResult.value))") }
         XCTAssertEqual(loadedWhenDataWasRemoved, [false], "the job is unloaded when the data is removed")
         XCTAssertFalse(rig.launchctl.loaded, "the job stays unloaded afterwards")
         let afterRemoval = Array(rig.launchctlEvents.dropFirst(max(0, commandsBeforeDataRemoval)))
@@ -1416,18 +1416,18 @@ final class HubServiceLifecycleTests: XCTestCase {
     func testLifecycleOperationsRunOneAtATimeInSubmissionOrder() {
         let rig = LifecycleRig(loaded: true)
         let held = rig.launchctl.holdNext("bootout")
-        var order: [String] = []
-        rig.start("restart") { _ in order.append("restart") }
+        let order = LockedValue<[String]>([])
+        rig.start("restart") { _ in order.withValue { $0.append("restart") } }
         XCTAssertNotNil(held.pending, "the restart is in flight at its bootout")
         let inFlight = rig.launchctlEvents
-        rig.start("stop") { _ in order.append("stop") }
-        rig.start("pause") { _ in order.append("pause") }
+        rig.start("stop") { _ in order.withValue { $0.append("stop") } }
+        rig.start("pause") { _ in order.withValue { $0.append("pause") } }
         XCTAssertEqual(rig.launchctlEvents, inFlight,
                        "a queued operation issues no command while an earlier one is in flight")
-        XCTAssertEqual(order, [])
+        XCTAssertEqual(order.value, [])
 
         held.complete(.failure(HubActionError.commandFailed("bootout failed")))
-        XCTAssertEqual(order, ["restart", "stop", "pause"], "operations complete in submission order")
+        XCTAssertEqual(order.value, ["restart", "stop", "pause"], "operations complete in submission order")
         let commands = rig.launchctlEvents
         let restartEnd = commands.firstIndex(of: "disable")
         XCTAssertNotNil(restartEnd)
@@ -1575,33 +1575,58 @@ final class HubServiceLifecycleTests: XCTestCase {
 
 // MARK: - Scripted collaborators
 
-final class ManualClock {
-    var now: TimeInterval = 10_000
+final class ManualClock: Sendable {
+    private let stored = LockedValue<TimeInterval>(10_000)
+    var now: TimeInterval {
+        get { stored.value }
+        set { stored.withValue { $0 = newValue } }
+    }
 }
 
-final class ManualScheduler {
+final class ManualScheduler: Sendable {
+    private struct Action: Sendable {
+        let due: TimeInterval
+        let sequence: Int
+        let run: @Sendable () -> Void
+    }
+    private struct State: Sendable {
+        var pending: [Action] = []
+        var sequence = 0
+        var delays: [TimeInterval] = []
+    }
     private let clock: ManualClock
-    private var pending: [(due: TimeInterval, sequence: Int, action: () -> Void)] = []
-    private var sequence = 0
-    private(set) var delays: [TimeInterval] = []
+    private let state = LockedValue(State())
+    var delays: [TimeInterval] { state.value.delays }
 
     init(clock: ManualClock) { self.clock = clock }
 
     func schedule(_ delay: TimeInterval, _ action: @escaping @Sendable () -> Void) {
-        delays.append(delay)
-        sequence += 1
-        pending.append((clock.now + delay, sequence, action))
+        let due = clock.now + delay
+        state.withValue {
+            $0.delays.append(delay)
+            $0.sequence += 1
+            $0.pending.append(Action(due: due, sequence: $0.sequence, run: action))
+        }
     }
 
     /// Runs everything due within `seconds` of fake time, in order, moving the clock.
     func advance(by seconds: TimeInterval) {
         let target = clock.now + seconds
-        while let next = pending.filter({ $0.due <= target }).min(by: { ($0.due, $0.sequence) < ($1.due, $1.sequence) }) {
-            pending.removeAll { $0.sequence == next.sequence }
+        while let next = takeNext(dueBy: target) {
             clock.now = max(clock.now, next.due)
-            next.action()
+            next.run()
         }
         clock.now = max(clock.now, target)
+    }
+
+    /// Removes the earliest due action, so it runs outside the lock.
+    private func takeNext(dueBy target: TimeInterval) -> Action? {
+        state.withValue { state in
+            guard let next = state.pending.filter({ $0.due <= target })
+                .min(by: { ($0.due, $0.sequence) < ($1.due, $1.sequence) }) else { return nil }
+            state.pending.removeAll { $0.sequence == next.sequence }
+            return next
+        }
     }
 }
 
@@ -1668,22 +1693,25 @@ final class FakeRemover: HubDataRemoving, @unchecked Sendable {
     }
 }
 
-final class LifecycleEvents {
-    private let lock = NSLock()
-    private var values: [String] = []
-    var all: [String] {
-        lock.lock(); defer { lock.unlock() }; return values
-    }
-    func append(_ value: String) { lock.lock(); values.append(value); lock.unlock() }
-    func removeAll() { lock.lock(); values.removeAll(); lock.unlock() }
+final class LifecycleEvents: Sendable {
+    private let values = LockedValue<[String]>([])
+    var all: [String] { values.value }
+    func append(_ value: String) { values.withValue { $0.append(value) } }
+    func removeAll() { values.withValue { $0.removeAll() } }
 }
 
 /// A held launchctl answer the test completes by hand.
-final class HeldLaunchctlCall {
-    fileprivate(set) var pending: ((Result<String, Error>) -> Void)?
+final class HeldLaunchctlCall: Sendable {
+    private let held = LockedValue<(@Sendable (Result<String, Error>) -> Void)?>(nil)
+    var pending: (@Sendable (Result<String, Error>) -> Void)? { held.value }
+    fileprivate func hold(_ completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+        held.withValue { $0 = completion }
+    }
     func complete(_ result: Result<String, Error>) {
-        let completion = pending
-        pending = nil
+        let completion = held.withValue { stored in
+            defer { stored = nil }
+            return stored
+        }
         completion?(result)
     }
 }
@@ -1733,13 +1761,13 @@ final class FakeLaunchctl: HubLaunchctlRunning, @unchecked Sendable {
         let ordinal = calls.filter { $0.arguments.first == name }.count - 1
         if let elapse { clock.now += elapse(arguments) }
         if let held = holds.removeValue(forKey: name) {
-            held.pending = completion
+            held.hold(completion)
             return
         }
         if let behavior = override?(arguments, ordinal) {
             switch behavior {
             case let .result(result): completion(result)
-            case let .hold(held): held.pending = completion
+            case let .hold(held): held.hold(completion)
             }
             return
         }
@@ -1769,7 +1797,7 @@ final class FakeLaunchctl: HubLaunchctlRunning, @unchecked Sendable {
 
 /// A controller over scripted collaborators, a manual clock and scheduler and a
 /// synchronous executor: every step runs inline unless a launchctl call is held.
-final class LifecycleRig {
+final class LifecycleRig: Sendable {
     static var unloadedFailure: Error {
         HubActionError.commandExited(113, "Could not find service \"com.tesatlas.hub\" in domain for user gui: \(getuid())")
     }
@@ -1780,10 +1808,19 @@ final class LifecycleRig {
     let agent: FakeLaunchAgent
     let launchctl: FakeLaunchctl
     let remover: FakeRemover
-    var preflightResult: Result<String, Error> = .success("")
-    private(set) var completionCount = 0
-    private(set) var completedAt: TimeInterval = 0
-    private(set) var controller: LaunchctlServiceController!
+    private struct State: Sendable {
+        var preflightResult: Result<String, Error> = .success("")
+        var completionCount = 0
+        var completedAt: TimeInterval = 0
+    }
+    private let state = LockedValue(State())
+    var preflightResult: Result<String, Error> {
+        get { state.value.preflightResult }
+        set { state.withValue { $0.preflightResult = newValue } }
+    }
+    var completionCount: Int { state.value.completionCount }
+    var completedAt: TimeInterval { state.value.completedAt }
+    let controller: LaunchctlServiceController
     /// The owner of every operation the rig starts; `otherOwner()` makes a second one.
     let owner = makeLifecycleToken(.start)
     func otherOwner(_ family: HubLifecycleFamily = .diagnostics) -> HubLifecycleToken { makeLifecycleToken(family) }
@@ -1796,18 +1833,20 @@ final class LifecycleRig {
         launchctl = FakeLaunchctl(events: recorder, clock: clock, loaded: loaded)
         remover = FakeRemover(events: recorder)
         let inline: @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
+        // Locals, so the callbacks capture the parts and not the rig under construction.
+        let (recorder, state, clock, scheduler) = (self.recorder, self.state, self.clock, self.scheduler)
         controller = LaunchctlServiceController(
             agent: agent,
             launchctl: launchctl,
-            preflight: { [unowned self] completion in
-                self.recorder.append("preflight")
-                completion(self.preflightResult)
+            preflight: { [unowned recorder, unowned state] completion in
+                recorder.append("preflight")
+                completion(state.value.preflightResult)
             },
             dataRemover: remover,
             uid: getuid(),
             plist: URL(fileURLWithPath: "/fixture/Library/LaunchAgents/com.tesatlas.hub.plist"),
-            clock: { [unowned self] in self.clock.now },
-            schedule: { [unowned self] delay, action in self.scheduler.schedule(delay, action) },
+            clock: { [unowned clock] in clock.now },
+            schedule: { [unowned scheduler] delay, action in scheduler.schedule(delay, action) },
             executor: realQueue ? nil : inline
         )
     }
@@ -1824,33 +1863,36 @@ final class LifecycleRig {
 
     @discardableResult
     func run(_ action: String) -> Result<String, Error>? {
-        var result: Result<String, Error>?
-        start(action) { result = $0 }
+        let result = LockedValue<Result<String, Error>?>(nil)
+        start(action) { value in result.withValue { $0 = value } }
         scheduler.advance(by: 0)
-        return result
+        return result.value
     }
 
     func start(_ action: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         controller.run(arguments: ["service", action], owner: owner) { [self] result in
-            completionCount += 1
-            completedAt = clock.now
+            let now = clock.now
+            state.withValue {
+                $0.completionCount += 1
+                $0.completedAt = now
+            }
             completion(result)
         }
     }
 
     @discardableResult
     func recover() -> Result<String, Error>? {
-        var result: Result<String, Error>?
-        controller.recoverAfterPause(owner: owner) { result = $0 }
-        return result
+        let result = LockedValue<Result<String, Error>?>(nil)
+        controller.recoverAfterPause(owner: owner) { value in result.withValue { $0 = value } }
+        return result.value
     }
 
     @discardableResult
     func deleteHubAndData() -> Result<HubDataRemovalReport, Error>? {
-        var result: Result<HubDataRemovalReport, Error>?
-        startDelete { result = $0 }
+        let result = LockedValue<Result<HubDataRemovalReport, Error>?>(nil)
+        startDelete { value in result.withValue { $0 = value } }
         scheduler.advance(by: 0)
-        return result
+        return result.value
     }
 
     func startDelete(_ completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {

@@ -26,14 +26,14 @@ final class HubOwedRestartTests: XCTestCase {
     private var config: URL { home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml") }
     private var owed: HubOwedRestart { HubOwedRestart(config: config) }
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         home = HubTestScratch.fixtureRoot("owed-restart")
         try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "data_dir = \"/tmp/hub\"\n[geocoder]\nenabled = false\n".write(to: config, atomically: true, encoding: .utf8)
         rig = LifecycleRig(loaded: true)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: home)
         rig = nil
     }

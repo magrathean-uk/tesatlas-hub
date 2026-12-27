@@ -826,9 +826,9 @@ final class SourceTakeoverFlowTests: XCTestCase {
         for host in ["127.0.0.1", "192.168.20.5"] {
             let content = "bind = '\(host):21446'\n[tls]\npublic_url = 'https://\(host):21446'\ncertificate_path = '\(certificate.path)'\nprivate_key_path = '/deliberately-unread-private-key'\n"
             try Data(content.utf8).write(to: config)
-            var requests = 0
+            let requests = LockedValue(0)
             SignInHealthURLProtocol.handler = { request in
-                requests += 1
+                requests.withValue { $0 += 1 }
                 XCTAssertEqual(request.url?.absoluteString, "https://\(host):21446/healthz")
                 return 200
             }
@@ -845,7 +845,7 @@ final class SourceTakeoverFlowTests: XCTestCase {
             }
             wait(for: [done], timeout: 3)
             signIn.cancel()
-            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(requests.value, 1)
             XCTAssertEqual(fixture.runner.calls.filter { $0.arguments.contains("window") }.count,
                 host == "127.0.0.1" ? 1 : 2)
         }
@@ -888,11 +888,10 @@ final class SourceTakeoverFlowTests: XCTestCase {
 
 // MARK: - Fixture
 
-private final class Events {
-    private let lock = NSLock()
-    private var items: [String] = []
-    func append(_ item: String) { lock.lock(); items.append(item); lock.unlock() }
-    var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+private final class Events: Sendable {
+    private let items = LockedValue<[String]>([])
+    func append(_ item: String) { items.withValue { $0.append(item) } }
+    var all: [String] { items.value }
 }
 
 /// The M09-T04 contract, faked: `take-over-source-token` answers from `takeoverResults`.
@@ -974,23 +973,38 @@ private final class TakeoverRunner: HubCommandRunning, @unchecked Sendable {
     }
 }
 
-private final class StopChecks {
+private final class StopChecks: Sendable {
+    private struct State: Sendable {
+        var results: [Result<SourceRunState, Error>] = []
+        var requests: [HubSourceStopCheckRequest] = []
+        var holdAfterImport = false
+        var heldAnswer: (@Sendable () -> Void)?
+    }
     private let events: Events
-    var results: [Result<SourceRunState, Error>] = []
-    private(set) var requests: [HubSourceStopCheckRequest] = []
+    private let state = LockedValue(State())
+    var results: [Result<SourceRunState, Error>] {
+        get { state.value.results }
+        set { state.withValue { $0.results = newValue } }
+    }
+    var requests: [HubSourceStopCheckRequest] { state.value.requests }
     /// Holds the check that follows the import until the test releases it.
-    var holdAfterImport = false
-    private(set) var heldAnswer: (() -> Void)?
+    var holdAfterImport: Bool {
+        get { state.value.holdAfterImport }
+        set { state.withValue { $0.holdAfterImport = newValue } }
+    }
+    var heldAnswer: (@Sendable () -> Void)? { state.value.heldAnswer }
 
     init(events: Events) { self.events = events }
 
     var checker: HubSourceStopChecker {
         { [self] request, completion in
             events.append("stop-check")
-            requests.append(request)
-            let result = results.isEmpty ? .success(.stopped) : results.removeFirst()
+            let result = state.withValue { state -> Result<SourceRunState, Error> in
+                state.requests.append(request)
+                return state.results.isEmpty ? .success(.stopped) : state.results.removeFirst()
+            }
             if holdAfterImport, events.all.contains("migrate") {
-                heldAnswer = { completion(result) }
+                state.withValue { $0.heldAnswer = { completion(result) } }
                 return
             }
             DispatchQueue.global().async { completion(result) }
@@ -1021,18 +1035,34 @@ private final class TakeoverService: HubServiceControlling, @unchecked Sendable 
     func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
 }
 
+@MainActor
 private final class Fixture {
+    /// What the controller's injected callbacks read and change.
+    private struct Script: Sendable {
+        var connections = 0
+        var connectionFailures: [Error] = []
+        var passwordChecks: [Bool] = []
+        var healthSettings: URLSessionConfiguration?
+    }
+
     let home: URL
     let events = Events()
     let runner: TakeoverRunner
     let stops: StopChecks
     let service = TakeoverService()
     var controller: HubController!
-    var connections = 0
-    var connectionFailures: [Error] = []
-    var passwordChecks: [Bool] = []
-    var healthSettings: URLSessionConfiguration?
-    static let sshPassword = "synthetic-ssh-password-61b4"
+    private let script = LockedValue(Script())
+    var connections: Int { script.value.connections }
+    var connectionFailures: [Error] {
+        get { script.value.connectionFailures }
+        set { script.withValue { $0.connectionFailures = newValue } }
+    }
+    var passwordChecks: [Bool] { script.value.passwordChecks }
+    var healthSettings: URLSessionConfiguration? {
+        get { script.value.healthSettings }
+        set { script.withValue { $0.healthSettings = newValue } }
+    }
+    nonisolated static let sshPassword = "synthetic-ssh-password-61b4"
     var window: OnboardingWindowController!
 
     var folder: URL { home.appendingPathComponent("Library/Application Support/Tesatlas Hub", isDirectory: true) }
@@ -1062,23 +1092,26 @@ private final class Fixture {
                                    serviceRunner: service,
                                    homeDirectory: home,
                                    serviceInstalledOverride: false,
-                                   migrationConnector: { [unowned self] _, _, _, authentication, _, completion in
-                                       self.connections += 1
-                                       if case let .password(value) = authentication {
-                                           self.passwordChecks.append(value == Self.sshPassword)
+                                   migrationConnector: { [script] _, _, _, authentication, _, completion in
+                                       let failure = script.withValue { script -> Error? in
+                                           script.connections += 1
+                                           if case let .password(value) = authentication {
+                                               script.passwordChecks.append(value == Fixture.sshPassword)
+                                           }
+                                           return script.connectionFailures.isEmpty ? nil : script.connectionFailures.removeFirst()
                                        }
-                                       if !self.connectionFailures.isEmpty {
-                                           completion(.failure(self.connectionFailures.removeFirst()))
+                                       if let failure {
+                                           completion(.failure(failure))
                                            return
                                        }
                                        do { completion(.success(try Fixture.makeSession())) }
                                        catch { completion(.failure(error)) }
                                    },
                                    sourceStopChecker: stops.checker,
-                                   importedHistoryHealthCheck: { [unowned self] _, completion in
-                                       self.events.append("healthz")
-                                       if let settings = self.healthSettings {
-                                           HubController.waitForSignInHealth(configPath: self.controller.maintenanceConfigPath,
+                                   importedHistoryHealthCheck: { [events, script] configPath, completion in
+                                       events.append("healthz")
+                                       if let settings = script.value.healthSettings {
+                                           HubController.waitForSignInHealth(configPath: configPath,
                                                sessionConfiguration: settings, timeout: 0.2, completion: completion)
                                        } else { completion(.success(())) }
                                    })
@@ -1096,7 +1129,7 @@ private final class Fixture {
         window = OnboardingWindowController(controller: controller, resumeMigrationHandoverPhase: phase, onComplete: { _ in })
     }
 
-    static func makeSession() throws -> SourceServerImportSession {
+    nonisolated static func makeSession() throws -> SourceServerImportSession {
         let owner = try SourceImportDirectoryOwner.create(in: HubTestScratch.directory)
         let passwordFile = owner.directory.appendingPathComponent("postgres-password")
         try Data("fictional-db-password-91c2".utf8).write(to: passwordFile)
@@ -1106,7 +1139,7 @@ private final class Fixture {
                                          directoryOwner: owner)
     }
 
-    static func status(origin: String?, nextRefreshAt: Int64? = nil, progress: String = "none_sent") -> String {
+    nonisolated static func status(origin: String?, nextRefreshAt: Int64? = nil, progress: String = "none_sent") -> String {
         var legacy: [String: Any] = ["present": origin != nil, "storeState": "ok"]
         if let origin { legacy["origin"] = origin; legacy["refreshOwner"] = "hub"; legacy["refreshProgress"] = progress }
         else { legacy["refreshProgress"] = NSNull() }
@@ -1190,10 +1223,10 @@ private final class Fixture {
     }
 
     func refreshedAccount() throws -> String {
-        var account: String?
-        controller.refresh { account = $0.account }
-        try waitUntil { account != nil }
-        return account!
+        let account = LockedValue<String?>(nil)
+        controller.refresh { value in account.withValue { $0 = value.account } }
+        try waitUntil { account.value != nil }
+        return account.value!
     }
 
     func anyFileUnderHomeContains(_ needle: String) throws -> Bool {
@@ -1221,6 +1254,7 @@ private final class Fixture {
 }
 
 /// Reads what the onboarding window currently shows.
+@MainActor
 private struct PageReader {
     let window: OnboardingWindowController
     init(_ window: OnboardingWindowController) { self.window = window }
@@ -1294,7 +1328,7 @@ private enum StopCheckScriptHarness {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
         }
         let done = DispatchSemaphore(value: 0)
-        var outcome: Result<String, Error>?
+        let outcome = LockedValue<Result<String, Error>?>(nil)
         HubProcessExecutor.run(executable: SourceScriptShell.executable,
                                arguments: SourceScriptShell.arguments(scriptFile: root.appendingPathComponent("script.sh")),
                                stdin: discovery ? SourceDiscovery.script : SourceStopCheck.script,
@@ -1304,12 +1338,12 @@ private enum StopCheckScriptHarness {
                                    "TESATLAS_USE_SUDO": "0"
                                ],
                                maximumOutputBytes: 64 * 1024, timeout: 30) { result in
-            outcome = result
+            outcome.withValue { $0 = result }
             done.signal()
         }
         XCTAssertEqual(done.wait(timeout: .now() + 35), .success)
         let status: Int32, output: String
-        switch outcome {
+        switch outcome.value {
         case let .success(text)?: status = 0; output = text
         case let .failure(HubActionError.commandExited(code, text))?: status = code; output = text
         case let .failure(error)?: throw error
@@ -1358,8 +1392,16 @@ reject()
 /// Delivers a synthetic HTTP response only after the production endpoint and
 /// certificate reader have run. No socket, TLS handshake or Keychain call occurs.
 private final class SignInHealthURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) -> Int)?
-    static var body = Data("ok".utf8)
+    private static let storedHandler = LockedValue<(@Sendable (URLRequest) -> Int)?>(nil)
+    private static let storedBody = LockedValue(Data("ok".utf8))
+    static var handler: (@Sendable (URLRequest) -> Int)? {
+        get { storedHandler.value }
+        set { storedHandler.withValue { $0 = newValue } }
+    }
+    static var body: Data {
+        get { storedBody.value }
+        set { storedBody.withValue { $0 = newValue } }
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {

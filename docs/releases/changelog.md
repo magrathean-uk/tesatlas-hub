@@ -23,6 +23,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The full Mac app test script now runs the tests in US English, as the focused
   script does. Twelve tests also read the wording they expect from the app's
   strings, so they pass on a Mac set to British English. The app is unchanged.
+- The tests now build in Swift language mode 6, as the app does, so the compiler
+  checks them for data races too.
 
 ### Data, sign-in and service
 

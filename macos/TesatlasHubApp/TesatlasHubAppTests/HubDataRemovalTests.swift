@@ -14,7 +14,7 @@ import XCTest
 final class HubDataRemovalTests: XCTestCase {
     private var roots: [URL] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         for root in roots {
             // Restore anything a test made unwritable, then remove the fixture.
             _ = try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
@@ -22,7 +22,6 @@ final class HubDataRemovalTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         roots.removeAll()
-        super.tearDown()
     }
 
     // MARK: - Full run
@@ -508,20 +507,20 @@ final class HubDataRemovalTests: XCTestCase {
             try Data("canary".utf8).write(to: canary.appendingPathComponent("c.txt"))
             let target = swapped == "Application Support" ? fixture.library.appendingPathComponent(swapped)
                 : fixture.appSupport.appendingPathComponent(swapped)
-            var armed = false
-            var swaps = 0
+            let armed = LockedValue(false)
+            let swaps = LockedValue(0)
             let seams = Seams(fixture: fixture)
             let remover = seams.remover(afterOpening: { opened in
-                guard armed, swaps == 0, opened == target.path else { return }
-                swaps += 1
+                guard armed.value, swaps.value == 0, opened == target.path else { return }
+                swaps.withValue { $0 += 1 }
                 let aside = URL(fileURLWithPath: target.path + ".real")
                 try? FileManager.default.moveItem(at: target, to: aside)
                 try? FileManager.default.createSymbolicLink(at: target, withDestinationURL: canary)
             })
             let plan = try remover.check()
-            armed = true
+            armed.withValue { $0 = true }
             let report = remover.delete(plan)
-            XCTAssertEqual(swaps, 1, "the hook must have swapped \(swapped)")
+            XCTAssertEqual(swaps.value, 1, "the hook must have swapped \(swapped)")
             XCTAssertEqual(try String(contentsOf: canary.appendingPathComponent("c.txt"), encoding: .utf8), "canary",
                            "a swapped component must never redirect deletion to the canary (\(swapped))")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: canary.path), ["c.txt"])
@@ -563,17 +562,17 @@ final class HubDataRemovalTests: XCTestCase {
     func testFileCreatedDuringWalkIsHandledByOneRescan() throws {
         let fixture = try makeFixture()
         try fixture.populate()
-        var created = 0
+        let created = LockedValue(0)
         let seams = Seams(fixture: fixture)
         let remover = seams.remover(beforeRemoving: { path in
             // The first directory about to be removed gains a new file: ENOTEMPTY.
-            guard created == 0, path.hasSuffix("/nested") else { return }
-            created += 1
-            let url = self.expandedHome(path, in: fixture).appendingPathComponent("late.tmp")
+            guard created.value == 0, path.hasSuffix("/nested") else { return }
+            created.withValue { $0 += 1 }
+            let url = fixture.expandedHome(path).appendingPathComponent("late.tmp")
             try? Data("late".utf8).write(to: url)
         })
         let report = remover.delete(try remover.check())
-        XCTAssertEqual(created, 1)
+        XCTAssertEqual(created.value, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.d1.path), "one rescan and one retry succeed")
         XCTAssertTrue(report.kept.isEmpty, "\(report.kept)")
         XCTAssertTrue(report.deleted.contains("D1"))
@@ -582,17 +581,17 @@ final class HubDataRemovalTests: XCTestCase {
     func testFileCreatedInRootDuringWalkIsHandledByOneRescan() throws {
         let fixture = try makeFixture()
         try fixture.populate()
-        var created = 0
+        let created = LockedValue(0)
         let seams = Seams(fixture: fixture)
         let remover = seams.remover(beforeRemoving: { path in
             // The root itself is about to be removed and gains a file: ENOTEMPTY on the root.
-            guard created == 0, path.hasSuffix(fixture.d1.lastPathComponent) else { return }
-            created += 1
-            let url = self.expandedHome(path, in: fixture).appendingPathComponent("late-root.tmp")
+            guard created.value == 0, path.hasSuffix(fixture.d1.lastPathComponent) else { return }
+            created.withValue { $0 += 1 }
+            let url = fixture.expandedHome(path).appendingPathComponent("late-root.tmp")
             try? Data("late".utf8).write(to: url)
         })
         let report = remover.delete(try remover.check())
-        XCTAssertEqual(created, 1)
+        XCTAssertEqual(created.value, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.d1.path), "the root gets one rescan and one retry")
         XCTAssertTrue(report.kept.isEmpty, "\(report.kept)")
         XCTAssertTrue(report.deleted.contains("D1"))
@@ -604,7 +603,7 @@ final class HubDataRemovalTests: XCTestCase {
         let archive = fixture.d1.appendingPathComponent("backup.tlbk")
         let contents = Data("backup archive fixture".utf8)
         let remover = Seams(fixture: fixture).remover(beforeRemoving: { path in
-            guard self.expandedHome(path, in: fixture).path == fixture.d1.path else { return }
+            guard fixture.expandedHome(path).path == fixture.d1.path else { return }
             do {
                 try contents.write(to: archive)
             } catch {
@@ -624,16 +623,16 @@ final class HubDataRemovalTests: XCTestCase {
     func testRootRescanThatKeepsAnEntryReportsThatEntryNotAStaleErrno() throws {
         let fixture = try makeFixture()
         try fixture.populate()
-        var created = 0
+        let created = LockedValue(0)
         let seams = Seams(fixture: fixture)
         let remover = seams.remover(beforeRemoving: { path in
-            guard created == 0, path.hasSuffix(fixture.d1.lastPathComponent) else { return }
-            created += 1
-            let url = self.expandedHome(path, in: fixture).appendingPathComponent("late-link")
+            guard created.value == 0, path.hasSuffix(fixture.d1.lastPathComponent) else { return }
+            created.withValue { $0 += 1 }
+            let url = fixture.expandedHome(path).appendingPathComponent("late-link")
             try? FileManager.default.createSymbolicLink(at: url, withDestinationURL: URL(fileURLWithPath: "/nonexistent-target"))
         })
         let report = remover.delete(try remover.check())
-        XCTAssertEqual(created, 1)
+        XCTAssertEqual(created.value, 1)
         XCTAssertEqual(report.kept.count, 1, "only the entry the rescan refused: \(report.kept)")
         XCTAssertTrue(report.kept.first?.path.hasSuffix("late-link") == true, "\(report.kept)")
         XCTAssertFalse(report.kept.contains { $0.reason.contains("not empty") }, "no stale errno entry: \(report.kept)")
@@ -643,16 +642,16 @@ final class HubDataRemovalTests: XCTestCase {
     func testNestedRescanThatKeepsAnEntryReportsThatEntryNotAStaleErrno() throws {
         let fixture = try makeFixture()
         try fixture.populate()
-        var created = 0
+        let created = LockedValue(0)
         let seams = Seams(fixture: fixture)
         let remover = seams.remover(beforeRemoving: { path in
-            guard created == 0, path.hasSuffix("/nested") else { return }
-            created += 1
-            let url = self.expandedHome(path, in: fixture).appendingPathComponent("late-link")
+            guard created.value == 0, path.hasSuffix("/nested") else { return }
+            created.withValue { $0 += 1 }
+            let url = fixture.expandedHome(path).appendingPathComponent("late-link")
             try? FileManager.default.createSymbolicLink(at: url, withDestinationURL: URL(fileURLWithPath: "/nonexistent-target"))
         })
         let report = remover.delete(try remover.check())
-        XCTAssertEqual(created, 1)
+        XCTAssertEqual(created.value, 1)
         XCTAssertEqual(report.kept.count, 1, "only the entry the rescan refused: \(report.kept)")
         XCTAssertTrue(report.kept.first?.path.hasSuffix("late-link") == true, "\(report.kept)")
         XCTAssertFalse(report.kept.contains { $0.reason.contains("not empty") }, "no stale errno entry: \(report.kept)")
@@ -1166,13 +1165,13 @@ final class HubDataRemovalTests: XCTestCase {
         // runs clearPreferencesDomain, whose synchronise and re-read decide the result.
         let live: [String: String] = [:]
         func run(sync: Bool, keys: [String]?) -> (Bool, [String]) {
-            var events: [String] = []
+            let events = LockedValue<[String]>([])
             let result = HubProductionEffects.preferencesClearer(
                 environment: live,
-                remove: { events.append("remove:\($0)") },
-                synchronize: { events.append("sync:\($0)"); return sync },
-                keysLeft: { events.append("keys:\($0)"); return keys })("d")
-            return (result, events)
+                remove: { value in events.withValue { $0.append("remove:\(value)") } },
+                synchronize: { value in events.withValue { $0.append("sync:\(value)") }; return sync },
+                keysLeft: { value in events.withValue { $0.append("keys:\(value)") }; return keys })("d")
+            return (result, events.value)
         }
         XCTAssertEqual(run(sync: true, keys: nil).1, ["remove:d", "sync:d", "keys:d"])
         XCTAssertTrue(run(sync: true, keys: nil).0)
@@ -1181,11 +1180,11 @@ final class HubDataRemovalTests: XCTestCase {
                        "a key left after the synchronise fails the production clear")
         XCTAssertFalse(run(sync: false, keys: nil).0, "a failed synchronise fails the production clear")
         // The test-host guard still comes first.
-        var touched = false
+        let touched = LockedValue(false)
         XCTAssertTrue(HubProductionEffects.preferencesClearer(
-            remove: { _ in touched = true }, synchronize: { _ in touched = true; return false },
-            keysLeft: { _ in touched = true; return ["x"] })("d"))
-        XCTAssertFalse(touched, "a test host never reaches the preferences")
+            remove: { _ in touched.withValue { $0 = true } }, synchronize: { _ in touched.withValue { $0 = true }; return false },
+            keysLeft: { _ in touched.withValue { $0 = true }; return ["x"] })("d"))
+        XCTAssertFalse(touched.value, "a test host never reaches the preferences")
     }
 
     func testProductionRemoverPreferencesCompositionRequiresSynchroniseAndReRead() throws {
@@ -1194,19 +1193,19 @@ final class HubDataRemovalTests: XCTestCase {
         func run(sync: Bool, keys: [String]?) throws -> (events: [String], report: HubDataRemovalReport) {
             let fixture = try makeFixture()
             try fixture.populate()
-            var events: [String] = []
+            let events = LockedValue<[String]>([])
             let remover = HubDataRemover.production(
                 home: fixture.home,
                 bundleIdentifier: HubDataRemovalTargets.bundleIdentifier,
                 effectsEnvironment: [:],
                 preferences: HubPreferencesPrimitives(
-                    remove: { events.append("remove:\($0)") },
-                    synchronize: { events.append("sync:\($0)"); return sync },
-                    keysLeft: { events.append("keys:\($0)"); return keys }),
+                    remove: { value in events.withValue { $0.append("remove:\(value)") } },
+                    synchronize: { value in events.withValue { $0.append("sync:\(value)") }; return sync },
+                    keysLeft: { value in events.withValue { $0.append("keys:\(value)") }; return keys }),
                 staleImportEffect: { .init() },
                 suspendAppLog: {})
             let report = remover.delete(try remover.check())
-            return (events, report)
+            return (events.value, report)
         }
         let domain = HubDataRemovalTargets.bundleIdentifier
 
@@ -1231,19 +1230,19 @@ final class HubDataRemovalTests: XCTestCase {
         XCTAssertTrue(keysRemain.report.kept.contains { $0.settings })
 
         // The test-host guard still comes first when the real environment is used.
-        var touched = false
+        let touched = LockedValue(false)
         let fixture = try makeFixture()
         try fixture.populate()
         let guarded = HubDataRemover.production(
             home: fixture.home,
             bundleIdentifier: HubDataRemovalTargets.bundleIdentifier,
-            preferences: HubPreferencesPrimitives(remove: { _ in touched = true },
-                                                  synchronize: { _ in touched = true; return false },
-                                                  keysLeft: { _ in touched = true; return ["x"] }),
+            preferences: HubPreferencesPrimitives(remove: { _ in touched.withValue { $0 = true } },
+                                                  synchronize: { _ in touched.withValue { $0 = true }; return false },
+                                                  keysLeft: { _ in touched.withValue { $0 = true }; return ["x"] }),
             staleImportEffect: { .init() },
             suspendAppLog: {})
         _ = guarded.delete(try guarded.check())
-        XCTAssertFalse(touched, "a test host never reaches the preferences")
+        XCTAssertFalse(touched.value, "a test host never reaches the preferences")
     }
 
     func testProductionRemoverLogsItsWarningsThroughTheAppLog() throws {
@@ -1372,20 +1371,20 @@ final class HubDataRemovalTests: XCTestCase {
         let fixture = try makeFixture()
         try fixture.populate()
         let before = try fixture.snapshot(of: [fixture.root])
-        var hookCalls = 0
+        let hookCalls = LockedValue(0)
         let seams = Seams(fixture: fixture)
         // The fixture is both identities, as an XCTest host: every filesystem method refuses.
         let remover = seams.remover(realHome: fixture.home,
                                     environment: ["XCTestConfigurationFilePath": "/nonexistent"],
-                                    afterOpening: { _ in hookCalls += 1 },
-                                    beforeRemoving: { _ in hookCalls += 1 })
+                                    afterOpening: { _ in hookCalls.withValue { $0 += 1 } },
+                                    beforeRemoving: { _ in hookCalls.withValue { $0 += 1 } })
         XCTAssertThrowsError(try remover.check()) { error in
             XCTAssertTrue(error.localizedDescription.contains("not deleted by a test host"))
         }
         let report = remover.delete(HubDataRemovalPlan(entries: [], preferencesPresent: true))
         XCTAssertEqual(report.deleted, [])
         XCTAssertFalse(report.warnings.isEmpty)
-        XCTAssertEqual(hookCalls, 0, "the guard comes before any filesystem call")
+        XCTAssertEqual(hookCalls.value, 0, "the guard comes before any filesystem call")
         XCTAssertTrue(seams.events.isEmpty, "no seam may run for the real home")
         XCTAssertEqual(try fixture.snapshot(of: [fixture.root]), before)
 
@@ -1395,32 +1394,28 @@ final class HubDataRemovalTests: XCTestCase {
     }
 
     func testDefaultSeamsRefuseUnderXCTest() {
-        var invoked: [String] = []
+        let invoked = LockedValue<[String]>([])
         // The default process environment is an XCTest host: nothing may act.
-        _ = HubProductionEffects.preferencesClearer(effect: { invoked.append("preferences:\($0)"); return false })("eu.tesatlas.hub.app")
-        XCTAssertEqual(HubProductionEffects.staleImportCleaner(effect: { invoked.append("stale"); return .init(removed: 3) })().removed, 0)
-        HubProductionEffects.appReveal(effect: { invoked.append("reveal:\($0.path)") })(Bundle.main.bundleURL)
-        HubProductionEffects.terminator(effect: { invoked.append("terminate") })()
-        HubProductionEffects.terminationReply(effect: { invoked.append("reply:\($0)") })(true)
-        XCTAssertEqual(invoked, [], "a test host must never act on its real preferences, Finder or termination")
+        _ = HubProductionEffects.preferencesClearer(effect: { value in invoked.withValue { $0.append("preferences:\(value)") }; return false })("eu.tesatlas.hub.app")
+        XCTAssertEqual(HubProductionEffects.staleImportCleaner(effect: { invoked.withValue { $0.append("stale") }; return .init(removed: 3) })().removed, 0)
+        HubProductionEffects.appReveal(effect: { value in invoked.withValue { $0.append("reveal:\(value.path)") } })(Bundle.main.bundleURL)
+        HubProductionEffects.terminator(effect: { invoked.withValue { $0.append("terminate") } })()
+        HubProductionEffects.terminationReply(effect: { value in invoked.withValue { $0.append("reply:\(value)") } })(true)
+        XCTAssertEqual(invoked.value, [], "a test host must never act on its real preferences, Finder or termination")
 
         // Outside a test host the same compositions act (the guard is the only difference).
         let live: [String: String] = [:]
-        XCTAssertTrue(HubProductionEffects.preferencesClearer(environment: live, effect: { invoked.append("preferences:\($0)"); return true })("d"))
+        XCTAssertTrue(HubProductionEffects.preferencesClearer(environment: live, effect: { value in invoked.withValue { $0.append("preferences:\(value)") }; return true })("d"))
         XCTAssertFalse(HubProductionEffects.preferencesClearer(environment: live, effect: { _ in false })("d"),
                        "a failed clear is reported to the remover, not swallowed")
-        XCTAssertEqual(HubProductionEffects.staleImportCleaner(environment: live, effect: { invoked.append("stale"); return .init(removed: 3) })().removed, 3)
-        HubProductionEffects.appReveal(environment: live, effect: { invoked.append("reveal:\($0.lastPathComponent)") })(URL(fileURLWithPath: "/x/App.app"))
-        HubProductionEffects.terminator(environment: live, effect: { invoked.append("terminate") })()
-        HubProductionEffects.terminationReply(environment: live, effect: { invoked.append("reply:\($0)") })(true)
-        XCTAssertEqual(invoked, ["preferences:d", "stale", "reveal:App.app", "terminate", "reply:true"])
+        XCTAssertEqual(HubProductionEffects.staleImportCleaner(environment: live, effect: { invoked.withValue { $0.append("stale") }; return .init(removed: 3) })().removed, 3)
+        HubProductionEffects.appReveal(environment: live, effect: { value in invoked.withValue { $0.append("reveal:\(value.lastPathComponent)") } })(URL(fileURLWithPath: "/x/App.app"))
+        HubProductionEffects.terminator(environment: live, effect: { invoked.withValue { $0.append("terminate") } })()
+        HubProductionEffects.terminationReply(environment: live, effect: { value in invoked.withValue { $0.append("reply:\(value)") } })(true)
+        XCTAssertEqual(invoked.value, ["preferences:d", "stale", "reveal:App.app", "terminate", "reply:true"])
     }
 
     // MARK: - Fixtures
-
-    private func expandedHome(_ displayed: String, in fixture: Fixture) -> URL {
-        displayed.hasPrefix("~") ? URL(fileURLWithPath: fixture.home.path + displayed.dropFirst()) : URL(fileURLWithPath: displayed)
-    }
 
     private func makeFixture(createLibrary: Bool = true) throws -> Fixture {
         let root = HubTestScratch.validatedFixtureRoot("DataRemovalTests")
@@ -1439,15 +1434,39 @@ final class HubDataRemovalTests: XCTestCase {
     }
 
     /// Recording seams: each call also records what the filesystem looked like at that moment.
-    private final class Seams {
+    private final class Seams: Sendable {
+        private struct State {
+            var events: [String] = []
+            var preferencesDomains: [String] = []
+            var logged: [String] = []
+            var staleCount = 1
+            var staleFailures: [SourceServerImporter.StaleTemporaryCleanup.Failure] = []
+            var staleScanFailure: SourceServerImporter.StaleTemporaryCleanup.Failure?
+            var clearSucceeds = true
+        }
+
         let fixture: Fixture
-        private(set) var events: [String] = []
-        private(set) var preferencesDomains: [String] = []
-        private(set) var logged: [String] = []
-        var staleCount = 1
-        var staleFailures: [SourceServerImporter.StaleTemporaryCleanup.Failure] = []
-        var staleScanFailure: SourceServerImporter.StaleTemporaryCleanup.Failure?
-        var clearSucceeds = true
+        private let state = LockedValue(State())
+
+        var events: [String] { state.value.events }
+        var preferencesDomains: [String] { state.value.preferencesDomains }
+        var logged: [String] { state.value.logged }
+        var staleCount: Int {
+            get { state.value.staleCount }
+            set { state.withValue { $0.staleCount = newValue } }
+        }
+        var staleFailures: [SourceServerImporter.StaleTemporaryCleanup.Failure] {
+            get { state.value.staleFailures }
+            set { state.withValue { $0.staleFailures = newValue } }
+        }
+        var staleScanFailure: SourceServerImporter.StaleTemporaryCleanup.Failure? {
+            get { state.value.staleScanFailure }
+            set { state.withValue { $0.staleScanFailure = newValue } }
+        }
+        var clearSucceeds: Bool {
+            get { state.value.clearSucceeds }
+            set { state.withValue { $0.clearSucceeds = newValue } }
+        }
 
         init(fixture: Fixture) { self.fixture = fixture }
 
@@ -1455,8 +1474,8 @@ final class HubDataRemovalTests: XCTestCase {
                      realHome: URL = URL(fileURLWithPath: "/nonexistent-real-home"),
                      environment: [String: String] = [:],
                      owner: uid_t = getuid(),
-                     afterOpening: ((String) -> Void)? = nil,
-                     beforeRemoving: ((String) -> Void)? = nil) -> HubDataRemover {
+                     afterOpening: (@Sendable (String) -> Void)? = nil,
+                     beforeRemoving: (@Sendable (String) -> Void)? = nil) -> HubDataRemover {
             let fixture = self.fixture
             return HubDataRemover(
                 home: fixture.home,
@@ -1464,19 +1483,21 @@ final class HubDataRemovalTests: XCTestCase {
                 suspendAppLog: { [self] in
                     let d1 = FileManager.default.fileExists(atPath: fixture.d1.path)
                     let d2 = FileManager.default.fileExists(atPath: fixture.d2.path)
-                    events.append("suspend[D1 \(d1 ? "present" : "gone"), D2 \(d2 ? "present" : "gone")]")
+                    state.withValue { $0.events.append("suspend[D1 \(d1 ? "present" : "gone"), D2 \(d2 ? "present" : "gone")]") }
                 },
                 cleanStaleImports: { [self] in
                     let d6 = FileManager.default.fileExists(atPath: fixture.d6.path)
-                    events.append("stale[D6 \(d6 ? "present" : "gone")]")
+                    state.withValue { $0.events.append("stale[D6 \(d6 ? "present" : "gone")]") }
                     return .init(removed: staleCount, failures: staleFailures, scanFailure: staleScanFailure)
                 },
                 clearPreferences: { [self] domain in
-                    preferencesDomains.append(domain)
-                    events.append("preferences[\(domain)]")
+                    state.withValue {
+                        $0.preferencesDomains.append(domain)
+                        $0.events.append("preferences[\(domain)]")
+                    }
                     return clearSucceeds
                 },
-                logWarning: { [self] in logged.append($0) },
+                logWarning: { [self] line in state.withValue { $0.logged.append(line) } },
                 environment: environment,
                 realHome: realHome,
                 owner: owner,
@@ -1489,6 +1510,10 @@ final class HubDataRemovalTests: XCTestCase {
     private struct Fixture {
         let root: URL
         let home: URL
+
+        func expandedHome(_ displayed: String) -> URL {
+            displayed.hasPrefix("~") ? URL(fileURLWithPath: home.path + displayed.dropFirst()) : URL(fileURLWithPath: displayed)
+        }
 
         var library: URL { home.appendingPathComponent("Library", isDirectory: true) }
         var appSupport: URL { library.appendingPathComponent("Application Support", isDirectory: true) }

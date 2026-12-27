@@ -236,12 +236,12 @@ extension OnboardingWindowControllerTests {
         let item = NSMenuItem()
         item.action = #selector(AppDelegate.closeKeyWindow(_:))
         XCTAssertFalse(delegate.validateMenuItem(item), "Close is unavailable while a protected operation runs")
-        var closed = false
+        let closed = LockedValue(false)
         let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: mainWindow,
-                                                              queue: nil) { _ in closed = true }
+                                                              queue: nil) { _ in closed.withValue { $0 = true } }
         defer { NotificationCenter.default.removeObserver(observer) }
         delegate.closeKeyWindow(nil)
-        XCTAssertFalse(closed, "Window > Close consulted the window's close policy and the window stayed open")
+        XCTAssertFalse(closed.value, "Window > Close consulted the window's close policy and the window stayed open")
         XCTAssertEqual(h.rig.releases(.diagnostics), 0, "the Window menu's Close released nothing")
         h.rig.drain()
         XCTAssertTrue(delegate.validateMenuItem(item), "and is available again afterwards")
