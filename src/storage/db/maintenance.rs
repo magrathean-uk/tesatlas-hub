@@ -238,13 +238,16 @@ impl HubStore {
     /// The write of a car's settings by the running collector and by setup.
     /// `settings` is a copy they read before their requests went out, so the stored
     /// row may hold what the owner set since then, such as a pause. A stored row
-    /// therefore keeps its settings, and only a car without one gets the copy.
+    /// therefore keeps its settings, and only a car without one gets the copy. A row
+    /// an earlier Hub left unresolved gets the Hub's default suspend length first
+    /// (C3 R60).
     pub(crate) fn keep_or_add_car_settings_in_transaction(
         transaction: &Transaction<'_>,
         vehicle_id: Uuid,
         car_id: i64,
         settings: &ProjectionCarSettings,
     ) -> Result<bool, StoreError> {
+        Self::resolve_car_suspend_min_in_transaction(transaction, vehicle_id)?;
         let stored = load_car_settings_row(transaction, vehicle_id)?;
         let settings = stored.as_ref().map_or(settings, |(_, stored)| stored);
         Self::upsert_car_settings_in_transaction(transaction, vehicle_id, car_id, settings)

@@ -191,6 +191,16 @@ fn an_export_replay_keeps_the_settings_the_owner_stored_after_it_was_planned() {
     rig.store
         .replace_car_settings(rig.vehicle_id, &owner_choice())
         .expect("the owner's settings");
+    // An earlier Hub left the suspend length open; the write settles it (C3 R60).
+    rig.store
+        .open()
+        .expect("connection")
+        .execute("UPDATE car_settings SET suspend_min_resolved = 0", [])
+        .expect("an unresolved row");
+    let expected = crate::hub_pack::ProjectionCarSettings {
+        suspend_min: crate::hub_pack::ProjectionCarSettings::new_live().suspend_min,
+        ..owner_choice()
+    };
     let replayed = guard_block_on(replay_export_outbox(
         &rig.store,
         &rig.cursor_key,
@@ -201,7 +211,7 @@ fn an_export_replay_keeps_the_settings_the_owner_stored_after_it_was_planned() {
     assert_eq!(replayed, 1, "the replay published the car");
     assert_eq!(
         stored_choices(&rig.store, rig.vehicle_id),
-        [owner_choice(), owner_choice()]
+        [expected.clone(), expected]
     );
 }
 

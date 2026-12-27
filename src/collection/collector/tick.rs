@@ -644,11 +644,9 @@ fn store_discovery_in_transaction(
         }
         crate::db::DiscoveryAction::Deliver => {
             let mut live = vehicle.settings.clone();
-            // A live car's suspend length is final (C3 R60): no model lookup. A
-            // row an earlier Hub left unresolved gets the Hub default here, since
-            // the write below keeps a stored row as it is: the owner may have
-            // changed it after `vehicle.settings` was read.
-            HubStore::resolve_car_suspend_min_in_transaction(transaction, registered.hub_id)?;
+            // A live car's suspend length is final (C3 R60): no model lookup. The
+            // write below keeps a stored row: the owner may have changed it after
+            // `vehicle.settings` was read.
             live.suspend_min_resolved = true;
             HubStore::keep_or_add_car_settings_in_transaction(
                 transaction,
@@ -770,11 +768,9 @@ fn finish_collection_in_transaction(
         };
         let identity = &registered[&id];
         let mut live = latest.vehicle.settings.clone();
-        // A live car's suspend length is final (C3 R60): no model lookup. A row an
-        // earlier Hub version left unresolved gets the Hub default once (R60). The
-        // write after it keeps a stored row as it is, so imported and owner-set
-        // values never change, not even those set during this tick's requests.
-        HubStore::resolve_car_suspend_min_in_transaction(transaction, identity.hub_id)?;
+        // A live car's suspend length is final (C3 R60): no model lookup. The write
+        // below keeps a stored row, so imported and owner-set values never change,
+        // not even those set during this tick's requests.
         live.suspend_min_resolved = true;
         HubStore::keep_or_add_car_settings_in_transaction(
             transaction,

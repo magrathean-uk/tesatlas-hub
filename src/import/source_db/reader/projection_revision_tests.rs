@@ -932,7 +932,7 @@ const LEDGER: &[Pin] = &[
     },
     Pin {
         revision: 9,
-        sources: "65093d916fda4bc951ac53b4eaf1495d9bb8a9be752e1d7d0443921e7b014002",
+        sources: "c6fb99beaec94b25abade277fc9729812cd473adeb27019b9399f41c94e455e2",
         decision: Decision::NoOutputChange(
             "The running collector and setup no longer replace a car's stored settings with the copy they read earlier, and a new car record takes the stored settings. No code that reads, folds or publishes the recorder's rows changed.",
         ),
@@ -1054,7 +1054,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "db6d3f018fe840a169e4ff937d5109d2d71a0171103eb602b0670e9d72ecc785",
     "84d51a8857753892854dc363dd987ca10c862a287c99698398c22c941ab7f162",
     "62d22ccc46ff73f2f86a81e2dff95ebe54713b11e234e5baf5fe739af258a391",
-    "f4bad9c1ff63709a446112c6b20a470b1fa37a8dd85a48e8e6c81decd1b2122e",
+    "9ea028917ea4af73af92ad64f1f9f10541177bd0b20910e2a24ad60306165f06",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

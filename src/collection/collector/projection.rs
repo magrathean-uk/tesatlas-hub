@@ -513,11 +513,9 @@ fn materialise_lifecycle_for_collection_provider(
         let registered = store.register_vehicle(&descriptor, received_at_ms)?;
         let car_id = projection_car_id_for_vehicle(store, registered.vehicle_id, vehicle.id.get())?;
         let mut live_settings = vehicle.settings.clone();
-        // A live car's suspend length is final (C3 R60): no model lookup. A row an
-        // earlier Hub version left unresolved gets the Hub default once. The write
-        // after it keeps a stored row as it is: the owner may have changed it
-        // while setup waited for Tesla. Only Fleet turns the stream off.
-        store.resolve_car_suspend_min(registered.vehicle_id)?;
+        // A live car's suspend length is final (C3 R60): no model lookup. The write
+        // below keeps a stored row: the owner may have changed it while setup
+        // waited for Tesla. Only Fleet turns the stream off.
         live_settings.suspend_min_resolved = true;
         store.keep_or_add_car_settings(registered.vehicle_id, car_id, &live_settings)?;
         if provider == CollectorProvider::Fleet && !live_settings.use_streaming_api {
