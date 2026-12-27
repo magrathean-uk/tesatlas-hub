@@ -198,6 +198,9 @@ pub(crate) struct LegacyAuthFuse {
     /// The generation the last account-wide request carried: the generation a
     /// data-plane 403 on the list carried, for the refusal check (R49).
     last_account_generation: Option<Uuid>,
+    /// The generation of the last accepted car list, only to keep repeats out of
+    /// the log. Not persisted, kept by `reset`, and no rule of the fuse reads it.
+    accepted_list_generation: Option<Uuid>,
     /// Confirmation reads sent and not yet counted in the collector's request
     /// counter (C3 R24: each is one `state` request).
     confirmations_unreported: u32,
@@ -500,6 +503,17 @@ impl LegacyAuthFuse {
     /// Remember the generation an account-wide request carried (R49).
     pub(crate) fn note_account_generation(&mut self, generation: Uuid) {
         self.last_account_generation = Some(generation);
+    }
+
+    /// Note an accepted car list for `generation`, and say whether to log it:
+    /// `first` for this fuse, `changed` for another generation than the last
+    /// one noted, `None` for a repeat.
+    pub(crate) fn note_accepted_list(&mut self, generation: Uuid) -> Option<&'static str> {
+        match self.accepted_list_generation.replace(generation) {
+            None => Some("first"),
+            Some(last) if last != generation => Some("changed"),
+            Some(_) => None,
+        }
     }
 
     /// The confirmation reads sent since the last call, so the collector's

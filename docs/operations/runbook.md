@@ -181,6 +181,31 @@ On macOS, press **Command-L** for the bounded combined log and diagnostics view.
 CLI use must run as the signed-in user with the absolute app-embedded binary path;
 see [CLI reference](../guides/cli.md#platform-invocation).
 
+### Accepted car lists with the legacy sign-in
+
+The running collector writes an `INFO` line, `legacy car list accepted` with
+`status=200`, for the first car list that it accepts with the legacy sign-in.
+That line has `login="first"`. The first such list after the stored
+sign-in changes has `login="changed"`. Later lists with the same sign-in add no
+line.
+
+To print only these lines from the current service start on Debian, run
+
+```sh
+ID=$(systemctl show -p InvocationID --value tesatlas-hub.service)
+[ -n "$ID" ] && journalctl _SYSTEMD_INVOCATION_ID="$ID" -o cat --no-pager |
+  grep -o 'legacy car list accepted.*'
+```
+
+A renewal and a new sign-in can both produce a `changed` line. After a restart the Hub can write `first` again.
+The line shows that the car list request was answered with HTTP 200 and that the
+Hub accepted the list. It does not show that the Hub records the car. Use the
+[recording check](#check-that-recording-has-not-stopped) for that.
+
+If the check prints nothing, a `RUST_LOG` setting may have suppressed `INFO`
+lines, the journal may no longer hold an older line, and the Hub may not yet have
+accepted a list.
+
 ## Check that recording has not stopped
 
 A sleeping car sends nothing, and `/healthz`, `/readyz` and `status` can all

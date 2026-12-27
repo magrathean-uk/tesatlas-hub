@@ -638,3 +638,141 @@ async fn refresh_fence_legacy_refresh_runs_under_the_collector_lease() {
     drop(manager);
     rig.store.release_supervised_collector_lease(lease).expect("release");
 }
+
+// The one INFO event for an accepted Legacy car list. One `CollectionAuth` and
+// its clones stand for one running collector.
+
+/// The `login` of each accepted-list event, in order. A line of another level or
+/// shape, or one with fixture or account data, reads as "invalid", so a failure
+/// never prints the line itself.
+fn list_evidence_logins(log: &DecisionLog) -> Vec<&'static str> {
+    log.contents()
+        .lines()
+        .filter_map(|line| {
+            let (head, fields) = line.split_once("legacy car list accepted")?;
+            let private = ["secret", "rotated-", "5YJ3", "127.0.0.1", "http:"]
+                .iter()
+                .any(|needle| line.contains(needle));
+            let mut fields: Vec<&str> = fields.split_whitespace().collect();
+            fields.sort_unstable();
+            Some(match fields.as_slice() {
+                _ if private || !head.contains(" INFO ") => "invalid",
+                [r#"login="first""#, "status=200"] => "first",
+                [r#"login="changed""#, "status=200"] => "changed",
+                _ => "invalid",
+            })
+        })
+        .collect()
+}
+
+/// A loopback server for `router`, with the client and issuer that reach it.
+async fn list_evidence_server(router: Router) -> (OwnerApi, url::Url, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = url::Url::parse(&format!("http://{address}/")).unwrap();
+    let issuer = base.join("oauth2/v3/").unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let client = OwnerApi::for_fake_http(base, Duration::from_secs(2)).unwrap();
+    (client, issuer, server)
+}
+
+fn list_evidence_mock(unauthorized: usize) -> (LegacyRuntimeMock, Router) {
+    let state = LegacyRuntimeMock {
+        unauthorized: Arc::new(AtomicUsize::new(unauthorized)),
+        token_calls: Arc::new(AtomicUsize::new(0)),
+        authorization: Arc::new(Mutex::new(Vec::new())),
+    };
+    let router = Router::new()
+        .route("/oauth2/v3/token", post(legacy_token))
+        .route("/api/1/products", get(legacy_products))
+        .with_state(state.clone());
+    (state, router)
+}
+
+#[tokio::test]
+async fn legacy_list_evidence_first_then_changed_once_after_a_renewal() {
+    let (state, router) = list_evidence_mock(0);
+    let (client, issuer, server) = list_evidence_server(router).await;
+    let auth = coordinated_test_legacy_auth(issuer);
+    let log = DecisionLog::start();
+
+    for _ in 0..2 {
+        list_vehicles_for_auth(&client, &auth).await.expect("list on the first pair");
+    }
+    assert_eq!(list_evidence_logins(&log), ["first"]);
+    // The next list meets a 401, renews once and is sent again.
+    state.unauthorized.store(1, Ordering::SeqCst);
+    list_vehicles_for_auth(&client, &auth).await.expect("list after the renewal");
+    assert_eq!(list_evidence_logins(&log), ["first", "changed"]);
+    list_vehicles_for_auth(&client, &auth.clone()).await.expect("repeat on the new pair");
+    assert_eq!(list_evidence_logins(&log), ["first", "changed"]);
+
+    assert_eq!(state.token_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        state.authorization.lock().unwrap().as_slice(),
+        &[
+            "Bearer old-access-secret",
+            "Bearer old-access-secret",
+            "Bearer old-access-secret",
+            "Bearer rotated-access",
+            "Bearer rotated-access",
+        ]
+    );
+    server.abort();
+}
+
+/// A 401 and a renewal before any accepted list leave the next one "first". A
+/// new collector starts again with "first".
+#[tokio::test]
+async fn legacy_list_evidence_first_follows_the_collector_not_the_pair() {
+    let (state, router) = list_evidence_mock(1);
+    let (client, issuer, server) = list_evidence_server(router).await;
+    let log = DecisionLog::start();
+
+    let auth = coordinated_test_legacy_auth(issuer.clone());
+    list_vehicles_for_auth(&client, &auth).await.expect("list after the renewal");
+    assert_eq!(state.token_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(list_evidence_logins(&log), ["first"]);
+
+    let restarted = coordinated_test_legacy_auth(issuer);
+    list_vehicles_for_auth(&client, &restarted).await.expect("list of a new collector");
+    assert_eq!(list_evidence_logins(&log), ["first", "first"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn legacy_list_evidence_needs_a_parsed_list_from_an_http_200() {
+    const LIST: &str = r#"{"response":[{"vehicle_id":9,"id":9,"vin":"5YJ3E1EA7KF000001","state":"online"}],"count":1}"#;
+    // Status, body and whether the list succeeds.
+    const REPLIES: [(u16, &str, bool); 6] = [
+        (202, LIST, true),
+        (200, "not a list", false),
+        (200, r#"{"response":[],"count":1}"#, false),
+        (500, "unavailable", false),
+        (200, LIST, true),
+        (200, LIST, true),
+    ];
+    let served = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&served);
+    let router = Router::new().route(
+        "/api/1/products",
+        get(move || {
+            let (status, body, _) = REPLIES[calls.fetch_add(1, Ordering::SeqCst)];
+            async move { (StatusCode::from_u16(status).expect("status"), body) }
+        }),
+    );
+    let (client, issuer, server) = list_evidence_server(router).await;
+    let auth = coordinated_test_legacy_auth(issuer);
+    let log = DecisionLog::start();
+
+    for (index, (status, _, succeeds)) in REPLIES.into_iter().enumerate() {
+        let result = list_vehicles_for_auth(&client, &auth).await;
+        assert_eq!(result.is_ok(), succeeds, "reply {index}, status {status}");
+        let expected: &[&str] = if index < 4 { &[] } else { &["first"] };
+        assert_eq!(list_evidence_logins(&log), expected, "reply {index}, status {status}");
+    }
+    assert_eq!(served.load(Ordering::SeqCst), REPLIES.len());
+    server.abort();
+}
