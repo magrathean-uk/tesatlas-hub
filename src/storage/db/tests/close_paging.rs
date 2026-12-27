@@ -566,7 +566,8 @@ fn closing_sessions_reuses_child_and_sync_statements() {
         .unwrap();
         tx.commit().unwrap();
         let expected = if charging { (0, 120) } else { (120, 0) };
-        assert_eq!(stored, expected);
+        assert_eq!((stored.positions, stored.charge_samples), expected);
+        assert_eq!(stored.charges, usize::from(charging));
         let tables = read_close_tables(&store, &vehicle);
         assert_eq!((tables.positions.len(), tables.samples.len()), expected);
         let entity = if charging {

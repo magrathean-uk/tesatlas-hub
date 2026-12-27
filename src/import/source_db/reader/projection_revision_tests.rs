@@ -951,6 +951,13 @@ const LEDGER: &[Pin] = &[
             "Fleet replay now checks for a continuing AC charge before treating a dip in the counter as a reset, and dates an odometer by its own reading. This only changes new observations. Importing and publishing the same recorder rows still gives the same result.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "3438f50f619605f7fd836fbcc4a624a1ec2bb66c7505375beab834f526e4c6b4",
+        decision: Decision::NoOutputChange(
+            "Only the close of new Hub charges can drop an empty continuation. Pricing is in a separate module with the same rules for existing charges. Counts and log times describe new observations. The same imported rows and existing history still produce the same packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1071,6 +1078,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "9ea028917ea4af73af92ad64f1f9f10541177bd0b20910e2a24ad60306165f06",
     "1c815af7a755306cbd5ebc39602520b439ed881c21ddd2cc34c2f3d2f0009ff2",
     "aecdf9a3f4982744992f463ed543e10ba21a45ad693aa4a5efd4829afe354ea4",
+    "a870272e491da3e15435c88c84631d1881d08bcc64a8e10d1184ad70855f3328",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

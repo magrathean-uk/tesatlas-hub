@@ -6,6 +6,14 @@
 impl HubStore {
     /// Persist open-session state and append newly completed history rows.
     pub fn commit_lifecycle_delta(&self, commit: &LifecycleCommit<'_>) -> Result<(), StoreError> {
+        self.commit_lifecycle_delta_counted(commit).map(drop)
+    }
+
+    /// [`Self::commit_lifecycle_delta`], returning what it kept.
+    pub(crate) fn commit_lifecycle_delta_counted(
+        &self,
+        commit: &LifecycleCommit<'_>,
+    ) -> Result<LifecycleCommitCounts, StoreError> {
         if commit.vehicle_id.is_nil() {
             return Err(StoreError::NilVehicleId);
         }
@@ -23,9 +31,9 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        Self::commit_lifecycle_delta_in_transaction(&transaction, commit)?;
+        let counts = Self::commit_lifecycle_delta_in_transaction(&transaction, commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
-        Ok(())
+        Ok(counts)
     }
 
     /// [`Self::commit_lifecycle_delta`] with the page size of the stored-children
@@ -41,7 +49,7 @@ impl HubStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         let mut stats = ClosePageStats::default();
-        let (positions, samples) =
+        let (positions, samples, _charges) =
             Self::commit_lifecycle_delta_paged(&transaction, commit, page_rows, &mut stats)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok((positions, samples, stats))
@@ -97,31 +105,37 @@ impl HubStore {
             .expect("projection-state detach fault lock") = true;
     }
 
-    /// Write one lifecycle commit and return how many positions and charge
-    /// samples it materialised, counting the open children of closed and
-    /// discarded sessions it pulled from `lifecycle_open_rows` (C1 R11, R48).
+    /// Write one lifecycle commit and return what it kept, counting the open
+    /// children of closed and discarded sessions it pulled from
+    /// `lifecycle_open_rows` (C1 R11, R48).
     pub(crate) fn commit_lifecycle_delta_in_transaction(
         transaction: &Transaction<'_>,
         commit: &LifecycleCommit<'_>,
-    ) -> Result<(usize, usize), StoreError> {
+    ) -> Result<LifecycleCommitCounts, StoreError> {
         let mut stats = ClosePageStats::default();
-        Self::commit_lifecycle_delta_paged(
+        let (positions, charge_samples, charges) = Self::commit_lifecycle_delta_paged(
             transaction,
             commit,
             crate::lifecycle::K_CLOSE_PAGE_ROWS,
             &mut stats,
-        )
+        )?;
+        Ok(LifecycleCommitCounts {
+            charges,
+            positions,
+            charge_samples,
+        })
     }
 
     /// The commit of [`Self::commit_lifecycle_delta_in_transaction`] with the
     /// page size of the stored-children reads as an argument (C1 R88).
-    /// Production passes `K_CLOSE_PAGE_ROWS`.
+    /// Production passes `K_CLOSE_PAGE_ROWS`. Returns the positions and charge
+    /// samples written and the closed charges kept.
     fn commit_lifecycle_delta_paged(
         transaction: &Transaction<'_>,
         commit: &LifecycleCommit<'_>,
         page_rows: usize,
         stats: &mut ClosePageStats,
-    ) -> Result<(usize, usize), StoreError> {
+    ) -> Result<(usize, usize, usize), StoreError> {
         let mut delta = commit.delta.clone();
         let session = crate::lifecycle::OpenSessionState::decode(commit.open_session_json)
             .map_err(|_| StoreError::InvalidLifecycleSession)?;
@@ -445,7 +459,12 @@ impl HubStore {
             &delta.recompute_drive_ids,
             &terrain_requests.ids,
         )?;
-        close_charges_in_transaction(transaction, commit)?;
+        let discarded_charge_ids = close_charges_in_transaction(transaction, commit)?;
+        // Drain a discarded charge's open samples as usual. Neither those
+        // samples nor the ones in this batch enter the history.
+        delta
+            .charge_samples
+            .retain(|sample| !discarded_charge_ids.contains(&sample.charge_process_id));
         // Samples follow the same order after the close step: the in-delta
         // rows, then each closed charge's stored samples in `delta.charges`
         // order and id order, a page at a time (C1 R88).
@@ -455,6 +474,7 @@ impl HubStore {
             samples_written += 1;
         }
         for charge in &delta.charges {
+            let discard = discarded_charge_ids.contains(&charge.id);
             drain_open_child_pages(
                 transaction,
                 &vehicle_key,
@@ -464,7 +484,7 @@ impl HubStore {
                 stats,
                 |_, json| {
                     let sample = parse_open_charge_sample(json)?;
-                    if !placed_sample_ids.insert(sample.id) {
+                    if discard || !placed_sample_ids.insert(sample.id) {
                         return Ok(());
                     }
                     Self::write_materialised_charge_sample(transaction, commit, &sample)?;
@@ -476,7 +496,11 @@ impl HubStore {
         // R67: once per commit that closes at least one charge, after the
         // closing rows and their samples are materialised, because the
         // session figure reads the samples; the commit's own session counts.
-        if !delta.charges.is_empty() {
+        if delta
+            .charges
+            .iter()
+            .any(|charge| !discarded_charge_ids.contains(&charge.id))
+        {
             recompute_car_efficiency(transaction, commit.vehicle_id, commit.car_id)?;
         }
 
@@ -577,6 +601,9 @@ impl HubStore {
             )?;
         }
 
+        delta
+            .charges
+            .retain(|charge| !discarded_charge_ids.contains(&charge.id));
         enqueue_address_jobs(transaction, commit.vehicle_id, &delta)?;
         prune_processed_observations(transaction, commit.vehicle_id, commit.last_observation_id)?;
 
@@ -587,7 +614,7 @@ impl HubStore {
             transition.log();
         }
 
-        Ok((positions_written, samples_written))
+        Ok((positions_written, samples_written, delta.charges.len()))
     }
 
     /// Only for private recorder rows. A stream position often has no

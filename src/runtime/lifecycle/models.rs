@@ -1545,6 +1545,8 @@ pub(crate) struct ChargeSampleFacts {
     /// Some sample carries a brand that is neither `Tesla` nor on the no-brand
     /// list (C2 R78 (c)).
     other_brand: bool,
+    /// Some sample reports power or current above zero.
+    draw: bool,
 }
 
 /// What one sample's `fast_charger_brand` says (C2 R78 (c)): the text is trimmed
@@ -1603,6 +1605,15 @@ impl ChargeSampleFacts {
             SampleBrand::Other => self.other_brand = true,
             SampleBrand::NoBrand => {}
         }
+        self.draw |= sample.charger_power_kw.is_some_and(|power| power > 0.0)
+            || sample
+                .charger_actual_current
+                .is_some_and(|current| current > 0.0);
+    }
+
+    /// Whether any sample reported power or current.
+    pub(crate) fn shows_draw(&self) -> bool {
+        self.draw
     }
 
     /// True iff some sample's brand reads `Tesla` and none carries another brand

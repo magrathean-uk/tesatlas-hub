@@ -743,7 +743,7 @@ impl HubStore {
         let encoded = state
             .encode()
             .map_err(|_| StoreError::InvalidLifecycleSession)?;
-        Self::commit_lifecycle_delta_in_transaction(
+        let counts = Self::commit_lifecycle_delta_in_transaction(
             &transaction,
             &LifecycleCommit {
                 vehicle_id: input.vehicle_id,
@@ -767,7 +767,7 @@ impl HubStore {
             StreamObservationResult::Committed {
                 observation_id: appended.observation.observation_id,
             },
-            !delta.drives.is_empty() || !delta.charges.is_empty(),
+            !delta.drives.is_empty() || counts.charges > 0,
         ))
     }
 
@@ -883,25 +883,24 @@ impl HubStore {
         let encoded = state
             .encode()
             .map_err(|_| StoreError::InvalidLifecycleSession)?;
-        let (positions_materialised, charge_samples_materialised) =
-            Self::commit_lifecycle_delta_in_transaction(
-                transaction,
-                &LifecycleCommit {
-                    vehicle_id: input.vehicle_id,
-                    car_id,
-                    open_session_json: &encoded,
-                    last_observation_id: state.last_observation_id,
-                    quarantined,
-                    updated_at_ms: received_at_ms,
-                    delta: &delta,
-                },
-            )?;
+        let counts = Self::commit_lifecycle_delta_in_transaction(
+            transaction,
+            &LifecycleCommit {
+                vehicle_id: input.vehicle_id,
+                car_id,
+                open_session_json: &encoded,
+                last_observation_id: state.last_observation_id,
+                quarantined,
+                updated_at_ms: received_at_ms,
+                delta: &delta,
+            },
+        )?;
         Ok(OwnerObservationResult {
             append: appended,
             drives_closed: delta.drives.len(),
-            charges_closed: delta.charges.len(),
-            positions_materialised,
-            charge_samples_materialised,
+            charges_closed: counts.charges,
+            positions_materialised: counts.positions,
+            charge_samples_materialised: counts.charge_samples,
             lifecycle_quarantined: quarantined,
         })
     }

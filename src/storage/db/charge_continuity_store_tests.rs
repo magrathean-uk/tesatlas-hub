@@ -278,6 +278,253 @@ fn across_a_handback(lab: &mut Lab, a: &[Obs], b: &[Obs]) -> Option<crate::lifec
     at_handback
 }
 
+/// The same reading with the charger's power measured at 0 kW.
+fn unpowered((t, mut payload): Obs) -> Obs {
+    payload["provider_raw_json"]["response"]["charge_state"]["charger_power"] = json!(0);
+    (t, payload)
+}
+
+/// What closed charges leave behind, read straight from the tables.
+#[derive(Debug, PartialEq)]
+struct Evidence {
+    /// `(charge id, latitude, longitude)` of every charge row.
+    charges: Vec<(i64, Option<f64>, Option<f64>)>,
+    /// `(charge id, time, counter)` of every materialised sample.
+    samples: Vec<(i64, i64, Option<f64>)>,
+    /// `(charge id, latitude, longitude)` of every charge address job.
+    address_jobs: Vec<(i64, f64, f64)>,
+    /// Sync mutations of charges and their samples.
+    mutations: i64,
+    /// Open charge and charge-sample rows.
+    open_rows: i64,
+}
+
+fn evidence(lab: &Lab) -> Evidence {
+    let connection = lab.store().open().expect("connection");
+    let vehicle = lab.vehicle.vehicle_id.to_string();
+    let samples: Vec<(i64, i64, Option<f64>)> = connection
+        .prepare(
+            "SELECT sample_json FROM materialised_charge_samples
+             WHERE vehicle_id = ?1 ORDER BY sample_id",
+        )
+        .expect("prepare samples")
+        .query_map([&vehicle], |row| row.get::<_, String>(0))
+        .expect("samples")
+        .map(|json| {
+            let sample: crate::hub_pack::ProjectionChargeSample =
+                serde_json::from_str(&json.expect("sample row")).expect("sample");
+            (sample.charge_process_id, sample.timestamp_ms, sample.charge_energy_added_kwh)
+        })
+        .collect();
+    let address_jobs: Vec<(i64, f64, f64)> = connection
+        .prepare(
+            "SELECT target_id, latitude, longitude FROM address_enrichment_jobs
+             WHERE vehicle_id = ?1 AND target_type = 'charge' ORDER BY target_id",
+        )
+        .expect("prepare jobs")
+        .query_map([&vehicle], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("jobs")
+        .collect::<Result<_, _>>()
+        .expect("job rows");
+    let count = |sql: &str| -> i64 {
+        connection.query_row(sql, [&vehicle], |row| row.get(0)).expect("count")
+    };
+    Evidence {
+        charges: lab
+            .charges()
+            .iter()
+            .map(|charge| (charge.id, charge.start_latitude, charge.start_longitude))
+            .collect(),
+        samples,
+        address_jobs,
+        mutations: count(
+            "SELECT COUNT(*) FROM sync_mutations
+             WHERE vehicle_id = ?1 AND entity IN ('charge', 'charge_sample')",
+        ),
+        open_rows: count(
+            "SELECT COUNT(*) FROM lifecycle_open_rows
+             WHERE vehicle_id = ?1 AND domain IN ('charge', 'charge_sample')",
+        ),
+    }
+}
+
+#[test]
+fn empty_continuation_leaves_nothing_across_restart_rollback_and_redelivery() {
+    let mut lab = Lab::priced();
+    lab.feed(&[
+        reading(1, T0, "Charging", Some(1.0), 50, ODO),
+        reading(2, T0 + 2 * MIN, "Complete", Some(5.0), 60, ODO),
+    ]);
+    let first = lab.charges();
+    assert_eq!(lab.billing(), vec![(Some(5.0), Some(2.00), Some(4.00))]);
+    let first_id = first[0].id;
+    let first_samples = vec![
+        (first_id, T0, Some(1.0)),
+        (first_id, T0 + 2 * MIN, Some(5.0)),
+    ];
+    let before = evidence(&lab);
+    assert_eq!(before.charges, vec![(first_id, Some(10.0005), Some(20.0))]);
+    assert_eq!(before.samples, first_samples);
+    assert_eq!(before.address_jobs, vec![(first_id, 10.0005, 20.0)]);
+    assert_eq!(before.open_rows, 0);
+
+    let active = unpowered(reading(3, T0 + 10 * MIN, "Charging", Some(5.0), 60, ODO));
+    let complete = unpowered(reading(4, T0 + 12 * MIN, "Complete", Some(5.0), 60, ODO));
+    lab.feed(std::slice::from_ref(&active));
+    // While active it is an ordinary open charge: nothing has judged it empty.
+    let (open_record, state) = lab.lifecycle();
+    let open = state.open_charge.expect("the continuation is open");
+    assert_eq!(open.continues_plug_in, Some(true));
+    let open_samples = lab
+        .store()
+        .open_charge_samples(lab.vehicle.vehicle_id, open.id)
+        .expect("open samples");
+    assert_eq!(
+        open_samples
+            .iter()
+            .map(|sample| {
+                (
+                    sample.timestamp_ms,
+                    sample.charge_energy_added_kwh,
+                    sample.charger_power_kw,
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![(T0 + 10 * MIN, Some(5.0), Some(0.0))]
+    );
+    let while_open = evidence(&lab);
+
+    lab.reopen();
+    assert_eq!(lab.lifecycle().0, open_record);
+    assert_eq!(evidence(&lab), while_open);
+
+    // The close fails after its writes and before its commit.
+    lab.store().inject_stream_fault(StreamFaultPoint::Commit);
+    let failed = lab.store().accept_owner_observation_and_lifecycle(
+        &ObservationInput {
+            source_id: lab.source.source_id,
+            vehicle_id: lab.vehicle.vehicle_id,
+            observed_at_ms: complete.0,
+            payload: complete.1.clone(),
+        },
+        complete.0,
+        CAR,
+    );
+    assert!(matches!(failed, Err(StoreError::InjectedStreamFault(_))));
+    lab.reopen();
+    assert_eq!(lab.lifecycle().0, open_record, "the failed close rolled back");
+    assert_eq!(evidence(&lab), while_open);
+    assert_eq!(
+        lab.store()
+            .open_charge_samples(lab.vehicle.vehicle_id, open.id)
+            .expect("open samples"),
+        open_samples
+    );
+
+    lab.feed(std::slice::from_ref(&complete));
+    assert_eq!(lab.charges(), first, "only the first charge remains, unchanged");
+    assert_eq!(evidence(&lab), before, "no sample, address work, mutation or open row");
+    let (closed_record, state) = lab.lifecycle();
+    assert!(state.open_charge.is_none());
+    let ledger = state.charge_ledger.expect("a ledger");
+    assert!(ledger.live && ledger.fee_taken);
+    assert_eq!(ledger.accounted_kwh, Some(5.0));
+
+    // Both observations delivered again, received after the close.
+    for (observed_at_ms, payload) in [active, complete] {
+        lab.store()
+            .accept_owner_observation_and_lifecycle(
+                &ObservationInput {
+                    source_id: lab.source.source_id,
+                    vehicle_id: lab.vehicle.vehicle_id,
+                    observed_at_ms,
+                    payload,
+                },
+                T0 + 13 * MIN,
+                CAR,
+            )
+            .expect("redelivery");
+    }
+    let (repeated_record, _) = lab.lifecycle();
+    assert_eq!(repeated_record.last_observation_id, closed_record.last_observation_id);
+    assert_eq!(repeated_record.open_session_json, closed_record.open_session_json);
+    assert_eq!(lab.charges(), first);
+    assert_eq!(evidence(&lab), before);
+
+    lab.reopen();
+    lab.feed(&[
+        reading(5, T0 + 20 * MIN, "Charging", Some(5.0), 60, ODO),
+        reading(6, T0 + 21 * MIN, "Charging", Some(6.0), 65, ODO),
+        reading(7, T0 + 22 * MIN, "Complete", Some(7.5), 70, ODO),
+    ]);
+    let billing = lab.billing();
+    assert_eq!(
+        billing,
+        vec![
+            (Some(5.0), Some(2.00), Some(4.00)),
+            (Some(2.5), Some(0.00), Some(1.00)),
+        ]
+    );
+    assert_eq!(fees(&billing), 2.00);
+    assert_eq!(lab.flags(), vec![Some(false), Some(true)]);
+    let top_up_id = lab.charges()[1].id;
+    let after = evidence(&lab);
+    assert_eq!(
+        after.charges,
+        vec![
+            (first_id, Some(10.0005), Some(20.0)),
+            (top_up_id, Some(10.0005), Some(20.0)),
+        ]
+    );
+    let mut samples = first_samples;
+    samples.extend([
+        (top_up_id, T0 + 20 * MIN, Some(5.0)),
+        (top_up_id, T0 + 21 * MIN, Some(6.0)),
+        (top_up_id, T0 + 22 * MIN, Some(7.5)),
+    ]);
+    assert_eq!(after.samples, samples);
+    assert_eq!(
+        after.address_jobs,
+        vec![(first_id, 10.0005, 20.0), (top_up_id, 10.0005, 20.0)]
+    );
+    assert_eq!(after.open_rows, 0);
+}
+
+#[test]
+fn empty_continuation_rule_keeps_the_first_zero_charge_of_a_restarted_counter() {
+    let mut lab = Lab::priced();
+    lab.feed(&[
+        reading(1, T0, "Charging", Some(1.0), 50, ODO),
+        reading(2, T0 + 2 * MIN, "Complete", Some(5.0), 60, ODO),
+    ]);
+    // The counter restarts at 0: a new plug-in, whose first charge takes a fee.
+    lab.feed(&[unpowered(reading(3, T0 + 10 * MIN, "Charging", Some(0.0), 60, ODO))]);
+    lab.reopen();
+    lab.feed(&[unpowered(reading(4, T0 + 12 * MIN, "Complete", Some(0.0), 60, ODO))]);
+    assert_eq!(
+        lab.billing(),
+        vec![
+            (Some(5.0), Some(2.00), Some(4.00)),
+            (Some(0.0), Some(2.00), Some(2.00)),
+        ]
+    );
+    assert_eq!(lab.flags(), vec![Some(false), Some(false)]);
+    let zero_id = lab.charges()[1].id;
+    let kept = evidence(&lab);
+    assert_eq!(
+        kept.samples
+            .iter()
+            .filter(|(id, _, _)| *id == zero_id)
+            .collect::<Vec<_>>(),
+        vec![
+            &(zero_id, T0 + 10 * MIN, Some(0.0)),
+            &(zero_id, T0 + 12 * MIN, Some(0.0)),
+        ]
+    );
+    assert_eq!(kept.address_jobs.last(), Some(&(zero_id, 10.0005, 20.0)));
+    assert_eq!(kept.open_rows, 0);
+}
+
 #[test]
 fn charge_continuity_store_c01_window_22_continues_through_a_real_handback() {
     let mut lab = Lab::priced();

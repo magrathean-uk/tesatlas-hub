@@ -1630,7 +1630,9 @@ include!("db/owner_refresh.rs");
 include!("db/readiness.rs");
 include!("db/geofences_and_terrain.rs");
 include!("db/lifecycle_commit.rs");
-include!("db/charge_closing.rs");
+#[path = "db/charge_closing.rs"]
+mod charge_closing;
+use charge_closing::{close_charges_in_transaction, fill_missing_charge_costs_in_transaction};
 include!("db/catalogue_repair.rs");
 include!("db/catalogue_models.rs");
 include!("db/domain_models.rs");

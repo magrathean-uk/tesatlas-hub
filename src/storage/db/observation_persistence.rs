@@ -443,6 +443,15 @@ fn observations_after_id_in_transaction(
         .map_err(StoreError::Query)
 }
 
+/// What one lifecycle commit kept: the closed charges it did not discard, and
+/// the positions and charge samples it wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LifecycleCommitCounts {
+    pub(crate) charges: usize,
+    pub(crate) positions: usize,
+    pub(crate) charge_samples: usize,
+}
+
 /// Statistics of one paged read of stored open children (C1 R88): the number
 /// of pages that held at least one row and the largest page. A closing commit
 /// and the collector's count report them so the bound can be tested. The empty

@@ -1644,3 +1644,221 @@ fn cc2_the_flag_leaves_the_stored_and_published_row_bytes_unchanged() {
         .all(|(_, json, payload)| !json.contains("continues_plug_in")
             && !payload.contains("continues_plug_in")));
 }
+
+// Empty continuations: after a real charge, Active at 0 kW then Complete with
+// no unplug. Only a continuation that drew nothing and is priced zero is not
+// kept; the same observations under a per-minute tariff cost money and stay.
+
+/// `(time offset, power kW, counter)` of one charge's retained samples.
+fn empty_samples(harness: &CostHarness, charge_id: i64) -> Vec<(i64, Option<f64>, Option<f64>)> {
+    let history = harness
+        .store
+        .materialised_history(harness.vehicle.vehicle_id)
+        .expect("history");
+    let mut samples = history
+        .charge_samples
+        .iter()
+        .filter(|sample| sample.charge_process_id == charge_id)
+        .map(|sample| {
+            (
+                sample.timestamp_ms - COST_T0,
+                sample.charger_power_kw,
+                sample.charge_energy_added_kwh,
+            )
+        })
+        .collect::<Vec<_>>();
+    samples.sort_by_key(|sample| sample.0);
+    samples
+}
+
+/// One plug-in: a real charge to 7.20, two empty cycles, then a real top-up.
+/// Returns the store and the first row as it stood before the cycles.
+fn empty_live_run(
+    billing: crate::hub_pack::GeofenceBillingType,
+    rate: f64,
+) -> (CostHarness, crate::hub_pack::ProjectionCharge) {
+    let mut harness = CostHarness::new();
+    harness.fence(3, "F3", 10.0, billing, rate, Some(1.00));
+    harness.feed_all(&first_plug_in_row());
+    let first = harness.charges().pop().expect("first charge");
+    for (first_id, start) in [(20, 3 * COST_HOUR), (30, 4 * COST_HOUR)] {
+        let idle = |step: i64, state: &str| {
+            cost_ob(
+                first_id + step,
+                COST_T0 + start + step * 5 * COST_MIN,
+                state,
+                serde_json::json!({"charge_energy_added": 7.20, "charger_power": 0,
+                    "charger_voltage": 240, "charger_actual_current": 0,
+                    "charger_phases": 1}),
+            )
+        };
+        harness.feed_all(&[
+            cost_at(idle(0, "Charging"), 10.0005, 20.0),
+            idle(1, "Charging"),
+            idle(2, "Complete"),
+        ]);
+    }
+    harness.feed_all(&a7_run(
+        40,
+        COST_T0 + 5 * COST_HOUR,
+        [7.50, 8.58, 9.66],
+        "Complete",
+    ));
+    (harness, first)
+}
+
+/// `(id, added, used, fee, cost, start coordinates)` of every retained row.
+type EmptyBilling = (
+    i64,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    (Option<f64>, Option<f64>),
+);
+
+fn empty_billing(harness: &CostHarness) -> Vec<EmptyBilling> {
+    harness
+        .charges()
+        .iter()
+        .map(|charge| {
+            (
+                charge.id,
+                charge.charge_energy_added,
+                charge.charge_energy_used_kwh,
+                charge.session_fee,
+                charge.cost,
+                (charge.start_latitude, charge.start_longitude),
+            )
+        })
+        .collect()
+}
+
+fn empty_idle_samples(start: i64) -> Vec<(i64, Option<f64>, Option<f64>)> {
+    (0..3)
+        .map(|step| (start + step * 5 * COST_MIN, Some(0.0), Some(7.20)))
+        .collect()
+}
+
+#[test]
+fn empty_continuation_is_kept_when_minutes_cost_money() {
+    let (harness, first) = empty_live_run(per_minute(), 0.25);
+    let id = crate::db::hub_ids::HUB_ID_BASE;
+    let here = (Some(10.0005), Some(20.0));
+    assert_eq!(
+        empty_billing(&harness),
+        vec![
+            (id, Some(7.20), Some(7.20), Some(1.00), Some(16.00), here),
+            (id + 1, Some(0.0), Some(0.0), Some(0.00), Some(2.50), here),
+            (id + 2, Some(0.0), Some(0.0), Some(0.00), Some(2.50), here),
+            (id + 3, Some(2.46), Some(2.73), Some(0.00), Some(5.00), here),
+        ]
+    );
+    assert_eq!(harness.charge(id), first);
+    assert_eq!(empty_samples(&harness, id).len(), 7);
+    assert_eq!(empty_samples(&harness, id + 1), empty_idle_samples(3 * COST_HOUR));
+    assert_eq!(empty_samples(&harness, id + 2), empty_idle_samples(4 * COST_HOUR));
+    assert_eq!(empty_samples(&harness, id + 3).len(), 3);
+}
+
+#[test]
+fn empty_continuation_priced_zero_per_kwh_is_not_kept() {
+    let (harness, first) = empty_live_run(kwh(), 0.30);
+    let id = crate::db::hub_ids::HUB_ID_BASE;
+    let here = (Some(10.0005), Some(20.0));
+    assert_eq!(
+        empty_billing(&harness),
+        vec![
+            (id, Some(7.20), Some(7.20), Some(1.00), Some(3.16), here),
+            (id + 3, Some(2.46), Some(2.73), Some(0.00), Some(0.82), here),
+        ]
+    );
+    assert_eq!(harness.charge(id), first);
+    assert_eq!(empty_samples(&harness, id).len(), 7);
+    assert_eq!(empty_samples(&harness, id + 1), vec![]);
+    assert_eq!(empty_samples(&harness, id + 2), vec![]);
+    assert_eq!(empty_samples(&harness, id + 3).len(), 3);
+}
+
+/// Close one AC row in a fence with no session fee, with two samples at
+/// `peak` kW, over an optional stored open row that already has a cost.
+fn empty_close(
+    billing: crate::hub_pack::GeofenceBillingType,
+    rate: f64,
+    continues: bool,
+    added: Option<f64>,
+    used: Option<f64>,
+    peak: Option<f64>,
+    stored_cost: Option<f64>,
+) -> (CostHarness, i64) {
+    let harness = CostHarness::new();
+    harness.fence(3, "F3", 10.0, billing, rate, None);
+    let id = crate::db::hub_ids::HUB_ID_BASE;
+    if let Some(cost) = stored_cost {
+        let mut stored = cost_row(id, None, None, None, None);
+        stored.end_date_ms = None;
+        stored.cost = Some(cost);
+        store_charge_row(&harness, &stored);
+    }
+    let mut row = cost_row(id, used, added, Some(false), None);
+    row.continues_plug_in = Some(continues);
+    row.max_charger_power_kw = peak;
+    row.start_latitude = Some(10.0005);
+    row.start_longitude = Some(20.0);
+    let mut delta = crate::lifecycle::LifecycleDelta::default();
+    delta.charges.push(row);
+    delta.charge_start_coordinates.push((id, 10.0005, 20.0));
+    for (step, offset) in [(0, 0), (1, 10 * COST_MIN)] {
+        let mut sample = cost_sample(id + step, id, offset, Some(7.20));
+        sample.charger_power_kw = peak;
+        delta.charge_samples.push(sample);
+    }
+    harness.commit_delta(&delta);
+    (harness, id)
+}
+
+#[test]
+fn empty_continuation_rule_retains_every_uncertain_or_priced_row() {
+    let zero = Some(0.0);
+    // (label, continues, added, used, peak, stored cost, per-kWh cost).
+    let kept = [
+        ("positive peak", true, zero, zero, Some(7.0), None, zero),
+        ("missing peak", true, zero, zero, None, None, zero),
+        ("unknown used", true, zero, None, zero, None, None),
+        ("unknown used, draw", true, zero, None, Some(7.0), None, None),
+        ("unknown used and peak", true, zero, None, None, None, None),
+        ("first charge", false, zero, zero, zero, None, zero),
+        ("energy added", true, Some(0.50), zero, zero, None, zero),
+        ("unknown added", true, None, zero, zero, None, zero),
+        ("positive cost", true, zero, Some(1.0), zero, None, Some(0.30)),
+        ("stored cost", true, zero, zero, zero, Some(4.00), Some(4.00)),
+        ("stored zero cost", true, zero, zero, zero, Some(0.00), zero),
+    ];
+    for (label, continues, added, used, peak, stored, cost) in kept {
+        // 10 minutes at 0.30, unless a cost is already stored.
+        for (billing, cost) in [(kwh(), cost), (per_minute(), stored.or(Some(3.00)))] {
+            let (harness, id) = empty_close(billing, 0.30, continues, added, used, peak, stored);
+            assert_eq!(
+                empty_billing(&harness)
+                    .into_iter()
+                    .map(|row| (row.0, row.1, row.2, row.4, row.5))
+                    .collect::<Vec<_>>(),
+                vec![(id, added, used, cost, (Some(10.0005), Some(20.0)))],
+                "{label} {billing:?}"
+            );
+            assert_eq!(
+                empty_samples(&harness, id),
+                vec![(0, peak, Some(7.20)), (10 * COST_MIN, peak, Some(7.20))],
+                "{label} {billing:?}"
+            );
+        }
+    }
+    // An unmeasured interval can hide grid draw even at a free site.
+    let (harness, id) = empty_close(kwh(), 0.0, true, zero, None, zero, None);
+    assert_eq!(empty_billing(&harness)[0].0, id);
+    assert_eq!(empty_samples(&harness, id).len(), 2);
+    // The control: measured zero used and zero peak, priced zero.
+    let (harness, id) = empty_close(kwh(), 0.30, true, zero, zero, zero, None);
+    assert_eq!(empty_billing(&harness), vec![]);
+    assert_eq!(empty_samples(&harness, id), vec![]);
+}

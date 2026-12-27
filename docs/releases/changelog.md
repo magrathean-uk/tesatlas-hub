@@ -183,6 +183,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   it does not hold: it exits 1 when the database does not hold the whole track.
 - The debug log of the live stream no longer shows the car's stream number when the
   server repeats it inside an error word.
+- At the charge limit a plugged-in car can alternate between charging at
+  zero power and reporting that it has finished. Once the first charge has
+  ended, the Hub now leaves out an empty repeat when the readings show no
+  energy or power and no cost applies. It keeps timed charges that cost
+  money. Existing history and imported charges stay as they were.
 - One low reading of the car's energy counter while a charge is paused or complete no
   longer splits the charge or counts its energy twice. As for a running charge, the
   fall now waits for the next charge reading. Two low readings in a row are still read
