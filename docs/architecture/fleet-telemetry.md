@@ -57,6 +57,13 @@ samples through the same lifecycle that judges the Hub's own readings.
   odometer cannot measure the drive, the usual estimate from positions applies,
   if there is enough movement. Not every distance changes or becomes more
   accurate.
+- A new `Odometer` reading with `Gear` can measure a drive from departure,
+  even if it repeats the parked value. It can arrive in the same message or
+  in a separate one at the same time. A gear change alone gives no new
+  odometer reading. On supported cars, Tesla's
+  [`include_fields` option](https://developer.tesla.com/docs/fleet-api/announcements)
+  lets a sender include `Odometer` whenever it sends `Gear`. Allow for extra
+  signals when comparing costs. The Hub does not change the car's settings.
 - A charge takes its place from the parked position only when the odometer
   shows that the car has not moved, as for the Hub's own readings.
 - A replay starts from an empty state. Give it a recording from its start. A
