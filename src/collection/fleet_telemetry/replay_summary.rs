@@ -6,12 +6,12 @@
 
 use std::io::BufRead;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use super::decoder::{self, Seen};
+use super::decoder::{self, Envelope, Seen};
 use super::{HubStore, ReplayError, ReplayReport, SignalCountError, SignalInputError};
 use crate::hub_pack::{ProjectionCharge, ProjectionDrive};
 use crate::lifecycle::OpenSessionState;
@@ -21,7 +21,7 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// All envelopes, skipped ones included.
 const MAX_LINES: usize = 120_000;
 
-/// Why [`summarise_signal_lines`] failed.
+/// Why [`summarise_signal_lines`] or [`summarise_ordered_signal_lines`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SummaryError {
     #[error("the summary input could not be read")]
@@ -34,6 +34,8 @@ pub enum SummaryError {
     Limit,
     #[error("the summary could not be calculated")]
     Store,
+    #[error("the summary input is not in time order")]
+    Order,
 }
 
 impl From<SignalInputError> for SummaryError {
@@ -120,9 +122,57 @@ pub(super) fn summarise_with_limits(
     max_bytes: usize,
     max_lines: usize,
 ) -> Result<ReplaySummary, SummaryError> {
+    let mut parsed = Vec::new();
+    let supplied = visit_envelopes(input, max_bytes, max_lines, |envelope| {
+        parsed.push(envelope);
+        Ok(())
+    })?;
+    let summary = ReplaySummary { supplied, ..ReplaySummary::default() };
+    if parsed.is_empty() {
+        return Ok(summary);
+    }
+    let mut connection = HubStore::open_replay_in_memory().map_err(|_| SummaryError::Store)?;
+    let report = super::replay_in_memory(parsed, &mut connection).map_err(replay_failure)?;
+    total(&connection, &report, summary)
+}
+
+/// [`summarise_signal_lines`] for input whose kept envelopes are in time order,
+/// stored as they are read and not gathered first. The limits are the same. A
+/// kept envelope that is out of order is [`SummaryError::Order`]. Any failure
+/// returns no summary.
+pub fn summarise_ordered_signal_lines(
+    input: impl BufRead,
+) -> Result<ReplaySummary, SummaryError> {
+    let mut connection = HubStore::open_replay_in_memory().map_err(|_| SummaryError::Store)?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| SummaryError::Store)?;
+    let mut ordered = super::ordered::Ordered::new(&transaction);
+    let mut kept = false;
+    let supplied = visit_envelopes(input, MAX_BYTES, MAX_LINES, |envelope| {
+        kept = true;
+        ordered.push(envelope)
+    })?;
+    let summary = ReplaySummary { supplied, ..ReplaySummary::default() };
+    if !kept {
+        return Ok(summary);
+    }
+    let report = ordered.finish()?;
+    transaction.commit().map_err(|_| SummaryError::Store)?;
+    total(&connection, &report, summary)
+}
+
+/// Validate every line of `input` within the limits, check that all of them name
+/// one car, and give `keep` each envelope the parser keeps, in the order given.
+/// Returns the number of envelopes, skipped ones included.
+fn visit_envelopes(
+    input: impl BufRead,
+    max_bytes: usize,
+    max_lines: usize,
+    mut keep: impl FnMut(Envelope) -> Result<(), SummaryError>,
+) -> Result<u64, SummaryError> {
     let mut supplied = 0_usize;
     let mut car: Option<String> = None;
-    let mut parsed = Vec::new();
     super::visit_signal_lines(
         input,
         Some((max_bytes, SummaryError::Limit)),
@@ -141,20 +191,13 @@ pub(super) fn summarise_with_limits(
                 return Err(SummaryError::Vehicle);
             }
             supplied += 1;
-            parsed.extend(envelope);
-            Ok(())
+            envelope.map_or(Ok(()), &mut keep)
         },
     )?;
-    let summary = ReplaySummary { supplied: supplied as u64, ..ReplaySummary::default() };
-    if parsed.is_empty() {
-        return Ok(summary);
-    }
-    let mut connection = HubStore::open_replay_in_memory().map_err(|_| SummaryError::Store)?;
-    let report = super::replay_in_memory(parsed, &mut connection).map_err(replay_failure)?;
-    total(&connection, &report, summary)
+    Ok(supplied as u64)
 }
 
-fn replay_failure(error: ReplayError) -> SummaryError {
+pub(super) fn replay_failure(error: ReplayError) -> SummaryError {
     match error {
         ReplayError::Envelope => SummaryError::Envelope,
         ReplayError::Vehicle => SummaryError::Vehicle,

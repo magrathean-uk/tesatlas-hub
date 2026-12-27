@@ -169,3 +169,180 @@ fn fleet_summary_store_is_bounded_and_in_memory() {
     assert_eq!(pragma("temp_store"), 2);
     assert!(pragma("max_page_count") * pragma("page_size") <= 512 * 1024 * 1024);
 }
+
+const SECOND: i64 = 1_000;
+
+fn ordered(recording: &[Vec<u8>]) -> Result<ReplaySummary, SummaryError> {
+    summarise_ordered_signal_lines(lines(recording).as_slice())
+}
+
+/// The ordered summary of `recording`, which must be the ordinary one.
+fn agreed(recording: &[Vec<u8>]) -> ReplaySummary {
+    let expected = summed(recording);
+    assert_eq!(ordered(recording), Ok(expected.clone()));
+    expected
+}
+
+fn link(at: i64, status: &str, id: &str) -> Vec<u8> {
+    envelope(at, "connectivity", json!({"Status": status, "ConnectionId": id}))
+}
+
+/// A record that only moves time on.
+fn idle(at: i64) -> Vec<u8> {
+    signals(at, json!({"InsideTemp": number(20.0)}))
+}
+
+/// Put synthetic additions in time order, keeping ties as given.
+fn in_time_order(recording: &mut [Vec<u8>]) {
+    recording.sort_by_key(|bytes| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["timestamp_ms"].as_i64()
+    });
+}
+
+#[test]
+fn fleet_ordered_drive_and_overnight_charge_with_ties_and_duplicates() {
+    let start = T0 + 60 * MINUTE;
+    let end = start + 481 * MINUTE;
+    let mut given = drive(T0);
+    for step in 0..=480 {
+        given.push(signals(
+            start + step * MINUTE,
+            json!({
+                "DetailedChargeState": detailed("Charging"),
+                "DCChargingEnergyIn": number(step as f64 / 10.0),
+                "ACChargingPower": number(6.0), "ChargerVoltage": number(230.0),
+                "BatteryLevel": number(20.0 + step as f64 / 8.0),
+            }),
+        ));
+    }
+    given.push(signals(end, json!({"DetailedChargeState": detailed("Disconnected")})));
+    given.push(idle(end));
+    // Two messages at the Park, and repeated deliveries.
+    given.push(signals(T0 + 9 * MINUTE, json!({"Location": place(8)})));
+    for index in [3, 9, 200] {
+        given.push(given[index].clone());
+    }
+    in_time_order(&mut given);
+    // An old envelope that is skipped is not a decreasing kept time.
+    given.push(envelope(T0, "alerts", json!({})));
+
+    let summary = agreed(&given);
+    assert_eq!(summary.supplied, given.len() as u64);
+    assert_eq!((summary.drives_closed, summary.charges_closed), (1, 1));
+    assert_eq!((summary.drive_open, summary.charge_open), (false, false));
+    let added = summary.energy_added_kwh.sum.unwrap();
+    assert!((added - 48.0).abs() < 1e-9, "{added}");
+
+    // Ties given the other way round.
+    given.pop();
+    given.reverse();
+    in_time_order(&mut given);
+    agreed(&given);
+}
+
+#[test]
+fn fleet_ordered_waits_for_a_link_and_a_late_charge_counter() {
+    let end = T0 + 6 * MINUTE;
+    let lost = end + 30 * SECOND - 1;
+    // The last counter and reconnection that count, then each 1 ms too late.
+    for (counter, back, kwh) in [
+        (end + 30 * SECOND, lost + 30 * SECOND, 1.2),
+        (end + 30 * SECOND, lost + 30 * SECOND + 1, 1.0),
+        (end + 30 * SECOND + 1, lost + 30 * SECOND, 1.0),
+    ] {
+        let mut given = vec![link(T0 - SECOND, "CONNECTED", "a")];
+        for step in 0..=5 {
+            given.push(signals(
+                T0 + step * MINUTE,
+                json!({"DetailedChargeState": detailed("Charging"),
+                       "DCChargingEnergyIn": number(step as f64 / 5.0)}),
+            ));
+        }
+        given.extend([
+            signals(end, json!({"DetailedChargeState": detailed("Complete")})),
+            link(lost, "DISCONNECTED", "a"),
+            signals(counter, json!({"DCChargingEnergyIn": number(1.2)})),
+            idle(end + 40 * SECOND),
+            idle(end + 50 * SECOND),
+            link(back, "CONNECTED", "b"),
+        ]);
+        // End within the final minute, then well after the span has settled.
+        for settled in [false, true] {
+            if settled {
+                given.extend((7..=18).map(|step| idle(end + step * 10 * SECOND)));
+            }
+            let summary = agreed(&given);
+            assert_eq!(summary.charges_closed, 1, "{counter} {back}");
+            let added = summary.energy_added_kwh.sum.unwrap();
+            assert!((added - kwh).abs() < 1e-9, "{counter} {back}: {added}");
+        }
+    }
+}
+
+#[test]
+fn fleet_ordered_matches_connection_gaps_and_recovery() {
+    let lost = T0 + 4 * MINUTE + SECOND;
+    for wait in [30 * SECOND, 30 * SECOND + 1] {
+        let mut given = drive(T0);
+        given.extend([
+            link(T0 - SECOND, "CONNECTED", "a"),
+            link(lost, "DISCONNECTED", "a"),
+            link(lost + wait, "CONNECTED", "b"),
+        ]);
+        in_time_order(&mut given);
+        assert_eq!(agreed(&given).drives_closed, 1, "{wait}");
+
+        // A connection that opens after a reading that follows a long silence.
+        let reading = T0 + 20 * MINUTE;
+        let given = [
+            link(T0 - MINUTE, "CONNECTED", "a"),
+            signals(T0, json!({"Gear": gear("D"), "Odometer": number(1000.0)})),
+            idle(reading),
+            link(reading + wait, "CONNECTED", "b"),
+            signals(reading + 2 * MINUTE, json!({"Gear": gear("P")})),
+        ];
+        assert!(agreed(&given).observations_inserted > 0, "{wait}");
+    }
+}
+
+#[test]
+fn fleet_ordered_applies_a_late_first_status_to_the_start() {
+    // The recording began inside a connection, so the later one ending loses
+    // nothing.
+    let mut given = drive(T0);
+    given.push(link(T0 + 5 * MINUTE + SECOND, "CONNECTED", "b"));
+    given.push(link(T0 + 5 * MINUTE + 2 * SECOND, "DISCONNECTED", "b"));
+    in_time_order(&mut given);
+    let summary = agreed(&given);
+    assert_eq!(summary.drives_closed, 1);
+    assert_eq!(summary.drive_elapsed_ms, Some(8 * MINUTE as u64));
+}
+
+#[test]
+fn fleet_ordered_refuses_a_decreasing_kept_time_after_a_settled_span() {
+    let newest = T0 + 81 * MINUTE;
+    for late in [idle(newest - 1), drive(T0)[1].clone(), link(T0, "DISCONNECTED", "a")] {
+        let mut given = recording();
+        given.push(late);
+        assert_eq!(ordered(&given), Err(SummaryError::Order));
+    }
+    let mut tied = recording();
+    tied.push(idle(newest));
+    agreed(&tied);
+}
+
+#[test]
+fn fleet_ordered_late_failure_leaves_nothing_for_a_rerun() {
+    let at = T0 + 90 * MINUTE;
+    let other = String::from_utf8(idle(at)).unwrap().replace(VIN, "5YJ3E1EA7KF000002");
+    for (late, error) in
+        [(b"{".to_vec(), SummaryError::Envelope), (other.into_bytes(), SummaryError::Vehicle)]
+    {
+        let mut given = recording();
+        given.push(late);
+        assert_eq!(ordered(&given), Err(error));
+        let summary = agreed(&recording());
+        assert_eq!((summary.drives_closed, summary.charges_closed), (1, 1));
+    }
+    assert_eq!(ordered(&[]), Ok(ReplaySummary::default()));
+}

@@ -69,8 +69,9 @@ async fn run_cli(cli: Cli) -> ExitCode {
         );
     }
     // So is `fleet-summary`: its replay stays in memory.
-    if matches!(&cli.command, Command::FleetSummary) {
+    if let &Command::FleetSummary { ordered } = &cli.command {
         return fleet_summary::run(
+            ordered,
             std::io::stdin().lock(),
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),

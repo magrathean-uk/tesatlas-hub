@@ -483,7 +483,11 @@ pub enum Command {
     FleetCount,
     /// Summarise one final receiver-v1 Fleet Telemetry export from standard input in memory and print one JSON object of totals. Reads no configuration or store, and uses no network.
     #[command(name = "fleet-summary")]
-    FleetSummary,
+    FleetSummary {
+        /// Process earlier messages as input arrives. Kept signal and connection times must never decrease. The same input limits apply.
+        #[arg(long)]
+        ordered: bool,
+    },
     /// Print the data directory selected by the service configuration.
     #[command(hide = true)]
     ConfigDataDirectory,

@@ -23,9 +23,14 @@ use crate::collection::window::ledger::create_private_dir;
 use crate::db::{HubStore, ObservationInput, SourceDescriptor, StoreError, VehicleDescriptor};
 use crate::lifecycle::{DEFAULT_OFFLINE_DRIVE_TIMEOUT, ODOMETER_TIME_KEY};
 
+#[path = "ordered.rs"]
+mod ordered;
 #[path = "replay_summary.rs"]
 mod summary;
-pub use summary::{ReplaySummary, SummaryError, SummaryMeasure, summarise_signal_lines};
+pub use summary::{
+    ReplaySummary, SummaryError, SummaryMeasure, summarise_ordered_signal_lines,
+    summarise_signal_lines,
+};
 
 const SOURCE_KIND: &str = "fleet_telemetry";
 const SOURCE_KEY: &str = "fleet-telemetry";
@@ -478,11 +483,16 @@ fn replay_in_memory(
 /// Put `parsed` in the order every replay applies, and return the times at which
 /// [`connections::settle`] says a connection resumed.
 fn order_and_settle(parsed: &mut [Envelope]) -> BTreeSet<i64> {
-    // The content breaks a tie, so the order of arrival never matters.
+    order(parsed);
+    connections::settle(parsed)
+}
+
+/// Sort `parsed` by time. The content breaks a tie, so the order of arrival never
+/// matters.
+fn order(parsed: &mut [Envelope]) {
     parsed.sort_by(|a, b| {
         (a.timestamp_ms, &a.record, &a.txid).cmp(&(b.timestamp_ms, &b.record, &b.txid))
     });
-    connections::settle(parsed)
 }
 
 /// Write the car and what `parsed` states before `limit_ms` in the caller's
@@ -497,120 +507,172 @@ fn write_replay(
     limit_ms: Option<i64>,
     charges: &mut crate::lifecycle::ChargeLog,
 ) -> Result<ReplayReport, ReplayError> {
-    let (vin, first_received_at_ms) = (first.vin.clone(), first.received_at_ms);
-    let (source, _) = HubStore::register_source_in_transaction(
-        transaction,
-        &SourceDescriptor::new(SOURCE_KIND, SOURCE_KEY),
-        first_received_at_ms,
-    )?;
-    let others: i64 = transaction
-        .query_row(
-            "SELECT COUNT(*) FROM vehicles WHERE source_id != ?1 OR source_vehicle_key != ?2",
-            [source.source_id.to_string(), vin.clone()],
-            |row| row.get(0),
-        )
-        .map_err(StoreError::Query)?;
-    if others > 0 {
-        return Err(ReplayError::Vehicle);
-    }
-    let mut descriptor = VehicleDescriptor::new(source.source_id, vin.clone());
-    descriptor.vin = Some(vin.clone());
-    let vehicle = HubStore::register_vehicle_in_transaction(
-        transaction,
-        &descriptor,
-        first_received_at_ms,
-        None,
-    )?;
+    let mut writer = ReplayWriter::new(transaction, store, first)?;
+    writer.write(parsed, resumed, limit_ms, charges)?;
+    writer.finish()
+}
 
-    // What earlier replays stored last. Older times are merged and not submitted
-    // again: after a loss that row states no group, so every older row would
-    // pass for a newer reading and move the states back.
-    let stored: Option<(i64, String)> = transaction
-        .query_row(
-            "SELECT observed_at_ms, payload_json FROM current_observations
-              WHERE vehicle_id = ?1 AND record_type = 'fleet_api_vehicle_data_v1'",
-            [vehicle.vehicle_id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(StoreError::Query)?;
+/// Writes a replay in one or more parts, all in the caller's transaction.
+struct ReplayWriter<'a, 'db> {
+    transaction: &'a Transaction<'db>,
+    /// Absent for an in-memory replay.
+    store: Option<&'a HubStore>,
+    vin: String,
+    source_id: Uuid,
+    /// The time and payload of the row stored before this replay.
+    stored: Option<(i64, String)>,
+    accumulator: Accumulator,
+    /// The time and response of the latest group applied.
+    newest: Option<(i64, Map<String, Value>)>,
+    report: ReplayReport,
+}
 
-    let mut report = ReplayReport { vehicle_id: vehicle.vehicle_id, ..ReplayReport::default() };
-    let mut accumulator = Accumulator::default();
-    let mut newest = None;
-    let mut applied = 0;
-    for batch in parsed.chunk_by(|a, b| a.timestamp_ms == b.timestamp_ms) {
-        let time_ms = batch[0].timestamp_ms;
-        if limit_ms.is_some_and(|limit| time_ms >= limit) {
-            break;
-        }
-        applied += batch.len();
-        let records: Vec<_> = batch.iter().map(|envelope| &envelope.record).collect();
-        if resumed.contains(&time_ms) {
-            accumulator.lose();
-        }
-        let later = parsed[applied..]
-            .iter()
-            .map(|envelope| (envelope.timestamp_ms, &envelope.record));
-        let (mut response, online) = accumulator.apply(time_ms, &records, later);
-        response.insert("vin".to_owned(), Value::from(vin.clone()));
-        newest = Some((time_ms, response.clone()));
-        // Rows before the newest stored time are not submitted again.
-        if stored.as_ref().is_some_and(|(stored_ms, _)| time_ms < *stored_ms) {
-            continue;
-        }
-        let mut input = ObservationInput {
-            source_id: source.source_id,
-            vehicle_id: vehicle.vehicle_id,
-            observed_at_ms: time_ms,
-            payload: json!({
-                "record_type": "fleet_api_vehicle_data_v1",
-                "provider_feed": SOURCE_KIND,
-                "source_vehicle_state": if online { "online" } else { "offline" },
-                "provider_raw_json": {"response": response},
-            }),
-        };
-        // The newest stored time is submitted again only if it now says more:
-        // even a row the store already has would mark the export as changed.
-        let repeated = stored.as_ref().filter(|(stored_ms, _)| time_ms == *stored_ms);
-        // A row stored before the odometer hint existed has not changed without it.
-        if let Some((_, payload)) = repeated
-            && *payload
-                == serde_json::to_string(&input.payload)
-                    .map_err(StoreError::SerializeObservation)?
-        {
-            continue;
-        }
-        if let Some(&at) = accumulator.clocks().get("odometer") {
-            input.payload[ODOMETER_TIME_KEY] = Value::from(at);
-        }
-        if let Some((_, payload)) = repeated
-            && *payload
-                == serde_json::to_string(&input.payload)
-                    .map_err(StoreError::SerializeObservation)?
-        {
-            continue;
-        }
-        let received_at_ms =
-            batch.iter().map(|envelope| envelope.received_at_ms).fold(time_ms, i64::max);
-        let result = HubStore::accept_observation_in_replay_transaction(
-            store,
+impl<'a, 'db> ReplayWriter<'a, 'db> {
+    /// Register the car of `first`, the earliest envelope, and look up its row.
+    fn new(
+        transaction: &'a Transaction<'db>,
+        store: Option<&'a HubStore>,
+        first: &Envelope,
+    ) -> Result<Self, ReplayError> {
+        let (vin, first_received_at_ms) = (first.vin.clone(), first.received_at_ms);
+        let (source, _) = HubStore::register_source_in_transaction(
             transaction,
-            &input,
-            received_at_ms,
-            CAR_ID,
-            DEFAULT_OFFLINE_DRIVE_TIMEOUT,
-            charges,
+            &SourceDescriptor::new(SOURCE_KIND, SOURCE_KEY),
+            first_received_at_ms,
         )?;
-        report.observations_inserted += usize::from(result.append.inserted);
-        report.drives_closed += result.drives_closed;
-        report.charges_closed += result.charges_closed;
+        let others: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM vehicles WHERE source_id != ?1 OR source_vehicle_key != ?2",
+                [source.source_id.to_string(), vin.clone()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)?;
+        if others > 0 {
+            return Err(ReplayError::Vehicle);
+        }
+        let mut descriptor = VehicleDescriptor::new(source.source_id, vin.clone());
+        descriptor.vin = Some(vin.clone());
+        let vehicle = HubStore::register_vehicle_in_transaction(
+            transaction,
+            &descriptor,
+            first_received_at_ms,
+            None,
+        )?;
+
+        // What earlier replays stored last. Older times are merged and not submitted
+        // again: after a loss that row states no group, so every older row would
+        // pass for a newer reading and move the states back.
+        let stored: Option<(i64, String)> = transaction
+            .query_row(
+                "SELECT observed_at_ms, payload_json FROM current_observations
+                  WHERE vehicle_id = ?1 AND record_type = 'fleet_api_vehicle_data_v1'",
+                [vehicle.vehicle_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+
+        Ok(Self {
+            transaction,
+            store,
+            vin,
+            source_id: source.source_id,
+            stored,
+            accumulator: Accumulator::default(),
+            newest: None,
+            report: ReplayReport { vehicle_id: vehicle.vehicle_id, ..ReplayReport::default() },
+        })
     }
-    if let Some((time_ms, response)) = newest {
-        let clocks = accumulator.clocks();
-        keep_signal_times(transaction, vehicle.vehicle_id, &vin, time_ms, response, clocks)?;
+
+    /// Apply complete groups before `limit_ms`. Each sorted slice begins with
+    /// the first group still to write. Later groups supply the lookahead.
+    fn write(
+        &mut self,
+        parsed: &[Envelope],
+        resumed: &BTreeSet<i64>,
+        limit_ms: Option<i64>,
+        charges: &mut crate::lifecycle::ChargeLog,
+    ) -> Result<(), ReplayError> {
+        let mut applied = 0;
+        for batch in parsed.chunk_by(|a, b| a.timestamp_ms == b.timestamp_ms) {
+            let time_ms = batch[0].timestamp_ms;
+            if limit_ms.is_some_and(|limit| time_ms >= limit) {
+                break;
+            }
+            applied += batch.len();
+            let records: Vec<_> = batch.iter().map(|envelope| &envelope.record).collect();
+            if resumed.contains(&time_ms) {
+                self.accumulator.lose();
+            }
+            let later = parsed[applied..]
+                .iter()
+                .map(|envelope| (envelope.timestamp_ms, &envelope.record));
+            let (mut response, online) = self.accumulator.apply(time_ms, &records, later);
+            response.insert("vin".to_owned(), Value::from(self.vin.clone()));
+            self.newest = Some((time_ms, response.clone()));
+            // Rows before the newest stored time are not submitted again.
+            if self.stored.as_ref().is_some_and(|(stored_ms, _)| time_ms < *stored_ms) {
+                continue;
+            }
+            let mut input = ObservationInput {
+                source_id: self.source_id,
+                vehicle_id: self.report.vehicle_id,
+                observed_at_ms: time_ms,
+                payload: json!({
+                    "record_type": "fleet_api_vehicle_data_v1",
+                    "provider_feed": SOURCE_KIND,
+                    "source_vehicle_state": if online { "online" } else { "offline" },
+                    "provider_raw_json": {"response": response},
+                }),
+            };
+            // The newest stored time is submitted again only if it now says more:
+            // even a row the store already has would mark the export as changed.
+            let repeated = self.stored.as_ref().filter(|(stored_ms, _)| time_ms == *stored_ms);
+            // A row stored before the odometer hint existed has not changed without it.
+            if let Some((_, payload)) = repeated
+                && *payload
+                    == serde_json::to_string(&input.payload)
+                        .map_err(StoreError::SerializeObservation)?
+            {
+                continue;
+            }
+            if let Some(&at) = self.accumulator.clocks().get("odometer") {
+                input.payload[ODOMETER_TIME_KEY] = Value::from(at);
+            }
+            if let Some((_, payload)) = repeated
+                && *payload
+                    == serde_json::to_string(&input.payload)
+                        .map_err(StoreError::SerializeObservation)?
+            {
+                continue;
+            }
+            let received_at_ms =
+                batch.iter().map(|envelope| envelope.received_at_ms).fold(time_ms, i64::max);
+            let result = HubStore::accept_observation_in_replay_transaction(
+                self.store,
+                self.transaction,
+                &input,
+                received_at_ms,
+                CAR_ID,
+                DEFAULT_OFFLINE_DRIVE_TIMEOUT,
+                charges,
+            )?;
+            self.report.observations_inserted += usize::from(result.append.inserted);
+            self.report.drives_closed += result.drives_closed;
+            self.report.charges_closed += result.charges_closed;
+        }
+        Ok(())
     }
-    Ok(report)
+
+    /// Keep the clocks of the newest row, once, and return what was written.
+    fn finish(self) -> Result<ReplayReport, ReplayError> {
+        if let Some((time_ms, response)) = self.newest {
+            let clocks = self.accumulator.clocks();
+            let vehicle_id = self.report.vehicle_id;
+            keep_signal_times(self.transaction, vehicle_id, &self.vin, time_ms, response, clocks)?;
+        }
+        Ok(self.report)
+    }
 }
 
 /// Verify `envelopes` against the store's pinned export and return the mark to
