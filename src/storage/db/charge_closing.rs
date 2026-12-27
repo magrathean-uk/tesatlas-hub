@@ -2,13 +2,15 @@
 
 // The price of a charge: at its close, and when the owner fills missing costs.
 
+use super::*;
+
 /// The close sequence of C2 R46, run inside the lifecycle commit's
 /// transaction for every charge in `commit.delta.charges`, in delta order.
 ///
 /// 1. The row's samples: its stored open samples plus the delta's own, by id,
 ///    folded in constant space into the facts the cost rules read (the first
-///    sample, the last two in sample order, the largest counter, and the two
-///    brand flags of C2 R78 (d)), never held or sorted as a list.
+///    sample, the last two in sample order, the largest counter, the two brand
+///    flags of C2 R78 (d), and any draw), never held or sorted as a list.
 /// 2. Label and tariff copy from the start-coordinates entry of the delta, by
 ///    the one geofence rule over the vehicle's fences (C1 R72): the label is
 ///    the fence name; the copy is the fence's tariff when complete and valid
@@ -32,12 +34,18 @@
 /// efficiency is recomputed by the caller once the closed charges' samples are
 /// materialised too (R67), because the figure reads those samples. Nothing
 /// here logs; the only identifiers that could be reported are ids (R7).
-fn close_charges_in_transaction(
+///
+/// A new continuation row that added and drew nothing and costs nothing is not
+/// written: a car that stays plugged in can alternate between charging at 0 kW
+/// and `Complete`. The ids of such rows are returned, so that the caller drops
+/// their samples and address work.
+pub(super) fn close_charges_in_transaction(
     transaction: &Transaction<'_>,
     commit: &LifecycleCommit<'_>,
-) -> Result<(), StoreError> {
+) -> Result<std::collections::HashSet<i64>, StoreError> {
+    let mut discarded = std::collections::HashSet::new();
     if commit.delta.charges.is_empty() {
-        return Ok(());
+        return Ok(discarded);
     }
     let vehicle_key = commit.vehicle_id.to_string();
     let flag_stored = charge_flag_column_present(transaction)?;
@@ -76,14 +84,14 @@ fn close_charges_in_transaction(
             &mut facts,
         )?;
 
-        let fence = commit
+        let start = commit
             .delta
             .charge_start_coordinates
             .iter()
-            .find(|(id, _, _)| *id == row.id)
-            .and_then(|(_, latitude, longitude)| {
-                crate::lifecycle::match_geofence(*latitude, *longitude, &fences)
-            });
+            .find(|(id, _, _)| *id == row.id);
+        let fence = start.and_then(|(_, latitude, longitude)| {
+            crate::lifecycle::match_geofence(*latitude, *longitude, &fences)
+        });
         row.geofence = fence.map(|fence| fence.name.clone());
         // The row's continuation flag (design 2.5): the delta's when the
         // lifecycle fixed it, else the stored one; `NULL` in both (a row from
@@ -149,6 +157,41 @@ fn close_charges_in_transaction(
             }
         }
 
+        // Only the lifecycle's own flag counts here, not a stored or inferred
+        // one, and only for a row of the Hub's that has never been written.
+        let idle = charge.continues_plug_in == Some(true)
+            && crate::db::hub_ids::is_hub_id(row.id)
+            && stored_json.is_none()
+            && row.charge_energy_added == Some(0.0)
+            // A lone sample can give zero used even without a power
+            // reading. A gap can hide grid draw at an unchanged counter.
+            && row.charge_energy_used_kwh == Some(0.0)
+            && row.max_charger_power_kw == Some(0.0);
+        // An unknown cost may be positive only where a unit price could apply:
+        // a continuation's session fee is waived. With no start coordinates,
+        // any fence's price could.
+        let priced = |fence: &crate::lifecycle::GeofenceFence| {
+            // A missing time rate can be supplied later. Only a stated
+            // zero rate rules out a time charge at such a fence.
+            match fence.cost_per_unit {
+                Some(rate) => rate != 0.0,
+                None => fence.billing_type == Some(crate::hub_pack::GeofenceBillingType::PerMinute),
+            }
+        };
+        let may_cost = match row.cost {
+            Some(cost) => cost != 0.0,
+            None if start.is_some() => fence.is_some_and(priced),
+            None => fences.iter().any(priced),
+        };
+        if idle
+            && !may_cost
+            && !facts.shows_draw()
+            && !charge_has_stored_history(transaction, &vehicle_key, row.id)?
+        {
+            discarded.insert(row.id);
+            continue;
+        }
+
         let charge_json =
             serde_json::to_string(&row).map_err(StoreError::SerializeLifecycleRow)?;
         let json_unchanged = stored_json.as_deref() == Some(charge_json.as_str());
@@ -201,7 +244,28 @@ fn close_charges_in_transaction(
             &charge_json,
         )?;
     }
-    Ok(())
+    Ok(discarded)
+}
+
+/// Whether a charge is named by a seam decision, as loser or winner (a source
+/// charge can be skipped in favour of a Hub one), or has materialised samples.
+/// Asked only for a row that would otherwise be discarded.
+fn charge_has_stored_history(
+    transaction: &Transaction<'_>,
+    vehicle_key: &str,
+    charge_id: i64,
+) -> Result<bool, StoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM import_seam_links
+                            WHERE vehicle_id = ?1 AND entity = 'charge'
+                              AND (loser_id = ?2 OR winner_id = ?2))
+                 OR EXISTS(SELECT 1 FROM materialised_charge_samples
+                            WHERE vehicle_id = ?1 AND charge_id = ?2)",
+            params![vehicle_key, charge_id],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)
 }
 
 /// Whether the catalogue has the v84 `continues_plug_in` column. A v83 store
@@ -227,7 +291,7 @@ fn charge_flag_column_present(transaction: &Transaction<'_>) -> Result<bool, Sto
 /// and checks the cheap conditions before it loads a row's samples: only a row
 /// that passes them can need the continuation, span and brand checks (C2
 /// R43a, C2 R44a, C2 R78 (d)), which read every stored sample, one row at a time.
-fn fill_missing_charge_costs_in_transaction(
+pub(super) fn fill_missing_charge_costs_in_transaction(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
     target: &crate::lifecycle::GeofenceFence,

@@ -538,16 +538,15 @@ fn materialise_lifecycle_for_collection_provider(
     Ok(report)
 }
 
-/// Count the children of the batch's closed drives and charges (C1 R88): per
-/// parent, the in-batch child ids plus the stored ones, each id once. Stored
-/// ids are read page by page and nothing but ids is held. Returns the position
-/// count, the charge-sample count and the page statistics.
-fn count_closed_children(
+/// Count the positions of the batch's closed drives (C1 R88): per drive, the
+/// in-batch ids plus the stored ones, each id once. Stored ids are read page by
+/// page and nothing but ids is held. Returns the count and the page statistics.
+fn count_closed_positions(
     store: &HubStore,
     vehicle_id: Uuid,
     delta: &crate::lifecycle::LifecycleDelta,
     page_rows: usize,
-) -> Result<(usize, usize, crate::db::ClosePageStats), crate::db::StoreError> {
+) -> Result<(usize, crate::db::ClosePageStats), crate::db::StoreError> {
     let mut stats = crate::db::ClosePageStats::default();
     let mut positions = 0;
     for drive in &delta.drives {
@@ -570,28 +569,7 @@ fn count_closed_children(
         )?;
         positions += ids.len();
     }
-    let mut samples = 0;
-    for charge in &delta.charges {
-        let mut ids = std::collections::HashSet::new();
-        ids.extend(
-            delta
-                .charge_samples
-                .iter()
-                .chain(delta.open_charge_samples.iter())
-                .filter(|sample| sample.charge_process_id == charge.id)
-                .map(|sample| sample.id),
-        );
-        store.open_child_ids_paged(
-            vehicle_id,
-            crate::db::OpenChildKind::ChargeSample,
-            charge.id,
-            page_rows,
-            &mut ids,
-            &mut stats,
-        )?;
-        samples += ids.len();
-    }
-    Ok((positions, samples, stats))
+    Ok((positions, stats))
 }
 
 fn materialise_vehicle_lifecycle(
@@ -669,15 +647,13 @@ fn materialise_vehicle_lifecycle_with(
             report.lifecycle_quarantines += 1;
         }
         report.drives_closed += step.delta.drives.len();
-        report.charges_closed += step.delta.charges.len();
-        // Stationary / free positions and charge samples that close in this step.
+        // Stationary / free positions that close in this step.
         report.positions_materialised += step
             .delta
             .positions
             .iter()
             .filter(|position| position.drive_id.is_none())
             .count();
-        report.charge_samples_materialised += 0; // closed-session samples counted below
         crate::lifecycle::merge_step_delta(&mut total_delta, step.delta);
     }
 
@@ -687,17 +663,16 @@ fn materialise_vehicle_lifecycle_with(
     if let Some(open) = state.open_charge.as_mut() {
         open.samples.clear();
     }
-    // Closed drives/charges materialise durable open-row children that were never
-    // kept in active memory. Count them for the materialisation report, reading
-    // the stored ids a page at a time (C1 R88).
-    let (positions, samples, _stats) = count_closed_children(
+    // Closed drives materialise durable open-row positions that were never kept
+    // in active memory. Count them for the materialisation report, reading the
+    // stored ids a page at a time (C1 R88).
+    let (positions, _stats) = count_closed_positions(
         store,
         vehicle_id,
         &total_delta,
         crate::lifecycle::K_CLOSE_PAGE_ROWS,
     )?;
     report.positions_materialised += positions;
-    report.charge_samples_materialised += samples;
     let encoded = state.encode().map_err(CollectorError::Lifecycle)?;
     let commit = crate::db::LifecycleCommit {
         vehicle_id,
@@ -708,12 +683,14 @@ fn materialise_vehicle_lifecycle_with(
         updated_at_ms: received_at_ms,
         delta: &total_delta,
     };
-    match transaction {
+    let counts = match transaction {
         Some(transaction) => {
-            HubStore::commit_lifecycle_delta_in_transaction(transaction, &commit)?;
+            HubStore::commit_lifecycle_delta_in_transaction(transaction, &commit)?
         }
-        None => store.commit_lifecycle_delta(&commit)?,
-    }
+        None => store.commit_lifecycle_delta_counted(&commit)?,
+    };
+    report.charges_closed = counts.charges;
+    report.charge_samples_materialised = counts.charge_samples;
     Ok(report)
 }
 

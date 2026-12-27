@@ -94,8 +94,14 @@ fn describe_charge_transitions(
         transition.charging_state = state_word;
         transition.source = source;
         transition.power_kw = nonnegative(parsed.charger_power_kw);
+        // Dated by the observation itself: a sleeping car's reply can repeat a
+        // cached charge group with an old time. Unknown (`None`) when there is
+        // no earlier time, or when clock skew puts it after this observation.
+        // It never means zero.
         transition.since_last_sample_s = last_sample_ms
-            .map(|last| parsed.charge_timestamp_ms.saturating_sub(last) / 1_000);
+            .map(|last| observation.t_obs().saturating_sub(last))
+            .filter(|elapsed_ms| *elapsed_ms >= 0)
+            .map(|elapsed_ms| elapsed_ms / 1_000);
     }
 }
 

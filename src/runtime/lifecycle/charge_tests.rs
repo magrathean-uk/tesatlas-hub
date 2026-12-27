@@ -574,6 +574,41 @@ fn st55_sleep_ends_a_charge_at_its_last_sample() {
 }
 
 #[test]
+fn a_close_by_a_cached_asleep_reply_is_timed_by_the_observation() {
+    let state = run(&[
+        cv(1, T0, "Charging", Some(1.0), Some(50), None),
+        cv(2, T0 + 10 * MIN, "Charging", Some(2.0), Some(53), None),
+    ])
+    .state;
+    // Received at 45 minutes, with a charge group cached from 5 minutes.
+    let mut cached = cv(3, T0 + 5 * MIN, "Charging", Some(1.5), Some(51), None);
+    cached.observed_at_ms = T0 + 45 * MIN;
+    cached.vehicle_state = "asleep".to_owned();
+    cached.payload["source_vehicle_state"] = json!("asleep");
+    let result = step_one(state, &cached);
+    assert_eq!(spans(&result.delta), vec![(T0, Some(T0 + 10 * MIN))]);
+    let [closed] = result.delta.charge_transitions.as_slice() else {
+        panic!("one transition");
+    };
+    assert_eq!(closed.rule, "asleep");
+    assert_eq!(closed.since_last_sample_s, Some(35 * 60));
+}
+
+#[test]
+fn a_charge_time_ahead_of_the_observation_leaves_the_elapsed_time_unknown() {
+    // The car's clock may lead the Hub's by up to `K_SKEW_MS`.
+    for lead in [500, 30 * SEC] {
+        let mut ahead = cv(1, T0 + lead, "Charging", Some(1.0), Some(50), None);
+        ahead.observed_at_ms = T0;
+        let opened = step_one(OpenSessionState::new(), &ahead);
+        assert_eq!(opened.delta.charge_transitions[0].since_last_sample_s, None);
+        let closed = step_one(opened.state, &disc(2, T0, "asleep"));
+        assert_eq!(closed.delta.charge_transitions[0].rule, "asleep");
+        assert_eq!(closed.delta.charge_transitions[0].since_last_sample_s, None);
+    }
+}
+
+#[test]
 fn st56_a_drive_closes_an_open_charge_at_its_last_sample_and_opens_at_its_own_time() {
     let mut samples = vec![
         cv(1, T0, "Charging", Some(1.0), Some(50), None),

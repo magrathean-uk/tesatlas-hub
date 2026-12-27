@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // C1 B2 amendment B (R88), spec test ST103: the collector's count of the
-// children of a batch's closed sessions reads stored ids a page at a time.
-// Synthetic data only.
+// positions of a batch's closed drives reads stored ids a page at a time, and
+// its charge counts are those of the commit. Synthetic data only.
 
 #[test]
 fn st103_the_collector_count_reads_stored_ids_in_pages() {
@@ -24,9 +24,10 @@ fn st103_the_collector_count_reads_stored_ids_in_pages() {
         }))
         .expect("position")
     };
-    let sample = |id: i64| -> crate::hub_pack::ProjectionChargeSample {
+    const IDLE: i64 = crate::db::hub_ids::HUB_ID_BASE;
+    let sample = |id: i64, charge_id: i64| -> crate::hub_pack::ProjectionChargeSample {
         serde_json::from_value(json!({
-            "id": id, "charge_process_id": 7, "timestamp_ms": T0 + 60_000 * id
+            "id": id, "charge_process_id": charge_id, "timestamp_ms": T0 + 60_000 * id
         }))
         .expect("sample")
     };
@@ -41,7 +42,10 @@ fn st103_the_collector_count_reads_stored_ids_in_pages() {
             updated_at_ms: 1_000,
             delta: &LifecycleDelta {
                 open_drive_positions: (101..=113).map(position).collect(),
-                open_charge_samples: (201..=213).map(sample).collect(),
+                open_charge_samples: (201..=213)
+                    .map(|id| sample(id, 7))
+                    .chain((301..=303).map(|id| sample(id, IDLE)))
+                    .collect(),
                 ..Default::default()
             },
         })
@@ -55,37 +59,45 @@ fn st103_the_collector_count_reads_stored_ids_in_pages() {
     }))
     .expect("charge");
     // Drive 1's in-batch ids are {107, 120}: 107 is also stored.
-    let mut drive_delta = LifecycleDelta {
+    let drive_delta = LifecycleDelta {
         drives: vec![drive],
         positions: vec![position(107)],
         open_drive_positions: vec![position(120)],
         ..Default::default()
     };
-    let charge_delta = LifecycleDelta {
-        charges: vec![charge],
-        ..Default::default()
-    };
     for page_rows in [4, 13] {
-        let (positions, samples, stats) =
-            count_closed_children(&store, vehicle.vehicle_id, &drive_delta, page_rows)
+        let (positions, stats) =
+            count_closed_positions(&store, vehicle.vehicle_id, &drive_delta, page_rows)
                 .expect("drive count");
-        assert_eq!((positions, samples), (14, 0), "page size {page_rows}");
+        assert_eq!(positions, 14, "page size {page_rows}");
         let expected = if page_rows == 4 {
             ClosePageStats { pages: 4, largest_page: 4 }
         } else {
             ClosePageStats { pages: 1, largest_page: 13 }
         };
         assert_eq!(stats, expected, "page size {page_rows}");
-        let (positions, samples, stats) =
-            count_closed_children(&store, vehicle.vehicle_id, &charge_delta, page_rows)
-                .expect("charge count");
-        assert_eq!((positions, samples), (0, 13), "page size {page_rows}");
-        assert_eq!(stats, expected, "page size {page_rows}");
     }
-    // Both together.
-    drive_delta.charges = charge_delta.charges.clone();
-    let (positions, samples, stats) =
-        count_closed_children(&store, vehicle.vehicle_id, &drive_delta, 4).expect("both");
-    assert_eq!((positions, samples), (14, 13));
-    assert_eq!(stats, ClosePageStats { pages: 8, largest_page: 4 });
+    // An idle continuation is discarded: neither it nor its samples are counted.
+    let mut idle = charge.clone();
+    idle.id = IDLE;
+    idle.continues_plug_in = Some(true);
+    idle.charge_energy_added = Some(0.0);
+    idle.charge_energy_used_kwh = Some(0.0);
+    idle.max_charger_power_kw = Some(0.0);
+    let counts = store
+        .commit_lifecycle_delta_counted(&LifecycleCommit {
+            vehicle_id: vehicle.vehicle_id,
+            car_id: 1,
+            open_session_json: &state,
+            last_observation_id: 2,
+            quarantined: false,
+            updated_at_ms: 2_000,
+            delta: &LifecycleDelta {
+                charges: vec![charge, idle],
+                charge_samples: vec![sample(304, IDLE)],
+                ..Default::default()
+            },
+        })
+        .expect("charge commit");
+    assert_eq!((counts.charges, counts.positions, counts.charge_samples), (1, 0, 13));
 }
