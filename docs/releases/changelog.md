@@ -28,6 +28,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- With the legacy sign-in, the running collector now logs
+  `legacy car list accepted` at `INFO` for the first car list that it accepts,
+  and again for the first one after the stored sign-in changes. The
+  [runbook](../operations/runbook.md#accepted-car-lists-with-the-legacy-sign-in)
+  says how to read these lines.
 - On opening the live overlay, the Hub syncs the directories holding
   the App's history packs before it opens the journal. If the sync fails,
   the App receives its packs on the usual rebuild schedule. A later start

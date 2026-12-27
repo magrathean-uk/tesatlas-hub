@@ -25,12 +25,14 @@ use super::*;
 use crate::fleet_api::egress::{self, PermitKind, Provider};
 use crate::legacy_auth::{RejectionAction, RequestScope, authority::stop_error, state::AuthStop};
 
-/// What an answer said besides its body: the server's `Date` (R55) and whether
-/// the status was 2xx (R42), which holds even when the body is unusable.
+/// What an answer said besides its body: the server's `Date` (R55), whether
+/// the status was 2xx (R42), which holds even when the body is unusable, and
+/// whether it was exactly 200.
 #[derive(Default)]
 pub(super) struct AnswerMeta {
     pub(super) date: Option<String>,
     pub(super) success: bool,
+    pub(super) ok: bool,
 }
 
 /// The pair a request carried (R40). The access token is kept, zeroised, only
@@ -41,6 +43,8 @@ pub(super) struct AnswerMeta {
 struct Carried {
     generation: Uuid,
     access_token: Zeroizing<String>,
+    /// A read answered 200 while this pair was still the current one.
+    answered_ok: bool,
 }
 
 impl Carried {
@@ -48,6 +52,7 @@ impl Carried {
         Self {
             generation: auth.generation(),
             access_token: Zeroizing::new(auth.current_access_token().to_owned()),
+            answered_ok: false,
         }
     }
 
@@ -89,7 +94,9 @@ impl OwnerApi {
     /// One authenticated read of the Owner API (C5 R15, R26, R29, R30, R40, R42,
     /// R61): the pair is made ready first, the request carries the current
     /// access token, and a 401 is handled by the rules of R40 and R41. The value
-    /// comes with the time the attempt that returned it was sent.
+    /// comes with the time the attempt that returned it was sent, and with the
+    /// generation that attempt carried if it was answered 200 and the pair was
+    /// still current.
     pub(super) async fn get_envelope_with_legacy_auth_url_fused<T>(
         &self,
         auth: &mut LegacyAuthManager,
@@ -97,7 +104,7 @@ impl OwnerApi {
         endpoint: Url,
         scope: RequestScope,
         power_gate: Option<&StreamPowerGate>,
-    ) -> Result<(T, tokio::time::Instant), OwnerApiAuthError>
+    ) -> Result<(T, tokio::time::Instant, Option<Uuid>), OwnerApiAuthError>
     where
         T: DeserializeOwned,
     {
@@ -107,7 +114,10 @@ impl OwnerApi {
                 .send_legacy_read::<T>(auth, fuse, &endpoint, scope, power_gate)
                 .await?;
             match answer {
-                Ok(value) => return Ok((value, sent_at)),
+                Ok(value) => {
+                    let accepted = carried.answered_ok.then_some(carried.generation);
+                    return Ok((value, sent_at, accepted));
+                }
                 Err(OwnerApiError::HttpStatus(401)) => {
                     match self
                         .handle_unauthorised(auth, fuse, scope, &carried)
@@ -150,7 +160,7 @@ impl OwnerApi {
         let request =
             self.envelope_request(auth.access_token_for_sensitive_use()?, endpoint.clone());
         auth.assert_sensitive_access()?;
-        let carried = Carried::of(auth);
+        let mut carried = Carried::of(auth);
         if scope == RequestScope::Account {
             fuse.note_account_generation(carried.generation);
         }
@@ -159,13 +169,15 @@ impl OwnerApi {
         fuse.note_send();
         let sent_at = tokio::time::Instant::now();
         let answer = self.execute_envelope_request_with(request, &mut meta).await;
-        self.note_answer(auth, fuse, scope, &carried, &meta);
+        let current_success = self.note_answer(auth, fuse, scope, &carried, &meta);
+        carried.answered_ok = scope == RequestScope::Account && meta.ok && current_success;
         Ok((carried, sent_at, answer))
     }
 
     /// R42, R55: what an answer says to the unit before the caller reads it. A
     /// 2xx that carried the pair now in use disproves rejection and clears the
     /// car's mark (R41a); the server's `Date` feeds the skew flag.
+    /// Returns whether a successful answer used the current pair.
     fn note_answer(
         &self,
         auth: &mut LegacyAuthManager,
@@ -173,12 +185,14 @@ impl OwnerApi {
         scope: RequestScope,
         carried: &Carried,
         meta: &AnswerMeta,
-    ) {
+    ) -> bool {
         auth.note_server_date(meta.date.as_deref());
-        if meta.success && carried.is_current(auth) {
+        let current_success = meta.success && carried.is_current(auth);
+        if current_success {
             fuse.record_success(carried.generation, scope);
         }
         auth.sync_fuse(fuse);
+        current_success
     }
 
     /// Handle a 401 (R40, R41, R41a): the fuse decides, and the decision is
@@ -511,7 +525,7 @@ impl OwnerApi {
             .base_url
             .endpoint("api/1/products")
             .map_err(OwnerApiAuthError::Owner)?;
-        let envelope: ResponseEnvelope<Vec<ProductWire>> = self
+        let (envelope, _, accepted): (ResponseEnvelope<Vec<ProductWire>>, _, _) = self
             .get_envelope_with_legacy_auth_url_fused(
                 auth,
                 fuse,
@@ -519,14 +533,16 @@ impl OwnerApi {
                 RequestScope::Account,
                 None,
             )
-            .await?
-            .0;
+            .await?;
         let mut vehicles = parse_vehicle_list(envelope).map_err(OwnerApiAuthError::Owner)?;
         ProviderSecrets::new(&[
             auth.access_token_for_scrubbing()?,
             auth.refresh_token_for_sensitive_use()?,
         ])
         .scrub_vehicle_list(&mut vehicles);
+        if let Some(login) = accepted.and_then(|generation| fuse.note_accepted_list(generation)) {
+            tracing::info!(status = 200_u16, login, "legacy car list accepted");
+        }
         Ok(vehicles)
     }
 
@@ -538,7 +554,7 @@ impl OwnerApi {
         power_gate: Option<&StreamPowerGate>,
     ) -> Result<VehicleData, OwnerApiAuthError> {
         let endpoint = self.vehicle_data_endpoint(vehicle_id)?;
-        let (envelope, sent_at): (Value, _) = self
+        let (envelope, sent_at, _): (Value, _, _) = self
             .get_envelope_with_legacy_auth_url_fused(
                 auth,
                 fuse,
@@ -655,6 +671,7 @@ impl OwnerApi {
                     return Err(owner_error_for_response(response).await);
                 }
                 meta.success = true;
+                meta.ok = response.status() == reqwest::StatusCode::OK;
                 read_limited_response(response).await
             })
             .await

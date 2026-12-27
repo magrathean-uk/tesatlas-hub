@@ -250,6 +250,10 @@ a new sign-in is needed: see
 [Sign in again on a server without a screen](collection-windows.md#sign-in-again-on-a-server-without-a-screen).
 On the phone, you must see the same car with the same history.
 
+You can also look for the
+[accepted car list line](runbook.md#accepted-car-lists-with-the-legacy-sign-in)
+with `login="first"`. It can take a while to appear, and it may be suppressed.
+
 If it still says `none_sent` after two minutes, the Hub may not be running:
 `hub status` reads its data, not the service. Look at
 `systemctl is-active tesatlas-hub.service` and
@@ -276,6 +280,11 @@ and set up the timer described there.
 
 After the next drive, **you must see** that drive on the phone, under the same
 car as the imported history.
+
+After the Hub next renews the sign-in, run the
+[car list line check](runbook.md#accepted-car-lists-with-the-legacy-sign-in)
+again and look for `login="changed"`. A new sign-in can cause that line too. If
+the service has restarted since the renewal, you may see `first` instead.
 
 **Undo:** [go back](#go-back).
 
