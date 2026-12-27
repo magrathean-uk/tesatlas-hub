@@ -2499,6 +2499,114 @@ fn handback_refuses_a_prior_pack_whose_decoded_bytes_differ_from_its_digest() {
     assert!(fresh.mirror.drives.contains_key(&(HUB_ID_BASE + 102)), "the window's drive");
 }
 
+/// An always-on Hub's first unsealed parked position refuses an imported head
+/// published with no seam. The kept-stage handback serves the imported history
+/// again without that position, and makes up no coverage for it.
+#[test]
+fn handback_serves_the_first_parked_position_after_import() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_history(), None);
+    let env = paired(&fixture);
+    let mut existing = PhysicalClient::bootstrap(&env, &fixture).expect("served after the import");
+    let vehicle = fixture.binding.vehicle_id;
+    let count = |fixture: &Fixture, sql: &str| -> i64 {
+        fixture
+            .store
+            .open()
+            .expect("catalogue")
+            .query_row(sql, [], |row| row.get(0))
+            .expect("count")
+    };
+    let seam_records = format!(
+        "SELECT COUNT(*) FROM hub_metadata WHERE key IN
+             ('physical_v3_seam_planned:{vehicle}', 'physical_v3_seam_coverage:{vehicle}')"
+    );
+    // Open intervals and rows that cover time; the era's start mark is neither.
+    let coverage = "SELECT COUNT(*) FROM collection_coverage
+                     WHERE closed_at_ms IS NULL OR closed_at_ms > opened_at_ms";
+    assert_eq!(count(&fixture, &seam_records), 0, "the head has no recorded seam");
+    let head = current_snapshot(&fixture);
+    let since = T - MINUTE;
+    crate::db::begin_always_on_era(&fixture.store.open().expect("catalogue"), since)
+        .expect("always-on start");
+
+    let probe = |fixture: &Fixture, recorder| {
+        crate::db::lineage_publication_probe(fixture._temporary.path(), T, recorder).1
+    };
+    assert!(probe(&fixture, true).is_empty(), "no new Hub row yet");
+
+    // The collector's first parked position, journalled and published.
+    let id = HUB_ID_BASE + 1;
+    let mut position = crate::lifecycle::imported_position(&source_position(id, None, T));
+    position.car_id = CAR;
+    position.drive_id = None;
+    let json = serde_json::to_string(&position).expect("position json");
+    {
+        let mut connection = fixture.store.open().expect("catalogue");
+        let transaction = connection.transaction().expect("transaction");
+        transaction
+            .execute(
+                "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+                 VALUES (?1, ?2, NULL, ?3, ?4)",
+                params![vehicle.to_string(), id, CAR, json],
+            )
+            .expect("parked position");
+        let revision: i64 = transaction
+            .query_row(
+                "INSERT INTO sync_mutation_sequences(vehicle_id, next_revision) VALUES (?1, 2)
+                 ON CONFLICT(vehicle_id) DO UPDATE SET next_revision = next_revision + 1
+                 RETURNING next_revision - 1",
+                params![vehicle.to_string()],
+                |row| row.get(0),
+            )
+            .expect("revision");
+        transaction
+            .execute(
+                "INSERT INTO sync_mutations(vehicle_id, revision, entity, entity_id, car_id,
+                    operation, payload_json, published, claimed_until_ms)
+                 VALUES (?1, ?2, 'position', ?3, ?4, 'upsert', ?5, 0, 0)",
+                params![vehicle.to_string(), revision, id, CAR, json],
+            )
+            .expect("mutation");
+        transaction.commit().expect("commit");
+    }
+    publish_sync_mutations_ahead_of_packs(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        vehicle,
+    )
+    .expect("live sync of the parked position");
+    assert_eq!(count(&fixture, coverage), 0, "no session has closed");
+    assert_eq!(
+        PhysicalClient::bootstrap(&env, &fixture).err(),
+        Some(axum::http::StatusCode::NOT_ACCEPTABLE),
+        "a head with no recorded seam is refused beside a Hub row"
+    );
+
+    assert!(probe(&fixture, false).is_empty(), "no wake during backoff or a window");
+    assert_eq!(probe(&fixture, true), vec![(vehicle, head.to_string())]);
+    let (fixture, outcome) = split_handback(fixture, || {});
+    assert!(probe(&fixture, true).is_empty(), "one plan suffices even with the same head");
+    assert_eq!(outcome, published(PhysicalV3PublicationKind::Unchanged));
+    assert_eq!(current_snapshot(&fixture), head);
+    assert_eq!(count(&fixture, &seam_records), 2, "the head records its seam and coverage");
+    assert_eq!(count(&fixture, coverage), 0, "the handback makes up no coverage");
+    let fresh = PhysicalClient::bootstrap(&env, &fixture).expect("the planned head is served");
+    assert!(fresh.mirror.drives.contains_key(&10), "the imported history stays");
+    assert!(!fresh.mirror.positions.contains_key(&id), "not in the physical packs");
+    assert_eq!(existing.sync(&env, &fixture), "no_op");
+    assert_eq!(existing.mirror, fresh.mirror);
+    let recorder = crate::db::always_on_recorder_since(&fixture.store.open().expect("catalogue"));
+    assert_eq!(recorder.expect("recorder mark"), Some(since));
+    let kept_position =
+        format!("SELECT COUNT(*) FROM materialised_positions WHERE position_id = {id}");
+    assert_eq!(count(&fixture, &kept_position), 1, "the recorder keeps its row");
+    let (_fixture, outcome) = split_handback(fixture, || {});
+    assert_eq!(outcome, HandbackPhysicalOutcome::Current, "a served head is not replanned");
+}
+
 // DEC-250: the compact kept archive replaces the raw kept stage.
 #[path = "seam_physical_route_kept_archive_tests.rs"]
 mod kept_archive;

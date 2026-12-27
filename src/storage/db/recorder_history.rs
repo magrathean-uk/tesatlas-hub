@@ -61,6 +61,45 @@ fn recorder_bootstrap_due_in(connection: &Connection, now_ms: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// The current head, by vehicle, of each imported car on a recorder store
+/// whose stage is kept, whose first Hub position is a parked one and whose
+/// head was not planned with the import seam. A car whose import is pending or
+/// staging is left out. It reads one head and one position for each car.
+fn recorder_unplanned_imported_heads_in(
+    connection: &Connection,
+) -> Result<Vec<(Uuid, String)>, StoreError> {
+    if !matches!(always_on_recorder_since(connection), Ok(Some(_))) {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT a.vehicle_id, a.snapshot_id FROM pending_physical_v3_admissions a
+              WHERE EXISTS (SELECT 1 FROM hub_metadata
+                             WHERE key = 'physical_v3_kept:' || a.vehicle_id)
+                AND (SELECT p.drive_id IS NULL FROM materialised_positions p
+                      WHERE p.vehicle_id = a.vehicle_id AND p.position_id BETWEEN ?1 AND ?2
+                      ORDER BY p.position_id LIMIT 1)",
+        )
+        .map_err(StoreError::Query)?;
+    let rows = statement
+        .query_map(params![hub_ids::HUB_ID_BASE, hub_ids::HUB_ID_MAX], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(StoreError::Query)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::Query)?;
+    let mut heads = Vec::new();
+    for (vehicle, snapshot) in rows {
+        let vehicle_id: Uuid = vehicle.parse().map_err(|_| StoreError::LineageCatalogConflict)?;
+        if !physical_v3_seam_planned_in_connection(connection, vehicle_id)?.contains(&snapshot)
+            && !v2_lineage_rebase_withheld_in(connection, vehicle_id)?
+        {
+            heads.push((vehicle_id, snapshot));
+        }
+    }
+    Ok(heads)
+}
+
 /// How many rows one page of a recorder car's history holds. Tests cross the
 /// page boundary with a few rows.
 const RECORDER_PAGE_ROWS: i64 = if cfg!(test) { 2 } else { 4_096 };

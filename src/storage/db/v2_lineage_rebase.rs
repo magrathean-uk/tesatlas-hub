@@ -256,22 +256,40 @@ pub fn v2_lineage_rebase_due(data_dir: &Path, now_ms: i64) -> bool {
 /// follow the last session. Use the same read-only probe and publication
 /// backoff. Neither a state transition nor a probe seals any coverage.
 pub(crate) fn lineage_publication_due(data_dir: &Path, now_ms: i64, bootstrap: bool) -> bool {
+    lineage_publication_probe(data_dir, now_ms, bootstrap).0
+}
+
+/// [`lineage_publication_due`], and with `bootstrap` the imported heads that
+/// a recorded parked position now refuses, on the same connection. The caller
+/// decides whether it has already tried those heads.
+pub(crate) fn lineage_publication_probe(
+    data_dir: &Path,
+    now_ms: i64,
+    bootstrap: bool,
+) -> (bool, Vec<(Uuid, String)>) {
+    let none = (false, Vec::new());
     let database = data_dir.join("hub.sqlite");
     if !matches!(admit_catalogue_paths(&database), Ok(CatalogueAdmission::Admitted)) {
-        return false;
+        return none;
     }
     let Ok(connection) = Connection::open_with_flags(
         &database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) else {
-        return false;
+        return none;
     };
     if connection.busy_timeout(Duration::from_secs(1)).is_err() {
-        return false;
+        return none;
     }
-    v2_lineage_rebase_requests_in(&connection)
+    let due = v2_lineage_rebase_requests_in(&connection)
         .is_ok_and(|requests| requests.iter().any(|(_, request)| request.is_due(now_ms)))
-        || (bootstrap && recorder_bootstrap_due_in(&connection, now_ms))
+        || (bootstrap && recorder_bootstrap_due_in(&connection, now_ms));
+    let imported = if bootstrap {
+        recorder_unplanned_imported_heads_in(&connection).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    (due, imported)
 }
 
 // The fresh base itself (issue #106, task b). Under the publication gate the

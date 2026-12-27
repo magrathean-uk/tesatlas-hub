@@ -965,6 +965,13 @@ const LEDGER: &[Pin] = &[
             "An unpriced timed continuation of a new Hub charge can later receive a cost. The retention check at close leaves imports, stored charges and their projection unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "e672556766e6cd912711ffa3c09a84ff5db87c3a084dc2ef2951a4d8bd1aa5c6",
+        decision: Decision::NoOutputChange(
+            "A read-only supervisor check requests publication when an imported car gains its first parked position. The existing planner and admission rules still supply the same history for the same rows and coverage.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1087,6 +1094,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "aecdf9a3f4982744992f463ed543e10ba21a45ad693aa4a5efd4829afe354ea4",
     "a870272e491da3e15435c88c84631d1881d08bcc64a8e10d1184ad70855f3328",
     "526204695bcb0b70981a2502bf557464539637a4e6a0d041b86d6bf130815aad",
+    "ea522744020537035d82d08257a49de1f31ca3d2b6275060d13019b25cf683c2",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
