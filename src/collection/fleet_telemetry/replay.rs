@@ -339,7 +339,7 @@ pub fn replay<T: AsRef<[u8]>>(
     data_dir: &Path,
 ) -> Result<ReplayReport, ReplayError> {
     let envelopes: Vec<&[u8]> = envelopes.iter().map(AsRef::as_ref).collect();
-    apply(parse_all(&envelopes, data_dir)?, &envelopes, data_dir, false)
+    apply(parse_all(&envelopes, data_dir)?, &envelopes, data_dir)
 }
 
 /// Store the settled part of an export that is still growing. This is for trying
@@ -367,17 +367,64 @@ pub fn replay<T: AsRef<[u8]>>(
 /// message. Silence does not move the limit. When the capture has truly ended,
 /// call [`replay`] once. For a message that came late, replay the whole export
 /// in another empty directory.
+///
+/// The envelopes are decoded twice, to validate and then to write. Of the
+/// decoded ones, about the last 70 seconds of capture time are held, however
+/// many messages that is. The caller still holds every envelope.
 pub fn replay_settled<T: AsRef<[u8]>>(
     envelopes: &[T],
     data_dir: &Path,
 ) -> Result<ReplayReport, SettledReplayError> {
     let envelopes: Vec<&[u8]> = envelopes.iter().map(AsRef::as_ref).collect();
-    let parsed = parse_all(&envelopes, data_dir)?;
-    // Judged in the order given, which the sort would hide.
-    if !parsed.is_sorted_by_key(|envelope| envelope.timestamp_ms) {
+    let times = check_in_order(&envelopes, data_dir)?;
+    // With nothing old enough, nothing is written.
+    let due = times
+        .filter(|&(oldest_ms, newest_ms)| oldest_ms < newest_ms.saturating_sub(SETTLE_MS));
+    store_replay(
+        &envelopes,
+        data_dir,
+        true,
+        true,
+        due,
+        |_, transaction, store| -> Result<_, SettledReplayError> {
+            let mut ordered = ordered::Ordered::new(transaction, Some(store));
+            for envelope in &envelopes {
+                if let Some(envelope) = decoder::parse(envelope)? {
+                    ordered.push(envelope)?;
+                }
+            }
+            Ok(ordered.finish_settled()?)
+        },
+    )
+}
+
+/// The checks of [`parse_all`], and that the kept times do not decrease, holding
+/// one decoded envelope at a time. Returns the oldest and newest kept time.
+fn check_in_order(
+    envelopes: &[&[u8]],
+    data_dir: &Path,
+) -> Result<Option<(i64, i64)>, SettledReplayError> {
+    let mut times: Option<(i64, i64)> = None;
+    let mut car: Option<String> = None;
+    let (mut another_car, mut ordered) = (false, true);
+    for envelope in envelopes {
+        let Some(envelope) = decoder::parse(envelope)? else {
+            continue;
+        };
+        let time_ms = envelope.timestamp_ms;
+        let (oldest_ms, newest_ms) = times.unwrap_or((time_ms, time_ms));
+        ordered &= time_ms >= newest_ms;
+        times = Some((oldest_ms, time_ms));
+        another_car |= *car.get_or_insert_with(|| envelope.vin.clone()) != envelope.vin;
+    }
+    check_own_directory(data_dir)?;
+    if another_car {
+        return Err(ReplayError::Vehicle.into());
+    }
+    if !ordered {
         return Err(SettledReplayError::Order);
     }
-    Ok(apply(parsed, &envelopes, data_dir, true)?)
+    Ok(times)
 }
 
 /// Every envelope the parser keeps, in the order given, once all of them and the
@@ -400,62 +447,80 @@ fn parse_all(
     Ok(parsed)
 }
 
-/// Store what [`parse_all`] returned, all of it or only the settled part.
+/// Store all that [`parse_all`] returned.
 fn apply(
     mut parsed: Vec<Envelope>,
     envelopes: &[&[u8]],
     data_dir: &Path,
-    settled: bool,
 ) -> Result<ReplayReport, ReplayError> {
     // Judged before the sort, for a store that pins its export.
     let ordered = parsed.is_sorted_by_key(|envelope| envelope.timestamp_ms);
     let resumed = order_and_settle(&mut parsed);
-    // Times from this one on are only read ahead.
-    let limit_ms = parsed
-        .last()
-        .filter(|_| settled)
-        .map(|newest| newest.timestamp_ms.saturating_sub(SETTLE_MS));
-    let first = parsed
-        .first()
-        .filter(|first| limit_ms.is_none_or(|limit| first.timestamp_ms < limit));
+    store_replay(
+        envelopes,
+        data_dir,
+        ordered,
+        false,
+        parsed.first(),
+        |first, transaction, store| -> Result<_, ReplayError> {
+            let mut charges = crate::lifecycle::ChargeLog::default();
+            let report =
+                write_replay(transaction, Some(store), &parsed, first, &resumed, &mut charges)?;
+            Ok((report, charges))
+        },
+    )
+}
+
+/// Store in one commit what `write` makes of `due`, with the export mark of
+/// `envelopes`. `due` is absent when there is nothing to write.
+fn store_replay<T, E: From<ReplayError>>(
+    envelopes: &[&[u8]],
+    data_dir: &Path,
+    ordered: bool,
+    settled: bool,
+    due: Option<T>,
+    write: impl FnOnce(
+        T,
+        &Transaction<'_>,
+        &HubStore,
+    ) -> Result<(ReplayReport, crate::lifecycle::ChargeLog), E>,
+) -> Result<ReplayReport, E> {
     // There is nothing to store yet, so no store is made and no car is pinned.
     // An existing store must still agree with its export.
-    if first.is_none() && !is_replay_store(data_dir) {
+    if due.is_none() && !is_replay_store(data_dir) {
         return Ok(ReplayReport::default());
     }
 
     let store = open_own_store(data_dir)?;
     // One commit for the recording and for the car it registers: a failed replay
     // leaves no vehicle behind that would refuse the next one.
-    let mut connection = store.open()?;
+    let mut connection = store.open().map_err(ReplayError::from)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(StoreError::Begin)?;
+        .map_err(StoreError::Begin)
+        .map_err(ReplayError::from)?;
     let mark = check_export(&transaction, envelopes, ordered, settled)?;
-    let Some(first) = first else {
+    let Some(due) = due else {
         return Ok(ReplayReport::default());
     };
-    let mut charges = crate::lifecycle::ChargeLog::default();
-    let report = write_replay(
-        &transaction,
-        Some(&store),
-        &parsed,
-        first,
-        &resumed,
-        limit_ms,
-        &mut charges,
-    )?;
+    let (report, charges) = write(due, &transaction, &store)?;
     if let Some(mark) = mark {
-        let value = serde_json::to_string(&mark).map_err(StoreError::SerializeObservation)?;
+        let value = serde_json::to_string(&mark)
+            .map_err(StoreError::SerializeObservation)
+            .map_err(ReplayError::from)?;
         transaction
             .execute(
                 "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)
                   ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [EXPORT_KEY, value.as_str()],
             )
-            .map_err(StoreError::LifecycleWrite)?;
+            .map_err(StoreError::LifecycleWrite)
+            .map_err(ReplayError::from)?;
     }
-    transaction.commit().map_err(StoreError::LifecycleWrite)?;
+    transaction
+        .commit()
+        .map_err(StoreError::LifecycleWrite)
+        .map_err(ReplayError::from)?;
     charges.committed();
     Ok(report)
 }
@@ -476,8 +541,7 @@ fn replay_in_memory(
         .map_err(StoreError::Begin)?;
     // Dropped unsaid: nothing of this replay is kept.
     let mut charges = crate::lifecycle::ChargeLog::default();
-    let report =
-        write_replay(&transaction, None, &parsed, first, &resumed, None, &mut charges)?;
+    let report = write_replay(&transaction, None, &parsed, first, &resumed, &mut charges)?;
     transaction.commit().map_err(StoreError::LifecycleWrite)?;
     Ok(report)
 }
@@ -497,20 +561,19 @@ fn order(parsed: &mut [Envelope]) {
     });
 }
 
-/// Write the car and what `parsed` states before `limit_ms` in the caller's
-/// transaction, which the caller commits before it says `charges`. `first` is
-/// the earliest envelope, and `store` is absent for an in-memory replay.
+/// Write the car and what `parsed` states in the caller's transaction, which the
+/// caller commits before it says `charges`. `first` is the earliest envelope,
+/// and `store` is absent for an in-memory replay.
 fn write_replay(
     transaction: &Transaction<'_>,
     store: Option<&HubStore>,
     parsed: &[Envelope],
     first: &Envelope,
     resumed: &BTreeSet<i64>,
-    limit_ms: Option<i64>,
     charges: &mut crate::lifecycle::ChargeLog,
 ) -> Result<ReplayReport, ReplayError> {
     let mut writer = ReplayWriter::new(transaction, store, first)?;
-    writer.write(parsed, resumed, limit_ms, charges)?;
+    writer.write(parsed, resumed, None, charges)?;
     writer.finish()
 }
 
