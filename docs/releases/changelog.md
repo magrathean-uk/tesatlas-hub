@@ -206,7 +206,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   of a charge taken over from an import whose newest reading was already a low one.
 - A library function now turns recorded or synthetic Fleet Telemetry messages
   into drives and charges in a data directory of its own. It is a first step: the
-  Hub still has no telemetry listener, setting or replay command. A growing
+  Hub still has no telemetry listener or setting, and no command that replays
+  into a data directory. A growing
   export must keep every earlier envelope byte for byte once its first rows are
   stored. See
   [Fleet Telemetry](../architecture/fleet-telemetry.md#a-growing-export).
@@ -257,6 +258,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   bill. The new `tesatlas-hub fleet-count` command prints such counts as JSON
   for an NDJSON export on standard input. See
   [the CLI reference](../guides/cli.md#count-a-fleet-telemetry-export).
+- The new `tesatlas-hub fleet-summary` command replays one final export from
+  standard input in memory. It prints counts and totals of closed drives and
+  charges, including their elapsed time, and shows whether either is still open.
+  It creates no files and uses no network. It cannot show that an export is
+  complete or what was billed. See
+  [the CLI reference](../guides/cli.md#summarise-a-fleet-telemetry-export).
 - `status` now says for each car whether its newest closed drives and charges can
   be fetched, since when not and why. `recording-check` prints this as a separate
   `delivery` field. Once any device is paired it judges every car that is not

@@ -186,7 +186,38 @@ fn admit_catalogue_paths(database_path: &Path) -> Result<CatalogueAdmission, Sto
     Ok(CatalogueAdmission::Admitted)
 }
 
+/// The most an in-memory replay catalogue's main database may grow to.
+const REPLAY_MAX_DATABASE_BYTES: i64 = 512 * 1024 * 1024;
+
 impl HubStore {
+    /// A new, migrated catalogue held only in memory, for an offline replay. It
+    /// has no store behind it: no files, vault, settings or credentials. SQLite's
+    /// temporary data, the migration's `VACUUM` copy included, stays in memory.
+    /// A write past [`REPLAY_MAX_DATABASE_BYTES`] fails as a full database.
+    pub(crate) fn open_replay_in_memory() -> Result<Connection, StoreError> {
+        let connection = Connection::open_in_memory().map_err(StoreError::Open)?;
+        connection
+            .execute_batch(
+                "
+                PRAGMA temp_store = MEMORY;
+                PRAGMA foreign_keys = ON;
+                PRAGMA trusted_schema = OFF;
+                ",
+            )
+            .map_err(StoreError::Configure)?;
+        let page_size: i64 = connection
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .map_err(StoreError::Configure)?;
+        let maximum_pages = REPLAY_MAX_DATABASE_BYTES / page_size;
+        let _: i64 = connection
+            .query_row(&format!("PRAGMA max_page_count = {maximum_pages}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(StoreError::Configure)?;
+        migrate(&connection)?;
+        Ok(connection)
+    }
+
     pub fn initialize(data_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         Self::initialize_with_phases(data_dir, &mut |_| {})
     }

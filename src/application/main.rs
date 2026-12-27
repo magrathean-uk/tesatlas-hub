@@ -96,6 +96,11 @@ mod fleet_count;
 #[cfg(test)]
 #[path = "main/fleet_count_tests.rs"]
 mod fleet_count_tests;
+#[path = "main/fleet_summary.rs"]
+mod fleet_summary;
+#[cfg(test)]
+#[path = "main/fleet_summary_tests.rs"]
+mod fleet_summary_tests;
 include!("main/owner_sign_in.rs");
 
 #[cfg(test)]

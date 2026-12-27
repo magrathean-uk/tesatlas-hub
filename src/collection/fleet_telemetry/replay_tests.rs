@@ -864,3 +864,6 @@ mod losses;
 
 #[path = "replay_reconnect_tests.rs"]
 mod reconnects;
+
+#[path = "replay_summary_tests.rs"]
+mod summaries;
