@@ -258,8 +258,7 @@ impl OutputFile {
     fn finish(mut self, rows: Option<u64>) -> io::Result<Value> {
         self.file.flush()?;
         self.file.get_ref().sync_all()?;
-        let sum: String =
-            self.hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        let sum = hex::encode(self.hasher.finalize());
         Ok(json!({"name": self.name, "rows": rows, "sha256": sum}))
     }
 }
