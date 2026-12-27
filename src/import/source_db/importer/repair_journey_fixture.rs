@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::{pg_us, publish_physical_route};
+use super::publish_physical_route;
 use crate::{
     db::{HubStore, IMPORT_SOURCE_KIND, SourceDescriptor, VehicleDescriptor},
     hub_pack::{
@@ -77,10 +77,18 @@ impl Run {
     }
 }
 
+// Build the source timestamps independently of the importer's conversion.
+fn pg_us(ms: i64) -> i64 {
+    const PG_EPOCH_US: i64 = 946_684_800_000_000;
+    ms * 1_000 - PG_EPOCH_US
+}
+
 fn km(value: f64) -> Option<ProjectionFloat64BitsV2_2> {
     Some(ProjectionFloat64BitsV2_2::from_f64(value))
 }
 
+/// A closed drive has its end, odometer span, distance and duration.
+/// An open drive (a structural fragment) has none of them.
 pub(crate) fn physical_drive(id: i64, start: i64, end: Option<(i64, f64)>) -> SourceDbDrivePhysicalV2_2 {
     SourceDbDrivePhysicalV2_2 {
         id: i32::try_from(id).expect("drive id"),
@@ -146,13 +154,13 @@ pub(crate) fn physical_position(id: i64, drive: i64, at: i64, odometer: f64) -> 
     }
 }
 
-fn materialised_destination(run: Run) -> ProjectionDrive {
+pub(crate) fn materialised_drive(id: i64, start_ms: i64, end_ms: i64) -> ProjectionDrive {
     ProjectionDrive {
-        id: run.destination(),
+        id,
         car_id: CAR,
         optimized_at_ms: None,
-        start_date_ms: run.start + 2 * MINUTE,
-        end_date_ms: run.end(),
+        start_date_ms: start_ms,
+        end_date_ms: end_ms,
         distance_km: Some(9.0),
         duration_min: Some(30),
         efficiency: None,
@@ -180,7 +188,12 @@ fn materialised_destination(run: Run) -> ProjectionDrive {
     }
 }
 
-fn materialised_sample(id: i64, drive: Option<i64>, at: i64, odometer: f64) -> ProjectionPosition {
+pub(crate) fn materialised_sample(
+    id: i64,
+    drive: Option<i64>,
+    at: i64,
+    odometer: f64,
+) -> ProjectionPosition {
     serde_json::from_value(serde_json::json!({
         "id": id, "drive_id": drive, "car_id": CAR, "date_ms": at,
         "latitude": 47.5, "longitude": 19.0, "speed": 40, "odometer": odometer
@@ -264,6 +277,7 @@ pub fn seed_imported(store: &HubStore, vehicle: Uuid, runs: &[Run]) {
     let connection = raw(store).expect("raw catalogue");
     let vehicle = vehicle.to_string();
     for &run in runs {
+        let destination = materialised_drive(run.destination(), run.start + 2 * MINUTE, run.end());
         connection
             .execute(
                 "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
@@ -272,7 +286,7 @@ pub fn seed_imported(store: &HubStore, vehicle: Uuid, runs: &[Run]) {
                     vehicle,
                     run.destination(),
                     CAR,
-                    serde_json::to_string(&materialised_destination(run)).expect("drive json")
+                    serde_json::to_string(&destination).expect("drive json")
                 ],
             )
             .expect("destination");

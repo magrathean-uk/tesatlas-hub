@@ -16,14 +16,15 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::*;
 use crate::db::DriveRepairTarget;
-use crate::hub_pack::{ProjectionFixedNumericV2_2, ProjectionFloat64BitsV2_2};
+use crate::hub_pack::ProjectionFixedNumericV2_2;
 use crate::import::broken_drive_repair::{
     BrokenDriveCandidateCapture, BrokenDriveCandidateIndex, GapEvidence, RepairInput, RepairSample,
     StateCoverage,
 };
-use crate::source_db_projection::{
-    SourceDbDrive, SourceDbDrivePhysicalV2_2, SourceDbPosition, SourceDbPositionPhysicalV2_2,
+use crate::import::source_db::importer::repair_journey_fixture::{
+    Run, materialised_sample, physical_drive, physical_position, runs,
 };
+use crate::source_db_projection::{SourceDbDrive, SourceDbPosition};
 use crate::source_db_stage::{OwnedSourceDbStage, SourceDbStage, SourceDbStageLimits, SourceDbStageTable};
 
 const T: i64 = 1_800_000_000_000;
@@ -31,47 +32,7 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const CAR: i64 = 1;
 const NOW: i64 = T + 100 * HOUR;
-const PG_EPOCH_US: i64 = 946_684_800_000_000;
-
-/// One broken drive: fragments `first` and `first + 1` with one sample
-/// each, a minute apart from `start`, then their destination `first + 2`.
-#[derive(Debug, Clone, Copy)]
-struct Run {
-    first: i64,
-    start: i64,
-    odometer: f64,
-}
-
-const RUNS: [Run; 2] = [
-    Run { first: 20, start: T, odometer: 100.0 },
-    Run { first: 30, start: T + 2 * HOUR, odometer: 200.0 },
-];
-
-impl Run {
-    fn fragments(self) -> [i64; 2] {
-        [self.first, self.first + 1]
-    }
-
-    fn destination(self) -> i64 {
-        self.first + 2
-    }
-
-    /// (position, parent, instant, odometer): the fragment samples, then
-    /// the destination's first and last.
-    fn samples(self) -> [(i64, i64, i64, f64); 4] {
-        let d = self.destination();
-        [
-            (self.first * 100, self.first, self.start, self.odometer),
-            ((self.first + 1) * 100, self.first + 1, self.start + MINUTE, self.odometer + 0.5),
-            (d * 100, d, self.start + 2 * MINUTE, self.odometer + 1.5),
-            (d * 100 + 1, d, self.start + 32 * MINUTE, self.odometer + 10.5),
-        ]
-    }
-
-    fn end(self) -> i64 {
-        self.start + 32 * MINUTE
-    }
-}
+const RUNS: [Run; 2] = runs(T);
 
 /// What a later import finds at the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,14 +78,6 @@ impl Source {
     fn battery(self, position: i64) -> Option<i64> {
         (self == Source::ChangedBattery && position == RUNS[0].first * 100).then_some(61)
     }
-}
-
-fn pg_us(ms: i64) -> i64 {
-    ms * 1_000 - PG_EPOCH_US
-}
-
-fn km(value: f64) -> Option<ProjectionFloat64BitsV2_2> {
-    Some(ProjectionFloat64BitsV2_2::from_f64(value))
 }
 
 // ---- The source ---------------------------------------------------------
@@ -215,71 +168,6 @@ fn source_history(source: Source) -> SourceDbHistory {
         geofences: vec![],
         states: vec![],
         updates: vec![],
-    }
-}
-
-fn physical_drive(id: i64, start: i64, end: Option<(i64, f64)>) -> SourceDbDrivePhysicalV2_2 {
-    SourceDbDrivePhysicalV2_2 {
-        id: i32::try_from(id).expect("drive id"),
-        car_id: 1,
-        start_date_pg_us: pg_us(start),
-        end_date_pg_us: end.map(|(end, _)| pg_us(end)),
-        start_position_id: None,
-        end_position_id: None,
-        start_address_id: None,
-        end_address_id: None,
-        start_geofence_id: None,
-        end_geofence_id: None,
-        outside_temp_avg_e1: None,
-        inside_temp_avg_e1: None,
-        speed_max: end.map(|_| 50),
-        power_max: None,
-        power_min: None,
-        start_ideal_range_km_e2: None,
-        end_ideal_range_km_e2: None,
-        start_rated_range_km_e2: None,
-        end_rated_range_km_e2: None,
-        start_km: end.and_then(|(_, start_km)| km(start_km)),
-        end_km: end.and_then(|(_, start_km)| km(start_km + 9.0)),
-        distance: end.and_then(|_| km(9.0)),
-        duration_min: end.map(|(end, _)| i16::try_from((end - start) / MINUTE).expect("minutes")),
-        ascent: None,
-        descent: None,
-    }
-}
-
-fn physical_position(id: i64, drive: i64, at: i64, odometer: f64) -> SourceDbPositionPhysicalV2_2 {
-    SourceDbPositionPhysicalV2_2 {
-        id: i32::try_from(id).expect("position id"),
-        car_id: 1,
-        drive_id: Some(i32::try_from(drive).expect("drive id")),
-        date_pg_us: pg_us(at),
-        latitude_e6: ProjectionFixedNumericV2_2::Finite(47_500_000),
-        longitude_e6: ProjectionFixedNumericV2_2::Finite(19_000_000),
-        elevation: None,
-        speed: Some(40),
-        power: None,
-        odometer: km(odometer),
-        ideal_battery_range_km_e2: None,
-        est_battery_range_km_e2: None,
-        rated_battery_range_km_e2: None,
-        battery_level: None,
-        usable_battery_level: None,
-        battery_heater: None,
-        battery_heater_on: None,
-        battery_heater_no_power: None,
-        outside_temp_e1: None,
-        inside_temp_e1: None,
-        fan_status: None,
-        driver_temp_setting_e1: None,
-        passenger_temp_setting_e1: None,
-        is_climate_on: None,
-        is_rear_defroster_on: None,
-        is_front_defroster_on: None,
-        tpms_pressure_fl_e1: None,
-        tpms_pressure_fr_e1: None,
-        tpms_pressure_rl_e1: None,
-        tpms_pressure_rr_e1: None,
     }
 }
 
@@ -573,14 +461,6 @@ fn raw(fixture: &Fixture) -> Connection {
     let connection = Connection::open(fixture.store.database_path()).expect("raw catalogue");
     connection.execute_batch("PRAGMA foreign_keys = OFF;").expect("foreign keys off");
     connection
-}
-
-fn materialised_sample(id: i64, drive: Option<i64>, at: i64, odometer: f64) -> ProjectionPosition {
-    serde_json::from_value(serde_json::json!({
-        "id": id, "drive_id": drive, "car_id": CAR, "date_ms": at,
-        "latitude": 47.5, "longitude": 19.0, "speed": 40, "odometer": odometer
-    }))
-    .expect("materialised sample")
 }
 
 /// The retained samples the Hub holds: each fragment's detached, each
