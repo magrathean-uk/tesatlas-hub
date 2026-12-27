@@ -259,9 +259,9 @@ replace the earlier counts. Adding them would count messages twice.
 `fleet_telemetry::replay::summarise_signal_lines` shows what a replay of one
 final export stores, without a data directory. The
 [`fleet-summary`](../guides/cli.md#summarise-a-fleet-telemetry-export) command
-prints its result. It reads lines as `fleet-count` does and sorts, merges and
-stores them in one transaction as `replay` does. All envelopes must name one car,
-skipped ones included.
+prints its result. It reads lines as `fleet-count` does. By default it sorts the
+full input, then merges and stores it in one transaction as `replay` does. All
+envelopes must name one car, skipped ones included.
 
 The store is a SQLite database held only in memory. The summary creates no files,
 including temporary files, and uses no live service or network. The directory
@@ -270,8 +270,25 @@ rules of `replay` and `replay_settled` stay the same.
 The input can be at most 32 MiB, including line endings, with at most 120,000
 envelopes. Each envelope can be at most 256 KiB, excluding the line ending. The
 main in-memory SQLite database has a separate ceiling of 512 MiB. This is not a
-limit on the memory of the whole process, which can be higher. The whole export
-is also held in memory while it is sorted.
+limit on the memory of the whole process, which can be higher. By default the
+whole export is also held in memory while it is sorted.
+
+With `--ordered`, the `timestamp_ms` of messages that the decoder keeps must never
+decrease. Headers of skipped messages are not checked for order. Equal times are
+allowed and keep the same stable tie order as the default. The single-car rule,
+total input limits and SQLite ceiling still apply.
+
+This mode processes earlier message groups while it reads, in one private
+in-memory transaction. Let M be the newest kept time. When M has advanced by at
+least ten seconds, a batch first resolves connections strictly before M minus 30
+seconds. It uses them as lookahead to write observations strictly before M minus
+60 seconds. The command finishes the last minute at the end of input.
+
+It prints the same single JSON answer only at the end. Any error, including a
+late message out of order, leaves no summary. Memory can still grow with the
+in-memory database, heavy bursts of messages and remembered connection IDs. This
+mode adds no live listener or saved state. A later run cannot resume without the
+full input.
 
 Totals include only closed sessions. `drive_open` and `charge_open` show whether
 a session is still open. `drive_elapsed_ms` and `charge_elapsed_ms` add end time

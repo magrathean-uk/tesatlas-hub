@@ -296,9 +296,27 @@ It keeps no history for a later run.
 
 The input can be at most 32 MiB, including line endings, with at most 120,000
 envelopes. Each envelope can be at most 256 KiB, excluding the line ending. The
-main in-memory SQLite database has a separate ceiling of 512 MiB. The whole
-export is sorted in memory, so the total memory of the process can be higher than
-512 MiB.
+main in-memory SQLite database has a separate ceiling of 512 MiB. By default the
+whole export is sorted in memory. The process as a whole can use more than
+512 MiB in either mode.
+
+If the export is already in time order, you can use `--ordered`.
+
+```sh
+tesatlas-hub fleet-summary --ordered < synthetic.ndjson
+```
+
+This processes earlier message groups while reading. The `timestamp_ms` of each
+message that the decoder keeps must be the same as or later than that of the one
+before. Skipped message headers are not checked for order. Equal times keep the
+same stable tie order as the default. The single-car rule and the limits above
+still apply. Memory can still grow with the database, heavy bursts of messages
+and remembered connection IDs.
+
+The command still needs the full input and prints its answer only at the end. An
+error, including a late message out of order, leaves no summary. It does not
+listen for live data or save state for resuming. See
+[how ordered processing works](../architecture/fleet-telemetry.md#summarising-a-final-export).
 
 On success, the command prints one compact JSON object and a newline. Its
 `format` is `tesatlas-fleet-summary-v1`. The other fields are as follows.

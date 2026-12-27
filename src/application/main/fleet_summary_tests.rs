@@ -26,9 +26,35 @@ fn skipped(vin: &str) -> String {
     format!("{line}\n")
 }
 
+/// A valid envelope that replay keeps, `after` milliseconds past `T0`.
+fn kept(tx_type: &str, after: i64, payload: Value) -> String {
+    let line = json!({
+        "version": 1,
+        "vin": VIN,
+        "txid": format!("synthetic-{after}"),
+        "tx_type": tx_type,
+        "received_at_ms": T0 + after + 100,
+        "timestamp_ms": T0 + after,
+        "payload": payload,
+    });
+    format!("{line}\n")
+}
+
+fn signal(after: i64) -> String {
+    kept("V", after, json!({"data": {"VehicleSpeed": {"doubleValue": 0.0}}}))
+}
+
+fn connected(after: i64) -> String {
+    kept("connectivity", after, json!({"status": "connected"}))
+}
+
 fn summarise(input: impl BufRead) -> (ExitCode, String, String) {
+    summarise_as(false, input)
+}
+
+fn summarise_as(ordered: bool, input: impl BufRead) -> (ExitCode, String, String) {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = super::fleet_summary::run(input, &mut stdout, &mut stderr);
+    let code = super::fleet_summary::run(ordered, input, &mut stdout, &mut stderr);
     (code, String::from_utf8(stdout).unwrap(), String::from_utf8(stderr).unwrap())
 }
 
@@ -46,19 +72,30 @@ fn assert_fails(input: impl BufRead, error: SummaryError) {
 }
 
 #[test]
-fn fleet_summary_is_a_verb_without_parameters() {
+fn fleet_summary_is_a_verb_with_only_the_ordered_switch() {
     let parse = |args: &[&str]| {
         Cli::try_parse_from([&["tesatlas-hub"][..], args].concat()).map(|cli| cli.command)
     };
     for args in [&["fleet-summary"][..], &["--config", "synthetic-file", "fleet-summary"]] {
-        assert!(matches!(parse(args).expect("fleet-summary"), Command::FleetSummary));
+        assert!(matches!(
+            parse(args).expect("fleet-summary"),
+            Command::FleetSummary { ordered: false }
+        ));
     }
+    assert!(matches!(
+        parse(&["fleet-summary", "--ordered"]).expect("fleet-summary --ordered"),
+        Command::FleetSummary { ordered: true }
+    ));
     for args in [
         &["fleet-summary", "synthetic-file"][..],
         &["fleet-summary", "-"],
         &["fleet-summary", "--data-dir", "synthetic-directory"],
         &["fleet-summary", "--input=synthetic-file"],
         &["--config", "synthetic-file", "fleet-summary", "synthetic-other-file"],
+        &["fleet-summary", "--ordered=true"],
+        &["fleet-summary", "--ordered", "true"],
+        &["--ordered", "fleet-summary"],
+        &["fleet-count", "--ordered"],
     ] {
         assert!(parse(args).is_err(), "accepted {args:?}");
     }
@@ -97,6 +134,37 @@ fn fleet_summary_prints_nothing_of_an_export_that_fails_late() {
     }
 }
 
+#[test]
+fn fleet_summary_ordered_refuses_a_late_decrease_that_the_default_accepts() {
+    for last in [signal(1_000), connected(1_000)] {
+        let input = signal(0) + &signal(2_000) + &last;
+
+        let (code, stdout, stderr) = summarise(input.as_bytes());
+        assert_code(code, ExitCode::SUCCESS);
+        assert_eq!(stderr, "");
+        assert_eq!(serde_json::from_str::<Value>(&stdout).unwrap()["supplied"], 3);
+
+        // The fixed line alone, so nothing of the export.
+        let (code, stdout, stderr) = summarise_as(true, input.as_bytes());
+        assert_code(code, ExitCode::FAILURE);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "tesatlas-hub: fleet-summary --ordered needs signal and connection times that never decrease\n"
+        );
+    }
+}
+
+#[test]
+fn fleet_summary_ordered_answers_as_the_default_does() {
+    // Equal times pass, as does an earlier time on a message that is skipped.
+    let input = connected(0) + &signal(1_000) + &signal(1_000) + &skipped(VIN) + &signal(2_000);
+    let (code, stdout, stderr) = summarise_as(true, input.as_bytes());
+    assert_code(code, ExitCode::SUCCESS);
+    assert_eq!(stderr, "");
+    assert_eq!(stdout, summarise(input.as_bytes()).1);
+}
+
 struct FailingReader;
 
 impl Read for FailingReader {
@@ -118,6 +186,7 @@ fn fleet_summary_has_a_distinct_diagnostic_for_each_error() {
         SummaryError::Vehicle,
         SummaryError::Limit,
         SummaryError::Store,
+        SummaryError::Order,
     ]
     .map(super::fleet_summary::diagnostic);
     for (index, line) in lines.iter().enumerate() {
@@ -151,6 +220,7 @@ fn fleet_summary_fails_when_its_output_cannot_be_written() {
     for accepts_writes in [false, true] {
         let mut stderr = Vec::new();
         let code = super::fleet_summary::run(
+            false,
             skipped(VIN).as_bytes(),
             &mut FailingWriter { accepts_writes },
             &mut stderr,

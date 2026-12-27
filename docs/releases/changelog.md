@@ -271,7 +271,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   standard input in memory. It prints counts and totals of closed drives and
   charges, including their elapsed time, and shows whether either is still open.
   It creates no files and uses no network. It cannot show that an export is
-  complete or what was billed. See
+  complete or what was billed. By default it sorts the full input. With
+  `--ordered`, it processes time-ordered input while reading and rejects a kept
+  message that is out of order. See
   [the CLI reference](../guides/cli.md#summarise-a-fleet-telemetry-export).
 - `status` now says for each car whether its newest closed drives and charges can
   be fetched, since when not and why. `recording-check` prints this as a separate
