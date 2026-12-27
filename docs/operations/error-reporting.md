@@ -13,6 +13,8 @@ Both steps are needed. Without the feature the variable is ignored; with the fea
 
 A build with the feature says once at the start of `serve` whether reporting works: `error reporting is active`, or a warning that the address in the variable is not valid. The address itself is never logged. Check this line after a change: a monitor that has never received a check-in cannot tell you that the Hub stopped.
 
+Panic reports take their function names from the symbols that `cargo build` leaves in the program. Do not strip a build with this feature, and do not add the feature to the `Dockerfile`, which strips the program it ships.
+
 ## What is sent
 
 - Errors and panics (all of them, no sampling). No traces, spans or performance data.

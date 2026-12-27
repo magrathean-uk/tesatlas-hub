@@ -663,6 +663,31 @@ line from `.env` to return to the present Hub's own volume. If it succeeds, run
 `dc up -d hub` and check the car, the latest drive and the latest charge. Keep
 the earlier volume until they are right.
 
+## Keep the original program for troubleshooting
+
+The program in the image has no symbol table, as in the Debian package, so a
+backtrace or a debugger shows addresses without function names. The original,
+with its symbols, stays in the `builder` stage. Export it in the shell of
+[Build and start](#build-and-start), straight after `docker compose build hub`
+and before you prune the build cache:
+
+```sh
+docker buildx build --load --target builder \
+  --build-arg TESATLAS_HUB_SOURCE_COMMIT --build-arg SOURCE_DATE_EPOCH \
+  --tag tesatlas-hub-builder:local .
+original=$(docker create tesatlas-hub-builder:local)
+mkdir -p dist
+docker cp "$original:/build/target/release/tesatlas-hub" \
+  "dist/tesatlas-hub-$TESATLAS_HUB_SOURCE_COMMIT.symbols"
+docker rm "$original" && docker image rm tesatlas-hub-builder:local
+```
+
+With the cache still there nothing is compiled again. The two programs belong
+together only if `readelf -n` prints the same build ID for this file and for
+`/usr/local/bin/tesatlas-hub`, copied out of the image in the same way. For an
+image that the archive wrapper below made, use that image's commit and add
+`--platform linux/arm64`.
+
 ## Create a reproducibility-candidate local image archive
 
 Run the artifact builder from a tracked-clean checkout whose exact `HEAD` is

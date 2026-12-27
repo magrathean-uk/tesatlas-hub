@@ -547,6 +547,9 @@ With the direct owner sign-in and always-on recording on Linux:
 - The [Docker guide](../guides/install-docker.md#back-up-upgrade-and-go-back) has a
   backup, upgrade, rollback and restore procedure. `TESATLAS_HUB_DATA_VOLUME` and
   `TESATLAS_HUB_HISTORY_DATA_VOLUME` select the data volume.
+- The Docker image now ships the Hub program without its symbol table, as the
+  Debian package does. The [Docker guide](../guides/install-docker.md#keep-the-original-program-for-troubleshooting)
+  says how to export the original for troubleshooting.
 
 ### Earlier in this version
 

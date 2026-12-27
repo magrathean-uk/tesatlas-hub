@@ -179,6 +179,25 @@ grep -F -- 'RUN --mount=type=tmpfs,target=/tmp/tesatlas-buildkit-required' Docke
 grep -F 'SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}"' Dockerfile >/dev/null
 grep -F 'org.opencontainers.image.revision="${TESATLAS_HUB_SOURCE_COMMIT}"' Dockerfile >/dev/null
 grep -F 'cargo build --locked --release --bin tesatlas-hub' Dockerfile >/dev/null
+# The image ships a stripped copy. The strip comes after the install and before
+# the timestamps are set, and never touches the original in target/release.
+awk '
+    /install -m 0755 \/build\/target\/release\/tesatlas-hub/ && step == 0 { step = 1 }
+    /strip/ && !/^#/ {
+        if (step != 1 || $0 !~ /^    && strip --strip-unneeded \/image-root\/usr\/local\/bin\/tesatlas-hub \\$/) exit 1
+        step = 2
+    }
+    /find \/image-root -exec touch/ && step == 2 { step = 3 }
+    END { if (step != 3) exit 1 }
+' Dockerfile || {
+    printf '%s\n' 'Dockerfile must strip the shipped Hub binary only, before the timestamps are set' >&2
+    exit 1
+}
+if grep -Eq '^[[:space:]]*strip[[:space:]]*=' Cargo.toml; then
+    printf '%s\n' 'the release build must keep its symbols; only packaged copies are stripped' >&2
+    exit 1
+fi
+grep -F -- '--target builder' docs/guides/install-docker.md >/dev/null
 grep -F 'official_repository=https://github.com/magrathean-uk/tesatlas-hub.git' scripts/build-container-image.sh >/dev/null
 grep -F 'cd -P -- "$(dirname -- "$0")/.." && pwd -P' scripts/build-container-image.sh >/dev/null
 grep -F 'git rev-parse --show-toplevel' scripts/build-container-image.sh >/dev/null

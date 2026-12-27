@@ -29,6 +29,8 @@ COPY tests ./tests
 COPY fixtures/source-corpus/v1/updates-lossless-selected-car.sql ./fixtures/source-corpus/v1/updates-lossless-selected-car.sql
 COPY packaging/docker/initialize-volume.sh ./packaging/docker/initialize-volume.sh
 COPY --from=roots /etc/ssl/certs/ca-certificates.crt ./ca-certificates.crt
+# Only the copy that ships loses its symbols, as in the Debian package. The
+# original stays in this stage; docs/guides/install-docker.md says how to export it.
 RUN TESATLAS_HUB_SOURCE_COMMIT="${TESATLAS_HUB_SOURCE_COMMIT}" \
     SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
     cargo build --locked --release --bin tesatlas-hub \
@@ -42,6 +44,7 @@ RUN TESATLAS_HUB_SOURCE_COMMIT="${TESATLAS_HUB_SOURCE_COMMIT}" \
         /image-root/etc/ssl/certs/ca-certificates.crt \
     && install -m 0755 /build/target/release/tesatlas-hub \
         /image-root/usr/local/bin/tesatlas-hub \
+    && strip --strip-unneeded /image-root/usr/local/bin/tesatlas-hub \
     && install -m 0755 packaging/docker/initialize-volume.sh \
         /image-root/usr/local/libexec/tesatlas-hub-initialize-volume \
     && install -m 0644 LICENSE NOTICE /image-root/usr/share/doc/tesatlas-hub/ \
