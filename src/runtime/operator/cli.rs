@@ -478,6 +478,9 @@ pub enum Command {
     #[cfg(unix)]
     #[command(name = "recording-check")]
     RecordingCheck,
+    /// Count receiver-v1 Fleet Telemetry envelopes from standard input, one JSON envelope per line, and print one JSON object of counts by UTC day. No values or identifiers are printed. Reads no configuration or store, and uses no network.
+    #[command(name = "fleet-count")]
+    FleetCount,
     /// Print the data directory selected by the service configuration.
     #[command(hide = true)]
     ConfigDataDirectory,

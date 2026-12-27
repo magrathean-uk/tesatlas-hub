@@ -91,6 +91,11 @@ include!("main/pairing.rs");
 include!("main/history_lan.rs");
 #[path = "main/history_export.rs"]
 mod history_export;
+#[path = "main/fleet_count.rs"]
+mod fleet_count;
+#[cfg(test)]
+#[path = "main/fleet_count_tests.rs"]
+mod fleet_count_tests;
 include!("main/owner_sign_in.rs");
 
 #[cfg(test)]

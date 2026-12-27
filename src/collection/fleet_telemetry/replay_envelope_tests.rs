@@ -289,6 +289,153 @@ fn count_signals_accepts_no_more_than_the_day_limit() {
     assert!(matches!(count_signals(&recording), Err(SignalCountError::Days)));
 }
 
+/// Fails every read, with text that no error may show.
+struct Broken;
+
+impl std::io::Read for Broken {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("synthetic-private"))
+    }
+}
+
+impl std::io::BufRead for Broken {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Err(std::io::Error::other("synthetic-private"))
+    }
+
+    fn consume(&mut self, _: usize) {}
+}
+
+/// The longest envelope the parser reads.
+const LONGEST: usize = 256 * 1024;
+
+/// A valid envelope followed by spaces up to `length` bytes, then `end`.
+fn padded(length: usize, end: &str) -> Vec<u8> {
+    let mut line = status(T0, "CONNECTED");
+    line.resize(length, b' ');
+    line.extend_from_slice(end.as_bytes());
+    line
+}
+
+fn refused_envelope(input: impl std::io::BufRead) -> bool {
+    matches!(
+        count_signal_lines(input),
+        Err(SignalInputError::Count(SignalCountError::Replay(ReplayError::Envelope)))
+    )
+}
+
+#[test]
+fn count_signal_lines_counts_as_count_signals_does() {
+    assert_eq!(count_signal_lines(&b""[..]).unwrap(), SignalCounts::default());
+
+    let data = signals(T0, json!({"Soc": number(50.0), "SyntheticUnused": 1}));
+    let recording = [
+        signals(T0 + DAY, json!({"Gear": gear("D")})),
+        data.clone(),
+        data,
+        status(T0, "CONNECTED"),
+        envelope(T0, "alerts", json!({})),
+    ];
+    let expected = count_signals(&recording).unwrap();
+    for (separator, last) in [("\n", "\n"), ("\n", ""), ("\r\n", "\r\n"), ("\r\n", "")] {
+        let mut lines = recording.join(separator.as_bytes());
+        lines.extend_from_slice(last.as_bytes());
+        // A small buffer splits every line across several reads.
+        let input = std::io::BufReader::with_capacity(7, lines.as_slice());
+        assert_eq!(count_signal_lines(input).unwrap(), expected, "{separator:?} {last:?}");
+    }
+}
+
+#[test]
+fn count_signal_lines_limits_a_line_without_its_ending() {
+    for end in ["", "\n", "\r\n"] {
+        let counts = count_signal_lines(padded(LONGEST, end).as_slice()).unwrap();
+        assert_eq!((counts.supplied, counts.connectivity), (1, 1), "{end:?}");
+        assert!(refused_envelope(padded(LONGEST + 1, end).as_slice()), "{end:?}");
+    }
+    // Room for the longest line and CRLF. A further read would fail as `Read`.
+    let endless = vec![b' '; LONGEST + 2];
+    assert!(refused_envelope(std::io::Read::chain(endless.as_slice(), Broken)));
+}
+
+#[test]
+fn count_signal_lines_refuses_blank_and_invalid_lines() {
+    let valid = String::from_utf8(status(T0, "CONNECTED")).unwrap();
+    let time = format!("\"timestamp_ms\":{T0}");
+    let mut invalid: Vec<String> = ["\n", "\r\n", "  \n", "synthetic-private\n", "{\n"]
+        .map(str::to_owned)
+        .into();
+    invalid.push(format!("\n{valid}\n"));
+    invalid.push(format!("{valid}\n\n"));
+    invalid.push(format!("{valid}\n\n{valid}\n"));
+    // Two envelopes on one line.
+    invalid.push(format!("{valid}{valid}\n"));
+    for (from, to) in [
+        ("\"version\":1", "\"version\":1.0".to_owned()),
+        (time.as_str(), format!("{time}.5")),
+        (time.as_str(), format!("\"timestamp_ms\":\"{T0}\"")),
+        ("\"received_at_ms\":1800000000100", "\"received_at_ms\":1800000000100.5".to_owned()),
+    ] {
+        assert!(valid.contains(from), "{from}");
+        invalid.push(valid.replace(from, &to));
+    }
+    for input in invalid {
+        assert!(refused_envelope(input.as_bytes()), "{input:?}");
+    }
+    // The first bad line ends the count before anything further is read.
+    assert!(refused_envelope(std::io::Read::chain(&b"synthetic-private\n"[..], Broken)));
+}
+
+#[test]
+fn count_signal_lines_refuses_mixed_vehicles_and_too_many_days() {
+    let first = status(T0, "CONNECTED");
+    let other = String::from_utf8(envelope(T0, "errors", json!({}))).unwrap();
+    let mixed = [first, other.replace(VIN, "5YJ3E1EA7KF000002").into()].join(&b'\n');
+    assert!(matches!(
+        count_signal_lines(mixed.as_slice()),
+        Err(SignalInputError::Count(SignalCountError::Replay(ReplayError::Vehicle)))
+    ));
+
+    let mut recording: Vec<_> = (0..MAX_COUNTED_DAYS as i64 - 1)
+        .map(|day| signals(T0 + day * DAY, json!({})))
+        .collect();
+    for day in [MAX_COUNTED_DAYS as i64 - 1, MAX_COUNTED_DAYS as i64] {
+        recording.push(envelope(T0 + day * DAY, "alerts", json!({})));
+    }
+    let within = recording[..MAX_COUNTED_DAYS].join(&b'\n');
+    assert_eq!(count_signal_lines(within.as_slice()).unwrap().days.len(), MAX_COUNTED_DAYS);
+    assert!(matches!(
+        count_signal_lines(recording.join(&b'\n').as_slice()),
+        Err(SignalInputError::Count(SignalCountError::Days))
+    ));
+}
+
+#[test]
+fn count_signal_lines_reports_a_failed_read_and_shows_nothing_private() {
+    let mut valid = signals(T0, json!({"SyntheticUnused": "synthetic-private"}));
+    valid.push(b'\n');
+    // Before any line, after a complete one and within one.
+    for before in [&b""[..], &valid, &valid[..20]] {
+        let error = count_signal_lines(std::io::Read::chain(before, Broken)).unwrap_err();
+        assert!(matches!(error, SignalInputError::Read { .. }), "{error:?}");
+        assert_hides_private(&error);
+    }
+    valid.extend_from_slice(b"synthetic-private\n");
+    assert_hides_private(&count_signal_lines(valid.as_slice()).unwrap_err());
+}
+
+fn assert_hides_private(error: &SignalInputError) {
+    let mut printed = format!("{error} {error:?}");
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        printed += &format!(" {cause} {cause:?}");
+        source = cause.source();
+    }
+    for text in [VIN, "synthetic-", "SyntheticUnused"] {
+        assert!(!printed.contains(text), "{printed}");
+    }
+}
+
 #[test]
 fn count_signals_fails_whole_and_shows_nothing_supplied() {
     const OTHER: &str = "5YJ3E1EA7KF000002";

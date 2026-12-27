@@ -13,7 +13,7 @@ use super::{
     EARLIEST_TIMESTAMP_MS, MAX_FIELDS, MAX_FIELD_NAME_BYTES, MAX_TEXT_BYTES, valid_connection_id,
 };
 
-const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
+pub(super) const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
 const FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Deserialize)]

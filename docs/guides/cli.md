@@ -240,6 +240,42 @@ upgraded catalogue, reuse its stored key with `--source-key` or configure
 an unmatched current-source key; its current-state worker stops while Hub keeps
 serving. Old command/configuration names are refused with replacement guidance.
 
+## Count a Fleet Telemetry export
+
+```sh
+tesatlas-hub fleet-count < export.ndjson
+```
+
+Use a private export with one
+[`receiver-v1`](../../protocol/profiles/receiver-v1/1.0.0/) JSON envelope per
+line. The command reads standard input and takes no parameters. It needs no
+configuration, store, network or running service. It writes no files and sends
+nothing to the car.
+
+Lines end with LF or CRLF. The last line may have no line ending. Each envelope
+can contain up to 256 KiB, excluding the line ending. Blank lines are invalid.
+All envelopes must name the same car, including those the Hub skips. An export
+can cover up to 62 distinct UTC days.
+
+After validating the whole input, the command prints one JSON object and a
+newline. Its `format` is `tesatlas-fleet-count-v1`. The `supplied` count covers
+all envelopes and equals the sum of `skipped`, `connectivity` and `data`.
+The `entries` total counts all signal entries, including `unknown_entries`
+whose names the Hub does not use.
+
+`days` is in date order and includes the days of skipped envelopes. Each has
+`utc_day` (days since 1 January 1970), `date_utc` (`YYYY-MM-DD`, or `null`
+outside the calendar dates it can represent), its own `entries` and
+`unknown_entries`, and `fields`. For each name the Hub uses, `fields` gives its
+`entries` and how many of them had a value the Hub can read (`usable`). Empty
+input gives zero totals and no days.
+
+A failure exits with status 1, prints a short fixed message on standard error
+and gives no counts. The output holds no values, identifiers, exact times,
+unused names or text from the input, but still shows on which days, and how
+much, the car reported. The counts cannot establish delivery or a bill, or how
+completely a drive is covered.
+
 ## Vehicle control
 
 `control` manages collection settings, paired devices, geofences and GPX export.

@@ -228,7 +228,8 @@ further appends, and an identical full repeat changes nothing. Without the mark,
 `fleet_telemetry::replay::count_signals` helps to compare export settings with
 daily traffic. It takes the same envelopes as `replay`, needs no data directory
 and writes nothing. It counts before unused signals are discarded and repeats
-are reduced.
+are reduced. The [`fleet-count`](../guides/cli.md#count-a-fleet-telemetry-export)
+command gives the same kind of counts for an NDJSON export on standard input.
 
 - It counts all envelopes supplied. It also counts the skipped, connectivity and
   data messages among them.
@@ -323,7 +324,8 @@ parts of the replay cannot:
 
 ## What is not there
 
-- No listener, command, configuration, network access or login.
+- No listener, configuration, network access or login, and no command that runs
+  a replay. `fleet-count` only counts.
 - No saved merged state between replays, so a later part of a recording cannot
   be replayed on its own.
 - Doors, windows, software updates, firmware version and vehicle configuration
