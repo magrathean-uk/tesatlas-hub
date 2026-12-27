@@ -30,9 +30,10 @@ use super::{
 use crate::{
     hub_pack::{
         PHYSICAL_DELTA_TEMP_RANDOM_BYTES, PHYSICAL_TABLES_2_2, ProjectionBinding, available_bytes,
-        create_private_directories, ensure_private_staging_directory,
+        ensure_private_staging_directory,
     },
     manifest_signing::ManifestSigning,
+    platform::private_directory::create_directory_all_durably,
     protocol::{CursorKey, Sha256Digest},
 };
 
@@ -796,7 +797,12 @@ fn publish_pack(source: &Path, packs_dir: &Path, minimum_free_bytes: u64) -> Res
         io::copy(&mut source_file.take(MAX_DECODED + 1), &mut encoder)?;
         encoder.finish()?;
     }
+    // Final mode first, so one sync covers the bytes and the permissions
+    // before the pack has a name under sha256/.
+    fs::set_permissions(compressed.path(), fs::Permissions::from_mode(0o640))?;
     compressed.as_file().sync_all()?;
+    // Read the length before making the link so a failed stat cannot strand a pack.
+    let uncompressed_bytes = fs::metadata(source)?.len();
     let bytes = fs::metadata(compressed.path())?.len();
     if bytes == 0
         || bytes > MAX_COMPRESSED
@@ -816,9 +822,10 @@ fn publish_pack(source: &Path, packs_dir: &Path, minimum_free_bytes: u64) -> Res
     }
     let sha256 = Sha256Digest::from_bytes(hash.finalize().into());
     let content = packs_dir.join("sha256");
-    create_private_directories(&content)?;
+    // The overlay normally creates this directory at startup. A direct
+    // caller may be preparing its first pack in a new tree.
+    create_directory_all_durably(&content)?;
     let path = content.join(format!("{sha256}.sqlite.zst"));
-    fs::set_permissions(compressed.path(), fs::Permissions::from_mode(0o640))?;
     let created = match fs::hard_link(compressed.path(), &path) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -828,5 +835,5 @@ fn publish_pack(source: &Path, packs_dir: &Path, minimum_free_bytes: u64) -> Res
         Err(error) => return Err(error.into()),
     };
     fs::File::open(&content).and_then(|directory| directory.sync_all())?;
-    Ok(StepPack { ordinal: 0, sha256, compressed_bytes: bytes, uncompressed_bytes: fs::metadata(source)?.len(), path, created })
+    Ok(StepPack { ordinal: 0, sha256, compressed_bytes: bytes, uncompressed_bytes, path, created })
 }

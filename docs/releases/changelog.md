@@ -28,6 +28,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- On opening the live overlay, the Hub syncs the directories holding
+  the App's history packs before it opens the journal. If the sync fails,
+  the App receives its packs on the usual rebuild schedule. A later start
+  retries the sync even when the directories already exist.
 - `control pause`, `control resume` and `control settings` now hold when the Hub,
   or its setup, is talking to Tesla at that moment. Before, the Hub could write
   its earlier copy of the car's settings back, so it went on reading a car
