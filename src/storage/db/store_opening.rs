@@ -256,6 +256,7 @@ impl HubStore {
 
         let store = Self {
             credential_connection_taken: std::sync::Arc::default(),
+            journal_prune_cursor: std::sync::Arc::default(),
             refresh_fence: RefreshFenceCapability::default(),
             #[cfg(test)]
             fixture_vault: Arc::default(),
@@ -649,6 +650,7 @@ impl HubStore {
             credential_connection_taken: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 true,
             )),
+            journal_prune_cursor: std::sync::Arc::default(),
             refresh_fence: RefreshFenceCapability::default(),
             #[cfg(test)]
             fixture_vault: Arc::default(),

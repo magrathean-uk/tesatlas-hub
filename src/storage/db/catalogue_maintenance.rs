@@ -412,6 +412,28 @@ fn delete_expired_pack_retention_rows(
 const SYNC_JOURNAL_PRUNE_ROWS: i64 = 100_000;
 const SYNC_JOURNAL_PRUNE_BATCH: i64 = 2_000;
 
+#[derive(Clone, Default)]
+struct JournalPruneCursor {
+    // Last committed revision and the published high-water mark for this pass.
+    after: HashMap<String, (i64, i64)>,
+    next_vehicle: Option<String>,
+}
+
+impl std::fmt::Debug for JournalPruneCursor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("JournalPruneCursor(..)")
+    }
+}
+
+#[cfg(test)]
+fn prune_published_sync_mutations(
+    connection: &mut Connection,
+    batch_rows: i64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<u64, StoreError> {
+    prune_published_sync_mutations_from(connection, batch_rows, cancelled, &mut JournalPruneCursor::default())
+}
+
 /// Remove the published journal rows that nothing reads again, and return how
 /// many. A compaction reads an unbroken revision range inside the live spans,
 /// so only rows below a vehicle's oldest live span go; a base swap or a retired
@@ -419,10 +441,11 @@ const SYNC_JOURNAL_PRUNE_BATCH: i64 = 2_000;
 /// drive and charge stays: drive repair and the always-on coverage marks read
 /// it. The caller holds the publication gate, which also keeps this away from
 /// an import that compares the journal with its own read of it.
-fn prune_published_sync_mutations(
+fn prune_published_sync_mutations_from(
     connection: &mut Connection,
     batch_rows: i64,
     cancelled: &dyn Fn() -> bool,
+    cursor: &mut JournalPruneCursor,
 ) -> Result<u64, StoreError> {
     let vehicles = connection
         .prepare("SELECT vehicle_id FROM vehicles ORDER BY vehicle_id")
@@ -431,34 +454,60 @@ fn prune_published_sync_mutations(
         .map_err(StoreError::Query)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::Query)?;
+    cursor.after.retain(|vehicle, _| vehicles.binary_search(vehicle).is_ok());
+    if vehicles.is_empty() {
+        cursor.next_vehicle = None;
+        return Ok(0);
+    }
+    let start = cursor.next_vehicle.as_ref()
+        .map_or(0, |next| vehicles.partition_point(|vehicle| vehicle < next) % vehicles.len());
+    // An exhausted snapshot leaves this invocation, but can be revisited on a
+    // later reclaim for late publications or newly released live spans.
+    let mut active: std::collections::VecDeque<usize> =
+        (start..vehicles.len()).chain(0..start).collect();
     let mut removed = 0_u64;
     let mut batches_left = SYNC_JOURNAL_PRUNE_ROWS / batch_rows.max(1);
-    for vehicle in vehicles {
-        let mut after = 0_i64;
-        while batches_left > 0 && !cancelled() {
-            batches_left -= 1;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(StoreError::Begin)?;
-            let last: Option<i64> = transaction
-                .query_row(
-                    "SELECT MAX(revision) FROM (
+    while batches_left > 0 && !active.is_empty() && !cancelled() {
+        let index = active.pop_front().expect("active vehicle");
+        let vehicle = &vehicles[index];
+        batches_left -= 1;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        let (after, through) = match cursor.after.get(vehicle).copied() {
+            Some(range) => range,
+            None => {
+                let through = transaction.query_row(
+                    "SELECT MAX(revision) FROM sync_mutations WHERE vehicle_id = ?1 AND published = 1",
+                    params![vehicle],
+                    |row| row.get::<_, Option<i64>>(0),
+                ).map_err(StoreError::LineageCatalog)?.unwrap_or(0);
+                (0, through)
+            }
+        };
+        let last: Option<i64> = transaction
+            .query_row(
+                "SELECT MAX(revision) FROM (
                          SELECT revision FROM sync_mutations
-                          WHERE vehicle_id = ?1 AND published = 1 AND revision > ?2
+                          WHERE vehicle_id = ?1 AND published = 1 AND revision > ?2 AND revision <= ?4
                             AND revision < COALESCE(
                                 (SELECT MIN(from_revision) FROM sync_live_delta_spans
                                   WHERE vehicle_id = ?1), 9223372036854775807)
                           ORDER BY revision LIMIT ?3)",
-                    params![vehicle, after, batch_rows],
-                    |row| row.get(0),
-                )
-                .map_err(StoreError::LineageCatalog)?;
-            let Some(last) = last else {
-                break;
-            };
-            let deleted = transaction
-                .execute(
-                    "DELETE FROM sync_mutations
+                params![vehicle, after, batch_rows, through],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        let Some(last) = last else {
+            transaction.commit().map_err(StoreError::LineageCatalog)?;
+            cursor.after.remove(vehicle);
+            let next = active.front().copied().unwrap_or((index + 1) % vehicles.len());
+            cursor.next_vehicle = Some(vehicles[next].clone());
+            continue;
+        };
+        let deleted = transaction
+            .execute(
+                "DELETE FROM sync_mutations
                       WHERE vehicle_id = ?1 AND published = 1
                         AND revision > ?2 AND revision <= ?3
                         AND (entity NOT IN ('drive', 'charge') OR EXISTS (
@@ -467,13 +516,14 @@ fn prune_published_sync_mutations(
                                AND newer.entity = sync_mutations.entity
                                AND newer.entity_id = sync_mutations.entity_id
                                AND newer.revision > sync_mutations.revision))",
-                    params![vehicle, after, last],
-                )
-                .map_err(StoreError::LineageCatalog)?;
-            transaction.commit().map_err(StoreError::LineageCatalog)?;
-            removed = removed.saturating_add(deleted as u64);
-            after = last;
-        }
+                params![vehicle, after, last],
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        transaction.commit().map_err(StoreError::LineageCatalog)?;
+        removed = removed.saturating_add(deleted as u64);
+        cursor.after.insert(vehicle.clone(), (last, through));
+        active.push_back(index);
+        cursor.next_vehicle = Some(vehicles[*active.front().expect("active vehicle")].clone());
     }
     Ok(removed)
 }
@@ -1411,8 +1461,16 @@ impl HubStore {
             now_ms.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS),
         )?;
         transaction.commit().map_err(StoreError::LineageCatalog)?;
-        let journal_rows =
-            prune_published_sync_mutations(&mut connection, SYNC_JOURNAL_PRUNE_BATCH, cancelled)?;
+        // The publication gate serialises reclaims. Never hold the cursor lock
+        // across database work; only committed batches update this local copy.
+        let mut cursor = self.journal_prune_cursor.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let journal_rows = prune_published_sync_mutations_from(
+            &mut connection, SYNC_JOURNAL_PRUNE_BATCH, cancelled, &mut cursor,
+        );
+        *self.journal_prune_cursor.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
+        let journal_rows = journal_rows?;
         if journal_rows > 0 {
             tracing::info!(journal_rows, "published sync journal rows removed");
         }

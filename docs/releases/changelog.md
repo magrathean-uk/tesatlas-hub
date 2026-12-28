@@ -494,8 +494,10 @@ With the direct owner sign-in and always-on recording on Linux:
   history. A finished drive or charge is still published straight away.
 - The log says when a history source goes away and comes back, then once an hour, and
   no longer names its account, server, database or car.
-- The catalogue no longer keeps a second copy of every recorded row: a storage reclaim
-  removes the published journal rows that nothing reads again.
+- Storage cleanup removes published journal rows that nothing reads again. It now
+  takes turns between cars and continues from the last committed batch. A long
+  run of protected drives or charges could previously block every later row.
+  Restarting the Hub starts the scan again. The same protection rules apply.
 - A check for broken drives that finds gaps but may not repair them says so, instead of
   reporting that nothing needed repair. Drives in the imported base history cannot be
   repaired yet.

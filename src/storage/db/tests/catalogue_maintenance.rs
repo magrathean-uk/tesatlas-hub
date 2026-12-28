@@ -12,6 +12,133 @@ const SOURCE: &str = "storage-census";
 const GRACE: i64 = RETIRED_LINEAGE_PACK_DELETE_GRACE_MS;
 const RETENTION: i64 = RETIRED_LINEAGE_PACK_RETENTION_MS;
 
+#[test]
+fn service_reclaim_advances_past_protected_journal_rows_and_wraps() {
+    let (temporary, store) = try_test_store().expect("store");
+    let first = Uuid::from_u128(1).to_string();
+    let second = Uuid::from_u128(2).to_string();
+    let db = store.open().expect("catalogue");
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)",
+        [],
+    ).expect("source");
+    for vehicle in [&first, &second] {
+        db.execute(
+            "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+             VALUES (?1, 'synthetic-source', ?1, 0, 0)",
+            [vehicle],
+        ).expect("vehicle");
+    }
+    // Revision 1 is published only after the first pass has gone past it.
+    // Every drive and charge in the prefix is the newest for its entity.
+    db.execute(
+        "WITH RECURSIVE revisions(n) AS (
+             SELECT 1 UNION ALL SELECT n + 1 FROM revisions WHERE n < ?2
+         )
+         INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         SELECT ?1, n + 1, CASE WHEN n % 2 = 0 THEN 'drive' ELSE 'charge' END,
+                n, 1, 'upsert', '{}', 1 FROM revisions",
+        params![first, SYNC_JOURNAL_PRUNE_ROWS],
+    ).expect("protected prefix");
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 0),
+                (?1, ?3 + 2, 'position', 2, 1, 'upsert', '{}', 1),
+                (?1, ?3 + 3, 'position', 3, 1, 'upsert', '{}', 0),
+                (?2, 1, 'position', 1, 1, 'upsert', '{}', 1)",
+        params![first, second, SYNC_JOURNAL_PRUNE_ROWS],
+    ).expect("positions");
+    let count = |vehicle: &str, revision: i64| -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1 AND revision = ?2",
+            params![vehicle, revision],
+            |row| row.get(0),
+        ).expect("row count")
+    };
+
+    let _ = store.reclaim_storage_if_due_at(true, 1_000, &|| true).expect("cancelled reclaim");
+    assert_eq!(count(&first, SYNC_JOURNAL_PRUNE_ROWS + 2), 1);
+    assert!(store.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("first reclaim").is_some());
+    assert_eq!(count(&first, SYNC_JOURNAL_PRUNE_ROWS + 2), 1, "first pass respects its row budget");
+    db.execute("UPDATE sync_mutations SET published = 1 WHERE vehicle_id = ?1 AND revision = 1", [&first])
+        .expect("late publication");
+
+    let clone = store.clone();
+    for _ in 0..2 {
+        assert!(clone.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("continued reclaim").is_some());
+    }
+    assert_eq!(count(&first, SYNC_JOURNAL_PRUNE_ROWS + 2), 0, "journal starvation: position beyond protected prefix");
+    assert_eq!(count(&second, 1), 0, "later vehicle is reclaimed");
+    for _ in 0..2 {
+        assert!(store.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("wrapped reclaim").is_some());
+    }
+    assert_eq!(count(&first, 1), 0, "late publication is reached after wrap-around");
+    assert_eq!(count(&first, SYNC_JOURNAL_PRUNE_ROWS + 3), 1, "unpublished row survives");
+    let protected: i64 = db.query_row(
+        "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1 AND entity IN ('drive', 'charge') AND published = 1",
+        [&first], |row| row.get(0),
+    ).expect("protected count");
+    assert_eq!(protected, SYNC_JOURNAL_PRUNE_ROWS);
+
+    drop(db);
+    drop(clone);
+    drop(store);
+    let reopened = HubStore::open_existing(temporary.path()).expect("reopen");
+    assert!(reopened.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("replay reclaim").is_some());
+    let remaining: i64 = reopened.open().expect("reopened catalogue").query_row(
+        "SELECT count(*) FROM sync_mutations", [], |row| row.get(0),
+    ).expect("remaining rows");
+    assert_eq!(remaining, SYNC_JOURNAL_PRUNE_ROWS + 1, "replay preserves protected and unpublished rows");
+}
+
+#[test]
+fn service_reclaim_retries_a_rolled_back_journal_batch() {
+    let (_temporary, store) = try_test_store().expect("store");
+    let vehicle = Uuid::from_u128(3).to_string();
+    let db = store.open().expect("catalogue");
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)",
+        [],
+    ).expect("source");
+    db.execute(
+        "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+         VALUES (?1, 'synthetic-source', ?1, 0, 0)",
+        [&vehicle],
+    ).expect("vehicle");
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 1),
+                (?1, 2, 'position', 2, 1, 'upsert', '{}', 1),
+                (?1, 3, 'drive', 3, 1, 'upsert', '{}', 1),
+                (?1, 4, 'position', 4, 1, 'upsert', '{}', 0)",
+        [&vehicle],
+    ).expect("journal rows");
+    db.execute_batch(
+        "CREATE TRIGGER abort_journal_batch AFTER DELETE ON sync_mutations
+         WHEN OLD.revision = 2
+         BEGIN SELECT RAISE(ABORT, 'synthetic journal interruption'); END;",
+    ).expect("interruption trigger");
+
+    let error = store.reclaim_storage_if_due_at(true, 1_000, &|| false)
+        .expect_err("journal batch must fail");
+    assert!(error.to_string().contains("synthetic journal interruption"), "unexpected error: {error:?}");
+    let revisions = || -> Vec<i64> {
+        db.prepare("SELECT revision FROM sync_mutations WHERE vehicle_id = ?1 ORDER BY revision")
+            .expect("revision query")
+            .query_map([&vehicle], |row| row.get(0)).expect("revisions")
+            .collect::<Result<Vec<_>, _>>().expect("revision rows")
+    };
+    assert_eq!(revisions(), vec![1, 2, 3, 4], "failed batch is rolled back");
+    db.execute_batch("DROP TRIGGER abort_journal_batch").expect("remove interruption");
+    assert!(store.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("retry reclaim").is_some());
+    assert_eq!(revisions(), vec![3, 4], "retry removes the batch and keeps protected and unpublished rows");
+}
+
 /// The content-addressed pack objects under `packs/sha256`, by file name, with
 /// the SHA-256 of their bytes.
 pub(super) fn pack_object_hashes(store: &HubStore) -> BTreeMap<String, String> {

@@ -340,6 +340,8 @@ impl StreamFaultPoint {
 #[derive(Debug, Clone)]
 pub struct HubStore {
     credential_connection_taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Best-effort journal scan progress, shared by this store's clones.
+    journal_prune_cursor: std::sync::Arc<std::sync::Mutex<JournalPruneCursor>>,
     /// The refresh fence's lease capability (M02 design 5), shared by clones.
     refresh_fence: RefreshFenceCapability,
     /// One test process context, shared only by clones of this store.
