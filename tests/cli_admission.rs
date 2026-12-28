@@ -1973,7 +1973,7 @@ fn explicit_healthcheck_leaves_moved_config_alone() {
 }
 
 #[test]
-fn source_check_json_stays_on_stdout_with_logging_and_the_old_alias() {
+fn source_check_json_stays_on_stdout_with_logging() {
     let hub = Hub::new();
     let password = hub.secret("password");
     fs::write(&password, b"fixture-password").expect("password fixture");
@@ -1982,27 +1982,24 @@ fn source_check_json_stays_on_stdout_with_logging_and_the_old_alias() {
     let recorder = CountingEndpoint::spawn();
     let address = recorder.address.strip_prefix("http://").expect("loopback address");
     let source = format!("postgresql://reader@{address}/sourcedb");
-    let old_verb = tesatlas_hub::runtime::legacy_names::DEPRECATED_VERB_SOURCE_CHECK;
-    for verb in ["source-check", old_verb] {
-        for level in [None, Some("info"), Some("off")] {
-            let arguments = [
-                verb, "--source", &source, "--car-id", "7", "--postgres-password-file", &password,
-                "--accept-schema-evidence",
-            ];
-            let mut command = hub.command_at(&hub.path("config.toml"), &arguments, &[]);
-            if let Some(level) = level { command.env("RUST_LOG", level); }
-            else { command.env_remove("RUST_LOG"); }
-            let output = command.output().expect("binary exits");
-            assert_eq!(output.status.code(), Some(1));
-            let report: serde_json::Value =
-                serde_json::from_slice(&output.stdout).expect("one JSON document on stdout");
-            assert_eq!(report["selectedCarId"], 7);
-            assert_eq!(report["status"], "unavailable");
-            assert_eq!(report["reasonCode"], "source_unavailable");
-            let diagnostic = stderr(&output);
-            assert_eq!(diagnostic.contains("read-only compatibility check"), level == Some("info"));
-            assert_eq!(diagnostic.contains("is deprecated; use source-check"), verb == old_verb);
-        }
+    for level in [None, Some("info"), Some("off")] {
+        let arguments = [
+            "source-check", "--source", &source, "--car-id", "7", "--postgres-password-file", &password,
+            "--accept-schema-evidence",
+        ];
+        let mut command = hub.command_at(&hub.path("config.toml"), &arguments, &[]);
+        if let Some(level) = level { command.env("RUST_LOG", level); }
+        else { command.env_remove("RUST_LOG"); }
+        let output = command.output().expect("binary exits");
+        assert_eq!(output.status.code(), Some(1));
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("one JSON document on stdout");
+        assert_eq!(report["selectedCarId"], 7);
+        assert_eq!(report["status"], "unavailable");
+        assert_eq!(report["reasonCode"], "source_unavailable");
+        let diagnostic = stderr(&output);
+        assert_eq!(diagnostic.contains("read-only compatibility check"), level == Some("info"));
+        assert!(!diagnostic.contains("is deprecated"));
     }
     assert!(!hub.data().exists());
     assert_eq!(hub.endpoint.connections(), 0);
