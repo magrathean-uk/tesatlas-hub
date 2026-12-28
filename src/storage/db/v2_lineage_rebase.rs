@@ -109,6 +109,17 @@ fn put_v2_lineage_rebase_request_in(
 }
 
 impl HubStore {
+    /// Probe the persistent collector-history fence while publication is gated.
+    pub(crate) fn v2_live_delta_history(
+        &self,
+        _publication_gate: &PublicationGate,
+        vehicle_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        connection.busy_timeout(Duration::ZERO).map_err(StoreError::Configure)?;
+        v2_live_delta_history_in(&connection, &vehicle_id.to_string())
+    }
+
     /// Records that the vehicle's served head needs a fresh base. Idempotent:
     /// a request, or a refusal, that already names this head digest is left
     /// as it is; one that names another head (or does not read back) is

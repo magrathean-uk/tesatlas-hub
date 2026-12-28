@@ -193,6 +193,69 @@ const VIEW_APPEND_DRIVE_AND_CHARGE: &str = "
     VALUES (1403, 1202, '2026-12-01 12:24:00', 47, 0.0, 5, 188.0),
            (1404, 1202, '2026-12-01 13:24:00', 55, 4.5, 0, 220.0)";
 
+/// A requested full snapshot keeps the existing base for a sparse correction.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn full_snapshot_repeat_and_sparse_correction_keep_the_base() {
+    async fn snapshot(fixture: &ViewFixture, request: &SourceDbImportRequest) -> SourceDbImportReport {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, request,
+            view_import_limits(), Default::default(),
+        ).await.expect("full history snapshot").import
+    }
+
+    let mut fixture = Box::pin(view_fixture("full-repeat-correction")).await;
+    let mut other_request = view_request("full-repeat-correction");
+    other_request.scope = SourceDbImportScope::Selected(202);
+    let other = Box::pin(snapshot(&fixture, &other_request)).await.vehicle_id;
+    assert_ne!(other, fixture.vehicle);
+    let other_view = view_read_model(&fixture.store, other);
+    let other_lineage = fixture.store.lineage_manifest_for_vehicle(other).unwrap().unwrap();
+    let original_view = view_read_model(&fixture.store, fixture.vehicle);
+    let original_lineage = fixture.store.lineage_manifest_for_vehicle(fixture.vehicle).unwrap().unwrap();
+    let original_checkpoint = fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap();
+
+    let (fresh_root, fresh, fresh_vehicle) =
+        Box::pin(import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request)).await;
+    let full_count = fresh.lineage_manifest_for_vehicle(fresh_vehicle).unwrap().unwrap()
+        .base.packs.iter().map(|pack| pack.row_count).sum::<u64>();
+    assert!(full_count > 1, "the fixture has more than the corrected row");
+    assert_eq!(view_read_model(&fresh, fresh_vehicle), original_view);
+    let same = Box::pin(snapshot(&fixture, &fixture.request)).await;
+    assert!(same.skipped, "unchanged snapshot: {same:?}");
+    assert_eq!(same.projected_rows, full_count, "the full capture is counted");
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(fixture.vehicle).unwrap().unwrap(), original_lineage);
+    assert_eq!(fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap(), original_checkpoint);
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), original_view);
+    drop(fresh);
+    drop(fresh_root);
+
+    fixture.change("correct one drive", "UPDATE public.drives SET distance = 14.5 WHERE id = 1101 AND car_id = 101").await;
+    let correction = Box::pin(snapshot(&fixture, &fixture.request)).await;
+    assert!(!correction.skipped, "correction: {correction:?}");
+    assert_eq!(correction.projected_rows, 1, "only the corrected drive is published");
+    let corrected_lineage = fixture.store.lineage_manifest_for_vehicle(fixture.vehicle).unwrap().unwrap();
+    assert_eq!(corrected_lineage.base, original_lineage.base, "the original base remains");
+    assert_eq!(corrected_lineage.deltas.len(), original_lineage.deltas.len() + 1);
+    assert_eq!(corrected_lineage.deltas.last().unwrap().pack.row_count, 1);
+    let corrected = Box::pin(fixture.assert_equals_fresh_import("full snapshot correction")).await;
+    assert_ne!(corrected["drives"], original_view["drives"]);
+    let checkpoint = fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap();
+
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopen after correction");
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(fixture.vehicle).unwrap().unwrap(), corrected_lineage);
+    assert_eq!(fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap(), checkpoint);
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), corrected);
+    let duplicate = Box::pin(snapshot(&fixture, &fixture.request)).await;
+    assert!(duplicate.skipped, "duplicate snapshot: {duplicate:?}");
+    assert_eq!(duplicate.projected_rows, full_count, "the duplicate counts its full capture");
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(fixture.vehicle).unwrap().unwrap(), corrected_lineage);
+    assert_eq!(fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap(), checkpoint);
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), corrected);
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(other).unwrap().unwrap(), other_lineage);
+    assert_eq!(view_read_model(&fixture.store, other), other_view);
+}
+
 /// A short history uses the ordinary bounded capture, including when a
 /// checkpoint-only setting changes without changing the transport history.
 #[tokio::test]
@@ -255,6 +318,105 @@ async fn bounded_refresh_corrects_short_history_and_counts_the_full_settings_cap
     assert_eq!(view_read_model(&fixture.store, fixture.vehicle), view_read_model(&fresh, full.import.vehicle_id));
     let replay = Box::pin(refresh(&fixture, tokio_util::sync::CancellationToken::new())).await.expect("settings replay");
     assert!(replay.skipped && replay.projected_rows == 0, "{replay:?}");
+}
+
+/// A full repeat after a Hub drive keeps both histories through an aborted
+/// commit, a retry, a duplicate and a restart.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn full_repeat_after_hub_collection_preserves_history_and_survives_restart() {
+    use crate::durability_fault::{DurabilityFaultPoint, inject};
+
+    let mut fixture = Box::pin(view_fixture("full-repeat-after-collection")).await;
+    let vehicle = fixture.vehicle;
+    let hub_id = crate::db::hub_ids::HUB_ID_BASE + 1;
+    let mut drive = view_read_model(&fixture.store, vehicle)["drives"][0].clone();
+    drive["id"] = hub_id.into();
+    drive["start_date_ms"] = 1_800_000_600_000_i64.into();
+    drive["end_date_ms"] = 1_800_001_200_000_i64.into();
+    let json = serde_json::to_string(&drive).unwrap();
+    let mut connection = fixture.store.open().unwrap();
+    let transaction = connection.transaction().unwrap();
+    transaction.execute(
+        "INSERT INTO collection_coverage(seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, sealed)
+         VALUES (1, 'fixture-grant', 1800000000000, 1800003600000, '[]', 'handback')", [],
+    ).unwrap();
+    transaction.execute(
+        "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, ?2, 101, ?3)",
+        rusqlite::params![vehicle.to_string(), hub_id, json],
+    ).unwrap();
+    let revision: i64 = transaction.query_row(
+        "INSERT INTO sync_mutation_sequences(vehicle_id, next_revision) VALUES (?1, 2)
+         ON CONFLICT(vehicle_id) DO UPDATE SET next_revision = next_revision + 1 RETURNING next_revision - 1",
+        [vehicle.to_string()], |row| row.get(0),
+    ).unwrap();
+    transaction.execute(
+        "INSERT INTO sync_mutations(vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published, claimed_until_ms)
+         VALUES (?1, ?2, 'drive', ?3, 101, 'upsert', ?4, 0, 0)",
+        rusqlite::params![vehicle.to_string(), revision, hub_id, json],
+    ).unwrap();
+    transaction.commit().unwrap();
+    drop(connection);
+    {
+        let gate = fixture.store.try_acquire_publication_gate().expect("publication gate");
+        publish_sync_mutations_ahead_of_packs(&fixture.store, &gate, &fixture.cursor_key, vehicle)
+            .expect("publish the Hub drive");
+    }
+    assert!(fixture.store.import_seam_present(vehicle).unwrap());
+    let live: i64 = fixture.store.open().unwrap().query_row(
+        "SELECT count(*) FROM sync_live_delta_spans WHERE vehicle_id = ?1", [vehicle.to_string()], |row| row.get(0),
+    ).unwrap();
+    assert!(live > 0, "the Hub drive has a live delta span");
+    let before = view_read_model(&fixture.store, vehicle);
+    let old_head = fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap();
+    fixture.change("correct the source drive", "UPDATE public.drives SET distance = 14.5 WHERE id = 1101 AND car_id = 101").await;
+
+    let fault = inject(DurabilityFaultPoint::CatalogueBeforeCommit);
+    let interrupted = Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )).await;
+    drop(fault);
+    assert!(interrupted.is_err(), "the injected commit fault interrupts the repeat");
+    assert_eq!(view_read_model(&fixture.store, vehicle), before);
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap(), old_head);
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("restart after interruption");
+    assert_eq!(view_read_model(&fixture.store, vehicle), before);
+
+    let imported = Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )).await.expect("retry full import");
+    assert!(!imported.import.skipped, "the corrected drive is published");
+    let after = view_read_model(&fixture.store, vehicle);
+    assert!(after["drives"].as_array().unwrap().contains(&drive), "the Hub drive survives");
+    assert_ne!(after["drives"], before["drives"]);
+    let (_root, fresh, fresh_vehicle) = Box::pin(import_view_store(
+        &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+    )).await;
+    let expected = view_read_model(&fresh, fresh_vehicle);
+    for kind in ["charges", "charge_samples", "positions"] {
+        assert_eq!(after[kind], expected[kind], "full {kind} data");
+    }
+    for source_drive in expected["drives"].as_array().unwrap() {
+        assert!(after["drives"].as_array().unwrap().contains(source_drive), "source drive survives");
+    }
+    let head = fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap();
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("restart after import");
+    let duplicate = Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )).await.expect("duplicate full import");
+    assert!(duplicate.import.skipped, "duplicate report: {:?}", duplicate.import);
+    assert_eq!(view_read_model(&fixture.store, vehicle), after);
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap(), head);
+    let duplicate_again = Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )).await.expect("second duplicate full import");
+    assert_eq!(duplicate_again.import, duplicate.import, "duplicate reports stay unchanged");
+    assert_eq!(view_read_model(&fixture.store, vehicle), after);
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap(), head);
 }
 
 /// Scale fixture (124,803 positions of car 101): a new drive and charge read

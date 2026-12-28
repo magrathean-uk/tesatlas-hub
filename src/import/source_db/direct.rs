@@ -70,8 +70,15 @@ enum DirectCaptureMode {
     /// The first base in place of the collector's own: it publishes packs
     /// too, and its state also holds the rows the seam may change.
     WindowRebind,
-    SuccessorDiff { require_checkpoint: bool },
+    SuccessorDiff { mode: SuccessorCaptureMode },
     LegacyBridgeCapture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuccessorCaptureMode {
+    Full,
+    Disposable,
+    Bounded,
 }
 
 // Measured against the exact STRICT/WITHOUT ROWID spool schema, an initial
@@ -214,8 +221,8 @@ where
     .await
 }
 
-/// Capture a successor comparison and a complete fallback candidate from the
-/// same source snapshot. Import publication prefers sparse deltas while they fit.
+/// Capture a successor comparison and, when needed, a complete fallback
+/// candidate from the same source snapshot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     source: &ReadOnlySource,
@@ -228,7 +235,7 @@ pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     sequence: SequenceRange,
     stage_capture: DirectStageCapture<'_>,
     position_reuse: Option<crate::source_db_reader::HistoryPositionArchive>,
-    require_checkpoint: bool,
+    mode: SuccessorCaptureMode,
     progress: SourceDbMigrationProgressReporter,
     mut capture_factory: F,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
@@ -248,7 +255,7 @@ where
         sequence,
         progress,
         |limits| capture_factory(limits).map(Some),
-        DirectCaptureMode::SuccessorDiff { require_checkpoint },
+        DirectCaptureMode::SuccessorDiff { mode },
         true,
         stage_capture,
         position_reuse,
@@ -343,7 +350,7 @@ where
         )
         .await?;
         let total_rows = direct_source_row_count(source_counts)?;
-        let require_checkpoint = matches!(capture_mode, DirectCaptureMode::SuccessorDiff { require_checkpoint: true });
+        let require_checkpoint = matches!(capture_mode, DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Bounded });
         if require_checkpoint && total_rows > u64::try_from(read_limits.maximum_rows).unwrap_or(u64::MAX) {
             return Err(SourceDbDirectError::HistoryCheckpointRequired(
                 HistoryRefreshLimit::HistoryTooLarge,
@@ -1230,7 +1237,10 @@ async fn write_from_session(
             .with_synchronous_pack_builds(),
         DirectCaptureMode::LegacyBridgeCapture => sink.capture_only(),
     };
-    if matches!(capture_mode, DirectCaptureMode::SuccessorDiff { require_checkpoint: true }) {
+    if matches!(capture_mode,
+        DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Bounded }
+        | DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Disposable })
+    {
         sink = sink.discard_verified_fragments();
     }
     if let Some(mut projection_state) = projection_state {

@@ -1430,7 +1430,7 @@ impl<'a> PackSink<'a> {
         self
     }
 
-    /// Bounded successors verify each full fragment but never install it.
+    /// Eligible successors verify each full fragment but never install it.
     pub(crate) fn discard_verified_fragments(mut self) -> Self {
         self.synchronous_pack_builds = true;
         self.disposable_transport_rows = Some(0);

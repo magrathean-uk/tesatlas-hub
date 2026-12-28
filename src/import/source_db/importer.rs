@@ -48,7 +48,7 @@ use crate::{
     source_db_connection::ReadOnlySource,
     source_db_direct::{
         DirectSnapshotCapture, DirectStageCapture, DirectUpdatesSourceV2_2, HistoryRefreshLimit,
-        SourceDbDirectError,
+        SourceDbDirectError, SuccessorCaptureMode,
         capture_direct_snapshot_for_legacy_bridge,
         capture_direct_successor_diff_with_projection_state,
         write_direct_full_snapshot_with_projection_state,
@@ -1073,7 +1073,7 @@ async fn import_pass(
         window_rebind,
         legacy_bridge,
         prepare_schema_22,
-        refresh_budget.is_some(),
+        cutover_policy,
         progress,
     )
     .await
@@ -1490,7 +1490,7 @@ async fn import_pass(
             other => other?,
         };
         if let DirectSuccessorRoute::NewBase(planned) = route {
-            if refresh_budget.is_some() {
+            if refresh_budget.is_some() || direct.disposable_transport_rows.is_some() {
                 return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::TooManyChanges).into());
             }
             let mut event = crate::runtime::development_event_log::Event::new(

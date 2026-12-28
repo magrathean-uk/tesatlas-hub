@@ -974,7 +974,7 @@ fn successor_space_preserves_the_floor_base_output_and_initial_admission() {
         minimum_free_bytes: floor,
     };
     let mode = DirectCaptureMode::SuccessorDiff {
-        require_checkpoint: true,
+        mode: SuccessorCaptureMode::Bounded,
     };
     let admit = |mode| admit_direct_spool(&writer, Some(limits), mode, output, floor);
     let needed = writer
@@ -985,6 +985,17 @@ fn successor_space_preserves_the_floor_base_output_and_initial_admission() {
     }
     crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| FREE.get()));
     FREE.set(needed);
+    for successor_mode in [SuccessorCaptureMode::Bounded, SuccessorCaptureMode::Disposable, SuccessorCaptureMode::Full] {
+        let successor = DirectCaptureMode::SuccessorDiff { mode: successor_mode };
+        assert_eq!(admit(successor).unwrap(), Some(limits));
+        FREE.set(needed - 240 * MIB);
+        let fit = admit(successor).unwrap().unwrap();
+        assert_eq!(fit.max_state_bytes, 17 * MIB);
+        assert_eq!(fit.max_changed_payload_bytes, 16 * MIB);
+        assert_eq!(fit.minimum_free_bytes, floor);
+        assert_eq!(fit.max_rows, limits.max_rows);
+        FREE.set(needed);
+    }
     assert_eq!(admit(mode).unwrap(), Some(limits));
     FREE.set(needed - 240 * MIB);
     let fit = admit(mode).unwrap().unwrap();
@@ -1049,10 +1060,16 @@ fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
     let initial = direct_projection_state_limits(counts, limits, DirectCaptureMode::PublishPacks)
         .expect("measured-size initial spool");
     let successor =
-        direct_projection_state_limits(counts, limits, DirectCaptureMode::SuccessorDiff { require_checkpoint: false })
+        direct_projection_state_limits(counts, limits, DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Full })
             .expect("measured-size successor spool");
 
+    for mode in [SuccessorCaptureMode::Bounded, SuccessorCaptureMode::Disposable] {
+        let other = direct_projection_state_limits(counts, limits, DirectCaptureMode::SuccessorDiff { mode })
+            .expect("same successor accounting");
+        assert_eq!(other, successor);
+    }
     assert_eq!(initial.max_rows, 11_079_064);
+    assert_eq!(successor.max_rows, initial.max_rows);
     assert!(initial.max_state_bytes < 2 * 1024 * 1024 * 1024);
     assert_eq!(initial.max_changed_payload_bytes, 1);
     assert!(successor.max_state_bytes < 3 * 1024 * 1024 * 1024);
