@@ -526,6 +526,7 @@ With the direct owner sign-in and always-on recording on Linux:
   backup password.
 - The app no longer contains the Fleet command proxy and the telemetry receiver, which
   the Hub could not start. Building it no longer needs a Go toolchain.
+- The Mac app builds without the warning about a redundant service file check.
 - In British English, the app now announces that the Hub has started, stopped or
   restarted, not that it is about to. In British, Australian and Indian English, the
   privacy notes say that only known credentials, identifiers and sensitive values are
