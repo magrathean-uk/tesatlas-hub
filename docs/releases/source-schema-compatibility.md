@@ -10,7 +10,8 @@ enum it reads. This page records each review. The admission rules are in
 
 | Fact | Value |
 |---|---|
-| Source application release | v4.6.0, annotated tag peeled revision `accf75e5c9353f7a851e6cd1951e3abc841208c7` |
+| Source application release | `v4.6.0` |
+| Annotated tag peeled revision | `accf75e5c9353f7a851e6cd1951e3abc841208c7` |
 | Newest migration | `20261208120000` |
 | Migration count | 109 |
 | Migration set SHA-256 | `0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe` |
@@ -48,6 +49,18 @@ hexadecimal digits of the migration set digest. This keeps the setup report
 consistent with the Hub. The reader still checks the full set at import.
 
 ## Review the next release
+
+To check whether a review is due, find the latest stable release tag in the
+source application's public release metadata. From the repository root, pass
+that tag to this opt-in local check. Replace the example value with the tag you found.
+
+```sh
+SOURCE_RELEASE_TAG=v4.6.0 cargo test --locked --lib latest_stable_release_requires_compatibility_review -- --ignored
+```
+
+The one selected test passes for the reviewed release. A different release needs
+review even when it shares the schema. A missing or mismatched tag fails with
+guidance. The check does not fetch metadata or change admission.
 
 1. Check the latest stable release and the exact release tag using public
    release metadata. Resolve an annotated tag to its commit and record both.
