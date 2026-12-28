@@ -1151,13 +1151,16 @@ fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
     });
 
     let mut hub = ReplayHub::new();
+    // An invitation grants only the vehicles active when it is claimed.
+    for car in [101, 202] {
+        assert_eq!(hub.import_or_refresh(&server, car), "imported");
+    }
     let mut mirrors = BTreeMap::new();
     for (car, drive, first, last, charge, sample) in [
         (101_i64, 1101_i64, 1301_i64, 1302_i64, 1201_i64, 1401_i64),
         (202, 2101, 2301, 2302, 2201, 2401),
     ] {
-        assert_eq!(hub.import_or_refresh(&server, car), "imported");
-        hub.outputs(&server, car, "imported", false);
+        assert_eq!(hub.outputs(&server, car, "imported", false)["existing_client"], "bootstrap");
         verify_closed_history(&server, &hub, car);
         let vehicle = hub.vehicles[&car];
         let before = replay_read_model(&hub.store, vehicle);
@@ -1194,7 +1197,7 @@ fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
             assert_eq!(mirror.rows["charges"][&id]["charging_process_id"].as_i64(), Some(charge));
         }
         assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
-        hub.outputs(&server, car, "refresh skipped", false);
+        assert_eq!(hub.outputs(&server, car, "refresh skipped", false)["existing_client"], "no_op");
         verify_closed_history(&server, &hub, car);
         assert_eq!(hub.clients[&car].mirror, mirror);
         let after = replay_read_model(&hub.store, vehicle);
@@ -1209,7 +1212,7 @@ fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
 
         hub.store = HubStore::open_existing(hub.data()).expect("reopen Hub store");
         assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
-        hub.outputs(&server, car, "refresh skipped", false);
+        assert_eq!(hub.outputs(&server, car, "refresh skipped", false)["existing_client"], "no_op");
         verify_closed_history(&server, &hub, car);
         assert_eq!(hub.clients[&car].mirror, mirror);
         assert_eq!(replay_read_model(&hub.store, vehicle), after);
@@ -1219,7 +1222,7 @@ fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
         mirrors.insert(car, mirror);
     }
     for (car, mirror) in mirrors {
-        hub.outputs(&server, car, "unchanged", false);
+        assert_eq!(hub.outputs(&server, car, "unchanged", false)["existing_client"], "no_op");
         assert_eq!(hub.clients[&car].mirror, mirror, "car {car}: another car changed the mirror");
     }
 }
