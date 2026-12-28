@@ -19,7 +19,7 @@ use std::{
 
 use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
-    coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
+    coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store, open_coverage_windows,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
     lineage_publication_probe, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
     seal_always_on_coverage, store_holds_login,
@@ -261,6 +261,12 @@ pub struct WindowController {
     /// Always-on collection sealed coverage since the supervisor last asked:
     /// the handback publication plans the next 1.4 head.
     coverage_sealed: AtomicBool,
+    /// The window model: a window a restored store left open may still wait
+    /// for its seal, which this start has not written (#477). It is outside
+    /// `inner`, which `window trust` replaces, and changes only under its lock.
+    restore_unsealed: AtomicBool,
+    /// The failure of that seal was logged: once per start, not per retry.
+    restore_failure_logged: AtomicBool,
     /// Always-on collection: the host-wide directory of login claims; `None`
     /// checks no login (library and test controllers).
     login_claims: Option<PathBuf>,
@@ -357,6 +363,48 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
     written.is_ok()
 }
 
+/// Writes every handback `ledger` holds into the coverage of the store in
+/// `dir`; each is idempotent. Returns whether all reached it.
+fn write_ledger_handbacks(dir: &Path, ledger: &[Line<HubEntry>]) -> bool {
+    let mut written = true;
+    for line in ledger {
+        if let HubEntry::Closed { handback } = &line.entry
+            && let Some(window) = handback_coverage(handback)
+        {
+            written &= write_coverage_handback(dir, &window);
+        }
+    }
+    written
+}
+
+/// The store's identity (sequence and grant digest) of the window `state`
+/// holds Pending.
+fn pending_window(state: &WindowState) -> Option<(i64, String)> {
+    let grant = state.grant.as_ref().filter(|_| state.phase == Phase::Pending)?;
+    Some((i64::try_from(grant.body.seq).ok()?, state.grant_digest.clone()?))
+}
+
+/// The sequences of the windows in `open` that only a restore's seal can
+/// close: neither this host's `own` nor one whose handback `ledger` holds.
+fn restored_windows(
+    open: &[(i64, String)],
+    own: Option<&(i64, String)>,
+    ledger: &[Line<HubEntry>],
+) -> Vec<i64> {
+    let handed_back: Vec<(i64, String)> = ledger
+        .iter()
+        .filter_map(|line| match &line.entry {
+            HubEntry::Closed { handback } => handback_coverage(handback),
+            _ => None,
+        })
+        .map(|window| (window.seq, window.grant_digest))
+        .collect();
+    open.iter()
+        .filter(|window| own != Some(*window) && !handed_back.contains(window))
+        .map(|(seq, _)| *seq)
+        .collect()
+}
+
 /// The owner's hand-back (third always-on review) at `now_ms`: a Hub started
 /// on a configuration that does not collect always-on (collection windows, or
 /// a history-only Hub with no collector at all) is no longer the recorder of
@@ -424,15 +472,16 @@ impl WindowController {
             controller.resume_locked(&mut inner)
         };
         // The ledger's handbacks reach the store before a window left open
-        // in it is sealed as a restore's (M03-T22); one that cannot keeps the
-        // store's heads refused and is retried by the supervisor. A window
-        // resumed Pending or Open defers both until it closes (DEC-140).
-        if outcome != ResumeOutcome::Faulted {
-            if controller.window_active() {
-                controller.defer_coverage_reconciliation();
-            } else if controller.reconcile_coverage() {
-                controller.seal_restored_coverage();
-            }
+        // in it is sealed as a restore's (M03-T22); one that cannot, and a
+        // seal that fails (#477), keep the store's heads refused and are
+        // retried by the supervisor. A window resumed Pending or Open defers
+        // the handbacks until it closes (DEC-140).
+        if outcome == ResumeOutcome::Faulted {
+            controller.restore_unsealed.store(false, Ordering::SeqCst);
+        } else if controller.window_active() {
+            controller.defer_coverage_reconciliation();
+        } else {
+            controller.reconcile_coverage();
         }
         controller.hand_back_always_on_recording();
         (controller, outcome)
@@ -773,6 +822,8 @@ impl WindowController {
             }),
             always_on,
             coverage_sealed: AtomicBool::new(false),
+            restore_unsealed: AtomicBool::new(!always_on),
+            restore_failure_logged: AtomicBool::new(false),
             login_claims: None,
         }
     }
@@ -1067,6 +1118,11 @@ impl WindowController {
         let _import_lock = FileLock::acquire(&self.store.lock_path(), LockMode::Exclusive, false)?
             .ok_or(Refusal::ImportRunning)?;
         let claim = HostClaim::acquire(&self.claim_path)?;
+        // A restored drive or charge closes before a window that could carry
+        // it on is granted; until then the grant stays unused (#477).
+        if !self.settle_restored_windows(&inner, &loaded.ledger) {
+            return Err(Refusal::HandbackPending);
+        }
         let boot_time = self.clock.boot_time()?;
         // A measured offset over the limit refuses; a probe that fails to
         // measure does not, and is retried under the tick's tolerance.
@@ -1248,7 +1304,8 @@ impl WindowController {
     /// reached it; a failed one keeps the store's heads refused. While a
     /// window is Pending or Open nothing is written and `false` is returned:
     /// the write closes the drives and charges still open, which would be the
-    /// running window's, so the retry waits for its close (DEC-140).
+    /// running window's, so the retry waits for its close (DEC-140). With no
+    /// window on this host it then seals what a restore left open (#477).
     pub fn reconcile_coverage(&self) -> bool {
         let Some(dir) = self.data_dir() else {
             return true;
@@ -1260,15 +1317,74 @@ impl WindowController {
         let Ok(loaded) = self.store.load() else {
             return false;
         };
-        let mut reconciled = true;
-        for line in &loaded.ledger {
-            if let HubEntry::Closed { handback } = &line.entry
-                && let Some(window) = handback_coverage(handback)
-            {
-                reconciled &= write_coverage_handback(&dir, &window);
+        write_ledger_handbacks(&dir, &loaded.ledger)
+            && self.settle_restored_windows(&inner, &loaded.ledger)
+    }
+
+    /// Seals the windows a restored store left open, with the drives and
+    /// charges still open in them, unless this start already has (#477). The
+    /// ledger's handbacks reach the store first, so a window of this host is
+    /// never sealed as a restore's. Returns whether nothing is left to seal;
+    /// a failure keeps the store's heads refused and is tried again by the
+    /// supervisor and before any window opens. It acts only while no window
+    /// here can own an open session: Closed, or Pending before its start.
+    fn settle_restored_windows(&self, inner: &Inner, ledger: &[Line<HubEntry>]) -> bool {
+        if !self.restore_unsealed.load(Ordering::SeqCst) {
+            return true;
+        }
+        if !matches!(inner.state.phase, Phase::Closed | Phase::Pending) {
+            return false;
+        }
+        let settled = (|| -> Result<bool, CoverageError> {
+            let Some(dir) = self.data_dir() else {
+                return Ok(true);
+            };
+            let Some(connection) = open_coverage_store(&dir)? else {
+                return Ok(true);
+            };
+            let open = open_coverage_windows(&connection)?;
+            // A stop between a Pending window's coverage row and its ledger
+            // line leaves that row open: it is this host's own.
+            let own = pending_window(&inner.state).filter(|own| open.contains(own));
+            let restored = restored_windows(&open, own.as_ref(), ledger);
+            if restored.is_empty() {
+                return Ok(true);
+            }
+            for seq in &restored {
+                mark_coverage_unreconciled(&dir, *seq);
+            }
+            if !write_ledger_handbacks(&dir, ledger) {
+                return Ok(false);
+            }
+            seal_restored_open_windows(
+                &connection,
+                own.as_ref().map(|(seq, digest)| (*seq, digest.as_str())),
+            )?;
+            tracing::info!(
+                windows = restored.len(),
+                "the windows a restored store left open are sealed"
+            );
+            // Forgets the marks of the windows the store now holds closed.
+            coverage_unreconciled_in(&connection, &dir.join("hub.sqlite"))?;
+            Ok(true)
+        })();
+        match settled {
+            Ok(true) => {
+                self.restore_unsealed.store(false, Ordering::SeqCst);
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                if !self.restore_failure_logged.swap(true, Ordering::SeqCst) {
+                    tracing::warn!(
+                        %error,
+                        "a window a restored store left open could not be sealed; no window opens \
+                         and the seal is retried until it is"
+                    );
+                }
+                false
             }
         }
-        reconciled
     }
 
     /// Whether a window is Pending or Open on this host.
@@ -1279,12 +1395,18 @@ impl WindowController {
     /// A start inside a window writes no handback: each ledger handback the
     /// store's coverage does not hold closed is recorded unreconciled, so the
     /// heads stay refused and the supervisor retries after the close
-    /// (DEC-140).
+    /// (DEC-140). A window a restored store left open is recorded the same
+    /// way under a Pending window, which seals it before it opens (#477); an
+    /// Open window may already have taken its sessions up, so there the seal
+    /// is left to a later start or import admission.
     fn defer_coverage_reconciliation(&self) {
         let Some(dir) = self.data_dir() else {
             return;
         };
-        let _inner = self.lock();
+        let inner = self.lock();
+        if inner.state.phase != Phase::Pending {
+            self.restore_unsealed.store(false, Ordering::SeqCst);
+        }
         let Ok(loaded) = self.store.load() else {
             return;
         };
@@ -1297,15 +1419,26 @@ impl WindowController {
         }
         // Forgets the handbacks the store already holds closed.
         if let Ok(Some(connection)) = open_coverage_store(&dir) {
+            if inner.state.phase == Phase::Pending
+                && let Ok(open) = open_coverage_windows(&connection)
+            {
+                let own = pending_window(&inner.state);
+                for seq in restored_windows(&open, own.as_ref(), &loaded.ledger) {
+                    mark_coverage_unreconciled(&dir, seq);
+                }
+            }
             let _ = coverage_unreconciled_in(&connection, &dir.join("hub.sqlite"));
         }
     }
 
     /// Whether a handback of this host did not reach the store's coverage
-    /// (M03-T22); the supervisor then calls [`Self::reconcile_coverage`].
+    /// (M03-T22), or a window a restore left open there may wait for its seal
+    /// (#477); the supervisor then calls [`Self::reconcile_coverage`].
     pub fn coverage_unreconciled(&self) -> bool {
-        self.data_dir()
-            .is_some_and(|dir| coverage_unreconciled_pending(&dir))
+        self.restore_unsealed.load(Ordering::SeqCst)
+            || self
+                .data_dir()
+                .is_some_and(|dir| coverage_unreconciled_pending(&dir))
     }
 
     /// Whether a publication is due, and the imported heads that an always-on
@@ -1322,37 +1455,27 @@ impl WindowController {
         lineage_publication_probe(&dir, now_ms, bootstrap && self.is_always_on())
     }
 
-    /// A window open in the store with no window open on this host is the
+    /// A window open in the store when always-on collection starts is the
     /// mark of a restore taken inside a window: it is sealed per vehicle at
     /// that vehicle's last Hub-range row, and the sessions still open close at
-    /// their last evidence (M03-T20). A window running here closes nothing.
+    /// their last evidence (M03-T20). Tried once, before collection begins: a
+    /// later attempt would close the sessions always-on collection has open,
+    /// so one that fails waits for the next start.
     fn seal_restored_coverage(&self) {
         let Some(dir) = self.data_dir() else {
             return;
         };
-        let running = {
-            let inner = self.lock();
-            match inner.state.phase {
-                Phase::Pending | Phase::Open | Phase::Closing => {
-                    inner.state.grant.as_ref().and_then(|grant| {
-                        Some((
-                            i64::try_from(grant.body.seq).ok()?,
-                            inner.state.grant_digest.clone().unwrap_or_default(),
-                        ))
-                    })
-                }
-                Phase::Closed => None,
-            }
-        };
-        let _ = (|| -> Result<(), CoverageError> {
-            if let Some(connection) = open_coverage_store(&dir)? {
-                seal_restored_open_windows(
-                    &connection,
-                    running.as_ref().map(|(seq, digest)| (*seq, digest.as_str())),
-                )?;
-            }
-            Ok(())
-        })();
+        let sealed = open_coverage_store(&dir).and_then(|connection| match connection {
+            Some(connection) => seal_restored_open_windows(&connection, None),
+            None => Ok(0),
+        });
+        if let Err(error) = sealed {
+            tracing::warn!(
+                %error,
+                "always-on collection: a window a restored store left open could not be sealed; \
+                 the next start retries it"
+            );
+        }
     }
 
     // ---- tick ------------------------------------------------------------
@@ -1514,7 +1637,16 @@ impl WindowController {
             .grant
             .as_ref()
             .map_or(i64::MAX, |grant| grant.body.starts_at);
-        if phase == Phase::Pending && wall >= starts_at {
+        // A window due to open waits, Pending, while a restored drive or
+        // charge cannot be closed: it could carry that session on (#477).
+        let opens = phase == Phase::Pending
+            && wall >= starts_at
+            && (!self.restore_unsealed.load(Ordering::SeqCst)
+                || self
+                    .store
+                    .load()
+                    .is_ok_and(|loaded| self.settle_restored_windows(&inner, &loaded.ledger)));
+        if opens {
             if self.enter_open(&mut inner, wall, mono).is_err() {
                 self.begin_close(&mut inner, CloseReason::StateUnverifiable, wall);
             }

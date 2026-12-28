@@ -33,6 +33,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   and again for the first one after the stored sign-in changes. The
   [runbook](../operations/runbook.md#accepted-car-lists-with-the-legacy-sign-in)
   says how to read these lines.
+- After a restore from a backup taken during a collection window, a temporary
+  write failure at start no longer leaves the restored drive or charge open
+  until a restart or an import. The Hub tries again while no window is open and
+  opens none until the session is closed. An always-on Hub still tries only at
+  its start. See
+  [collection windows](../operations/collection-windows.md#how-a-window-works).
 - On opening the live overlay, the Hub syncs the directories holding
   the App's history packs before it opens the journal. If the sync fails,
   the App receives its packs on the usual rebuild schedule. A later start

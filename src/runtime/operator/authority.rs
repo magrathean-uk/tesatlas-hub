@@ -1908,9 +1908,10 @@ impl SupervisorThread {
                     }
                     // A handback that did not reach the store's coverage is
                     // written again; the heads stay refused until it is, and
-                    // then the window's data is published (M03-T22).
+                    // then the window's data is published (M03-T22). So is
+                    // the seal of a window a restored store left open (#477).
                     if controller.coverage_unreconciled() && controller.reconcile_coverage() {
-                        tracing::info!("the window's handback reached the store's coverage");
+                        tracing::info!("the store's coverage holds every closed window again");
                         spawn_handback_publication(
                             controller.data_dir(),
                             &mut publications,
