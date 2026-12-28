@@ -640,7 +640,10 @@ fn verification_test_pack(
         snapshot_id: Uuid::from_u128(102),
         ordinal: 0,
         binding: binding.clone(),
-        sequence: SequenceRange { from_exclusive: 1, to_inclusive: 1 },
+        sequence: SequenceRange {
+            from_exclusive: 1,
+            to_inclusive: 1,
+        },
         snapshot: &snapshot,
     };
     let built = ProjectionPackWriter::new(store.packs_dir())
@@ -662,20 +665,31 @@ fn production_pack_verification_failure_discards_and_retry_publishes() {
     let path = built.path.clone();
     assert!(built.may_remove_unpublished_file());
     let error = verify_built_production_pack(
-        built, &stream, &proof,
+        built,
+        &stream,
+        &proof,
         |_| Err(io::Error::other("injected first open failure")),
         |built| discard_unpublished_production_pack(&store, &gate, built),
-    ).expect_err("first open fails");
+    )
+    .expect_err("first open fails");
     assert_eq!(error.message, "injected first open failure");
     assert!(!path.exists(), "new unretained pack is discarded");
-    assert!(store.manifest_for_vehicle(binding.vehicle_id).expect("manifest").is_none());
+    assert!(store
+        .manifest_for_vehicle(binding.vehicle_id)
+        .expect("manifest")
+        .is_none());
     drop(gate);
 
     let first = publish_production_updates_schema_22(&store, &key, &binding, source.clone())
         .expect("retry publishes");
     let pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair");
     let pack_path = ProjectionPackWriter::new(store.packs_dir()).content_path(
-        store.manifest_for_vehicle(binding.vehicle_id).expect("manifest").expect("head").chunks[0].sha256,
+        store
+            .manifest_for_vehicle(binding.vehicle_id)
+            .expect("manifest")
+            .expect("head")
+            .chunks[0]
+            .sha256,
     );
     let bytes = fs::read(&pack_path).expect("pack bytes");
     drop(store);
@@ -684,7 +698,10 @@ fn production_pack_verification_failure_discards_and_retry_publishes() {
         .expect("unchanged repeat");
     assert!(repeat.reused_current_snapshot);
     assert_eq!(repeat.snapshot_id, first.snapshot_id);
-    assert_eq!(schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair"), pair);
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair"),
+        pair
+    );
     assert_eq!(fs::read(pack_path).expect("pack bytes"), bytes);
 }
 
@@ -701,9 +718,13 @@ fn production_pack_metadata_failure_discards_and_cleanup_failure_keeps_original_
     let damaged = temp.path().join("bad-read");
     fs::write(&damaged, b"corrupt synthetic pack").expect("bad read");
     verify_built_production_pack(
-        built, &stream, &proof, |_| File::open(damaged),
+        built,
+        &stream,
+        &proof,
+        |_| File::open(damaged),
         |built| discard_unpublished_production_pack(&store, &gate, built),
-    ).expect_err("metadata rejects corrupt pack");
+    )
+    .expect_err("metadata rejects corrupt pack");
     assert!(!path.exists());
 
     let (built, stream, proof) = verification_test_pack(&store, &binding, &source);
@@ -711,13 +732,22 @@ fn production_pack_metadata_failure_discards_and_cleanup_failure_keeps_original_
     fs::remove_file(&path).expect("remove pack");
     fs::create_dir(&path).expect("replace pack with directory to make unlink fail");
     let error = verify_built_production_pack(
-        built, &stream, &proof,
+        built,
+        &stream,
+        &proof,
         |_| Err(io::Error::other("original verification failure")),
         |built| discard_unpublished_production_pack(&store, &gate, built),
-    ).expect_err("verification fails");
+    )
+    .expect_err("verification fails");
     assert_eq!(error.message, "original verification failure");
-    assert!(path.is_dir(), "failed cleanup leaves the obstruction intact");
-    assert!(store.manifest_for_vehicle(binding.vehicle_id).expect("manifest").is_none());
+    assert!(
+        path.is_dir(),
+        "failed cleanup leaves the obstruction intact"
+    );
+    assert!(store
+        .manifest_for_vehicle(binding.vehicle_id)
+        .expect("manifest")
+        .is_none());
 }
 
 #[test]
@@ -735,14 +765,24 @@ fn production_pack_verification_failure_preserves_reused_and_retained_files() {
     assert_eq!(reused.path, path);
     assert!(!reused.may_remove_unpublished_file());
     verify_built_production_pack(
-        reused, &stream, &proof, |_| Err(io::Error::other("open failed")),
+        reused,
+        &stream,
+        &proof,
+        |_| Err(io::Error::other("open failed")),
         |built| discard_unpublished_production_pack(&store, &gate, built),
-    ).expect_err("reused pack open fails");
+    )
+    .expect_err("reused pack open fails");
     assert_eq!(fs::read(&path).expect("reused pack survives"), original);
 
     let prepared = prepare_initial_production_updates_schema_22_with_gate(
-        &store, &key, &binding, source, &gate, 0,
-    ).expect("prepare publication");
+        &store,
+        &key,
+        &binding,
+        source,
+        &gate,
+        0,
+    )
+    .expect("prepare publication");
     assert!(prepared.built.may_remove_unpublished_file());
     publish_updates_schema_22_with_gate(&store, &gate, &prepared.manifest, &prepared.noop)
         .expect("retain pack before discard");
@@ -750,11 +790,21 @@ fn production_pack_verification_failure_preserves_reused_and_retained_files() {
     let retained_bytes = fs::read(&retained_path).expect("retained pack");
     let pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair");
     verify_built_production_pack(
-        prepared.built, &stream, &proof, |_| Err(io::Error::other("open failed")),
+        prepared.built,
+        &stream,
+        &proof,
+        |_| Err(io::Error::other("open failed")),
         |built| discard_unpublished_production_pack(&store, &gate, built),
-    ).expect_err("retained pack open fails");
-    assert_eq!(fs::read(retained_path).expect("retained pack survives"), retained_bytes);
-    assert_eq!(schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair"), pair);
+    )
+    .expect_err("retained pack open fails");
+    assert_eq!(
+        fs::read(retained_path).expect("retained pack survives"),
+        retained_bytes
+    );
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair"),
+        pair
+    );
 }
 
 fn v4_2_production_source(car_id: i16) -> DirectUpdatesSourceV2_2 {

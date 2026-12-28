@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "Failed verification now tries to discard an unretained pack on the first read. The verified pack, publication and projected rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "57741397f7e163b24b8b5f029b57c7bea1d891a2ab8b1a4a44d30f24ae5cc135",
+        decision: Decision::NoOutputChange(
+            "The reopened pack check uses the surrounding layout for method calls. Only line breaks and trailing commas change. The verification and cleanup operations are identical.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "61129b34f5f943d065e554ad19e00d90ecd4eec3e7a6a92e8316d41efcebef72",
+    "57559997f529d9e1879275e381c33c18cbcf083a8a38e2733251883be4522e26",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
