@@ -1897,7 +1897,9 @@ impl SupervisorThread {
                         );
                     }
                     // Always-on collection sealed what the collector stored
-                    // (no window closes): its 1.4 heads are planned again.
+                    // (no window closes), or a `window open` that opened none
+                    // sealed a restore's window (#477): the 1.4 heads are
+                    // planned again.
                     if controller.take_coverage_sealed() {
                         spawn_handback_publication(
                             controller.data_dir(),

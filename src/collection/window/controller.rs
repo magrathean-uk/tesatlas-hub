@@ -259,15 +259,17 @@ pub struct WindowController {
     /// claim; the gate is held open and the supervisor keeps the collector
     /// running (non-macOS builds only; the configuration refuses it on macOS).
     always_on: bool,
-    /// Always-on collection sealed coverage since the supervisor last asked:
+    /// Always-on collection sealed coverage since the supervisor last asked,
+    /// or `window open` sealed a restore's without opening a window (#477):
     /// the handback publication plans the next 1.4 head.
     coverage_sealed: AtomicBool,
     /// The window model: a window a restored store left open may still wait
     /// for its seal, which this start has not written (#477). It is outside
     /// `inner`, which `window trust` replaces, and changes only under its lock.
     restore_unsealed: AtomicBool,
-    /// The failure of that seal was logged: once per start, not per retry.
-    restore_failure_logged: AtomicBool,
+    /// That seal has failed since this start: its error is logged once, not
+    /// per retry, and a window it holds back retries at the poll interval.
+    restore_seal_failed: AtomicBool,
     /// Always-on collection: the host-wide directory of login claims; `None`
     /// checks no login (library and test controllers).
     login_claims: Option<PathBuf>,
@@ -571,8 +573,9 @@ impl WindowController {
         inner.always_on.era_recorded
     }
 
-    /// Whether always-on collection sealed coverage since the last call: the
-    /// supervisor then runs the handback publication.
+    /// Whether always-on collection, or a `window open` that opened no window
+    /// (#477), sealed coverage since the last call: the supervisor then runs
+    /// the handback publication.
     pub fn take_coverage_sealed(&self) -> bool {
         self.coverage_sealed.swap(false, Ordering::SeqCst)
     }
@@ -839,7 +842,7 @@ impl WindowController {
             always_on,
             coverage_sealed: AtomicBool::new(false),
             restore_unsealed: AtomicBool::new(!always_on),
-            restore_failure_logged: AtomicBool::new(false),
+            restore_seal_failed: AtomicBool::new(false),
             login_claims: None,
         }
     }
@@ -926,6 +929,10 @@ impl WindowController {
         let status = self.status();
         let now = self.clock.wall();
         let mut wake = SUPERVISOR_POLL_SECONDS;
+        // A due window that a failing restore seal holds back (#477) has no
+        // start left to wake for: it retries at the poll.
+        let held = self.restore_unsealed.load(Ordering::SeqCst)
+            && self.restore_seal_failed.load(Ordering::SeqCst);
         // In the grace the next tick is due a poll after the last one began,
         // so a slow tick does not add its own length to the next drive read.
         if status.in_drive_grace
@@ -936,7 +943,9 @@ impl WindowController {
         }
         for target in [
             status.drive_grace_until.or(status.deadline),
-            status.starts_at.filter(|_| status.phase == Phase::Pending),
+            status
+                .starts_at
+                .filter(|starts_at| status.phase == Phase::Pending && !(held && *starts_at <= now)),
         ]
         .into_iter()
         .flatten()
@@ -1229,6 +1238,9 @@ impl WindowController {
         inner.guard = Some(guard);
         self.store.write_state(&inner.state)?;
         self.gate.open(grant.seq, grant.expires_at, guard.deadline_mono);
+        // No publication runs inside a window: its close publishes what a
+        // restore's seal closed before it (#477).
+        self.coverage_sealed.store(false, Ordering::SeqCst);
         if let Some(arm) = self.grace_arm(&inner.state, &grant) {
             self.gate.arm_drive_grace(arm);
         }
@@ -1333,8 +1345,13 @@ impl WindowController {
         let Ok(loaded) = self.store.load() else {
             return false;
         };
-        write_ledger_handbacks(&dir, &loaded.ledger)
-            && self.settle_restored_windows(&inner, &loaded.ledger)
+        let reconciled = write_ledger_handbacks(&dir, &loaded.ledger)
+            && self.settle_restored_windows(&inner, &loaded.ledger);
+        if reconciled && !self.always_on {
+            // The caller publishes, as a service start does.
+            self.coverage_sealed.store(false, Ordering::SeqCst);
+        }
+        reconciled
     }
 
     /// Seals the windows a restored store left open, with the drives and
@@ -1380,6 +1397,7 @@ impl WindowController {
                 windows = restored.len(),
                 "the windows a restored store left open are sealed"
             );
+            self.coverage_sealed.store(true, Ordering::SeqCst);
             // Forgets the marks of the windows the store now holds closed.
             coverage_unreconciled_in(&connection, &dir.join("hub.sqlite"))?;
             Ok(true)
@@ -1389,9 +1407,12 @@ impl WindowController {
                 self.restore_unsealed.store(false, Ordering::SeqCst);
                 true
             }
-            Ok(false) => false,
+            Ok(false) => {
+                self.restore_seal_failed.store(true, Ordering::SeqCst);
+                false
+            }
             Err(error) => {
-                if !self.restore_failure_logged.swap(true, Ordering::SeqCst) {
+                if !self.restore_seal_failed.swap(true, Ordering::SeqCst) {
                     tracing::warn!(
                         %error,
                         "a window a restored store left open could not be sealed; no window opens \
@@ -1654,14 +1675,16 @@ impl WindowController {
             .as_ref()
             .map_or(i64::MAX, |grant| grant.body.starts_at);
         // A window due to open waits, Pending, while a restored drive or
-        // charge cannot be closed: it could carry that session on (#477).
-        let opens = phase == Phase::Pending
-            && wall >= starts_at
-            && (!self.restore_unsealed.load(Ordering::SeqCst)
-                || self
-                    .store
-                    .load()
-                    .is_ok_and(|loaded| self.settle_restored_windows(&inner, &loaded.ledger)));
+        // charge cannot be closed: it could carry that session on (#477). A
+        // ledger that cannot be read is no such wait: the window closes.
+        let mut opens = phase == Phase::Pending && wall >= starts_at;
+        if opens && self.restore_unsealed.load(Ordering::SeqCst) {
+            let Ok(loaded) = self.store.load() else {
+                self.begin_close(&mut inner, CloseReason::StateUnverifiable, wall);
+                return Ok(inner.state.phase);
+            };
+            opens = self.settle_restored_windows(&inner, &loaded.ledger);
+        }
         if opens {
             if self.enter_open(&mut inner, wall, mono).is_err() {
                 self.begin_close(&mut inner, CloseReason::StateUnverifiable, wall);

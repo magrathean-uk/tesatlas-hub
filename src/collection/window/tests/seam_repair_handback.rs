@@ -472,6 +472,11 @@ fn seam_repair_handback_pending_grant_waits_for_the_restore_seal() {
         rig.clock.advance(605);
         assert!(!supervise(&hub));
         assert_eq!(hub.status().phase, Phase::Pending, "the window waits");
+        assert_eq!(
+            hub.next_wakeup_seconds(),
+            crate::collection::window::SUPERVISOR_POLL_SECONDS,
+            "a waiting window retries at the poll, not every second"
+        );
         assert_eq!(closed(&connection, &vehicle, true), still_open());
 
         if opens {
@@ -494,6 +499,54 @@ fn seam_repair_handback_pending_grant_waits_for_the_restore_seal() {
         assert_eq!(coverage_row(&connection, 40).0, "restore");
         assert_eq!(closed(&connection, &vehicle, true), expected(first_ms, last_ms));
     }
+}
+
+/// #477: `window open` can close the restored session and still not open a
+/// window, because it is refused later or starts later. The supervisor then
+/// publishes the session; a window that opens leaves that to its close.
+#[test]
+fn seam_repair_handback_session_sealed_by_window_open_is_published() {
+    for (start_in, clock_refuses) in [(0, true), (600, false), (0, false)] {
+        let rig = Rig::new();
+        let hub = rig.trusted_hub();
+        let (store, vehicle, _) = store_with_vehicles(&rig);
+        assert_eq!(hub.open(&rig.grant(0, 600)).unwrap().phase, Phase::Open);
+        let first_ms = (T0 + 60) * SECOND;
+        let last_ms = collect_open_session(&store, &vehicle, true, first_ms);
+        let restored = restore_elsewhere(&rig, &store, "published");
+        drop(hub);
+        refuse_restore_seal(&restored);
+        let hub = controller_at(&rig, &restored);
+        hub.trust(&rig.issuer.bump_trust_epoch(&rig.key_path).unwrap()).unwrap();
+        allow_restore_seal(&restored);
+        rig.clock.advance(1800);
+        let grant = rig.grant(start_in, 600);
+        if clock_refuses {
+            rig.probe.set(Ok(31.0));
+            assert_eq!(hub.open(&grant).unwrap_err(), Refusal::ClockOffset);
+        } else {
+            hub.open(&grant).unwrap();
+        }
+        assert_eq!(closed(&raw(&restored), &vehicle, true), expected(first_ms, last_ms));
+        let opened = hub.status().phase == Phase::Open;
+        assert_eq!(opened, start_in == 0 && !clock_refuses);
+        assert_eq!(hub.take_coverage_sealed(), !opened, "start in {start_in}");
+        assert!(!hub.take_coverage_sealed(), "asked for once");
+    }
+}
+
+/// #477: an unreadable ledger is a fault, not a seal to wait for: the due
+/// window closes, as it did before the seal was retried.
+#[test]
+fn seam_repair_handback_unreadable_ledger_closes_the_due_window() {
+    let rig = Rig::new();
+    let (hub, ..) = restore_under_pending(&rig, true);
+    drop(hub);
+    let (hub, _) = rig.start_hub();
+    std::fs::write(rig.window_dir().join("ledger.jsonl"), b"not a ledger\n").unwrap();
+    rig.clock.advance(605);
+    assert_eq!(hub.tick().unwrap(), Phase::Closing);
+    assert_eq!(hub.status().close_reason, Some(CloseReason::StateUnverifiable));
 }
 
 /// #477: a stop between a window's coverage row and its ledger line leaves
