@@ -15,6 +15,7 @@
 # Env: PG_BIN   folder of the PostgreSQL server tools (default: pg_config, then the usual places)
 #      TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS   statement limit of the one test that needs a statement
 #               to be cut off (default 150); lower it on a machine that finishes within the limit
+set +x
 set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -57,8 +58,7 @@ python3 -IB "$fixture/generate-schema.py" "$root" > "$work/schema.sql" \
 cmp -s "$work/schema.sql" "$fixture/schema.sql" \
     || die "schema.sql differs from the reader contract. See fixtures/history-recorder/README.md before regenerating it."
 
-# The marker selects the two-car, scale, replay, physical or native template.
-# A test joins the run by its marker alone.
+# The marker selects the fixture template for tests that opt in to discovery.
 marker='#\[ignore = "needs the disposable .*PostgreSQL fixture'
 source_files=$(grep -rlE "$marker" "$root/src/import/source_db") || die "no test is marked for this fixture"
 printf '%s\n' "$source_files" | while IFS= read -r file; do
@@ -69,6 +69,8 @@ printf '%s\n' "$source_files" | while IFS= read -r file; do
             if (/fixture server/) kind = "replay"
             if (/with the empty physical schema/) kind = "physical"
             if (/with the native corpus/) kind = "native"
+            if (/with the bounded read schema/) kind = "bounded"
+            if (/with a broken drive/) kind = "broken"
             next
         }
         kind != "" && /^[[:space:]]*(pub(\([a-z]+\))? )?(async )?fn / {
@@ -95,6 +97,7 @@ expected=$(grep -c . "$work/tests" || true)
 
 # The owner is reachable through the socket in this private folder only; the reader, which the
 # Hub's code under test uses, comes over loopback TCP with a password.
+unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 socket=$work/s
 [ "${#socket}" -le 85 ] || die "TMPDIR is too long for a PostgreSQL socket path"
@@ -120,15 +123,28 @@ owner recorder <<'SQL'
 ALTER ROLE fixture_reader PASSWORD 'fixture-password';
 SQL
 printf '%s\n' 'fixture-password' > "$work/reader-password"
+if grep -q '^bounded ' "$work/tests"; then
+    owner postgres -c 'CREATE DATABASE bounded_history TEMPLATE recorder'
+fi
 if grep -q '^physical ' "$work/tests"; then
     owner postgres -c 'CREATE DATABASE physical TEMPLATE recorder'
     owner physical -c 'TRUNCATE public.schema_migrations'
 fi
-if grep -q '^native ' "$work/tests"; then
+if grep -qE '^(native|broken) ' "$work/tests"; then
     owner postgres -c 'CREATE DATABASE empty_history TEMPLATE recorder'
     owner recorder -f "$fixture/native-corpus.sql" -c 'VACUUM ANALYZE'
     owner postgres -c 'ALTER DATABASE recorder RENAME TO native_history' \
         -c 'ALTER DATABASE empty_history RENAME TO recorder'
+fi
+if grep -q '^broken ' "$work/tests"; then
+    owner postgres -c 'CREATE DATABASE broken_history TEMPLATE native_history'
+    owner broken_history <<'SQL'
+INSERT INTO public.drives (id, car_id, start_date, start_km, start_position_id)
+VALUES (1103, 1, '2026-12-01 13:10', 130.0, 1304);
+INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+VALUES (1304, 1, 1103, '2026-12-01 13:10', -38.022, -15.003, 130.0);
+VACUUM ANALYZE;
+SQL
 fi
 if grep -qE '^(two-car|replay|scale) ' "$work/tests"; then
     owner recorder -f "$fixture/two-car.sql" -c 'VACUUM ANALYZE'
@@ -147,13 +163,20 @@ echo "test-history-postgres: $expected of $marked marked tests"
 passed=0
 failed=
 while read -r kind path <&3; do
-    case $kind in scale) template=recorder ;; physical) template=physical ;; native) template=native_history ;; *) template=two_car ;; esac
+    case $kind in scale) template=recorder ;; physical) template=physical ;; native) template=native_history ;; broken) template=broken_history ;; bounded) template=bounded_history ;; *) template=two_car ;; esac
     owner postgres -c 'DROP DATABASE IF EXISTS source_fixture WITH (FORCE)' \
         -c "CREATE DATABASE source_fixture TEMPLATE $template"
     status=0
     if [ "$kind" = physical ]; then
         TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_URL="$TESATLAS_HUB_W07_TEST_SOURCE" \
         TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_ADMIN_URL="postgresql://fixture_owner@/source_fixture?host=$socket&port=$port" \
+            cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
+    elif [ "$kind" = bounded ]; then
+        TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL="postgresql://fixture_reader:fixture-password@127.0.0.1:$port/source_fixture" \
+            cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
+    elif [ "$kind" = broken ]; then
+        TESATLAS_HUB_TEST_EXPECTED_POSITIONS=4 TESATLAS_HUB_TEST_EXPECTED_BROKEN_DRIVES=2 \
+        TESATLAS_HUB_TEST_EXPECTED_COMPLETED_DRIVES=1 \
             cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
     else
         cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
@@ -165,7 +188,14 @@ while read -r kind path <&3; do
         echo "PASS $path"
     else
         failed="$failed $path"
-        cat "$work/test.log"
+        if [ "$kind" = bounded ]; then
+            grep -Fx -e 'the server is still producing rows after the read went over its budget' \
+                -e 'the series cannot end inside a ten row budget' \
+                -e "the refused read's backend did not exit" "$work/test.log" || true
+            echo "Test output withheld because it may contain the private fixture URL."
+        else
+            cat "$work/test.log"
+        fi
         echo "FAIL $path"
     fi
 done 3< "$work/tests"

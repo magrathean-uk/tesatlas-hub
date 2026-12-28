@@ -978,7 +978,7 @@ async fn assert_backend_stops_producing(observer: &Client, pid: i32) {
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the bounded read schema or set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
 async fn live_a_query_over_its_row_budget_stops_the_server_and_leaves_the_connection_usable() {
     within_live_limit(async {
         let client = live_client().await;
@@ -1006,7 +1006,7 @@ async fn live_a_query_over_its_row_budget_stops_the_server_and_leaves_the_connec
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the bounded read schema or set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
 async fn live_a_copy_over_its_row_budget_stops_the_server() {
     within_live_limit(async {
         let client = live_client().await;
@@ -1076,7 +1076,7 @@ async fn retire_over_budget(client: Client, observer: &Client, pid: i32) {
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the bounded read schema or set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
 async fn live_rows_inside_every_budget_are_returned_and_each_budget_is_enforced() {
     within_live_limit(async {
         let observer = live_client().await;

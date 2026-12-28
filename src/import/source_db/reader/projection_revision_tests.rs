@@ -1014,6 +1014,13 @@ const LEDGER: &[Pin] = &[
             "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "8ec154a805394e05cd5fd9ea7cbb295d227a2019ffe07676fa7f3660d88b365e",
+        decision: Decision::NoOutputChange(
+            "The fixture now checks a positive value in a setting outside the published rows. All Rust changes are confined to the synthetic tests and their discovery markers.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1143,6 +1150,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "defe75b1867e962afc4f64fef1856271bccdbdb9fdaa84698b3c5cf06406ec23",
     "f6dfa52fe0c8ec12abf20006ba00631b2f4eb5424d551452f1a78a7ccd6aba03",
+    "9bcd48ff8a28fb5504a2ab6b1ed02ab60af15ff0d3ce02a0940ef828ba185135",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
