@@ -472,6 +472,9 @@ With the direct owner sign-in and always-on recording on Linux:
 
 - `source-check` now prints its JSON report on its own. If you enable logging
   with `RUST_LOG`, the messages go to standard error.
+- Logs for the recorder check, import progress and handback now report counts,
+  timings and outcomes without naming the car or its capture files. The selected
+  car remains in the requested JSON report.
 - The recorder check now notices edits to car or global settings without
   waiting for the next full history check.
 - When a drive ends at a position shared with a charge, the Hub rebuilds

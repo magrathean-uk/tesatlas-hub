@@ -1059,8 +1059,8 @@ pub(crate) async fn read_source_db_position_checkpoint(
     // refresh takes the full path.
     match read_source_db_refresh_basis(lease, source, password, selected_car_id, limits, schema_fingerprint).await {
         Ok(basis) => checkpoint.basis = Some(basis),
-        Err(error) => {
-            tracing::warn!(%error, "refresh basis unavailable; the next refresh reads the whole history");
+        Err(_) => {
+            tracing::warn!("refresh basis unavailable; the next refresh reads the whole history");
         }
     }
     Ok(checkpoint)

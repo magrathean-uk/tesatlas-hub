@@ -1014,6 +1014,13 @@ const LEDGER: &[Pin] = &[
             "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "c6bb5baa0489ab28a4f66236f744b0c1b43a3d8a46080445cb2bd648e41dee6c",
+        decision: Decision::NoOutputChange(
+            "Omit vehicle identifiers and private details from recorder progress, recovery and handback events. The same records, checkpoints, publication decisions and client rows are retained.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1143,6 +1150,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "defe75b1867e962afc4f64fef1856271bccdbdb9fdaa84698b3c5cf06406ec23",
     "f6dfa52fe0c8ec12abf20006ba00631b2f4eb5424d551452f1a78a7ccd6aba03",
+    "0a5ff8a7eef23734d7e4dad1f3da636f875425243c8ca9222880d32a439e163a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

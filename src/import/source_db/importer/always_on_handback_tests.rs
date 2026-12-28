@@ -647,7 +647,7 @@ fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
         WindowConfig {
             dir: data.join("window"),
             claim_path: data.join("claim/host-claim.lock"),
-            host_id: "always-on-history-only".to_owned(),
+            host_id: "synthetic-private-handback-marker".to_owned(),
         },
         WindowDeps {
             clock: clock.clone(),
@@ -704,6 +704,9 @@ fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
     let journal = crate::test_log_capture::disarm();
     assert!(handed_back, "the history-only start hands the recording back");
     assert!(journal.contains("always-on recording handed back"), "{journal}");
+    assert!(!journal.contains("synthetic-private-handback-marker"), "{journal}");
+    assert!(!journal.contains(&fixture.binding.vehicle_id.to_string()), "{journal}");
+    assert!(!journal.contains("vehicle_id="), "{journal}");
     assert_eq!(recorder(), None, "handed back");
     assert!(
         crate::db::always_on_era_start(&fixture.store.open().unwrap()).unwrap().is_some(),
@@ -728,6 +731,34 @@ fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
         !crate::runtime::operator::authority::hand_back_always_on_at_start(&config),
         "nothing left to hand back"
     );
+}
+
+#[test]
+fn handback_withheld_log_omits_reason_and_vehicle_id() {
+    let (fixture, _root, _env) = planned_then_refused(true);
+    let vehicle = fixture.binding.vehicle_id;
+    let kept = fixture.store.physical_v3_kept(vehicle).unwrap().unwrap();
+    let archive = kept.archive.as_ref().expect("kept archive");
+    let path = physical_kept_dir(&fixture.store).join(kept_archive_name(vehicle, archive.generation));
+    std::fs::remove_file(path).expect("remove synthetic archive");
+
+    crate::test_log_capture::arm();
+    let outcome = handback(&fixture);
+    let journal = crate::test_log_capture::disarm();
+    let HandbackPhysicalOutcome::Withheld(reason) = outcome else {
+        panic!("missing archive must withhold the head");
+    };
+    assert!(reason.contains("kept archive"), "{reason}");
+    assert!(journal.contains("the 1.4 head was not planned after the handback"), "{journal}");
+    assert!(!journal.contains(&reason), "{journal}");
+    assert!(!journal.contains(&vehicle.to_string()), "{journal}");
+    assert!(!journal.contains("vehicle_id="), "{journal}");
+}
+
+#[test]
+fn import_publication_log_category_omits_refusal_text() {
+    let outcome = ImportPublicationOutcome::Refused("synthetic-private-handback-marker".into());
+    assert_eq!(import_publication_category(&outcome), "refused");
 }
 
 // The owner's daily cycle (DEC-050 fix round of the hand-back).

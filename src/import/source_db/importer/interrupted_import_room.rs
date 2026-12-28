@@ -12,8 +12,8 @@ pub fn interrupted_import_bytes(data_dir: &std::path::Path) -> u64 {
     let (holds, candidates) = match HubStore::kept_import_files(data_dir) {
         Ok(Some(kept)) => kept,
         Ok(None) => return 0,
-        Err(error) => {
-            tracing::warn!(%error, "could not count what an interrupted import left");
+        Err(_) => {
+            tracing::warn!("could not count what an interrupted import left");
             return 0;
         }
     };
