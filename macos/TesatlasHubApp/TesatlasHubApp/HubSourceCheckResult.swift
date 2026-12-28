@@ -9,6 +9,8 @@ struct HubSourceCheckResult: Equatable {
     static let requiredSourceRelease = "4.6.0"
     /// Reason code of a successful check against that reviewed set.
     static let compatibleReasonCode = "v4_6_compatible_schema"
+    /// First 12 digits of the reviewed migration set digest.
+    static let reviewedSchemaSetLabel = "0861c6d541fd"
 
     let compatible: Bool
     let message: String
@@ -18,7 +20,7 @@ struct HubSourceCheckResult: Equatable {
     var schemaSetLabel: String? = nil
 
     var mayImport: Bool {
-        compatible && schemaRecognised == true && Self.validLabel(schemaSetLabel) != nil
+        compatible && schemaRecognised == true && schemaSetLabel == Self.reviewedSchemaSetLabel
     }
 
     var recognitionKey: String? {
@@ -76,7 +78,7 @@ struct HubSourceCheckResult: Equatable {
             return HubSourceCheckResult(
                 compatible: processSucceeded && status == "compatible"
                     && reason == compatibleReasonCode && required == requiredSourceRelease
-                    && (!historyOnly || scopeValid) && recognised == true && label != nil,
+                    && (!historyOnly || scopeValid) && recognised == true && label == reviewedSchemaSetLabel,
                 message: guidance, reasonCode: reason, requiredVersion: required,
                 schemaRecognised: recognised, schemaSetLabel: label)
         }

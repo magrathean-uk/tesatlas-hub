@@ -898,7 +898,7 @@ private final class Events: Sendable {
 private final class TakeoverRunner: HubCommandRunning, @unchecked Sendable {
     struct Call { let arguments: [String]; let stdin: String? }
     static let report = #"{"status":"taken_over","origin":"source_token","firstRefresh":"next_window","sourceSessionsSeen":0,"sourceNeverMutated":true}"#
-    static let compatible = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
+    static let compatible = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
 
     private let lock = NSLock()
     private var recorded: [Call] = []

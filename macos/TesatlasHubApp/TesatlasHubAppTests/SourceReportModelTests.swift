@@ -113,8 +113,23 @@ final class SourceReportModelTests: XCTestCase {
         let current = try fixture("source-check-recognised")
         XCTAssertEqual(current["reasonCode"] as? String, HubSourceCheckResult.compatibleReasonCode)
         XCTAssertEqual(current["requiredVersion"] as? String, HubSourceCheckResult.requiredSourceRelease)
+        XCTAssertEqual(current["schemaSetLabel"] as? String, HubSourceCheckResult.reviewedSchemaSetLabel)
         XCTAssertEqual(HubSourceCheckResult.requiredSourceRelease, "4.6.0")
         XCTAssertTrue(try XCTUnwrap(HubSourceCheckResult.parse(output(current), historyOnly: true)).mayImport)
+
+        var staleLabel = current
+        staleLabel["schemaSetLabel"] = "c497f904ef74"
+        let staleLabelReport = try XCTUnwrap(HubSourceCheckResult.parse(output(staleLabel), historyOnly: true))
+        XCTAssertEqual(staleLabelReport.schemaSetLabel, "c497f904ef74")
+        XCTAssertEqual(staleLabelReport.message, current["guidance"] as? String)
+        XCTAssertEqual(staleLabelReport.recognitionKey, "hub.import.recognised")
+        XCTAssertFalse(staleLabelReport.compatible)
+        XCTAssertFalse(staleLabelReport.mayImport)
+        let constructed = HubSourceCheckResult(compatible: true, message: "Ready.",
+            reasonCode: HubSourceCheckResult.compatibleReasonCode,
+            requiredVersion: HubSourceCheckResult.requiredSourceRelease,
+            schemaRecognised: true, schemaSetLabel: "c497f904ef74")
+        XCTAssertFalse(constructed.mayImport)
 
         var earlier = current
         earlier["reasonCode"] = "v4_2_compatible_schema"

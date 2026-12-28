@@ -43,6 +43,10 @@ The other relevant codes are `v4_6_version_unconfirmed` and
 `v4_6_schema_acknowledgement_required`. Only the current reviewed set is
 admitted for new reads.
 
+Mac setup also checks that `schemaSetLabel` is `0861c6d541fd`, the first twelve
+hexadecimal digits of the migration set digest. This keeps the setup report
+consistent with the Hub. The reader still checks the full set at import.
+
 ## Review the next release
 
 1. Check the latest stable release and the exact release tag using public

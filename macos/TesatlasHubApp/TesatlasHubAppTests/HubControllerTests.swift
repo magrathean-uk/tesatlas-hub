@@ -5974,7 +5974,7 @@ private final class MutatingFailureRunner: HubCommandRunning, @unchecked Sendabl
     func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments.contains("source-check") {
             completion(.success(
-                #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
+                #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
             ))
             return
         }
@@ -6032,7 +6032,7 @@ private final class ScriptedRunner: HubCommandRunning, @unchecked Sendable {
         if arguments.contains("source-check") {
             events.append("check")
             completion(.success(
-                #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
+                #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
             ))
             return
         }
@@ -6218,8 +6218,8 @@ private final class ScriptedService: HubServiceControlling, @unchecked Sendable 
 extension HubControllerTests {
     /// Every `service` action a site issues, in order, plus the sites' own commands.
     private final class SiteRunner: HubCommandRunning, @unchecked Sendable {
-        static let historyCompatibility = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
-        static let compatibility = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
+        static let historyCompatibility = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
+        static let compatibility = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
         static let historyReady = #"{"status":"ready","credentialScope":"history-only","publishedVehicles":1,"collectorEnabled":false}"#
         private(set) var commands: [String] = []
         var historyPreflightFails = false
@@ -7382,7 +7382,7 @@ private final class AfterWindowsRunner: HubCommandRunning, @unchecked Sendable {
         if arguments.contains("source-check") {
             events.append("check")
             completion(.success(
-                #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
+                #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
             ))
             return
         }

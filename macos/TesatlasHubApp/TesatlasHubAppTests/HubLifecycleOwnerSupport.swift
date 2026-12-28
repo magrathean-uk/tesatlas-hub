@@ -164,8 +164,8 @@ final class OwnerService: HubServiceControlling, @unchecked Sendable {
 
 /// A command runner double: records every command and holds a named one on request.
 final class OwnerRunner: HubCommandRunning, @unchecked Sendable {
-    static let compatible = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
-    static let historyCompatible = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
+    static let compatible = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
+    static let historyCompatible = #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
     /// `window status` from a running service with an Open collection window.
     static let windowOpen = #"{"phase":"open","trusted":true,"faulted":false,"closeReason":null,"seq":1}"#
     static let windowClosed = #"{"phase":"closed","trusted":true,"faulted":false,"closeReason":"expired","seq":1}"#

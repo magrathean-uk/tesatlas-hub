@@ -275,7 +275,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                 compatible: true,
                 message: HubL10n.text("hub.OnboardingWindowController.292.1862", fallback: "Ready to import."),
                 reasonCode: "preview",
-                requiredVersion: HubSourceCheckResult.requiredSourceRelease, schemaRecognised: true, schemaSetLabel: "0123456789ab"
+                requiredVersion: HubSourceCheckResult.requiredSourceRelease, schemaRecognised: true,
+                schemaSetLabel: HubSourceCheckResult.reviewedSchemaSetLabel
             )
         } else if effectivePreviewRoute == "migration-error" {
             migrationDiagnostic = SourceSSHDiagnostic(

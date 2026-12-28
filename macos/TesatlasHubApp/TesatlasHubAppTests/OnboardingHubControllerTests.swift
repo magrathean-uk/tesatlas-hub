@@ -187,7 +187,7 @@ final class OnboardingHubControllerTests: XCTestCase {
     func testSourceCompatibilityParsingAcceptsOnlyCurrentCompatibleSchema() throws {
         let compatible = try XCTUnwrap(HubController.parseSourceCheckReport("""
         progress line
-        {"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready to import."}
+        {"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready to import."}
         """))
         XCTAssertTrue(compatible.compatible)
         XCTAssertTrue(compatible.mayImport)
@@ -298,7 +298,7 @@ final class OnboardingHubControllerTests: XCTestCase {
             to: config, atomically: true, encoding: .utf8)
         let events = OnboardingEvents()
         let runner = OnboardingRunner(events: events, compatibilityResult: .success(
-            #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
+            #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
         ), preflightResults: [
             .success(Self.historyReadyPreflight), .success(Self.historyReadyPreflight),
             .failure(HubActionError.commandFailed("collection enabled"))
@@ -1139,7 +1139,7 @@ private final class OnboardingRunner: HubCommandRunning, @unchecked Sendable {
 
     init(events: OnboardingEvents? = nil,
          compatibilityResult: Result<String, Error> = .success(
-             #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
+             #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
          ),
          migrationResult: Result<String, Error> = .success(
              "{\"status\":\"imported\",\"captureMode\":\"online-snapshot\"}"
