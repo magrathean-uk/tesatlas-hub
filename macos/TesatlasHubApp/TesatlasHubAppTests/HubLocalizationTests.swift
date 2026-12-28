@@ -43,8 +43,8 @@ final class HubLocalizationTests: XCTestCase {
     }
 
     func testNoLanguageShowsARowNumberBeforeItsText() throws {
-        // Four languages once shipped values such as "77|Connecta l’historial", with the row number of a
-        // translation sheet still in front.
+        // Four languages once shipped values such as "77|Connecta l’historial", with a row number still
+        // in front.
         let rowNumber = #"^\s*\d+\s*\|"#
         func leaves(_ value: Any) -> [String] {
             if let text = value as? String { return [text] }
