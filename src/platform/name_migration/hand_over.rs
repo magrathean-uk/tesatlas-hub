@@ -13,7 +13,10 @@
 //!    login cannot load it against moved data. If the data cannot move, the
 //!    earlier service is started again and nothing else changes; the note is
 //!    kept until that restart has worked, so a failed restart is tried again
-//!    by the next attempt or the next launch.
+//!    by the next attempt or the next launch. It is also kept while the
+//!    earlier service has been asked to stop and is still loaded: the stop may
+//!    finish later, and the next attempt must know that the Hub was running.
+//!    If the owner has disabled the service by then, it stays stopped.
 //! 2. The app writes the current LaunchAgent property list (its own writer),
 //!    then, if the earlier service was running, [`complete`] confirms that the
 //!    current one serves its configuration, starting it only when it does not
@@ -164,6 +167,10 @@ pub struct Note {
     /// is kept, never replaced by the earlier service's.
     #[serde(default)]
     pub current_was_installed: bool,
+    /// The hand-over asked the running earlier service to stop and has not yet
+    /// seen it unloaded. Until then only the owner can have disabled it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_unfinished: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -255,7 +262,7 @@ fn prepare_inner(layout: &Layout, launchd: &mut dyn Launchd) -> io::Result<Repor
 
     // The note records the state once, before anything changes it.
     let earlier_note = if earlier_data { read_note(&data.earlier)? } else { None };
-    let note = match resumed.or(earlier_note) {
+    let mut note = match resumed.or(earlier_note) {
         Some(note) => note,
         None => {
             let note = Note {
@@ -263,18 +270,36 @@ fn prepare_inner(layout: &Layout, launchd: &mut dyn Launchd) -> io::Result<Repor
                 // Only a live earlier installation's stopped state carries over.
                 service_was_disabled: earlier_plist && launchd.disabled(&layout.domain, &earlier_label)?,
                 current_was_installed: layout.plist(&layout.label).is_file(),
+                stop_unfinished: false,
             };
-            let holder = if folder_has_content(&data.current)? { &data.current } else { &data.earlier };
-            write_note(holder, &note)?;
+            write_note(note_folder(&data)?, &note)?;
             note
         }
     };
 
-    if launchd.loaded(&earlier_service)? {
+    let running = launchd.loaded(&earlier_service)?;
+    if running {
+        // Recorded before the request, which may take effect after this attempt.
+        if earlier_data {
+            note.service_was_loaded = true;
+            note.stop_unfinished = true;
+            write_note(note_folder(&data)?, &note)?;
+        }
         launchd.bootout(&earlier_service)?;
         if let Err(error) = wait_unloaded(launchd, &earlier_service) {
             return Ok(restore_earlier(layout, launchd, &earlier_label, &data, note, Report::failed(error)));
         }
+    }
+
+    // The stop has finished, in this attempt or since an earlier one. The
+    // app's Stop Hub disables the service, a late stop does not: a disabled
+    // one that is no longer loaded was stopped by the owner.
+    if note.stop_unfinished {
+        let disabled = earlier_plist && launchd.disabled(&layout.domain, &earlier_label)?;
+        note.service_was_disabled = disabled;
+        note.service_was_loaded = running || !disabled;
+        note.stop_unfinished = false;
+        write_note(note_folder(&data)?, &note)?;
     }
 
     // The window claim is a host-wide fence: it moves (or its earlier lock is
@@ -392,7 +417,8 @@ fn restore_earlier(
             let _ = remove_if_present(&data.earlier.join(NOTE));
             let _ = remove_if_present(&data.current.join(NOTE));
         }
-        // The data has moved: the note stays with it for the next attempt.
+        // The data has moved, or the stop may still finish: the note stays for
+        // the next attempt.
         Ok(false) => {}
         Err(error) => {
             report.status = Status::Failed;
@@ -404,7 +430,8 @@ fn restore_earlier(
 }
 
 /// Whether the earlier state is back: `false` when the data has already
-/// moved (nothing to restore), an error when the service would not start.
+/// moved (nothing to restore) or the service is still loaded after it was
+/// asked to stop, an error when the service would not start.
 fn restart_earlier(
     layout: &Layout,
     launchd: &mut dyn Launchd,
@@ -416,7 +443,10 @@ fn restart_earlier(
         return Ok(false);
     }
     let service = layout.service(earlier_label);
-    if note.service_was_loaded && !launchd.loaded(&service)? {
+    if note.service_was_loaded {
+        if launchd.loaded(&service)? {
+            return Ok(!note.stop_unfinished);
+        }
         launchd.bootstrap(&layout.domain, &layout.plist(earlier_label))?;
         if !launchd.loaded(&service)? {
             return Err(io::Error::other("launchd did not load it"));
@@ -498,6 +528,11 @@ fn read_note(folder: &Path) -> io::Result<Option<Note>> {
         Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Where a hand-over that has moved no data keeps its note.
+fn note_folder(data: &FolderMove) -> io::Result<&Path> {
+    Ok(if folder_has_content(&data.current)? { &data.current } else { &data.earlier })
 }
 
 fn write_note(folder: &Path, note: &Note) -> io::Result<()> {

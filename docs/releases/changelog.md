@@ -531,6 +531,10 @@ With the direct owner sign-in and always-on recording on Linux:
   privacy notes say that only known credentials, identifiers and sensitive values are
   redacted, and the vehicle controls message names the Tesla Fleet API, as the English
   text does.
+- When the app moves a Hub from its earlier name and the running service takes more than
+  five minutes to stop, Try Again now starts the Hub under its new name. Before, a stop
+  that finished after the wait could leave the Hub off with no message. A service that you
+  stopped with Stop Hub in the meantime stays stopped.
 
 ### API, clients and Docker
 
