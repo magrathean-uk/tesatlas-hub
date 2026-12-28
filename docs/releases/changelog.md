@@ -194,6 +194,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - `control export-gpx` now reads the stored routes of imported drives. It no
   longer prints an empty track with exit status 0 for a drive whose positions
   it does not hold: it exits 1 when the database does not hold the whole track.
+- After an ordinary migration, which saves no refresh checkpoint, the positions
+  of an imported drive that the Hub does not hold now answer
+  `503 service_unavailable`, as the [API guide](../guides/api.md) says. They were
+  a successful empty page, which looked like a drive without a track.
 - The debug log of the live stream no longer shows the car's stream number when the
   server repeats it inside an error word.
 - At the charge limit a plugged-in car can alternate between charging at

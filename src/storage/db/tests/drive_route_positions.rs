@@ -358,3 +358,96 @@ fn a_backfill_brings_routes_beside_the_seam() {
     assert!(matches!(page(1000), Err(StoreError::DriveRoutePending)));
     assert_eq!(store.drive_route_wait(vehicle_id, 1000).unwrap(), DriveRouteWait::Recording);
 }
+
+/// An ordinary migration saves no refresh checkpoint. The inventory of the
+/// import, in its current form or the one older catalogues hold, still names
+/// the drives whose positions are missing here. Everything else that has no
+/// position stays an empty page.
+#[test]
+fn an_imported_drive_without_a_checkpoint_never_answers_an_empty_page() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    for older_catalogue in [false, true] {
+        let temporary = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temporary.path()).unwrap();
+        let drives = [(1, 100_000), (2, 200_000), (3, 300_000), (4, 400_000)]
+            .map(|(id, start)| seam_drive(id, 10, start, start + 50_000));
+        let (vehicle, _, car, _) = direct_materialised_base(&store, &drives);
+        let vehicle_id = vehicle.vehicle_id;
+        let key = vehicle_id.to_string();
+        let connection = store.open().unwrap();
+        // The shared base names a kind of its own; an import registers this one.
+        connection.execute("UPDATE sources SET source_kind = ?1", [IMPORT_SOURCE_KIND]).unwrap();
+        if older_catalogue {
+            let heads = crate::db::import_table_names::import_projection_state_heads_table!();
+            let rows = crate::db::import_table_names::import_projection_state_rows_table!();
+            let older_heads = crate::db::import_table_names::import_projection_heads_table!();
+            let older_rows = crate::db::import_table_names::import_projection_rows_table!();
+            connection
+                .execute_batch(&format!(
+                    "DELETE FROM {older_heads};
+                     INSERT INTO {older_heads}(vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
+                     SELECT vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence FROM {heads};
+                     INSERT INTO {older_rows}(vehicle_id, entity, entity_id)
+                     SELECT vehicle_id, 'drive', entity_id FROM {rows} WHERE entity_ordinal = 1;
+                     DELETE FROM {heads};"
+                ))
+                .unwrap();
+            let left: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {rows}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(left, 0, "only the older inventory is left");
+        }
+        assert_eq!(metadata_value_in(&connection, &history_position_checkpoint_key(vehicle_id)).unwrap(), None);
+        // No import lists this one.
+        seam_hub_drive(&store, &vehicle, &seam_drive(20, car.id, 600_000, 650_000));
+        // The Hub holds a position of its own for drive 2.
+        connection
+            .execute(
+                "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+                 VALUES (?1, 50, 2, ?2, ?3)",
+                params![key, car.id, public_history_position_json(50, 2, 210_000)],
+            )
+            .unwrap();
+
+        let window = |drive, from, to, after| {
+            store
+                .public_drive_positions_page(vehicle_id, drive, from, to, after, 10)
+                .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
+        };
+        let page = |drive| window(drive, 0, i64::MAX, None);
+        for drive in [1, 3, 4] {
+            assert!(matches!(page(drive), Err(StoreError::DriveRoutePending)), "drive {drive}, {older_catalogue}");
+            assert_eq!(store.drive_route_wait(vehicle_id, drive).unwrap(), DriveRouteWait::Source);
+        }
+        assert!(matches!(window(1, 1, 2, None), Err(StoreError::DriveRoutePending)), "a filter does not hide it");
+        assert_eq!(page(2).unwrap(), [50]);
+        assert!(window(2, 1, 2, None).unwrap().is_empty(), "outside a collected drive's positions");
+        assert!(page(20).unwrap().is_empty());
+
+        // The next read after a backfill has the route, an empty one included.
+        let gate = store.try_acquire_publication_gate().unwrap();
+        let routes = [(1, vec![route_position(60, 1, 110_000)]), (3, Vec::new())];
+        assert_eq!(store.commit_drive_routes(&gate, vehicle_id, &routes).unwrap(), 2);
+        assert_eq!(page(1).unwrap(), [60]);
+        assert!(window(1, 0, i64::MAX, Some((110_000, 60))).unwrap().is_empty(), "past the last point");
+        assert!(page(3).unwrap().is_empty(), "a route without positions is a complete one");
+
+        // The other two explanations do not need a checkpoint either.
+        seam_hub_drive(&store, &vehicle, &seam_drive(HUB_ID_BASE, car.id, 700_000, 750_000));
+        assert!(page(HUB_ID_BASE).unwrap().is_empty(), "a drive the Hub recorded without a position");
+        seam_window(&store, 1, 700_000, Some(800_000));
+        connection
+            .execute(
+                "INSERT INTO import_seam_links(vehicle_id, entity, loser_id, winner_id, decided_seq)
+                 VALUES (?1, 'drive', 4, ?2, 1)",
+                params![key, HUB_ID_BASE],
+            )
+            .unwrap();
+        assert!(matches!(page(4), Err(StoreError::DriveRoutePending)));
+        assert_eq!(store.drive_route_wait(vehicle_id, 4).unwrap(), DriveRouteWait::Merged);
+        put_metadata_in(&connection, ALWAYS_ON_RECORDER_KEY, "3000000").unwrap();
+        assert!(matches!(page(4), Err(StoreError::DriveRoutePending)));
+        assert_eq!(store.drive_route_wait(vehicle_id, 4).unwrap(), DriveRouteWait::Recording);
+    }
+}
