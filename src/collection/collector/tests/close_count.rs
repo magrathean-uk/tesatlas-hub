@@ -79,11 +79,11 @@ fn st103_the_collector_count_reads_stored_ids_in_pages() {
                 page_rows,
             )
             .expect("drive commit");
-        let stored: usize = store.open().expect("database")
+        let stored: i64 = store.open().expect("database")
             .query_row("SELECT COUNT(*) FROM materialised_positions", [], |row| row.get(0))
             .expect("position count");
         assert_eq!((positions, samples, stored), (14, 0, 14), "page size {page_rows}");
-        let overlap_and_new: usize = store.open().expect("database")
+        let overlap_and_new: i64 = store.open().expect("database")
             .query_row(
                 "SELECT COUNT(*) FROM materialised_positions WHERE position_id IN (107, 120) AND drive_id = 1",
                 [], |row| row.get(0),
@@ -119,7 +119,7 @@ fn st103_the_collector_count_reads_stored_ids_in_pages() {
             })
             .expect("charge commit");
         assert_eq!((counts.charges, counts.positions, counts.charge_samples), (1, 0, 13));
-        let stored_charge_counts: (usize, usize) = store.open().expect("database")
+        let stored_charge_counts: (i64, i64) = store.open().expect("database")
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM materialised_charges), (SELECT COUNT(*) FROM materialised_charge_samples)",
                 [], |row| Ok((row.get(0)?, row.get(1)?)),

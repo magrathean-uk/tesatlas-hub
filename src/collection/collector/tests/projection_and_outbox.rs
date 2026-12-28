@@ -42,10 +42,10 @@ fn position_counts_match_stored_rows_for_atomic_and_two_step_batches() {
                 let store = HubStore::initialize(temp.path()).expect("store");
                 let count = if split {
                     let first_count = apply(&store, &first, t0);
-                    let first_rows: usize = store.open().expect("database")
+                    let first_rows: i64 = store.open().expect("database")
                         .query_row("SELECT COUNT(*) FROM materialised_positions", [], |row| row.get(0))
                         .expect("first position count");
-                    assert_eq!(first_count, first_rows, "open batch: atomic={atomic} kept={kept}");
+                    assert_eq!(i64::try_from(first_count).expect("count"), first_rows, "open batch: atomic={atomic} kept={kept}");
                     drop(store);
                     let store = HubStore::open_existing(temp.path()).expect("reopened store");
                     first_count + apply(&store, &last, t0 + 60_000)
@@ -54,17 +54,17 @@ fn position_counts_match_stored_rows_for_atomic_and_two_step_batches() {
                 };
                 let store = HubStore::open_existing(temp.path()).expect("reopened store");
                 let connection = store.open().expect("database");
-                let (positions, linked, drives): (usize, usize, usize) = connection.query_row(
+                let (positions, linked, drives): (i64, i64, i64) = connection.query_row(
                     "SELECT COUNT(*), COUNT(drive_id), (SELECT COUNT(*) FROM materialised_drives) FROM materialised_positions",
                     [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 ).expect("stored counts");
-                assert_eq!((positions, linked, drives), (2, if kept { 2 } else { 0 }, usize::from(kept)),
+                assert_eq!((positions, linked, drives), (2, if kept { 2 } else { 0 }, i64::from(kept)),
                     "atomic={atomic} split={split} kept={kept}");
-                assert_eq!(count, positions, "atomic={atomic} split={split} kept={kept}");
+                assert_eq!(i64::try_from(count).expect("count"), positions, "atomic={atomic} split={split} kept={kept}");
                 drop(connection);
                 assert_eq!(apply(&store, if split { &last } else { &joined }, t0 + 60_001), 0,
                     "retry: atomic={atomic} split={split} kept={kept}");
-                let after: usize = store.open().expect("database")
+                let after: i64 = store.open().expect("database")
                     .query_row("SELECT COUNT(*) FROM materialised_positions", [], |row| row.get(0))
                     .expect("position count after retry");
                 assert_eq!(after, positions);
