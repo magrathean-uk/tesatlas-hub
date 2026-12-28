@@ -472,6 +472,8 @@ With the direct owner sign-in and always-on recording on Linux:
 
 - `source-check` now prints its JSON report on its own. If you enable logging
   with `RUST_LOG`, the messages go to standard error.
+- The recorder check now notices edits to car or global settings without
+  waiting for the next full history check.
 - History import and Mac setup now require the [recorder 4.6.0
   schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
   The Hub can still verify history it published from earlier supported releases.
