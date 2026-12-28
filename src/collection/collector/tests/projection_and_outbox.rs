@@ -1,6 +1,79 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 #[test]
+fn position_counts_match_stored_rows_for_atomic_and_two_step_batches() {
+    for atomic in [false, true] {
+        for split in [false, true] {
+            for kept in [false, true] {
+                let temp = crate::private_tempdir().expect("temporary store");
+                let t0 = 1_800_000_500_000_i64;
+                let vehicle = Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online");
+                let moving = VehicleData::for_test(9, json!({
+                    "drive_state": {
+                        "shift_state": "D", "speed": 20, "latitude": 47.5,
+                        "longitude": 19.0, "timestamp": t0
+                    },
+                    "vehicle_state": {"odometer": 1000.0}
+                }));
+                let parked = VehicleData::for_test(9, json!({
+                    "drive_state": {
+                        "shift_state": "P", "speed": 0,
+                        "latitude": if kept { 47.503 } else { 47.5001 },
+                        "longitude": 19.0, "timestamp": t0 + 60_000
+                    },
+                    "vehicle_state": {"odometer": if kept { 1000.2 } else { 1000.0 }}
+                }));
+                let collection = |snapshots| ManualCollection {
+                    vehicles: vec![vehicle.clone()], snapshots, failures: vec![],
+                };
+                let first = collection(vec![moving]);
+                let last = collection(vec![parked]);
+                let joined = collection(vec![first.snapshots[0].clone(), last.snapshots[0].clone()]);
+                let apply = |store: &HubStore, batch: &ManualCollection, at| {
+                    if atomic {
+                        persist_collection_atomic_for_provider(store, batch, at, CollectorProvider::Legacy)
+                            .expect("atomic collection").positions_materialised
+                    } else {
+                        persist_collection(store, batch, at).expect("persist collection");
+                        materialise_lifecycle_for_collection(store, batch, at)
+                            .expect("materialise collection").positions_materialised
+                    }
+                };
+                let store = HubStore::initialize(temp.path()).expect("store");
+                let count = if split {
+                    let first_count = apply(&store, &first, t0);
+                    let first_rows: usize = store.open().expect("database")
+                        .query_row("SELECT COUNT(*) FROM materialised_positions", [], |row| row.get(0))
+                        .expect("first position count");
+                    assert_eq!(first_count, first_rows, "open batch: atomic={atomic} kept={kept}");
+                    drop(store);
+                    let store = HubStore::open_existing(temp.path()).expect("reopened store");
+                    first_count + apply(&store, &last, t0 + 60_000)
+                } else {
+                    apply(&store, &joined, t0 + 60_000)
+                };
+                let store = HubStore::open_existing(temp.path()).expect("reopened store");
+                let connection = store.open().expect("database");
+                let (positions, linked, drives): (usize, usize, usize) = connection.query_row(
+                    "SELECT COUNT(*), COUNT(drive_id), (SELECT COUNT(*) FROM materialised_drives) FROM materialised_positions",
+                    [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                ).expect("stored counts");
+                assert_eq!((positions, linked, drives), (2, if kept { 2 } else { 0 }, usize::from(kept)),
+                    "atomic={atomic} split={split} kept={kept}");
+                assert_eq!(count, positions, "atomic={atomic} split={split} kept={kept}");
+                drop(connection);
+                assert_eq!(apply(&store, if split { &last } else { &joined }, t0 + 60_001), 0,
+                    "retry: atomic={atomic} split={split} kept={kept}");
+                let after: usize = store.open().expect("database")
+                    .query_row("SELECT COUNT(*) FROM materialised_positions", [], |row| row.get(0))
+                    .expect("position count after retry");
+                assert_eq!(after, positions);
+            }
+        }
+    }
+}
+
+#[test]
 fn compatibility_collection_publishes_a_real_car_only_phone_snapshot() {
     let temp = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temp.path()).expect("store");

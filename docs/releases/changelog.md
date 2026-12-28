@@ -414,6 +414,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Collection
 
+- The two-step collector now reports every position it saved, including
+  positions kept separately when a drive was too short. The stored history
+  is unchanged.
 - Fleet polling no longer counts the list of your cars as charged. Tesla's vehicle
   endpoints page, read on 2026-12-25, does not charge it; vehicle data reads are still
   charged. State checks now default to every 30 s (was 600 s) and the list to every
