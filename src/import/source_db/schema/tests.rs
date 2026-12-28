@@ -2,6 +2,9 @@
 
 use super::*;
 
+// Counted independently on the reviewed 4.6.0 catalogue.
+const REVIEWED_PHYSICAL_COLUMN_COUNT: usize = 170;
+
 pub(crate) const PINNED_MIGRATION_VERSIONS: [i64; SOURCE_DB_V4_MIGRATION_COUNT] = [
     20190330150000,
     20190330160000,
@@ -409,7 +412,7 @@ fn every_pinned_physical_column_rejects_an_incompatible_type_name() {
             tested += 1;
         }
     }
-    assert_eq!(tested, 169);
+    assert_eq!(tested, REVIEWED_PHYSICAL_COLUMN_COUNT);
 }
 
 #[test]
@@ -524,7 +527,7 @@ fn selected_car_physical_columns_fail_closed_on_every_contract_dimension() {
             .iter()
             .map(|table| table.columns.len())
             .sum::<usize>(),
-        169
+        REVIEWED_PHYSICAL_COLUMN_COUNT
     );
 
     for (table, columns) in tables {
