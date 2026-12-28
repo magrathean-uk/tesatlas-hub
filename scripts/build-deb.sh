@@ -417,6 +417,11 @@ printf '%s\n' '/etc/tesatlas-hub/config.toml' > "$package_root/DEBIAN/conffiles"
 # would destroy an earlier package of that name. Build beside the output, on the
 # same filesystem, and move the finished file into place.
 [ ! -d "$output" ] || output="$output/tesatlas-hub_${debian_version}_${architecture}.deb"
+# Moving into place would replace a device or a pipe with the package.
+if [ -e "$output" ] && [ ! -f "$output" ]; then
+    echo "output exists and is not a regular file: $output" >&2
+    exit 65
+fi
 output_parent=$(dirname -- "$output")
 mkdir -p "$output_parent"
 output_stage=$(mktemp -d "$output_parent/.tesatlas-hub-deb.XXXXXX")

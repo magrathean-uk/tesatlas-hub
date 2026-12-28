@@ -1727,6 +1727,24 @@ run_package good_amd64 amd64 || fail 'an output directory was refused'
     || fail 'an output directory did not receive a named package'
 [ "$(ls -A "$test_root/output.deb" | wc -l)" -eq 1 ] || fail 'an output directory holds more than the package'
 rm -rf "$test_root/output.deb"
+# The move into place must not replace a device or a pipe, directly or by a link.
+mkfifo "$test_root/output-pipe"
+for special_output in pipe link; do
+    if [ "$special_output" = pipe ]; then
+        mv "$test_root/output-pipe" "$test_root/output.deb"
+    else
+        mv "$test_root/output.deb" "$test_root/output-pipe"
+        ln -s output-pipe "$test_root/output.deb"
+    fi
+    special_status=0
+    run_package good_amd64 amd64 || special_status=$?
+    [ "$special_status" -eq 65 ] || fail "an output $special_output exited $special_status, expected 65"
+    grep -Fq 'output exists and is not a regular file' "$test_root/package-output" \
+        || fail "an output $special_output has no stable diagnostic"
+    [ -p "$test_root/output.deb" ] || fail "an output $special_output was replaced"
+    assert_no_staging "an output $special_output"
+done
+rm -f "$test_root/output.deb" "$test_root/output-pipe"
 
 # Build identity: the Debian version orders builds by the commit's
 # ancestor count (never by the caller's clock) and two different
