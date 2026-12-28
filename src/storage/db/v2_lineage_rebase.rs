@@ -765,6 +765,11 @@ fn v2_lineage_rebase_withheld_in(connection: &Connection, vehicle_id: Uuid) -> R
     if holds.all || holds.pending(vehicle_id) {
         return Ok(true);
     }
+    import_generation_staging_in(connection, vehicle_id)
+}
+
+/// Whether an import generation of the vehicle is still staging.
+fn import_generation_staging_in(connection: &Connection, vehicle_id: Uuid) -> Result<bool, StoreError> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM import_generations
@@ -773,6 +778,33 @@ fn v2_lineage_rebase_withheld_in(connection: &Connection, vehicle_id: Uuid) -> R
             |row| row.get(0),
         )
         .map_err(StoreError::ImportGeneration)
+}
+
+/// Whether anything but the publication `stale` holds the vehicle's lineage
+/// (issue #501). `stale` must still be recorded exactly as the caller read it,
+/// committed under `binding`, replacing nothing, and name the vehicle's
+/// current import revision.
+fn v2_lineage_rebase_withheld_beside_in(
+    connection: &Connection,
+    binding: &ProjectionBinding,
+    stale: &ImportPublicationIntent,
+) -> Result<bool, StoreError> {
+    let vehicle_id = binding.vehicle_id;
+    if import_publication_holds_in(connection)?.all {
+        return Ok(true);
+    }
+    let recorded = metadata_value_in(connection, &import_publication_intent_key(vehicle_id))?
+        .and_then(|value| serde_json::from_str::<ImportPublicationIntent>(&value).ok());
+    if recorded.as_ref() != Some(stale)
+        || !stale.committed
+        || stale.superseding.is_some()
+        || &stale.binding != binding
+        || physical_v3_import_revision_in(connection, vehicle_id)?
+            .is_none_or(|revision| revision.run_id != stale.run_id)
+    {
+        return Ok(true);
+    }
+    import_generation_staging_in(connection, vehicle_id)
 }
 
 /// Only the two projection heads and the bridge reference the base snapshot.
@@ -837,10 +869,12 @@ fn move_rebased_import_heads_in_transaction(
 }
 
 /// The swap, as one step of `transaction`; commits nothing. Returns the new
-/// head sequence. Every refusal leaves the transaction to roll back.
+/// head sequence. Every refusal leaves the transaction to roll back. `stale`
+/// is the one pending import publication the swap may leave pending.
 fn swap_v2_lineage_rebase_in_transaction(
     transaction: &Transaction<'_>,
     candidate: &V2LineageRebaseCandidate,
+    stale: Option<&ImportPublicationIntent>,
 ) -> Result<u64, StoreError> {
     let vehicle_id = candidate.vehicle_id;
     let vehicle_key = vehicle_id.to_string();
@@ -854,7 +888,11 @@ fn swap_v2_lineage_rebase_in_transaction(
     {
         return Err(StoreError::LineageCatalogConflict);
     }
-    if v2_lineage_rebase_withheld_in(transaction, vehicle_id)? {
+    let withheld = match stale {
+        Some(stale) => v2_lineage_rebase_withheld_beside_in(transaction, &candidate.binding, stale)?,
+        None => v2_lineage_rebase_withheld_in(transaction, vehicle_id)?,
+    };
+    if withheld {
         return Err(StoreError::LineageCatalogConflict);
     }
     // The marker the build signed must still be the next one; reserve it.
@@ -934,14 +972,28 @@ impl HubStore {
     /// holds the publication gate and discards the candidate on a refusal.
     pub(crate) fn commit_v2_lineage_rebase(
         &self,
+        publication_gate: &PublicationGate,
+        candidate: &V2LineageRebaseCandidate,
+    ) -> Result<u64, StoreError> {
+        self.commit_v2_lineage_rebase_beside(publication_gate, candidate, None)
+    }
+
+    /// [`Self::commit_v2_lineage_rebase`] for a full import that has verified
+    /// the capture of the pending publication `stale` and cannot finish it
+    /// (issue #501). The swap leaves that publication, its capture and the
+    /// physical head's admission as they are, and refuses if anything else
+    /// holds the vehicle or `stale` is no longer what the caller verified.
+    pub(crate) fn commit_v2_lineage_rebase_beside(
+        &self,
         _publication_gate: &PublicationGate,
         candidate: &V2LineageRebaseCandidate,
+        stale: Option<&ImportPublicationIntent>,
     ) -> Result<u64, StoreError> {
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let sequence = swap_v2_lineage_rebase_in_transaction(&transaction, candidate)?;
+        let sequence = swap_v2_lineage_rebase_in_transaction(&transaction, candidate, stale)?;
         transaction.commit().map_err(StoreError::LineageCatalog)?;
         Ok(sequence)
     }
@@ -953,12 +1005,13 @@ impl HubStore {
         &self,
         _publication_gate: &PublicationGate,
         candidate: &V2LineageRebaseCandidate,
+        stale: Option<&ImportPublicationIntent>,
     ) -> Result<u64, StoreError> {
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let sequence = swap_v2_lineage_rebase_in_transaction(&transaction, candidate)?;
+        let sequence = swap_v2_lineage_rebase_in_transaction(&transaction, candidate, stale)?;
         transaction.rollback().map_err(StoreError::LineageCatalog)?;
         Ok(sequence)
     }

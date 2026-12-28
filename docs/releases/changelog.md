@@ -501,6 +501,10 @@ With the direct owner sign-in and always-on recording on Linux:
   repaired yet.
 - `status` counts the rows that a history refresh left out because a figure is missing,
   in `historyFreshness.rowsLeftOut`.
+- A full import no longer stays blocked after an upgrade when the sync history is full
+  and an earlier import, read from the previous recorder release, was cut off before it
+  finished publishing. The Hub first checks what that import left, then makes room beside
+  it and keeps it until the new import replaces it. Rows the Hub collected stay.
 
 ### Backups
 

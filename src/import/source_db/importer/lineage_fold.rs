@@ -150,7 +150,8 @@ fn lineage_fold_trigger(max_chunks: usize) -> usize {
 /// projection state) is folded; a first import, a window rebind and the
 /// legacy bridge replace their lineage anyway. A fold that fails, or would
 /// not leave fewer packs, changes nothing served and is not an error: the
-/// import then decides on the lineage as it is.
+/// import then decides on the lineage as it is. A pending publication refuses
+/// the fold, unless its verified capture is from an earlier reviewed source.
 fn fold_full_lineage_before_import(
     store: &HubStore,
     publication_gate: &PublicationGate,
@@ -294,6 +295,14 @@ fn fold_lineage_from(
     if store.v2_lineage_rebase_refused(vehicle_id, head)? {
         return Ok(LineageFoldBeforeImport::Kept);
     }
+    // A publication captured under an earlier recorder release stays pending
+    // until an import replaces it, so it must not keep that import out (issue
+    // #501). Any other pending publication still refuses the swap.
+    let stale = pending_capture_from_earlier_source(store, publication_gate, vehicle_id)
+        .unwrap_or_else(|reason| {
+            tracing::warn!(%vehicle_id, %reason, "the pending import capture was not verified; it keeps the sync history from folding");
+            None
+        });
     tracing::info!(%vehicle_id, packs = used, "the sync history is full; folding it into a fresh base before the import");
     let candidate = match store.build_v2_lineage_rebase(publication_gate, vehicle_id, cursor_key, limits, &|| false) {
         Ok(candidate) => candidate,
@@ -307,7 +316,9 @@ fn fold_lineage_from(
     };
     let after = candidate.packs.len();
     let committed = if after < used {
-        store.commit_v2_lineage_rebase(publication_gate, &candidate).map(Some)
+        store
+            .commit_v2_lineage_rebase_beside(publication_gate, &candidate, stale.as_ref())
+            .map(Some)
     } else {
         Ok(None)
     };

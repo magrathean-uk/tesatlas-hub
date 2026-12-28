@@ -139,7 +139,7 @@ fn with_gate_released<T>(fixture: Fixture, run: impl FnOnce(&HubStore) -> T) -> 
 }
 
 /// The 1.4 client and the schema-2.1 lineage hold the same drives.
-fn assert_routes_agree(fixture: &Fixture, at: &str) {
+pub(super) fn assert_routes_agree(fixture: &Fixture, at: &str) {
     let env = paired(fixture);
     let physical = PhysicalClient::bootstrap(&env, fixture)
         .unwrap_or_else(|status| panic!("{at}: the 1.4 head is served, not {status}"));
