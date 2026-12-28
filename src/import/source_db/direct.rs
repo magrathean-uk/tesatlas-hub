@@ -1230,6 +1230,9 @@ async fn write_from_session(
             .with_synchronous_pack_builds(),
         DirectCaptureMode::LegacyBridgeCapture => sink.capture_only(),
     };
+    if matches!(capture_mode, DirectCaptureMode::SuccessorDiff { require_checkpoint: true }) {
+        sink = sink.discard_verified_fragments();
+    }
     if let Some(mut projection_state) = projection_state {
         // Every source drive and charge is held before any child streams, so
         // the seam's lens can take all of them now (M03-T21).
@@ -1403,18 +1406,21 @@ async fn write_from_session(
     // publication hand-off instead of cloning as many as 32,768 drive rows.
     let mut materialised_drives = projected_drives.into_values().collect::<Vec<_>>();
     materialised_drives.sort_by_key(|drive| drive.id);
+    let disposable_transport_rows = sink.disposable_transport_rows();
     let (chunks, projection_state, selected_car) = sink.into_parts();
+    let mut packs = StagedProjectionPacks::new_with_projection_state(
+        chunks,
+        report,
+        fingerprint,
+        legacy_physical_fingerprint,
+        imported_geofences,
+        projection_state,
+        selected_car,
+    )
+    .with_repair_candidates(repair_candidates);
+    packs.disposable_transport_rows = disposable_transport_rows;
     Ok(DirectSnapshotCapture {
-        packs: StagedProjectionPacks::new_with_projection_state(
-            chunks,
-            report,
-            fingerprint,
-            legacy_physical_fingerprint,
-            imported_geofences,
-            projection_state,
-            selected_car,
-        )
-        .with_repair_candidates(repair_candidates),
+        packs,
         materialised_car: projected_car,
         materialised_drives,
         materialised_charges,

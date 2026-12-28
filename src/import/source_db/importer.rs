@@ -1357,7 +1357,7 @@ async fn import_pass(
             publication,
         }));
     }
-    let transport_rows = transport_row_count(&direct.chunks)?;
+    let transport_rows = direct.disposable_transport_rows.map_or_else(|| transport_row_count(&direct.chunks), Ok)?;
     if unchanged_history {
         let history = history_input.as_mut().map(|input| {
             prepare_history_catchup(
@@ -1572,6 +1572,11 @@ async fn import_pass(
                 publication,
             }));
         }
+    }
+    if direct.disposable_transport_rows.is_some() {
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(
+            HistoryRefreshLimit::TooManyChanges,
+        ).into());
     }
     if let Some(expected) = window_lineage.as_ref() {
         // The rebind publishes its base and the seam on it from this capture
@@ -2858,14 +2863,6 @@ fn reconcile_failed_full_snapshot_candidate(
     // deliberately ambiguous and startup repair must preserve its evidence.
     staged.keep_chunks();
     Ok(())
-}
-
-fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, ProjectionPackError> {
-    chunks.iter().try_fold(0_u64, |total, chunk| {
-        total
-            .checked_add(chunk.metadata.row_count)
-            .ok_or(ProjectionPackError::ManifestTotalsOverflow)
-    })
 }
 
 #[derive(Debug, Error)]

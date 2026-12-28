@@ -84,6 +84,7 @@ impl SourceDbFragmentLimits {
 #[derive(Debug)]
 pub struct StagedProjectionPacks {
     pub chunks: Vec<BuiltProjectionPack>,
+    pub(crate) disposable_transport_rows: Option<u64>,
     pub report: ProjectionReport,
     pub fingerprint: crate::protocol::Sha256Digest,
     /// Only the one-time legacy-direct bridge requests this historical,
@@ -125,6 +126,7 @@ impl StagedProjectionPacks {
     ) -> Self {
         Self {
             chunks,
+            disposable_transport_rows: None,
             report,
             fingerprint,
             legacy_physical_fingerprint,
@@ -947,15 +949,19 @@ struct PackBuildJob {
 }
 
 impl PackBuildJob {
-    fn build(self, writer: &ProjectionPackWriter) -> PackBuildResult {
-        let request = ProjectionPackRequest {
+    fn request(&self) -> ProjectionPackRequest<'_> {
+        ProjectionPackRequest {
             pack_id: Uuid::new_v4(),
             snapshot_id: self.snapshot_id,
             ordinal: self.ordinal,
-            binding: self.binding,
+            binding: self.binding.clone(),
             sequence: self.sequence,
             snapshot: &self.snapshot,
-        };
+        }
+    }
+
+    fn build(self, writer: &ProjectionPackWriter) -> PackBuildResult {
+        let request = self.request();
         let built = if self.states.is_empty() && self.updates.is_empty() && !self.schema_2_1 {
             writer.write_full_snapshot(&request)
         } else {
@@ -1309,6 +1315,7 @@ pub(crate) struct PackSink<'a> {
     capture_only: bool,
     capture_state_only: bool,
     synchronous_pack_builds: bool,
+    disposable_transport_rows: Option<u64>,
     build_queue: Option<PackBuildQueue>,
     submitted_fragments: usize,
     written_fragments: usize,
@@ -1353,6 +1360,7 @@ impl<'a> PackSink<'a> {
             capture_only: false,
             capture_state_only: false,
             synchronous_pack_builds: false,
+            disposable_transport_rows: None,
             build_queue: None,
             submitted_fragments: 0,
             written_fragments: 0,
@@ -1420,6 +1428,17 @@ impl<'a> PackSink<'a> {
     pub(crate) fn with_synchronous_pack_builds(mut self) -> Self {
         self.synchronous_pack_builds = true;
         self
+    }
+
+    /// Bounded successors verify each full fragment but never install it.
+    pub(crate) fn discard_verified_fragments(mut self) -> Self {
+        self.synchronous_pack_builds = true;
+        self.disposable_transport_rows = Some(0);
+        self
+    }
+
+    pub(crate) fn disposable_transport_rows(&self) -> Option<u64> {
+        self.disposable_transport_rows
     }
 
     pub(crate) fn fingerprint(&self) -> Option<crate::protocol::Sha256Digest> {
@@ -1558,6 +1577,16 @@ impl<'a> PackSink<'a> {
             updates: updates.to_vec(),
             schema_2_1: self.schema_2_1,
         };
+        if let Some(total) = self.disposable_transport_rows {
+            let request = job.request();
+            let rows = self.writer.verify_disposable_full_snapshot_with_states_and_updates(
+                &request, &job.states, &job.updates,
+            )?;
+            self.disposable_transport_rows = Some(total.checked_add(rows)
+                .ok_or(crate::hub_pack::ProjectionPackError::ManifestTotalsOverflow)?);
+            self.accept_snapshot(job.snapshot, &job.updates, None)?;
+            return Ok(());
+        }
         if self.synchronous_pack_builds {
             self.accept_completed(job.build(self.writer))?;
             return Ok(());
