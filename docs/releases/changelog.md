@@ -474,6 +474,9 @@ With the direct owner sign-in and always-on recording on Linux:
   with `RUST_LOG`, the messages go to standard error.
 - The recorder check now notices edits to car or global settings without
   waiting for the next full history check.
+- When a drive ends at a position shared with a charge, the Hub rebuilds
+  the history if the live update cannot include that position. The open
+  charge stays out of the published history.
 - History import and Mac setup now require the [recorder 4.6.0
   schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
   The Hub can still verify history it published from earlier supported releases.
