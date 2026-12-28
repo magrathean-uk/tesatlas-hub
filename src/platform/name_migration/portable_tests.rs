@@ -92,6 +92,8 @@ fn migration_observes_the_configured_nested_catalogue_lock() {
 struct LateStop {
     loaded: bool,
     disabled: bool,
+    /// The label of the replacement, which an app with the current name disables.
+    current_disabled: bool,
     /// The stop request takes effect at once, as it does once the job can end.
     stops: bool,
     /// `launchctl bootout` gives up while the job is still ending.
@@ -103,8 +105,8 @@ impl Launchd for LateStop {
     fn loaded(&mut self, _: &str) -> io::Result<bool> {
         Ok(self.loaded)
     }
-    fn disabled(&mut self, _: &str, _: &str) -> io::Result<bool> {
-        Ok(self.disabled)
+    fn disabled(&mut self, _: &str, label: &str) -> io::Result<bool> {
+        Ok(if spelling::earlier(label).is_some() { self.current_disabled } else { self.disabled })
     }
     fn bootout(&mut self, _: &str) -> io::Result<()> {
         self.calls.push("bootout");
@@ -119,9 +121,13 @@ impl Launchd for LateStop {
         self.loaded = true;
         Ok(())
     }
-    fn disable(&mut self, _: &str) -> io::Result<()> {
+    fn disable(&mut self, service: &str) -> io::Result<()> {
         self.calls.push("disable");
-        self.disabled = true;
+        if spelling::earlier(service.rsplit('/').next().unwrap()).is_some() {
+            self.current_disabled = true;
+        } else {
+            self.disabled = true;
+        }
         Ok(())
     }
 }
@@ -201,18 +207,43 @@ fn migration_keeps_a_service_stopped_that_the_owner_disabled_after_the_wait() {
     }
 }
 
+/// launchd refuses to start a disabled label, so a start asked for here would
+/// fail at every attempt and the hand-over would never finish.
+#[test]
+fn migration_finishes_with_a_stopped_replacement_when_only_its_label_was_disabled_after_the_wait() {
+    for current_was_installed in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let (layout, folders, mut launchd) = running_installation(home.path());
+        if current_was_installed {
+            fs::write(layout.plist(&layout.label), b"current agent").unwrap();
+        }
+        stop_not_seen(&layout, &folders, &mut launchd);
+
+        launchd.loaded = false;
+        launchd.current_disabled = true;
+        let report = prepare(&layout, &mut launchd);
+        assert_eq!(finish(&layout, &report), 0, "current_was_installed: {current_was_installed}");
+        assert!(launchd.current_disabled && !launchd.loaded);
+        assert_eq!(fs::read(folders.current.join("history")).unwrap(), b"kept");
+        assert_eq!(prepare(&layout, &mut launchd).status, Status::Nothing);
+    }
+}
+
 #[test]
 fn migration_does_not_restart_a_service_the_owner_disabled_when_the_move_is_deferred() {
-    let home = tempfile::tempdir().unwrap();
-    let (layout, folders, mut launchd) = running_installation(home.path());
-    stop_not_seen(&layout, &folders, &mut launchd);
-    launchd.loaded = false;
-    launchd.disabled = true;
-    fs::create_dir(folders.earlier.join("data")).unwrap();
-    let lock = fs::File::create(folders.earlier.join(LIFETIME_LOCK)).unwrap();
-    flock(&lock, FlockOperation::LockExclusive).unwrap();
-    assert_eq!(prepare(&layout, &mut launchd).status, Status::Deferred);
-    assert!(launchd.calls.is_empty(), "{:?}", launchd.calls);
+    for current_label in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let (layout, folders, mut launchd) = running_installation(home.path());
+        stop_not_seen(&layout, &folders, &mut launchd);
+        launchd.loaded = false;
+        launchd.disabled = !current_label;
+        launchd.current_disabled = current_label;
+        fs::create_dir(folders.earlier.join("data")).unwrap();
+        let lock = fs::File::create(folders.earlier.join(LIFETIME_LOCK)).unwrap();
+        flock(&lock, FlockOperation::LockExclusive).unwrap();
+        assert_eq!(prepare(&layout, &mut launchd).status, Status::Deferred);
+        assert!(launchd.calls.is_empty(), "{:?}", launchd.calls);
+    }
 }
 
 #[test]

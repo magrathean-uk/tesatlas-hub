@@ -16,7 +16,8 @@
 //!    by the next attempt or the next launch. It is also kept while the
 //!    earlier service has been asked to stop and is still loaded: the stop may
 //!    finish later, and the next attempt must know that the Hub was running.
-//!    If the owner has disabled the service by then, it stays stopped.
+//!    If the owner has disabled the service by then, under either name, it
+//!    stays stopped.
 //! 2. The app writes the current LaunchAgent property list (its own writer),
 //!    then, if the earlier service was running, [`complete`] confirms that the
 //!    current one serves its configuration, starting it only when it does not
@@ -293,9 +294,12 @@ fn prepare_inner(layout: &Layout, launchd: &mut dyn Launchd) -> io::Result<Repor
 
     // The stop has finished, in this attempt or since an earlier one. The
     // app's Stop Hub disables the service, a late stop does not: a disabled
-    // one that is no longer loaded was stopped by the owner.
+    // one that is no longer loaded was stopped by the owner. An app with the
+    // current name disables the current label, which nothing here enables
+    // again: a start would be refused at every attempt.
     if note.stop_unfinished {
-        let disabled = earlier_plist && launchd.disabled(&layout.domain, &earlier_label)?;
+        let disabled = (earlier_plist && launchd.disabled(&layout.domain, &earlier_label)?)
+            || (!note.current_was_installed && launchd.disabled(&layout.domain, &layout.label)?);
         note.service_was_disabled = disabled;
         note.service_was_loaded = running || !disabled;
         note.stop_unfinished = false;
