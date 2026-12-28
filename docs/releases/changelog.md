@@ -15,6 +15,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
+- The Linux recording reserve now builds as its own module. Its size and the
+  rules for releasing disk space are unchanged.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
 
