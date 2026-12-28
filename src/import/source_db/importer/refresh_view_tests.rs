@@ -4,8 +4,9 @@
 // re-projects only those into the read model, from the checkpoint's own
 // snapshot, and commits the view and its basis atomically. Production takes
 // this path only for a history above the full path's row cap; these tests
-// lower that threshold to 0 so the small fixture exercises it too. Each test needs a
-// fresh disposable PostgreSQL fixture (`scripts/test-history-postgres.sh`); the
+// lower that threshold to 0 so the small fixture exercises it too. The bounded
+// short-history test uses the ordinary public path. Each test needs a fresh
+// disposable PostgreSQL fixture (`scripts/test-history-postgres.sh`); the
 // O(change) test needs its scale history.
 
 struct ViewFixture {
@@ -191,6 +192,70 @@ const VIEW_APPEND_DRIVE_AND_CHARGE: &str = "
         (id, charging_process_id, date, battery_level, charge_energy_added, charger_power, ideal_battery_range_km)
     VALUES (1403, 1202, '2026-12-01 12:24:00', 47, 0.0, 5, 188.0),
            (1404, 1202, '2026-12-01 13:24:00', 55, 4.5, 0, 220.0)";
+
+/// A short history uses the ordinary bounded capture, including when a
+/// checkpoint-only setting changes without changing the transport history.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn bounded_refresh_corrects_short_history_and_counts_the_full_settings_capture() {
+    async fn refresh(fixture: &ViewFixture, stop: tokio_util::sync::CancellationToken) -> Result<SourceDbImportReport, SourceDbImportError> {
+        refresh_selected_history(
+            &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+            fixture.vehicle, view_refresh_limits(), stop,
+        ).await
+    }
+    let mut fixture = Box::pin(view_fixture("bounded-short-correction")).await;
+    let (binding, basis) = fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("initial basis");
+    assert!(!fixture.store.import_seam_present(fixture.vehicle).unwrap());
+    assert!(!use_history_view(&fixture.store, &binding, &basis, view_refresh_limits().maximum_rows).unwrap());
+    let before = view_read_model(&fixture.store, fixture.vehicle);
+    assert_eq!(view_ids(&before, "drives"), [1101]);
+    assert_eq!(view_ids(&before, "charges"), [1201]);
+
+    fixture.change("correct the earlier drive", "UPDATE public.drives SET distance = 14.5 WHERE id = 1101 AND car_id = 101").await;
+    let correction = Box::pin(refresh(&fixture, tokio_util::sync::CancellationToken::new())).await.expect("correction");
+    assert!(!correction.skipped, "{correction:?}");
+    assert_eq!(correction.projected_rows, 1, "the successor carries the corrected drive: {correction:?}");
+    let corrected = Box::pin(fixture.assert_equals_fresh_import("corrected drive")).await;
+    assert_ne!(corrected["drives"], before["drives"]);
+    assert_eq!(corrected["charges"], before["charges"]);
+    let committed = fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap().expect("committed correction");
+    assert_eq!(fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("basis"), committed);
+
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopen after correction");
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), corrected);
+    let replay = Box::pin(refresh(&fixture, tokio_util::sync::CancellationToken::new())).await.expect("correction replay");
+    assert!(replay.skipped && replay.projected_rows == 0, "{replay:?}");
+
+    fixture.change("change only the checkpoint setting", "UPDATE public.car_settings SET usable_kwh_new = 73.51 WHERE id = 101").await;
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    let interrupted = Box::pin(refresh(&fixture, stop)).await;
+    assert!(matches!(interrupted, Err(SourceDbImportError::HistoryRefreshInterrupted)), "{interrupted:?}");
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), corrected);
+    assert_eq!(fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap().expect("last commit"), committed);
+
+    let settings = Box::pin(refresh(&fixture, tokio_util::sync::CancellationToken::new())).await.expect("settings retry");
+    let root = crate::private_tempdir().expect("fresh data root");
+    let fresh = HubStore::initialize(root.path().join("hub")).expect("fresh store");
+    let full = Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fresh, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )).await.expect("fresh full import");
+    assert!(settings.skipped, "the transport history is unchanged: {settings:?}");
+    assert!(full.import.projected_rows > correction.projected_rows, "the full capture includes unchanged history");
+    assert_eq!(settings.projected_rows, full.import.projected_rows, "the retry counts the full capture: {settings:?}");
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), view_read_model(&fresh, full.import.vehicle_id));
+    let settings_commit = fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap().expect("settings committed");
+    assert_ne!(settings_commit, committed);
+    assert_eq!(fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("settings basis"), settings_commit);
+
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopen after settings");
+    assert_eq!(fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap().expect("reopened checkpoint"), settings_commit);
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), view_read_model(&fresh, full.import.vehicle_id));
+    let replay = Box::pin(refresh(&fixture, tokio_util::sync::CancellationToken::new())).await.expect("settings replay");
+    assert!(replay.skipped && replay.projected_rows == 0, "{replay:?}");
+}
 
 /// Scale fixture (124,803 positions of car 101): a new drive and charge read
 /// the car's session rows, the related positions of the affected sessions and
