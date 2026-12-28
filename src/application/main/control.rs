@@ -85,8 +85,10 @@ async fn run_cli(cli: Cli) -> ExitCode {
     // Opt-in error reporting: a no-op unless built with the `sentry` feature
     // and TESATLAS_HUB_SENTRY_DSN is set.
     let _telemetry = tesatlas_hub::runtime::telemetry::init();
-    // The Mac app reads both streams of `status` through one pipe and decodes
-    // all of it, so `status` logs only when `RUST_LOG` asks.
+    // The Mac app reads both streams through one pipe for these reports.
+    #[cfg(unix)]
+    let quiet = matches!(&cli.command, Command::Status | Command::SourceCheck { .. });
+    #[cfg(not(unix))]
     let quiet = matches!(&cli.command, Command::Status);
     let filter = if dev::enabled() {
         EnvFilter::new("off")
@@ -97,11 +99,10 @@ async fn run_cli(cli: Cli) -> ExitCode {
     let logging = tracing_subscriber::fmt::layer()
         .with_ansi(std::io::stderr().is_terminal())
         .with_target(false);
-    // `preflight` and `status` answer with one JSON document on stdout, which
-    // the app and scripts decode; their log lines (an orphan keyring moved
-    // aside) go to stderr (NOW-FIX P2).
+    // These commands answer with one JSON document on stdout, which the app
+    // and scripts decode; their log lines go to stderr.
     #[cfg(unix)]
-    let json_answer = matches!(&cli.command, Command::Preflight { .. } | Command::Status);
+    let json_answer = quiet || matches!(&cli.command, Command::Preflight { .. });
     #[cfg(not(unix))]
     let json_answer = false;
     if json_answer || matches!(&cli.command,

@@ -470,6 +470,8 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Imports and history
 
+- `source-check` now prints its JSON report on its own. If you enable logging
+  with `RUST_LOG`, the messages go to standard error.
 - History import and Mac setup now require the [recorder 4.6.0
   schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
   The Hub can still verify history it published from earlier supported releases.

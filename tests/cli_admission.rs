@@ -186,9 +186,9 @@ impl Hub {
         self.run_at(&self.path("config.toml"), arguments, stdin, envs)
     }
 
-    /// [`Self::run_with`] with the configuration at `config`.
-    fn run_at(&self, config: &Path, arguments: &[&str], stdin: &[u8], envs: &[(&str, &Path)]) -> Output {
-        let mut child = Command::new(BIN)
+    fn command_at(&self, config: &Path, arguments: &[&str], envs: &[(&str, &Path)]) -> Command {
+        let mut command = Command::new(BIN);
+        command
             .arg("--config")
             .arg(config)
             .args(arguments)
@@ -205,9 +205,13 @@ impl Hub {
             .env("https_proxy", &self.endpoint.address)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("binary starts");
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// [`Self::run_with`] with the configuration at `config`.
+    fn run_at(&self, config: &Path, arguments: &[&str], stdin: &[u8], envs: &[(&str, &Path)]) -> Output {
+        let mut child = self.command_at(config, arguments, envs).spawn().expect("binary starts");
         {
             let mut input = child.stdin.take().expect("stdin");
             let _ = input.write_all(stdin);
@@ -1965,6 +1969,42 @@ fn explicit_healthcheck_leaves_moved_config_alone() {
         assert_eq!(fs::read(&config).unwrap(), contents);
         assert!(String::from_utf8_lossy(&result.stderr).contains("--ca-file must be absolute"));
     }
+    assert_eq!(hub.endpoint.connections(), 0);
+}
+
+#[test]
+fn source_check_json_stays_on_stdout_with_logging_and_the_old_alias() {
+    let hub = Hub::new();
+    let password = hub.secret("password");
+    fs::write(&password, b"fixture-password").expect("password fixture");
+    fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).expect("password mode");
+    // This listener drops each connection without reading or replying.
+    let recorder = CountingEndpoint::spawn();
+    let address = recorder.address.strip_prefix("http://").expect("loopback address");
+    let source = format!("postgresql://reader@{address}/sourcedb");
+    let old_verb = tesatlas_hub::runtime::legacy_names::DEPRECATED_VERB_SOURCE_CHECK;
+    for verb in ["source-check", old_verb] {
+        for level in [None, Some("info"), Some("off")] {
+            let arguments = [
+                verb, "--source", &source, "--car-id", "7", "--postgres-password-file", &password,
+                "--accept-schema-evidence",
+            ];
+            let mut command = hub.command_at(&hub.path("config.toml"), &arguments, &[]);
+            if let Some(level) = level { command.env("RUST_LOG", level); }
+            else { command.env_remove("RUST_LOG"); }
+            let output = command.output().expect("binary exits");
+            assert_eq!(output.status.code(), Some(1));
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("one JSON document on stdout");
+            assert_eq!(report["selectedCarId"], 7);
+            assert_eq!(report["status"], "unavailable");
+            assert_eq!(report["reasonCode"], "source_unavailable");
+            let diagnostic = stderr(&output);
+            assert_eq!(diagnostic.contains("read-only compatibility check"), level == Some("info"));
+            assert_eq!(diagnostic.contains("is deprecated; use source-check"), verb == old_verb);
+        }
+    }
+    assert!(!hub.data().exists());
     assert_eq!(hub.endpoint.connections(), 0);
 }
 
