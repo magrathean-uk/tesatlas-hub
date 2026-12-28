@@ -142,7 +142,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         checkboxWithTitle: HubL10n.text("hub.OnboardingWindowController.200.1857", fallback: "Use a local PostgreSQL snapshot (history only)"), target: nil, action: nil
     )
     let migrationVersionAcknowledgement = NSButton(
-        checkboxWithTitle: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import."),
+        checkboxWithTitle: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.6.0 or later and will not be updated during the import."),
         target: nil,
         action: nil
     )
@@ -1021,7 +1021,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     var localHistoryAcknowledgement: String {
         historyFirstRun
             ? HubL10n.text("hub.historySetup.acknowledgeSchema", fallback: "I agree to check the source schema before importing its history.")
-            : HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
+            : HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.6.0 or later and will not be updated during the import.")
     }
 
     var isPreviewConnectedMigration: Bool {

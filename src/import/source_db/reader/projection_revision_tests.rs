@@ -1000,6 +1000,13 @@ const LEDGER: &[Pin] = &[
             "The shared observation writer documents the case where a signal completes a stored Fleet message. Only the offline replay supplies a corrected odometer time for that case. The history reader, imported rows and their packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "ff56735f4d50b2741f631214a5d34339e3039f50fdc7e34a217c1d81e41b9016",
+        decision: Decision::NoOutputChange(
+            "The 4.6 recorder schema has its own fingerprint. Its nullable capacity setting changes refresh checks but adds no field to a published row. Existing history uses its original source revision and the same projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1127,6 +1134,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
+    "93b0906d3dc8836669478a273de6fd9a2cca5477468794516832fc5dfedf78fb",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

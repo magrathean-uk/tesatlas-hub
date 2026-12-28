@@ -1115,6 +1115,67 @@ fn replay_difference_reports_only_the_path() {
     assert!(first_difference(&expected, &expected, "").is_none());
 }
 
+/// Both nullable capacity values and the shared drive-end/charge position
+/// survive import, an unchanged refresh and a store reopen.
+#[test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
+    let server = Server::from_env();
+    server.runtime.block_on(async {
+        let owner = server.owner("source_fixture").await;
+        owner.batch_execute(
+            "UPDATE public.car_settings SET usable_kwh_new = CASE id WHEN 101 THEN 75.25 ELSE NULL END
+             WHERE id IN (101, 202)",
+        ).await.expect("set synthetic v4.6 capacities");
+        let rows = owner.query(
+            "SELECT c.id::bigint, s.usable_kwh_new::text, d.end_position_id::bigint, p.position_id::bigint
+             FROM public.cars c JOIN public.car_settings s ON s.id = c.settings_id
+             JOIN public.drives d ON d.car_id = c.id AND d.end_date IS NOT NULL
+             JOIN public.charging_processes p ON p.car_id = c.id AND p.end_date IS NOT NULL
+             WHERE c.id IN (101, 202) ORDER BY c.id", &[],
+        ).await.expect("fixture relationships");
+        assert_eq!(rows.len(), 2);
+        for (row, car, capacity, position) in [
+            (&rows[0], 101_i64, Some("75.25"), 1302_i64),
+            (&rows[1], 202_i64, None, 2302_i64),
+        ] {
+            assert_eq!(row.get::<_, i64>(0), car);
+            assert_eq!(row.get::<_, Option<String>>(1).as_deref(), capacity);
+            assert_eq!(row.get::<_, i64>(2), position);
+            assert_eq!(row.get::<_, i64>(3), position);
+        }
+        let migration = owner.query_one(
+            "SELECT count(*) FROM public.schema_migrations WHERE version = 20261208120000", &[],
+        ).await.expect("v4.6 migration");
+        assert_eq!(migration.get::<_, i64>(0), 1);
+    });
+
+    let mut hub = ReplayHub::new();
+    for car in [101_i64, 202] {
+        assert_eq!(hub.import_or_refresh(&server, car), "imported");
+        hub.outputs(&server, car, "imported", false);
+        verify_closed_history(&server, &hub, car);
+        let vehicle = hub.vehicles[&car];
+        let before = replay_read_model(&hub.store, vehicle);
+        for (kind, count) in [("drives", 1), ("positions", 2), ("charges", 1), ("charge_samples", 2)] {
+            assert_eq!(before[kind].as_array().expect("read model rows").len(), count, "car {car}: {kind}");
+        }
+        let mirror = hub.clients[&car].mirror.clone();
+        assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
+        hub.outputs(&server, car, "refresh skipped", false);
+        verify_closed_history(&server, &hub, car);
+        assert_eq!(hub.clients[&car].mirror, mirror);
+        assert_eq!(replay_read_model(&hub.store, vehicle), before);
+
+        hub.store = HubStore::initialize(hub.data()).expect("reopen Hub store");
+        assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
+        hub.outputs(&server, car, "refresh skipped", false);
+        verify_closed_history(&server, &hub, car);
+        assert_eq!(hub.clients[&car].mirror, mirror);
+        assert_eq!(replay_read_model(&hub.store, vehicle), before);
+    }
+}
+
 /// I9: the golden replay corpus. Each scenario's outputs equal its
 /// expected.json; TESATLAS_HUB_REPLAY_BLESS=1 writes them instead.
 #[test]

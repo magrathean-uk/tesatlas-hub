@@ -8,32 +8,27 @@
 //! validate their rows with this module, and only then use the fixed paginated
 //! projections below.
 //!
-//! The contract is pinned to the source database v4.5.0 tag revision
-//! `83652a688ef4ff2118572e9f48c49807e348453f` (108 migrations, newest
-//! `20261102130000`). It adds one migration to the v4.4.0 set; that migration
-//! creates the `terrain_elevation_queue` table, which the importer does not
-//! read, and changes none of the relations and enums read here
-//! (`docs/releases/source-schema-compatibility.md`). v4.5.0 also backfills
-//! elevation on ended drives and updates their ascent and descent, so a drive
-//! row can change after the Hub imported it. Database evidence proves only the
-//! v4.5-compatible schema, not the running app version.
-//! A source must match that migration high-water mark and complete ordered set.
-//! A newer migration, or a database reconstructed with a different migration
-//! history, is rejected until its schema delta has been reviewed.
+//! The contract is pinned to the source database v4.6.0 tag revision
+//! `accf75e5c9353f7a851e6cd1951e3abc841208c7` (109 migrations, newest
+//! `20261208120000`). Its one addition to the v4.5.0 set adds nullable
+//! `car_settings.usable_kwh_new` with type numeric(5,2). Database evidence
+//! proves the v4.6-compatible schema, not the running app version. A source
+//! must match the complete ordered set; unknown histories are rejected. The
+//! v4.5.0 elevation backfill can still change previously imported drive rows.
 
 use sha2::{Digest, Sha256};
 
-/// First source database migration version this adapter supports (the
-/// v4.5-compatible set). The adapter admits exactly one reviewed set, so an
-/// older v4.4-compatible source (newest migration `20261014120000`) is refused
-/// as a legacy migration.
-pub const MIN_SUPPORTED_MIGRATION: i64 = 20_261_102_130_000;
+/// The adapter admits exactly the reviewed v4.6-compatible set.
+pub const MIN_SUPPORTED_MIGRATION: i64 = 20_261_208_120_000;
 
-/// Last migration in the pinned v4.5.0 source tree.
+/// Last migration in the pinned v4.6.0 source tree.
 pub const MAX_VALIDATED_MIGRATION: i64 = MIN_SUPPORTED_MIGRATION;
 
-/// Immutable v4.5.0 source revision written by new imports.
-pub const SOURCE_DB_V4_SOURCE_REVISION: &str = "83652a688ef4ff2118572e9f48c49807e348453f";
+/// Immutable v4.6.0 source revision written by new imports.
+pub const SOURCE_DB_V4_SOURCE_REVISION: &str = "accf75e5c9353f7a851e6cd1951e3abc841208c7";
+
+/// Immutable v4.5.0 revision retained to verify existing artefacts.
+pub const SOURCE_DB_V4_5_SOURCE_REVISION: &str = "83652a688ef4ff2118572e9f48c49807e348453f";
 
 /// Immutable v4.4.0 revision retained to verify artefacts published before
 /// the v4.5.0 pin.
@@ -46,13 +41,13 @@ pub const SOURCE_DB_V4_2_SOURCE_REVISION: &str = "e8d24886f97f22469c2675f89be843
 pub const SOURCE_DB_V4_1_1_SOURCE_REVISION: &str = "d6c43bc8c48784da8f0b701945b80b20911b3d1a";
 
 /// Number of migrations in the pinned source revision.
-pub const SOURCE_DB_V4_MIGRATION_COUNT: usize = 108;
+pub const SOURCE_DB_V4_MIGRATION_COUNT: usize = 109;
 
 /// SHA-256 of the sorted, newline-delimited 14-digit migration versions in
 /// the pinned source revision. The exact list, not only its high-water mark, is
 /// part of the read-only source admission contract.
 pub const SOURCE_DB_V4_MIGRATION_SET_SHA256: &str =
-    "65c5af7596b2a550cccc03203be2825ef1ce892154e1dc2ed573ad0cbb9db3da";
+    "0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe";
 
 /// One reviewed source migration set: the immutable source revision together
 /// with the hash, count and newest version of its exact migration list.
@@ -94,13 +89,26 @@ impl ReviewedSourceSet {
     }
 }
 
-/// The v4.5.0 set: the only set source admission accepts.
+/// The v4.6.0 set: the only set source admission accepts.
 pub const CURRENT_REVIEWED_SOURCE_SET: ReviewedSourceSet = ReviewedSourceSet {
     source_revision: SOURCE_DB_V4_SOURCE_REVISION,
-    release: "4.5.0",
+    release: "4.6.0",
     migration_set_sha256: SOURCE_DB_V4_MIGRATION_SET_SHA256,
     migration_count: SOURCE_DB_V4_MIGRATION_COUNT,
     newest_migration: MAX_VALIDATED_MIGRATION,
+};
+
+/// Migration-set hash of the v4.5.0 revision.
+pub const SOURCE_DB_V4_5_MIGRATION_SET_SHA256: &str =
+    "65c5af7596b2a550cccc03203be2825ef1ce892154e1dc2ed573ad0cbb9db3da";
+
+/// The v4.5.0 set, retained to verify existing artefacts.
+pub const V4_5_REVIEWED_SOURCE_SET: ReviewedSourceSet = ReviewedSourceSet {
+    source_revision: SOURCE_DB_V4_5_SOURCE_REVISION,
+    release: "4.5.0",
+    migration_set_sha256: SOURCE_DB_V4_5_MIGRATION_SET_SHA256,
+    migration_count: 108,
+    newest_migration: 20_261_102_130_000,
 };
 
 /// Migration-set hash of the v4.4.0 revision (107 migrations, newest
@@ -142,8 +150,9 @@ pub const V4_1_1_REVIEWED_SOURCE_SET: ReviewedSourceSet = ReviewedSourceSet {
 };
 
 /// Every reviewed set, newest first.
-pub const REVIEWED_SOURCE_SETS: [ReviewedSourceSet; 4] = [
+pub const REVIEWED_SOURCE_SETS: [ReviewedSourceSet; 5] = [
     CURRENT_REVIEWED_SOURCE_SET,
+    V4_5_REVIEWED_SOURCE_SET,
     V4_4_REVIEWED_SOURCE_SET,
     V4_2_REVIEWED_SOURCE_SET,
     V4_1_1_REVIEWED_SOURCE_SET,
@@ -554,6 +563,12 @@ const CAR_SETTINGS_SOURCE_COLUMNS: &[PinnedSourceColumn] = &[
         value_type: ValueType::Boolean,
         nullable: false,
         format_type: "boolean",
+    },
+    PinnedSourceColumn {
+        name: "usable_kwh_new",
+        value_type: ValueType::Numeric,
+        nullable: true,
+        format_type: "numeric(5,2)",
     },
 ];
 

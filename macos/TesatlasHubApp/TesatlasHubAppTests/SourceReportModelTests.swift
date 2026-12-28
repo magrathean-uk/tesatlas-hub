@@ -19,7 +19,7 @@ final class SourceReportModelTests: XCTestCase {
     func testSourceCheckReportRecognisedFixtureAdmits() throws {
         let report = try XCTUnwrap(HubSourceCheckResult.parse(output(fixture("source-check-recognised")), historyOnly: true))
         XCTAssertEqual(report.schemaRecognised, true)
-        XCTAssertEqual(report.schemaSetLabel, "65c5af7596b2")
+        XCTAssertEqual(report.schemaSetLabel, "0123456789ab")
         XCTAssertEqual(report.recognitionKey, "hub.import.recognised")
         XCTAssertTrue(report.compatible)
         XCTAssertTrue(report.mayImport)
@@ -85,11 +85,15 @@ final class SourceReportModelTests: XCTestCase {
     }
 
     func testSourceCheckConfirmationRemainsRecognisedWithoutAdmission() throws {
-        var value = try fixture("source-check-recognised")
-        value["status"] = "confirmation_required"
-        let report = try XCTUnwrap(HubSourceCheckResult.parse(output(value), historyOnly: true))
-        XCTAssertEqual(report.schemaRecognised, true)
-        XCTAssertFalse(report.mayImport)
+        for reason in ["v4_6_version_unconfirmed", "v4_6_schema_acknowledgement_required"] {
+            var value = try fixture("source-check-recognised")
+            value["status"] = "confirmation_required"
+            value["reasonCode"] = reason
+            let report = try XCTUnwrap(HubSourceCheckResult.parse(output(value), historyOnly: true))
+            XCTAssertEqual(report.schemaRecognised, true)
+            XCTAssertEqual(report.reasonCode, reason)
+            XCTAssertFalse(report.mayImport)
+        }
     }
 
     func testSourceCheckUnknownComparisonRemainsUnknown() throws {
@@ -102,14 +106,14 @@ final class SourceReportModelTests: XCTestCase {
         XCTAssertFalse(report.mayImport)
     }
     /// Review REV-M03-T08 finding 3: only a report for the current reviewed
-    /// set (release 4.5.0) enables import; a report naming the earlier set
+    /// set (release 4.6.0) enables import; a report naming the earlier set
     /// does not, and a refusal of an earlier-set source keeps the producer's
-    /// guidance to update the source application to 4.5.0 first.
+    /// guidance to update the source application to 4.6.0 first.
     func testOnlyTheCurrentReviewedSetEnablesImport() throws {
         let current = try fixture("source-check-recognised")
         XCTAssertEqual(current["reasonCode"] as? String, HubSourceCheckResult.compatibleReasonCode)
         XCTAssertEqual(current["requiredVersion"] as? String, HubSourceCheckResult.requiredSourceRelease)
-        XCTAssertEqual(HubSourceCheckResult.requiredSourceRelease, "4.5.0")
+        XCTAssertEqual(HubSourceCheckResult.requiredSourceRelease, "4.6.0")
         XCTAssertTrue(try XCTUnwrap(HubSourceCheckResult.parse(output(current), historyOnly: true)).mayImport)
 
         var earlier = current
@@ -124,9 +128,21 @@ final class SourceReportModelTests: XCTestCase {
         v4_4Release["requiredVersion"] = "4.4.0"
         XCTAssertFalse(try XCTUnwrap(HubSourceCheckResult.parse(output(v4_4Release), historyOnly: true)).mayImport)
 
+        var staleSuccess = current
+        staleSuccess["reasonCode"] = "v4_5_compatible_schema"
+        staleSuccess["requiredVersion"] = "4.5.0"
+        let staleReport = try XCTUnwrap(HubSourceCheckResult.parse(output(staleSuccess), historyOnly: true))
+        XCTAssertEqual(staleReport.schemaRecognised, true)
+        XCTAssertFalse(staleReport.mayImport)
+        staleSuccess["requiredVersion"] = "4.6.0"
+        XCTAssertFalse(try XCTUnwrap(HubSourceCheckResult.parse(output(staleSuccess), historyOnly: true)).mayImport)
+        staleSuccess["reasonCode"] = HubSourceCheckResult.compatibleReasonCode
+        staleSuccess["requiredVersion"] = "4.5.0"
+        XCTAssertFalse(try XCTUnwrap(HubSourceCheckResult.parse(output(staleSuccess), historyOnly: true)).mayImport)
+
         var refused = try fixture("source-check-not-recognised")
-        let guidance = "This source database has the earlier reviewed schema. Back up the source application, update it to release 4.5.0 or newer, start it once and let its migrations finish, then retry."
-        refused["reasonCode"] = "older_than_v4_5_compatible_schema"
+        let guidance = "This source database has the earlier reviewed schema. Back up the source application, update it to release 4.6.0 or newer, start it once and let its migrations finish, then retry."
+        refused["reasonCode"] = "older_than_v4_6_compatible_schema"
         refused["observedMigrationVersion"] = 20260808090000
         refused["guidance"] = guidance
         let report = try XCTUnwrap(HubSourceCheckResult.fromCommandResult(
@@ -134,13 +150,13 @@ final class SourceReportModelTests: XCTestCase {
         XCTAssertFalse(report.mayImport)
         XCTAssertEqual(report.schemaRecognised, false)
         XCTAssertEqual(report.message, guidance)
-        XCTAssertEqual(report.requiredVersion, "4.5.0")
+        XCTAssertEqual(report.requiredVersion, "4.6.0")
     }
 
     func testRecognisedReportShowsTheSchemaSetLabel() throws {
         let value = try fixture("source-check-recognised")
         let report = try XCTUnwrap(HubSourceCheckResult.parse(output(value), historyOnly: true))
-        XCTAssertTrue(report.recognitionTitle.contains("65c5af7596b2"))
+        XCTAssertTrue(report.recognitionTitle.contains("0123456789ab"))
         XCTAssertFalse(report.recognitionTitle.contains("%1$@"))
     }
 

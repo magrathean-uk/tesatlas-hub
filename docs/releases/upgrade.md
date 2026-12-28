@@ -1,5 +1,21 @@
 # Upgrade and rollback
 
+## Recorder 4.6.0 history
+
+The current Hub admits the reviewed 4.6.0 recorder schema for new reads.
+Earlier signed history and legacy tuples remain verifiable. The nullable
+`car_settings.usable_kwh_new` value affects the history basis and checkpoint,
+but is outside published schema 2.2 rows. One position may serve multiple
+drive or charge boundary references. See
+[Source schema compatibility](source-schema-compatibility.md) before updating
+the recorder again.
+
+If a history publication is interrupted, preserve the existing history and
+retry the import after the Hub restarts. Keep the previous bundle or package and
+its verified backup. For rollback, restore the matching backup with the earlier
+build as described below. An earlier build may refuse the 4.6.0 source schema,
+so check its supported recorder schema before attempting another import.
+
 ## Mac history-only bundle
 
 Keep the previous bundle and verify an encrypted generation before replacing it.

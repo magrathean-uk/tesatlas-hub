@@ -470,6 +470,11 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Imports and history
 
+- History import and Mac setup now require the [recorder 4.6.0
+  schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
+  The Hub can still verify history it published from earlier supported releases.
+  The new battery capacity setting participates in refresh checks and stays
+  out of the existing schema 2.2 packs.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.
