@@ -73,7 +73,7 @@ LEGACY_RUST_LINE_LIMITS = {"src/api/server/tests.rs": 3_200}
 # Lower the two larger limits as responsibilities leave for modules of their own.
 MAX_RUST_MODULE_LINES = 15_000
 LEGACY_RUST_MODULE_LIMITS = {
-    "src/storage/db.rs": 63_000,
+    "src/storage/db.rs": 62_850,
     "src/collection/collector.rs": 30_000,
 }
 RUST_INCLUDE_RE = re.compile(r'^\s*include!\("([^"]+\.rs)"\);', re.MULTILINE)
