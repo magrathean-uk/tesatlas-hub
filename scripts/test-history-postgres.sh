@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Runs the Hub's import and refresh tests that need a recorder database: every test under
 # src/import/source_db marked #[ignore = "needs the disposable ... PostgreSQL fixture ..."],
-# including the golden replay corpus and physical capture.
+# including the golden replay corpus, native imports and physical capture.
 #
 #   scripts/test-history-postgres.sh [PART_OF_A_TEST_NAME]
 #   scripts/test-history-postgres.sh --find-postgres    # print the server tools it would use, and stop
@@ -57,8 +57,8 @@ python3 -IB "$fixture/generate-schema.py" "$root" > "$work/schema.sql" \
 cmp -s "$work/schema.sql" "$fixture/schema.sql" \
     || die "schema.sql differs from the reader contract. See fixtures/history-recorder/README.md before regenerating it."
 
-# The marked tests: "two-car", "scale", "replay" or "physical", then the function name. The
-# marker says which database the test expects, so a new test joins this run by its marker alone.
+# The marker selects the two-car, scale, replay, physical or native template.
+# A test joins the run by its marker alone.
 marker='#\[ignore = "needs the disposable .*PostgreSQL fixture'
 source_files=$(grep -rlE "$marker" "$root/src/import/source_db") || die "no test is marked for this fixture"
 printf '%s\n' "$source_files" | while IFS= read -r file; do
@@ -68,6 +68,7 @@ printf '%s\n' "$source_files" | while IFS= read -r file; do
             if (/with the scale history/) kind = "scale"
             if (/fixture server/) kind = "replay"
             if (/with the empty physical schema/) kind = "physical"
+            if (/with the native corpus/) kind = "native"
             next
         }
         kind != "" && /^[[:space:]]*(pub(\([a-z]+\))? )?(async )?fn / {
@@ -111,27 +112,42 @@ owner() { # DATABASE [psql argument...]
     local database=$1; shift
     PGOPTIONS='-c client_min_messages=warning' "$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -U fixture_owner -d "$database" "$@"
 }
-# The seeds insist on a database called "recorder". It is copied once without the scale data and
-# then becomes the scale database itself. The tests know the reader as fixture_reader.
+# The seeds insist on a database called "recorder". The tests know the reader as fixture_reader.
 owner postgres -c 'CREATE DATABASE recorder'
 owner recorder -f "$fixture/schema.sql"
 sed 's/tesatlas_reader/fixture_reader/g' "$fixture/reader-role.sql" | owner recorder
+owner recorder <<'SQL'
+ALTER ROLE fixture_reader PASSWORD 'fixture-password';
+SQL
+printf '%s\n' 'fixture-password' > "$work/reader-password"
 if grep -q '^physical ' "$work/tests"; then
     owner postgres -c 'CREATE DATABASE physical TEMPLATE recorder'
     owner physical -c 'TRUNCATE public.schema_migrations'
 fi
-owner recorder -f "$fixture/two-car.sql"
-owner recorder -c "ALTER ROLE fixture_reader PASSWORD 'fixture-password'" -c 'VACUUM ANALYZE'
-owner postgres -c 'CREATE DATABASE two_car TEMPLATE recorder'
-owner recorder -f "$fixture/scale.sql" -c 'VACUUM ANALYZE'
+if grep -q '^native ' "$work/tests"; then
+    owner postgres -c 'CREATE DATABASE empty_history TEMPLATE recorder'
+    owner recorder -f "$fixture/native-corpus.sql" -c 'VACUUM ANALYZE'
+    owner postgres -c 'ALTER DATABASE recorder RENAME TO native_history' \
+        -c 'ALTER DATABASE empty_history RENAME TO recorder'
+fi
+if grep -qE '^(two-car|replay|scale) ' "$work/tests"; then
+    owner recorder -f "$fixture/two-car.sql" -c 'VACUUM ANALYZE'
+    owner postgres -c 'CREATE DATABASE two_car TEMPLATE recorder'
+fi
+if grep -q '^scale ' "$work/tests"; then
+    owner recorder -f "$fixture/scale.sql" -c 'VACUUM ANALYZE'
+fi
 
 export TESATLAS_HUB_W07_TEST_SOURCE="postgresql://fixture_reader@127.0.0.1:$port/source_fixture"
 export TESATLAS_HUB_W07_TEST_SOCKET="$socket"
+export TESATLAS_HUB_TEST_POSTGRES_URL="$TESATLAS_HUB_W07_TEST_SOURCE"
+export TESATLAS_HUB_TEST_POSTGRES_PASSWORD_FILE="$work/reader-password"
+unset TESATLAS_HUB_TEST_POSTGRES_CREDENTIALS_DIRECTORY
 echo "test-history-postgres: $expected of $marked marked tests"
 passed=0
 failed=
 while read -r kind path <&3; do
-    case $kind in scale) template=recorder ;; physical) template=physical ;; *) template=two_car ;; esac
+    case $kind in scale) template=recorder ;; physical) template=physical ;; native) template=native_history ;; *) template=two_car ;; esac
     owner postgres -c 'DROP DATABASE IF EXISTS source_fixture WITH (FORCE)' \
         -c "CREATE DATABASE source_fixture TEMPLATE $template"
     status=0
