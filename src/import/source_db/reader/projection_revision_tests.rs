@@ -1000,6 +1000,13 @@ const LEDGER: &[Pin] = &[
             "The shared observation writer documents the case where a signal completes a stored Fleet message. Only the offline replay supplies a corrected odometer time for that case. The history reader, imported rows and their packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "dcec06d974a68404f14aed5d775c06c5434f7204b0ec4ec712685ba2ff32a9a8",
+        decision: Decision::NoOutputChange(
+            "The route backfill reads the drives in another order: one over the limit for one drive comes after the others. The rows read for a drive, their projection, the stored route and the packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1127,6 +1134,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
+    "5c08ebd9c3695f517796fc6ac43e50c38fd4464866f8031d80f585fc7bba2869",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

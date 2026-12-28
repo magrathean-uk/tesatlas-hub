@@ -361,6 +361,8 @@ pub struct HubStore {
     stream_audit_failed_cars: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// What a refresh still owes this store, kept past the run that owed it.
     refresh_memory: std::sync::Arc<refresh_memory::RefreshMemory>,
+    /// Drives too large for the route backfill, longest unread first.
+    oversized_routes: OversizedRoutes,
     #[cfg(target_os = "linux")]
     recording_space: Option<std::sync::Arc<std::sync::Mutex<RecordingSpace>>>,
     #[cfg(test)]

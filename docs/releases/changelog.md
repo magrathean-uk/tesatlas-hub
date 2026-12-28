@@ -501,6 +501,10 @@ With the direct owner sign-in and always-on recording on Linux:
   repaired yet.
 - `status` counts the rows that a history refresh left out because a figure is missing,
   in `historyFreshness.rowsLeftOut`.
+- An imported drive with more than 500,000 positions no longer keeps older drives
+  without their positions. The Hub leaves such a drive for last and reads it again
+  later, in case the source was corrected. Until then its positions still answer
+  `503 service_unavailable`.
 
 ### Backups
 

@@ -491,3 +491,153 @@ async fn a_rebuild_after_a_tail_refresh_preserves_the_unchanged_neighbour_of_an_
     publish().await;
     fixture.assert_route_pending(1101);
 }
+
+impl ViewFixture {
+    /// The store as a restarted Hub opens it, with nothing held in memory.
+    fn restart(&mut self) {
+        self.store = HubStore::initialize(self._root.path().join("hub")).expect("reopened store");
+    }
+
+    async fn backfill_pass(&self, bounds: RouteBackfillBounds) -> u64 {
+        backfill_drive_routes_within(
+            &self.store, &self.source, &self.password, &self.request, self.vehicle, view_refresh_limits(),
+            &tokio_util::sync::CancellationToken::new(), bounds,
+        )
+        .await
+    }
+
+    fn missing_routes(&self) -> Vec<i64> {
+        self.store.drive_ids_missing_route(self.vehicle, u32::MAX).expect("missing routes")
+    }
+}
+
+/// One drive a single position over the limit for one drive no longer keeps
+/// the older one from its route. The bounds are the service's, by a thousand.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_drive_over_the_backfill_limit_leaves_the_older_one_its_route() {
+    let bounds = RouteBackfillBounds {
+        positions: ROUTE_BACKFILL_POSITIONS / 1_000,
+        batch_positions: ROUTE_BACKFILL_BATCH_POSITIONS / 1_000,
+        single_drive_positions: ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS / 1_000,
+        ..ROUTE_BACKFILL_BOUNDS
+    };
+    // 1102 ends with 501 positions.
+    let fixture = view_fixture_of(
+        "route-oversized",
+        "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         SELECT 10000 + n, 101, 1102, timestamp '2026-12-01 12:10:00' + n * interval '100 milliseconds',
+                -38.021, -15.003, 120.0 + n * 0.01
+           FROM generate_series(1, 500) AS n;
+         UPDATE public.drives SET end_date = '2026-12-01 12:10:50', end_position_id = 10500,
+             end_km = 125.0, distance = 5.0, duration_min = 1
+         WHERE id = 1102",
+    )
+    .await;
+    assert_eq!(fixture.missing_routes(), [1102, 1101]);
+    for stored in [1, 0] {
+        assert_eq!(fixture.backfill_pass(bounds).await, stored);
+        assert_eq!(fixture.missing_routes(), [1102]);
+        fixture.assert_route_pending(1102);
+        assert_eq!(fixture.served_route(1101).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
+    }
+    assert!(fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+}
+
+/// Five oversized drives, more than one pass may read, above a history of
+/// many batches, with small bounds. No pass stores a part of a route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_own() {
+    const OVERSIZED: [i64; 5] = [1_011_040, 1_011_039, 1_011_038, 1_011_037, 1_011_036];
+    // A batch of the fixture's drives holds 64 * 120 positions. An oversized
+    // drive, of 10,001, costs a batch and itself, so one pass reads two.
+    let bounds = RouteBackfillBounds {
+        positions: 36_000, batch_positions: 8_000, single_drive_positions: 10_000, ..ROUTE_BACKFILL_BOUNDS
+    };
+    let mut fixture = view_fixture_of(
+        "route-oversized-many",
+        "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         SELECT 200000000 + (drive.id - 1011036) * 10000 + n, 101, drive.id,
+                drive.start_date + n * interval '100 milliseconds', -38.012, -15.003, drive.start_km + n * 0.001
+           FROM public.drives AS drive CROSS JOIN generate_series(1, 9881) AS n
+          WHERE drive.id BETWEEN 1011036 AND 1011040",
+    )
+    .await;
+    let all = fixture.missing_routes();
+    assert!(all.len() > 1_000 && all.starts_with(&OVERSIZED), "{:?}", &all[..6]);
+    let next = |fixture: &ViewFixture| fixture.store.next_drive_routes_to_read(fixture.vehicle, 1, true).unwrap();
+
+    // Bounds that are used up, and a stop, end a pass before its first read.
+    assert_eq!(fixture.backfill_pass(RouteBackfillBounds { deadline: std::time::Duration::ZERO, ..bounds }).await, 0);
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    let stopped = backfill_drive_routes_within(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        &stop, bounds,
+    )
+    .await;
+    assert_eq!((stopped, next(&fixture)), (0, vec![OVERSIZED[0]]));
+
+    // The first pass finds two and has read enough. A restart forgets them.
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(next(&fixture), [OVERSIZED[2]]);
+    fixture.restart();
+    assert_eq!(next(&fixture), [OVERSIZED[0]]);
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(next(&fixture), [OVERSIZED[4]]);
+
+    let mut stored = 0;
+    let mut passes = 0;
+    while fixture.missing_routes().len() > OVERSIZED.len() {
+        let pass = fixture.backfill_pass(bounds).await;
+        assert!((1..=320).contains(&pass), "each pass gets on, within its bounds: {pass}");
+        stored += pass;
+        passes += 1;
+        assert!(passes <= 10, "{stored} routes in {passes} passes");
+    }
+    assert_eq!(fixture.missing_routes(), OVERSIZED);
+    assert_eq!(stored, (all.len() - OVERSIZED.len()) as u64);
+    let source = fixture.source_routes().await;
+    let served = |fixture: &ViewFixture, drive| {
+        fixture.served_route(drive).iter().map(|row| row.position.id).collect::<Vec<_>>()
+    };
+    for drive in &all[OVERSIZED.len()..] {
+        assert_eq!(served(&fixture, *drive), source[drive], "drive {drive}");
+    }
+
+    // Only oversized drives are left: one of them for each pass, in turn.
+    let mut turns = Vec::new();
+    for _ in 0..=OVERSIZED.len() {
+        turns.extend(next(&fixture));
+        assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    }
+    assert_eq!(turns.first(), turns.last(), "{turns:?}");
+    turns.sort_unstable_by(|a, b| b.cmp(a));
+    turns.dedup();
+    assert_eq!(turns, OVERSIZED);
+    for drive in OVERSIZED {
+        fixture.assert_route_pending(drive);
+    }
+
+    // The source is corrected: the drive gets its whole route on its turn.
+    let corrected = OVERSIZED[2];
+    fixture.change("correct one", "DELETE FROM public.positions WHERE id >= 200000000 AND drive_id = 1011038").await;
+    let mut stored = 0;
+    for _ in 0..OVERSIZED.len() {
+        stored += fixture.backfill_pass(bounds).await;
+    }
+    assert_eq!(stored, 1);
+    assert_eq!(served(&fixture, corrected), fixture.source_routes().await[&corrected]);
+    assert_eq!(served(&fixture, corrected).len(), 120);
+    let left = [OVERSIZED[0], OVERSIZED[1], OVERSIZED[3], OVERSIZED[4]];
+    assert_eq!(fixture.missing_routes(), left);
+
+    // After a restart too they stay pending and nothing stored is lost.
+    let totals = fixture.store.drive_route_totals(fixture.vehicle).unwrap();
+    fixture.restart();
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(fixture.missing_routes(), left);
+    assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), totals);
+}
