@@ -43,6 +43,11 @@ The other relevant codes are `v4_6_version_unconfirmed` and
 `v4_6_schema_acknowledgement_required`. Only the current reviewed set is
 admitted for new reads.
 
+`versionAcknowledged` records whether the user accepted schema evidence.
+`applicationVersionStatus` is `unknown` for history-only checks and for checks
+without confirmation. It is `operator-acknowledged` only when the user accepts
+the evidence for a full migration. Neither field detects the running release.
+
 Mac setup also checks that `schemaSetLabel` is `0861c6d541fd`, the first twelve
 hexadecimal digits of the migration set digest. This keeps the setup report
 consistent with the Hub. The reader still checks the full set at import.
