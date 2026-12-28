@@ -505,6 +505,8 @@ With the direct owner sign-in and always-on recording on Linux:
   without their positions. The Hub leaves such a drive for last and reads it again
   later, in case the source was corrected. Until then its positions still answer
   `503 service_unavailable`.
+- When the Hub retries a smaller group of routes, it now counts the positions
+  already read from the discarded batch towards that refresh's budget.
 
 ### Backups
 

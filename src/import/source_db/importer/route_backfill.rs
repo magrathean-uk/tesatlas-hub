@@ -170,7 +170,7 @@ async fn backfill_drive_routes_within(
                     read += dropped + bounds.single_drive_positions;
                     continue;
                 };
-                read += routes.iter().map(|(_, route)| route.len()).sum::<usize>().max(1);
+                read += dropped + routes.iter().map(|(_, route)| route.len()).sum::<usize>().max(1);
                 let gate = store.acquire_publication_gate().await?;
                 let stored = store.commit_drive_routes(&gate, vehicle_id, &routes)?;
                 written += stored;
