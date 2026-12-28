@@ -265,13 +265,13 @@ recorder handover before starting it again. Removing the mode key (or setting
   when import admission records a handback the store lacks, and when a
   restored store whose window was left open is sealed with no window open on
   this host. If that seal cannot be written when the service starts, Hub tries
-  it again while no window is open and withholds the prepared history that
-  depends on it. Until it succeeds, `window open` answers `handback_pending`
-  without using the grant, and a window already Pending does not start. An
-  always-on Hub tries it only at its start. A window that is still open closes
-  nothing. A local write already under way may finish after the handback (see
-  the sign-in notes below); a session it opens is taken up when the next window
-  opens.
+  it again while no window is Pending or open, and before a Pending window
+  starts, and withholds the prepared history that depends on it. Until it
+  succeeds, `window open` answers `handback_pending` without using the grant,
+  and a window already Pending does not start. An always-on Hub tries it only at
+  its start. A window that is still open closes nothing. A local write already
+  under way may finish after the handback (see the sign-in notes below); a
+  session it opens is taken up when the next window opens.
 
 ## Issuer key custody
 

@@ -21,6 +21,7 @@ use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
     coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
+    seal_restored_windows_before_start,
     lineage_publication_probe, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
     seal_always_on_coverage, store_holds_login,
 };
@@ -1359,7 +1360,7 @@ impl WindowController {
             };
             let open = open_coverage_windows(&connection)?;
             // A stop between a Pending window's coverage row and its ledger
-            // line leaves that row open: it is this host's own.
+            // line leaves that row open: it is this host's own, and is kept.
             let own = pending_window(&inner.state).filter(|own| open.contains(own));
             let restored = restored_windows(&open, own.as_ref(), ledger);
             if restored.is_empty() {
@@ -1371,7 +1372,7 @@ impl WindowController {
             if !write_ledger_handbacks(&dir, ledger) {
                 return Ok(false);
             }
-            seal_restored_open_windows(
+            seal_restored_windows_before_start(
                 &connection,
                 own.as_ref().map(|(seq, digest)| (*seq, digest.as_str())),
             )?;

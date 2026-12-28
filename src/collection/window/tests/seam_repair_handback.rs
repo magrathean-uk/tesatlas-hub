@@ -13,9 +13,7 @@ use super::import_seam_coverage::{
     controller_at, coverage_row, data_dir, home, raw, restore_elsewhere, store_with_vehicles,
 };
 use super::support::*;
-use crate::collection::window::{
-    CloseReason, EgressGate, NoHighWater, Phase, Refusal, WindowConfig, WindowController, WindowDeps,
-};
+use crate::collection::window::{CloseReason, Phase, Refusal, WindowController};
 use crate::db::hub_ids::HUB_ID_BASE;
 use crate::db::{HubStore, LifecycleCommit};
 use crate::runtime::operator::admission::admit_import;
@@ -442,15 +440,18 @@ fn seam_repair_handback_unsealed_restore_refuses_a_new_window() {
 }
 
 /// A store restored in place under this host's Pending grant: another host's
-/// window 40, open, with a drive in it.
-fn restore_under_pending(rig: &Rig) -> (WindowController, HubStore, String, String, (i64, i64)) {
+/// window 40, open, with a drive or a charge in it.
+fn restore_under_pending(
+    rig: &Rig,
+    drive: bool,
+) -> (WindowController, HubStore, String, String, (i64, i64)) {
     let hub = rig.trusted_hub();
     let (store, vehicle, other) = store_with_vehicles(rig);
     assert_eq!(hub.open(&rig.grant(600, 600)).unwrap().phase, Phase::Pending);
     let connection = store.open().unwrap();
     crate::db::record_coverage_open(&connection, 40, "another-host", (T0 - 600) * SECOND).unwrap();
     let first_ms = (T0 - 540) * SECOND;
-    let last_ms = collect_open_session(&store, &vehicle, true, first_ms);
+    let last_ms = collect_open_session(&store, &vehicle, drive, first_ms);
     (hub, store, vehicle, other, (first_ms, last_ms))
 }
 
@@ -460,7 +461,7 @@ fn restore_under_pending(rig: &Rig) -> (WindowController, HubStore, String, Stri
 fn seam_repair_handback_pending_grant_waits_for_the_restore_seal() {
     for opens in [true, false] {
         let rig = Rig::new();
-        let (hub, store, vehicle, other, (first_ms, last_ms)) = restore_under_pending(&rig);
+        let (hub, store, vehicle, other, (first_ms, last_ms)) = restore_under_pending(&rig, true);
         drop(hub);
         let connection = store.open().unwrap();
         refuse_restore_seal(&data_dir(&rig));
@@ -496,25 +497,44 @@ fn seam_repair_handback_pending_grant_waits_for_the_restore_seal() {
 }
 
 /// #477: a stop between a window's coverage row and its ledger line leaves
-/// the Pending window's own row open. The restore's seal passes it by, and the
-/// window still hands it back.
+/// the Pending window's own row open. The restore's seal keeps that row, and
+/// still closes the restored session before the window opens: the window then
+/// takes up only its own, and hands its row back.
 #[test]
 fn seam_repair_handback_restore_seal_keeps_the_pending_windows_own_row() {
-    let rig = Rig::new();
-    let (hub, store, vehicle, _, (first_ms, last_ms)) = restore_under_pending(&rig);
-    let digest = hub.status().grant_digest.unwrap();
-    drop(hub);
-    let connection = store.open().unwrap();
-    crate::db::record_coverage_open(&connection, 1, &digest, (T0 + 600) * SECOND).unwrap();
-    let (hub, _) = rig.start_hub();
-    rig.clock.advance(605);
-    assert_eq!(hub.tick().unwrap(), Phase::Open);
-    assert_eq!(coverage_row(&connection, 40).0, "restore");
-    assert_eq!(coverage_row(&connection, 1).0, "open");
-    hub.close(CloseReason::OperatorClose);
-    hub.finish_close().unwrap().expect("a handback");
-    assert_eq!(coverage_row(&connection, 1).0, "handback");
-    assert_eq!(closed(&connection, &vehicle, true), expected(first_ms, last_ms));
+    for drive in [true, false] {
+        let rig = Rig::new();
+        let (hub, store, vehicle, other, (first_ms, last_ms)) = restore_under_pending(&rig, drive);
+        let digest = hub.status().grant_digest.unwrap();
+        drop(hub);
+        rig.clock.advance(600);
+        let connection = store.open().unwrap();
+        crate::db::record_coverage_open(&connection, 1, &digest, (T0 + 600) * SECOND).unwrap();
+        let (hub, _) = rig.start_hub();
+        assert_eq!(hub.status().phase, Phase::Pending);
+        assert_eq!(closed(&connection, &vehicle, drive), still_open());
+
+        rig.clock.advance(5);
+        assert_eq!(hub.tick().unwrap(), Phase::Open);
+        assert_eq!(coverage_row(&connection, 40).0, "restore");
+        assert_eq!(coverage_row(&connection, 1).0, "open");
+        assert_eq!(
+            closed(&connection, &vehicle, drive),
+            expected(first_ms, last_ms),
+            "drive {drive}: closed before the window collects"
+        );
+
+        collect_open_session(&store, &other, !drive, (T0 + 620) * SECOND);
+        rig.clock.advance(120);
+        assert!(!supervise(&hub));
+        assert_eq!(closed(&connection, &other, !drive), still_open());
+        hub.close(CloseReason::OperatorClose);
+        hub.finish_close().unwrap().expect("a handback");
+        assert_eq!(coverage_row(&connection, 1).0, "handback");
+        drop(hub);
+        let (_again, _) = rig.start_hub();
+        assert_eq!(closed(&connection, &vehicle, drive), expected(first_ms, last_ms));
+    }
 }
 
 /// #477: always-on collection may have a session open by the time a retry
@@ -522,6 +542,8 @@ fn seam_repair_handback_restore_seal_keeps_the_pending_windows_own_row() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn seam_repair_handback_always_on_does_not_retry_the_restore_seal() {
+    use crate::collection::window::{EgressGate, NoHighWater, WindowConfig, WindowDeps};
+
     let rig = Rig::new();
     let hub = rig.trusted_hub();
     let (store, vehicle, _) = store_with_vehicles(&rig);
