@@ -100,10 +100,18 @@ impl DrivePageReader {
 
 impl DrivePageConnection<'_> {
     /// Keep the connection for the next page, once this one's transaction has
-    /// ended. When another page has already left one, this one is closed.
+    /// ended. When another page has already left one, this one is closed, after
+    /// the lock is released so that no other page waits for the close.
     pub(super) fn keep(self) {
-        if let Some(file) = self.file {
-            self.reader.idle().get_or_insert((file, self.connection));
+        let Some(file) = self.file else {
+            return;
+        };
+        let mut idle = self.reader.idle();
+        if idle.is_none() {
+            *idle = Some((file, self.connection));
+        } else {
+            drop(idle);
+            drop(self.connection);
         }
     }
 }

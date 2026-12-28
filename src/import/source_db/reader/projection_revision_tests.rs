@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "A test build can keep the read-only connection of a public drive page for the next page (issue #466). The shipped page still opens its own. Nothing is written, and the reading of recorder history, its projection and the packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "317cc4c1bc0f6a57de7a7dc6d381785daebf562a6882263a03dc225e98f16f0f",
+        decision: Decision::NoOutputChange(
+            "The test-only drive page reader closes a spare connection after it releases its lock (issue #466). The shipped page, the history reader, its projection and the packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "01a22fdf8eb7e6c9a4bdaccd2d69473db87a0bde8cd74cc1a52a80ddd7bf9d8c",
+    "7f0b0506701deb51030e94e068d443595322b242c44f037aec3cdc3f740a0420",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
