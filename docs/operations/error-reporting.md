@@ -13,7 +13,7 @@ Both steps are needed. Without the feature the variable is ignored; with the fea
 
 A build with the feature says once at the start of `serve` whether reporting works: `error reporting is active`, or a warning that the address in the variable is not valid. The address itself is never logged. Check this line after a change: a monitor that has never received a check-in cannot tell you that the Hub stopped.
 
-Panic reports take their function names from the symbols that `cargo build` leaves in the program. Do not strip a build with this feature, and do not add the feature to the `Dockerfile`, which strips the program it ships.
+Panic reports take their function names from the symbol table that `cargo build` leaves in the program. `scripts/build-deb.sh` and the `Dockerfile` strip the copy they package, also when you build it with this feature, so its panic reports can lack function names. To get them, run the program that `cargo build` made.
 
 ## What is sent
 
