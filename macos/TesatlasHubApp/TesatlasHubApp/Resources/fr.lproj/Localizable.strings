@@ -817,7 +817,7 @@
 
 "hub.signIn.discovery.expired" = "Cette connexion ne peut plus être reprise. Connectez-vous de nouveau avec Tesla.";
 
-"hub.signIn.discovery.configured" = "Voitures configurées : %d";
+"hub.signIn.discovery.configured" = "Voitures configurées : %1$@";
 
 "hub.signIn.reportInvalid" = "Hub n'a pas pu confirmer la connexion. Connectez-vous de nouveau avec Tesla.";
 

@@ -390,6 +390,58 @@ final class HubLocalizationTests: XCTestCase {
         onboarding.setBusy(false)
     }
 
+    func testConfiguredCarsMessageUsesTranslatedTextAndCurrentNumberConvention() throws {
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let italian = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("it.lproj")))
+        let german = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("de.lproj")))
+        let italianLocale = Locale(identifier: "it_IT")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(0, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 0")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(1, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 1")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(3, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 3")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(12345, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 12.345")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(3, bundle: german,
+                                                                         locale: Locale(identifier: "de_DE")),
+                       "Konfigurierte Fahrzeuge: 3")
+    }
+
+    func testConfiguredCarsMessageFallsBackForInvalidAndMissingFormats() throws {
+        let folder = HubTestScratch.directory
+            .appendingPathComponent("hub-configured-cars-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let english = folder.appendingPathComponent("en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: english, withIntermediateDirectories: true)
+        let table = english.appendingPathComponent("Localizable.strings")
+        try "\"hub.signIn.discovery.configured\" = \"Invalid %d\";\n"
+            .write(to: table, atomically: true, encoding: .utf8)
+        let invalid = try XCTUnwrap(Bundle(url: folder))
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(12345, bundle: invalid, locale: locale),
+                       "Cars configured: 12,345")
+        let missingFolder = folder.appendingPathComponent("missing", isDirectory: true)
+        try FileManager.default.createDirectory(at: missingFolder, withIntermediateDirectories: true)
+        let missing = try XCTUnwrap(Bundle(url: missingFolder))
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(2, bundle: missing, locale: locale),
+                       "Cars configured: 2")
+    }
+
+    func testConfiguredCarsFormatIsConsistentAcrossTheCatalogue() throws {
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let languages = Bundle.main.localizations.filter { $0 != "Base" }
+        XCTAssertEqual(languages.count, 56)
+        for language in languages {
+            let url = resources.appendingPathComponent("\(language).lproj/Localizable.strings")
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+            let table = try XCTUnwrap(plist as? [String: String])
+            let value = try XCTUnwrap(table["hub.signIn.discovery.configured"], language)
+            XCTAssertEqual(value.components(separatedBy: "%1$@").count, 2, language)
+            XCTAssertFalse(value.replacingOccurrences(of: "%1$@", with: "").contains("%"), language)
+        }
+    }
+
     func testMissingAndInvalidFormatsFallBackSafely() throws {
         let folder = HubTestScratch.directory
             .appendingPathComponent("hub-localization-\(UUID().uuidString)", isDirectory: true)
