@@ -844,19 +844,21 @@ fn read_import_publication_capture(
 /// under an earlier reviewed source (issue #501). This build can never finish
 /// it, only replace it, so a full import may fold the lineage beside it. Every
 /// capture file is checked against its record first; the swap checks that the
-/// publication is still the vehicle's current import revision.
+/// publication is still the vehicle's current import revision. The error is a
+/// fixed text for the log: it names no vehicle and no file.
 fn pending_capture_from_earlier_source(
     store: &HubStore,
     _publication_gate: &PublicationGate,
     vehicle_id: Uuid,
-) -> Result<Option<crate::db::ImportPublicationIntent>, String> {
+) -> Result<Option<crate::db::ImportPublicationIntent>, &'static str> {
     let intent = store
         .import_publication_intent(vehicle_id)
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "its record could not be read")?;
     let Some(intent) = intent.filter(|intent| intent.committed && intent.superseding.is_none()) else {
         return Ok(None);
     };
-    let (updates, _) = read_import_publication_files(store, &intent)?;
+    let (updates, _) = read_import_publication_files(store, &intent)
+        .map_err(|_| "its source facts or sessions are missing or differ from their record")?;
     if !updates.is_from_earlier_source() {
         return Ok(None);
     }
@@ -864,7 +866,7 @@ fn pending_capture_from_earlier_source(
         .kept
         .archive
         .as_ref()
-        .ok_or("the capture names no kept archive")?;
+        .ok_or("it names no kept archive")?;
     let name = kept_archive_name(vehicle_id, archive.generation);
     let captured = import_publication_dir(store);
     let directory = if captured.join(&name).exists() {
@@ -888,7 +890,7 @@ fn pending_capture_from_earlier_source(
         Some(&store.imports_dir()),
     )
     .and_then(SourceDbStage::discard)
-    .map_err(|error| format!("the captured stage: {error}"))?;
+    .map_err(|_| "its archive could not be decoded and checked")?;
     Ok(Some(intent))
 }
 

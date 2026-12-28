@@ -300,7 +300,7 @@ fn fold_lineage_from(
     // #501). Any other pending publication still refuses the swap.
     let stale = pending_capture_from_earlier_source(store, publication_gate, vehicle_id)
         .unwrap_or_else(|reason| {
-            tracing::warn!(%vehicle_id, %reason, "the pending import capture was not verified; it keeps the sync history from folding");
+            tracing::warn!(reason, "the pending import capture was not verified; it keeps the sync history from folding");
             None
         });
     tracing::info!(%vehicle_id, packs = used, "the sync history is full; folding it into a fresh base before the import");

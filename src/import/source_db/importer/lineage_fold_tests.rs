@@ -467,7 +467,7 @@ fn a_full_import_folds_beside_a_pending_capture_from_an_earlier_source() {
     let history = later_history();
     let projected = project_vehicle(&history, CAR).expect("projection");
     let refused = import_successor(&fixture, &projected, T + 6 * HOUR, used).expect_err("no slot is left");
-    assert!(matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { .. }), "{refused:?}");
+    assert!(matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { .. }), "expected a full base before folding");
     assert_eq!(pending(&fixture), before);
 
     assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Folded { before: used, after: 1 });
@@ -553,29 +553,29 @@ fn the_earlier_build_finishes_its_capture_on_the_folded_lineage() {
 #[test]
 fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold() {
     type Change = fn(&Fixture);
-    let cases: [(&str, Change); 11] = [
-        ("a capture this build can finish", |fixture| {
+    let cases: [(&str, Option<&str>, Change); 11] = [
+        ("a capture this build can finish", None, |fixture| {
             repin_capture(&fixture.store, fixture.binding.vehicle_id, &crate::source_db_schema::CURRENT_REVIEWED_SOURCE_SET);
         }),
-        ("an unknown source", |fixture| {
+        ("an unknown source", None, |fixture| {
             repin_capture(&fixture.store, fixture.binding.vehicle_id, &crate::source_db_schema::ReviewedSourceSet {
                 source_revision: "0000000000000000000000000000000000000000",
                 ..earlier_source_set()
             });
         }),
-        ("a source with another set's migrations", |fixture| {
+        ("a source with another set's migrations", None, |fixture| {
             repin_capture(&fixture.store, fixture.binding.vehicle_id, &crate::source_db_schema::ReviewedSourceSet {
                 migration_count: earlier_source_set().migration_count + 1,
                 ..earlier_source_set()
             });
         }),
-        ("changed facts", |fixture| {
+        ("changed facts", Some("its source facts or sessions are missing or differ from their record"), |fixture| {
             let path = captured_updates_path(&fixture.store, fixture.binding.vehicle_id);
             let mut bytes = std::fs::read(&path).expect("facts");
             bytes.push(b' ');
             std::fs::write(&path, bytes).expect("changed facts");
         }),
-        ("a damaged archive", |fixture| {
+        ("a damaged archive", Some("its archive could not be decoded and checked"), |fixture| {
             let intent = pending_intent(fixture);
             let archive = intent.kept.archive.as_ref().expect("archive");
             let path = import_publication_dir(&fixture.store)
@@ -584,7 +584,7 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
             *bytes.last_mut().expect("archive bytes") ^= 1;
             std::fs::write(&path, bytes).expect("damaged archive");
         }),
-        ("missing source sessions", |fixture| {
+        ("missing source sessions", Some("its source facts or sessions are missing or differ from their record"), |fixture| {
             let intent = pending_intent(fixture);
             let archive = intent.kept.archive.as_ref().expect("archive");
             std::fs::remove_file(
@@ -593,12 +593,12 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
             )
             .expect("sessions removed");
         }),
-        ("a changed binding", |fixture| {
+        ("a changed binding", Some("its source facts or sessions are missing or differ from their record"), |fixture| {
             let mut intent = pending_intent(fixture);
             intent.binding.generation += 1;
             put_intent(&fixture.store, fixture.binding.vehicle_id, &intent);
         }),
-        ("another import revision", |fixture| {
+        ("another import revision", None, |fixture| {
             let vehicle_id = fixture.binding.vehicle_id;
             let mut revision =
                 fixture.store.physical_v3_import_revision(vehicle_id).expect("revision").expect("recorded");
@@ -609,10 +609,10 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
                 &serde_json::to_string(&revision).expect("revision JSON"),
             );
         }),
-        ("an import still staging", |fixture| {
+        ("an import still staging", None, |fixture| {
             begin_run(fixture, T + 6 * HOUR);
         }),
-        ("an uncommitted import over it", |fixture| {
+        ("an uncommitted import over it", None, |fixture| {
             let previous = pending_intent(fixture);
             let mut intent = previous.clone();
             intent.run_id = Uuid::new_v4();
@@ -620,7 +620,7 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
             intent.superseding = Some(Box::new(previous));
             put_intent(&fixture.store, fixture.binding.vehicle_id, &intent);
         }),
-        ("an unreadable record", |fixture| {
+        ("an unreadable record", Some("its record could not be read"), |fixture| {
             put_metadata(
                 &fixture.store,
                 &format!("import_publication_intent:{}", fixture.binding.vehicle_id),
@@ -628,13 +628,15 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
             );
         }),
     ];
-    for (name, change) in cases {
+    for (name, unverified, change) in cases {
         let root = crate::private_tempdir().expect("stage root");
         let fixture = interrupted_under_an_earlier_source(root.path());
         let vehicle_id = fixture.binding.vehicle_id;
         change(&fixture);
         let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage");
         let files = pack_files(&fixture.store);
+        let checked = pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle_id);
+        assert_eq!(checked.err(), unverified, "{name}: the log gets a fixed reason");
         assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Kept, "{name}");
         assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage"), lineage, "{name}");
         assert_eq!(pack_files(&fixture.store), files, "{name}: the unused base was removed");

@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "A full import can fold the sync history while a verified capture from an earlier recorder release waits to be replaced. The fold carries the same rows into the fresh base. Reading, projection and the capture are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "60854848ca2e8e1e147522698dd6399453ffa9c5803cb826361cecdb715ba06b",
+        decision: Decision::NoOutputChange(
+            "The check of a capture from an earlier recorder release now reports fixed reasons to the log. When a fold may run, and the rows it carries, are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "bf3fdf267a0c0e1ce11b6cdf822b664331c776dd1a38320bb0f200ca78b493df",
+    "16dbd764856d8670510488b2e7249aeceb0d25053cf6ab071bf1d23eda1d290a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
