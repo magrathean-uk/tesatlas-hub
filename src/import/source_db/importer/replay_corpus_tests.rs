@@ -1167,7 +1167,7 @@ fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
         assert_eq!(hub.clients[&car].mirror, mirror);
         assert_eq!(replay_read_model(&hub.store, vehicle), before);
 
-        hub.store = HubStore::initialize(hub.data()).expect("reopen Hub store");
+        hub.store = HubStore::open_existing(hub.data()).expect("reopen Hub store");
         assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
         hub.outputs(&server, car, "refresh skipped", false);
         verify_closed_history(&server, &hub, car);

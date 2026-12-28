@@ -22,14 +22,14 @@ schema, not the running release.
 
 ## Review of 20261102130000 to 20261208120000
 
-The public release metadata identified 4.6.0 as the latest stable release and
-its annotated tag peeled to `accf75e5c9353f7a851e6cd1951e3abc841208c7`.
+On 28 December 2026 the latest stable release was 4.6.0. Its annotated tag
+`59b0a2e20be108d32c830ea70461522e570b5477` resolved to the commit above.
 Read-only catalogue probes showed 109 sorted migrations. The first 108 matched
 the 4.5.0 set exactly, and the only added migration was `20261208120000`.
 The 169 previously reviewed column shapes and all 13 enum labels were unchanged.
 The catalogue showed one new column, `car_settings.usable_kwh_new`, as nullable
-`numeric(5,2)`, with a check requiring a positive value when present. This is
-an observed recorder constraint, not a constraint enforced by Hub.
+`numeric(5,2)`, with a check requiring a positive value when present. The recorder
+enforces this check. The Hub reads the value without writing to the recorder.
 
 Hub pins the new column's type and includes its nullable value in the history
 basis and checkpointing. The value is outside the published schema 2.2 rows.

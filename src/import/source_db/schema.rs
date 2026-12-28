@@ -10,11 +10,10 @@
 //!
 //! The contract is pinned to the source database v4.6.0 tag revision
 //! `accf75e5c9353f7a851e6cd1951e3abc841208c7` (109 migrations, newest
-//! `20261208120000`). Its one addition to the v4.5.0 set adds nullable
-//! `car_settings.usable_kwh_new` with type numeric(5,2). Database evidence
-//! proves the v4.6-compatible schema, not the running app version. A source
-//! must match the complete ordered set; unknown histories are rejected. The
-//! v4.5.0 elevation backfill can still change previously imported drive rows.
+//! `20261208120000`). The new migration adds the nullable numeric(5,2)
+//! column `car_settings.usable_kwh_new`. The database identifies a schema
+//! shared by compatible releases. Admission requires the complete ordered set.
+//! The v4.5.0 elevation backfill can still change previously imported drives.
 
 use sha2::{Digest, Sha256};
 

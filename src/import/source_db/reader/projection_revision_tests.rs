@@ -1002,7 +1002,7 @@ const LEDGER: &[Pin] = &[
     },
     Pin {
         revision: 9,
-        sources: "ff56735f4d50b2741f631214a5d34339e3039f50fdc7e34a217c1d81e41b9016",
+        sources: "2f36ce863c1a3bfc87b2febe9df33f0fe3eccb27337d2033241b6fe4b74a6806",
         decision: Decision::NoOutputChange(
             "The 4.6 recorder schema has its own fingerprint. Its nullable capacity setting changes refresh checks but adds no field to a published row. Existing history uses its original source revision and the same projection.",
         ),
@@ -1134,7 +1134,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
-    "93b0906d3dc8836669478a273de6fd9a2cca5477468794516832fc5dfedf78fb",
+    "defe75b1867e962afc4f64fef1856271bccdbdb9fdaa84698b3c5cf06406ec23",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

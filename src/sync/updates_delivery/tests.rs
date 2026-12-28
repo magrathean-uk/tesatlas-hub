@@ -734,11 +734,12 @@ fn store_published_under_the_v4_5_set_reopens_and_publishes_a_current_successor(
     assert_eq!(earlier.source_summary.row_count, 2);
     let earlier_pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
         .expect("the v4.5 signed pair verifies");
-    let earlier_pack_path = ProjectionPackWriter::new(store.packs_dir()).content_path(earlier.pack_sha256);
+    let earlier_pack_path = ProjectionPackWriter::new(store.packs_dir())
+        .content_path(earlier.pack_sha256.parse().expect("published pack digest"));
     let earlier_pack = fs::read(&earlier_pack_path).expect("read historical pack");
     drop(store);
 
-    let store = HubStore::initialize(temp.path()).expect("reopen store after upgrade");
+    let store = HubStore::open_existing(temp.path()).expect("reopen store after upgrade");
     assert_eq!(
         schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
             .expect("the historical pair verifies after restart"),
