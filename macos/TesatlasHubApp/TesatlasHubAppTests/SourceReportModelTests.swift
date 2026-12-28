@@ -19,7 +19,7 @@ final class SourceReportModelTests: XCTestCase {
     func testSourceCheckReportRecognisedFixtureAdmits() throws {
         let report = try XCTUnwrap(HubSourceCheckResult.parse(output(fixture("source-check-recognised")), historyOnly: true))
         XCTAssertEqual(report.schemaRecognised, true)
-        XCTAssertEqual(report.schemaSetLabel, "0123456789ab")
+        XCTAssertEqual(report.schemaSetLabel, "0861c6d541fd")
         XCTAssertEqual(report.recognitionKey, "hub.import.recognised")
         XCTAssertTrue(report.compatible)
         XCTAssertTrue(report.mayImport)
@@ -156,7 +156,7 @@ final class SourceReportModelTests: XCTestCase {
     func testRecognisedReportShowsTheSchemaSetLabel() throws {
         let value = try fixture("source-check-recognised")
         let report = try XCTUnwrap(HubSourceCheckResult.parse(output(value), historyOnly: true))
-        XCTAssertTrue(report.recognitionTitle.contains("0123456789ab"))
+        XCTAssertTrue(report.recognitionTitle.contains("0861c6d541fd"))
         XCTAssertFalse(report.recognitionTitle.contains("%1$@"))
     }
 
