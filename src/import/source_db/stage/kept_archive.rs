@@ -610,13 +610,27 @@ impl SourceDbStage {
         expected: KeptArchiveExpected<'_>,
         working_root: Option<&Path>,
     ) -> Result<Self, SourceDbStageError> {
+        Self::decode_kept_archive_into_with_identity(kept_dir, file_name, expected, working_root, None)
+    }
+
+    /// Optionally bind the decode to an archive observed by the caller.
+    pub(crate) fn decode_kept_archive_into_with_identity(
+        kept_dir: impl AsRef<Path>,
+        file_name: &str,
+        expected: KeptArchiveExpected<'_>,
+        working_root: Option<&Path>,
+        observed: Option<(u64, u64)>,
+    ) -> Result<Self, SourceDbStageError> {
         if file_name.contains('/') || file_name.starts_with('.') {
             return Err(SourceDbStageError::InvalidStagePath);
         }
         let kept = open_private_directory(kept_dir.as_ref())?;
         let archive_path = kept.path.join(file_name);
-        let (descriptor, _) =
+        let (descriptor, identity) =
             open_private_stage_file_at(&kept, file_name.as_ref(), &archive_path, false)?;
+        if observed.is_some_and(|observed| observed != (identity.device, identity.inode)) {
+            return Err(SourceDbStageError::KeptArchiveInvalid("the kept archive changed before decoding"));
+        }
         if descriptor_len(descriptor.as_fd(), &archive_path)? != expected.bytes {
             return Err(SourceDbStageError::KeptArchiveInvalid(
                 "the kept archive's size differs from its record",
@@ -1492,6 +1506,35 @@ mod tests {
             std::fs::metadata(directory.join(name)).unwrap().len(),
             saved.bytes
         );
+    }
+
+    #[test]
+    fn kept_archive_decode_checks_the_observed_file_identity() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 500);
+        let directory = kept_dir(root.path());
+        let name = "source.kept";
+        let saved = stage.write_import_archive(&directory, name, IDENTITY).unwrap();
+        let original = directory.join(name);
+        let copy = directory.join("copy.kept");
+        std::fs::copy(&original, &copy).unwrap();
+        let identity = |path: &Path| {
+            let metadata = std::fs::metadata(path).unwrap();
+            (metadata.dev(), metadata.ino())
+        };
+        let strings = expected(&saved);
+        let decode = |observed| SourceDbStage::decode_kept_archive_into_with_identity(
+            &directory, name, record(&saved, &strings), None, Some(observed),
+        );
+        assert_ne!(identity(&original), identity(&copy));
+        assert!(matches!(decode(identity(&copy)), Err(SourceDbStageError::KeptArchiveInvalid(
+            "the kept archive changed before decoding"
+        ))));
+        let decoded = decode(identity(&original)).unwrap();
+        assert_eq!(dump(&decoded), dump(&stage));
+        decoded.discard().unwrap();
     }
 
     #[test]

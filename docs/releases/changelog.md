@@ -505,6 +505,10 @@ With the direct owner sign-in and always-on recording on Linux:
   and an earlier import, read from the previous recorder release, was cut off before it
   finished publishing. The Hub first checks what that import left, then makes room beside
   it and keeps it until the new import replaces it. Rows the Hub collected stay.
+  The Hub leaves the history alone if it finds duplicate or linked capture files,
+  conflicting recorder versions or an import revision that changed during the fold.
+  An interruption after publication but before cleanup can still be recovered.
+  Recovery logs report the outcome without naming the car or the capture files.
 
 ### Backups
 
