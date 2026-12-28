@@ -21,18 +21,17 @@ def main():
         root = Path(folder)
         scripts = root / "hub" / "scripts"
         tools = root / "scripts" / "dev"
-        sdk = root / "hub" / "sdk-typescript"
-        node = root / "toolchains" / "node-pinned" / "v1.2.3" / "bin"
-        for path in (scripts, tools, sdk, node, root / "hub" / "protocol", root / "hub" / "home-assistant"):
+        for path in (scripts, tools, root / "hub" / "protocol"):
             path.mkdir(parents=True)
         gate = scripts / "gate.sh"
         shutil.copyfile(Path(__file__).with_name("gate.sh"), gate)
-        (sdk / ".node-version").write_text("1.2.3\n")
         (tools / "env.sh").write_text(":\n")
         # `nice` stands for every check: the test suite reports counts, and one check can be made to fail.
         stubs = {
             tools / "with-heavy-build-lock.sh": "exit 0", tools / "uptime": "exit 0",
-            node / "node": "exit 0", node / "npm": "exit 0",
+            # These stubs keep the gate away from real services.
+            tools / "docker": 'test "$*" = "image inspect debian:13"',
+            tools / "systemctl": "exit 3",
             tools / "date": "echo 23",  # the full gate runs at night only
             tools / "nice": """case "$*" in
     *" cargo test --locked") echo 'test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out' ;;
@@ -45,7 +44,6 @@ esac""",
         env = {
             "HOME": folder,
             "TMPDIR": folder,
-            "DEVMACHINE": folder,
             "HUB_GATE_LOCKED": "1",
             "PATH": f"{tools}:/usr/bin:/bin",
         }
@@ -60,6 +58,10 @@ esac""",
         dry = run("--dry-run", "quick")
         names = [line.split()[2].rstrip(":") for line in dry.stdout.splitlines()]
         assert dry.returncode == 0 and names
+        assert {
+            "layout", "provenance", "name-policy", "own-code", "gitleaks",
+            "cargo-check", "clippy", "compute-tests", "protocol-check",
+        } <= set(names)
         normal = run("quick")
         assert normal.returncode == 0, normal.stderr
         assert normal.stdout.splitlines() == [f"{name}: exit 0" for name in names] + [
@@ -71,6 +73,8 @@ esac""",
         for line in run("--dry-run", "full").stdout.splitlines():
             _, verb, name, rest = line.split(" ", 3)
             planned[name] = f"{name} exit 0" if verb == "run" else f"{name} skipped ({rest})"
+        assert not any(name.startswith(("sdk-", "home-assistant:")) for name in planned)
+        assert planned["debian-imports-swap:"] == "debian-imports-swap: exit 0"
         planned["cargo-test:"] += " (3 passed, 0 failed, 2 ignored)"
         full = run("full")
         assert full.returncode == 0, full.stderr

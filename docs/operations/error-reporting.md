@@ -18,8 +18,6 @@ A build with the feature says once at the start of `serve` whether reporting wor
 - Errors and panics (all of them, no sampling). No traces, spans or performance data.
 - Cron Monitor check-ins: `history-refresh` (each full comparison, expected every `integrity_sweep_minutes`, 6 hours by default) and `hub-heartbeat` (every 5 minutes while the Hub is serving). A missed `hub-heartbeat` is the signal an uptime monitor can alert on.
 
-The TypeScript SDK and the Home Assistant integration contain no reporting code and send nothing.
-
 ## What is removed first
 
 No free text from the Hub leaves the process. Every event is rebuilt with a fixed shape from the Hub's own record of it, not filtered from what the reporting library assembled, and anything without such a record (a direct library call, a trace) is dropped; no operating system, runtime or other context, tag or field outside the list below is sent. An error event or a breadcrumb carries its level, its time and where in the code it was logged (module and line), never its message or error text. Of its fields only numbers and booleans under exactly a known diagnostic name (codes, timings, attempt and pack counts) are sent, plus text that is exactly one of a fixed list of diagnostic codes; host names, ports, database names, paths, car selection, row counts and vehicle ids are dropped, not scrubbed. A panic is reported by type and stack (function, module, file name and line of each frame), without its message. Request data, user names, stack variables and source context are removed, and every event carries the fixed host name `hub`, never the machine name. The transport sends only the event that rebuild produced. It sets no user and attaches no session replay or profiling.

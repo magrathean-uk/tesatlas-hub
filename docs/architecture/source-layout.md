@@ -75,10 +75,18 @@ The layout gate refuses names that start with a task code.
 |---|---|---|---|
 | `compute/` | [Compute library](../../compute/README.md) | Apache-2.0 | Built with the Hub |
 | `protocol/` | [Protocol](../../protocol/README.md) | Apache-2.0 | Wire contract |
-| `sdk-typescript/` | [TypeScript client](../../sdk-typescript/README.md) | Apache-2.0 | Client for the Hub API |
-| `home-assistant/` | [Home Assistant integration](../../home-assistant/README.md) | Apache-2.0 | Parked, kept working |
 
-Three retired packages, `edge/`, `sdk-swift/` and `viewer/`, and the development archive
+## Retired packages
+
+Development of the TypeScript client and Home Assistant integration has ended.
+[Revision `4cc45261`](https://github.com/magrathean-uk/tesatlas-hub/tree/4cc4526161d5fbb8110233f03228bc3afd98846e)
+contains both `sdk-typescript/` and `home-assistant/`, including their licences,
+notices and setup guides. Removing them from this checkout does not uninstall
+anything or change the Hub's HTTP or sync contracts.
+The archived licences, notices and contributor terms are unchanged. Follow
+their links to the original package files at that revision.
+
+Three earlier packages, `edge/`, `sdk-swift/` and `viewer/`, and the development archive
 left the tree in December 2026. Commit `47a47458e9bd` is the last one on `main` that holds them:
 `git show 47a47458e9bd:edge/README.md` reads a file from it.
 

@@ -39,7 +39,6 @@ docs/maintainers/plans/20*
 viewer/**
 # Wire profiles the paired App speaks, and their hashed copies: unchanged until the App lockstep batch
 protocol/profiles/**
-home-assistant/custom_components/te*atlas_hub/profile/**
 sdk-swift/Sources/Te*atlasCurrentHub/Binding/**
 sdk-swift/Tests/Te*atlasCurrentHubTests/Fixtures/*.json
 # Service signing identifier: the backup password item's access list trusts it (kept this release)

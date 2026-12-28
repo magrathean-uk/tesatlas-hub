@@ -39,7 +39,7 @@ completed drive and charge.
 - Last source observation, latest completed drive and charge, and an offline status.
 - Catch-up when the Mac starts or wakes, with the latest imported history available if the source goes offline.
 - Encrypted backup and recovery.
-- An HTTP and sync API, a command-line interface and TypeScript client.
+- HTTP and sync APIs and a command-line interface.
 
 ## Security
 
@@ -55,7 +55,7 @@ Free software under the [GNU AGPL version 3 only](../LICENSE), with
 [attribution terms](../docs/legal/additional-terms.md) under its section 7. See
 [NOTICE](../NOTICE), [third-party notices](../docs/legal/third-party-notices.md),
 [Corresponding Source](../docs/legal/source-availability.md) and
-[citation metadata](../CITATION.cff). The SDKs and protocol are Apache-2.0.
+[citation metadata](../CITATION.cff). Compute and Protocol use Apache-2.0.
 
 - Use it for any purpose, including commercially.
 - Apps that talk to the Hub through its API are separate programs and may use any licence.

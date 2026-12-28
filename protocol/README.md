@@ -10,8 +10,8 @@
 ## Overview
 
 This repository owns the stable public boundary between Tesatlas Hub and
-Tesatlas, public SDKs, open reference clients, Home Assistant, user-operated
-telemetry receivers, and future third-party integrations. The protocol is
+Tesatlas, existing client installations, user-operated telemetry receivers
+and third-party integrations. The protocol is
 implementable from this repository alone: a client does not need Hub Rust or
 proprietary Tesatlas source.
 

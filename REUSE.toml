@@ -23,13 +23,13 @@ SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["sdk-typescript/**"]
+path = ["workspace/docs/development/archive/2026-12-28-retired-clients/sdk-typescript/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["home-assistant/**"]
+path = ["workspace/docs/development/archive/2026-12-28-retired-clients/home-assistant/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
 SPDX-License-Identifier = "Apache-2.0"

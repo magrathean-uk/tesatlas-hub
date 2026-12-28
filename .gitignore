@@ -34,6 +34,5 @@ __pycache__/
 !fixtures/g2-4/m1/*.sqlite.zst
 !tests/fixtures/**/*.sqlite
 
-# Imported packages keep their fixtures.
+# Keep the compressed protocol fixtures.
 !protocol/**/*.zst
-!sdk-typescript/tests/fixtures/tls/*.pem

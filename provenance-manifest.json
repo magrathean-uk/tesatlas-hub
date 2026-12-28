@@ -692,14 +692,6 @@
       ]
     },
     {
-      "id": "sdk-typescript-imported",
-      "class": "MAGRATHEAN-ORIGINAL",
-      "rationale": "Tesatlas TypeScript client package imported with its full history on 2026-10-08 (Apache-2.0, own LICENSE and NOTICE). This treatment does not prove chain of title.",
-      "globs": [
-        "sdk-typescript/**"
-      ]
-    },
-    {
       "id": "g2-4-m1-schema-and-test-support",
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Hub schema baseline and synthetic test fixture builders maintained in this repository.",
@@ -709,43 +701,6 @@
         "fixtures/g2-4/m1/build.py",
         "fixtures/g2-4/m1/builder.rs"
       ]
-    },
-    {
-      "id": "home-assistant-imported",
-      "class": "MAGRATHEAN-ORIGINAL",
-      "rationale": "Tesatlas Home Assistant integration imported with its full history on 2026-11-11 (Apache-2.0, own LICENSE and NOTICE), excluding the third-party files classified separately. This treatment does not prove chain of title.",
-      "globs": [
-        "home-assistant/.github/**",
-        "home-assistant/compatibility/**",
-        "home-assistant/custom_components/**",
-        "home-assistant/docs/**",
-        "home-assistant/tests/**",
-        "home-assistant/tools/**"
-      ],
-      "paths": [
-        "home-assistant/.clean-development.json",
-        "home-assistant/.gitignore",
-        "home-assistant/AGENTS.md",
-        "home-assistant/NOTICE",
-        "home-assistant/README.md",
-        "home-assistant/compose.yaml",
-        "home-assistant/hacs.json",
-        "home-assistant/pyproject.toml",
-        "home-assistant/uv.lock"
-      ]
-    },
-    {
-      "id": "imported-apache-license-texts",
-      "class": "THIRD-PARTY",
-      "rationale": "Canonical Apache License 2.0 text shipped as the LICENSE of three imported packages.",
-      "paths": [
-        "home-assistant/LICENSE"
-      ],
-      "exception": {
-        "origin": "The Apache Software Foundation, Apache License version 2.0, January 2004.",
-        "licensing": "Apache License 2.0 text, kept verbatim as a release policy. It is the licence the packages are released under, not Magrathean-authored text.",
-        "release_treatment": "Ship verbatim as the package licence. Never rewrite it or apply project copyright headers to it."
-      }
     },
     {
       "id": "fuzz-harness-sources",

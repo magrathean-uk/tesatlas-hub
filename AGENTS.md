@@ -10,13 +10,11 @@ The Hub is a Rust service with a native macOS control app. It reads an existing 
 | `macos/TesatlasHubApp` | The AppKit control app and its tests |
 | `protocol/` | The public wire contract: schemas, profiles, fixtures, conformance cases |
 | `compute/` | The map kernel shared with the App |
-| `sdk-typescript/` | The Node client for the Hub's read API |
-| `home-assistant/` | A read-only integration, parked, which must keep working |
 | `packaging/`, `scripts/` | Debian, Docker and Mac packaging, and the repository checks |
 | `docs/` | Guides, operations, architecture and release notes. `docs/development/v7` holds design records |
 | `workspace/` | The programme's plans, decisions and shared documents; start with `workspace/README.md`. Not part of any build, check, package or release |
 
-`docs/architecture/source-layout.md` maps the crates and modules. `compute`, `home-assistant`, `protocol` and `sdk-typescript` have their own `AGENTS.md`, which adds to this file.
+`docs/architecture/source-layout.md` maps the crates and modules. The `AGENTS.md` files in `compute` and `protocol` add to these instructions.
 
 ## Commands
 
@@ -32,8 +30,6 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 | Compute | `cargo test --locked -p tesatlas-compute` |
 | Mac app | `scripts/test-macos-appkit-focused.sh TestClass[/testMethod]`, which builds the app and runs the named tests |
 | Protocol | `tools/check` in `protocol/` |
-| TypeScript | `npm run typecheck`, `npm run protocol:check` and `npm test` in `sdk-typescript/` |
-| Home Assistant | `uv run --locked pytest` and `uv run --locked ruff check .` in `home-assistant/` |
 | Debian scripts | `scripts/test-linux-packaging.sh` |
 | Repository rules | `python3 scripts/verify-repository-layout.py`, `python3 scripts/verify-provenance.py`, `python3 scripts/verify-name-policy.py --strict --branch-base origin/main`, `python3 scripts/verify-own-code.py` |
 
@@ -48,7 +44,7 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 - **A row is acknowledged after it is committed, and a repeated delivery changes nothing.** Before you accept a change to `sync`, `import` or `collection`, check an interrupted transfer, a duplicate delivery and recovery after a restart.
 - **A schema change only goes forward.** Older programs refuse newer data, so state in the change how a failed upgrade ends, and prove it with a test.
 - **A one-time code or refresh token that may have been sent is spent.** Sending it again can end the owner's sign-in.
-- **The wire format changes in `protocol/` first.** Published profiles stay as they are. Name the clients that a change affects: the App, `sdk-typescript` and `home-assistant`.
+- **The wire format changes in `protocol/` first.** Published profiles stay as they are. Name every affected client, including the App and existing installations of retired clients.
 - **No vehicle command is sent.** The public documentation promises it.
 - **No source code of the recorder project is opened, copied, translated or adapted, in any language.** The Hub is the owner's own work, and one look cannot be undone. Use the database catalogue of a running copy, measured behaviour, public documentation and release notes. `verify-own-code.py` finds attribution markers only.
 - **Tests, examples and logs use synthetic data.** No real car, place, person, address, credential or private path goes into this repository, and logs carry no vehicle identifier, position or token.

@@ -6,6 +6,7 @@ This page is an index of the rulings that the files in this folder state, each w
 
 | Subject | Ruling | Recorded in |
 | --- | --- | --- |
+| Client packages | Development of the Home Assistant integration and TypeScript client ended on 28 December 2026. The Hub retains the existing wire contracts. | [Source layout](../../docs/architecture/source-layout.md#retired-packages) |
 | Order of the aims | First the Hub records with the legacy login, and that works. Then it records through Fleet Telemetry, similar to TeslaMate, for at most about 10 dollars a month (G, 24 December 2026). | [Handover](STATE.md) |
 | One recorder per login | The legacy login is never used at two endpoints (G, 24 December 2026). | [Handover](STATE.md) |
 | Live recorder | TeslaMate alone records and refreshes. A live switch needs G's approval. | [Release contract](roadmap-20261217.md#w02-read-only-release-contract), [plan, section 6](master-plan.md#6--decide-whether-to-switch) |

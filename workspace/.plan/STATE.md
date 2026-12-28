@@ -38,6 +38,7 @@ See the [open holds](DECISIONS.md#open-holds) and ask G which still apply.
 
 ## What changed
 
+- On 28 December 2026 the Home Assistant and TypeScript packages left active development. Revision `4cc4526161d5fbb8110233f03228bc3afd98846e` contains both. The [source layout](../../docs/architecture/source-layout.md#retired-packages) records the retirement. Continue to check the Hub and protocol against the published profiles.
 - The Linux branch reduces working space during import, handles low disk space during recording and improves capture of moving positions and charging details. Its release packages and PostgreSQL work are synthetic laboratory evidence. No changes were deployed.
 - Hub #270 landed six additive correction profiles. Earlier published bytes remain pinned. The final change on main also lets source and legal metadata run independently of installed configuration.
 - App #1393 completed local recovery under the existing checks. #1405 has an isolated proof hook in the saved work. Keep it outside shipping builds.

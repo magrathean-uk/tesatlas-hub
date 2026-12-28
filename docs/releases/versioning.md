@@ -43,8 +43,7 @@ At a year boundary, use the ISO week-year, not the calendar year: 1 January
 
 `Cargo.toml` is the macOS app-build version authority. Use one product version
 across the Rust CLI, locally built macOS app, Debian amd64 and ARM64 packages, protocol tooling,
-SDKs, Home Assistant integration, release notes, and any later
-authorized source tag. A source tag adds only a `v` prefix. The current
+release notes and any later authorised source tag. A source tag adds only a `v` prefix. The current
 source-only policy does not publish the locally verified packages.
 
 Do not rewrite historical release notes or historical fixtures merely because

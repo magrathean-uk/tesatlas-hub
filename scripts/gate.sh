@@ -100,9 +100,6 @@ add cargo-check . "cargo check --locked"
 add clippy . "cargo clippy --locked --all-targets -- -D warnings"
 add compute-tests . "cargo test --locked -p tesatlas-compute"
 add protocol-check protocol "tools/check"
-add sdk-protocol sdk-typescript "npm run protocol:check"
-add sdk-typecheck sdk-typescript "npm run build && npm run typecheck"
-add sdk-tests sdk-typescript "npm test"
 if [ "$mode" = full ]; then
     add cargo-test . "cargo test --locked"
     add history-postgres . "scripts/test-history-postgres.sh" "postgresql"
@@ -131,8 +128,6 @@ if [ "$mode" = full ]; then
     add release-evidence-tests . "scripts/test-release-evidence-closure.sh"
     add rust-source-evidence-tests . "scripts/test-rust-source-evidence.sh"
     add mac-ui-compare-tests . "python3 -B scripts/test_compare_macos_ui.py"
-    # The parked integration and the Mac app.
-    add home-assistant home-assistant "tools/gate.sh" "tool=uv"
     add mac-app . "scripts/test-macos-appkit.sh" "apple-silicon tool=xcodegen"
 fi
 
@@ -180,25 +175,6 @@ fi
     exit 2
 }
 
-# SDK checks use the pinned Node/npm copy named by sdk-typescript/.node-version.
-node_version=$(cat "$root/sdk-typescript/.node-version" 2>/dev/null)
-case $node_version in
-    [0-9]*.[0-9]*.[0-9]*) ;;
-    *)
-        printf '%s\n' "gate: invalid sdk-typescript/.node-version" >&2
-        exit 2
-        ;;
-esac
-node_bin="${DEVMACHINE:-${DEV:-}/machine}/toolchains/node-pinned/v$node_version/bin"
-# Without the pinned copy, the Node on PATH serves when it is the named version.
-if [ ! -x "$node_bin/node" ] && [ "$(node --version 2>/dev/null)" = "v$node_version" ]; then
-    node_bin=$(dirname -- "$(command -v node)")
-fi
-if [ ! -x "$node_bin/node" ] || [ ! -x "$node_bin/npm" ]; then
-    printf '%s\n' "gate: pinned Node toolchain unavailable at $node_bin" >&2
-    exit 2
-fi
-
 load=$(uptime | sed 's/.*load averages*: *//' | awk '{print int($1)}')
 if [ "${load:-0}" -gt 100 ]; then
     printf '%s\n' "gate: 1-minute load average $load is above 100" >&2
@@ -242,7 +218,6 @@ while IFS='|' read -r name dir cmd needs <&3; do
     log=$logs/$name.log
     (
         cd "$root/$dir" || exit 2
-        case $dir in sdk-typescript) PATH="$node_bin:$PATH" ;; esac
         eval "nice -n 12 $cmd"
     ) >"$log" 2>&1 </dev/null
     code=$?

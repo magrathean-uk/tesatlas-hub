@@ -25,7 +25,7 @@ DATA_PATHS = ['scripts/name-policy/' + name + '.json' for name in ('allow', 'pin
 SCRIPT_PATH = 'scripts/verify-name-policy.py'
 REQUIRED_INPUTS = [SCRIPT_PATH, 'scripts/test-name-policy.sh'] + DATA_PATHS
 FORBIDDEN = {'vendor', 'upstream', 'repository-roots', 'node_modules', 'TesatlasCore.xcframework'}
-ARCHIVES = ('docs/development/archive/', 'protocol/docs/development/archive/', 'sdk-typescript/docs/development/archive/')
+ARCHIVES = ('docs/development/archive/', 'protocol/docs/development/archive/')
 IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.pdf'}
 BINARY_SUFFIXES = IMAGE_SUFFIXES | {'.zst', '.gz', '.sqlite', '.tar', '.zip'}
 # Programme documents, not part of any release: not checked as repository content.

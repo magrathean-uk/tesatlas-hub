@@ -5,16 +5,19 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ## Unreleased
 
+### Retired clients
+
+- Development of the Home Assistant integration and the TypeScript client has
+  ended. This checkout no longer includes either package. Existing installations
+  and the Hub's API are unchanged. The [source layout](../architecture/source-layout.md#retired-packages)
+  points to a revision containing both packages.
+
 ### Toolchain and dependencies
 
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
-- The Home Assistant integration is now tested against Home Assistant 2026.12.3
-  with the official `pytest-homeassistant` plugin, and its Compose example pins
-  that version. The minimum version is still 2026.8.3 and is still tested.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
-- The TypeScript client has no runtime dependencies any more.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
 
@@ -389,12 +392,6 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The first history refresh after the upgrade rebuilds the whole imported history
   once, because the import rules changed. Allow space for it; the earlier history
   stays readable meanwhile.
-- Home Assistant: there is a **Last telemetry** time now. The **Telemetry age** sensor
-  stays where you had it and is off in a new installation, because it writes a new
-  state at every poll. Disable it once no automation or dashboard uses it.
-- Home Assistant: removing the integration or pairing it again now revokes the device
-  that is no longer used. If the Hub cannot confirm it, the log says so; use
-  `control revoke-device` on the Hub.
 - The Hub no longer keeps the private half of its Fleet key. It removes one that an
   earlier version kept when you next save the public key, register or sign out; an
   earlier Hub then reports `fleet_partner_key_invalid`.
@@ -578,9 +575,6 @@ With the direct owner sign-in and always-on recording on Linux:
 - Stable bootstrap chunks are built only for a head published after the upgrade.
   An existing head never gains them, so hub-sync-v1@1.8.0 and 1.9.0 readers fall
   back to the head-bound manifest until the next head is published.
-- The TypeScript SDK `readiness()` now throws `ProtocolValidationError` when the
-  body `status` disagrees with the HTTP status (`ready` with 200, `not_ready`
-  with 503).
 
 - Import checks use `source-check` and `--accept-schema-evidence`. Earlier
   command/configuration names are refused with neutral replacement guidance.

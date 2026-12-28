@@ -36,8 +36,8 @@ so in the report. A few tests also refuse a folder below a shared `/tmp`: set
 which ones this machine cannot run and why. The gate itself needs the
 maintainer's build lock and environment, so run the commands one by one
 elsewhere. `quick` holds the source checks, `full` adds the whole test suite,
-the interop fixture, the packaging, Docker, legal and evidence tests, the parked
-Home Assistant integration and, on a Mac, the control app.
+the interop fixture, the packaging, Docker, legal and evidence tests and, on a
+Mac, the control app.
 
 - The name policy is compared with the commit where the branch left
   `origin/main`, so fetch `origin/main` first. An intended new exception needs
@@ -74,11 +74,10 @@ Hub uses the Tesatlas Compute library (`tesatlas-compute`, Apache-2.0) from
 the `compute/` directory of this repository, a Cargo workspace member and path
 dependency. The source includes the bounded paged-generation API and algorithm
 identity 0.1.1, while its package version remains 0.1.0. No sibling checkout or
-network fetch is needed for it. The `protocol/` and `sdk-typescript/` directories
-hold the contracts package and the TypeScript client; they are not built by
-`cargo`. The existing
-source-evidence gates remain enabled. A source commit and dependency binding
-do not establish package, installed, live or platform acceptance.
+network fetch is needed for it. The `protocol/` directory holds the contracts
+package. Cargo does not build it. The existing source-evidence gates remain
+enabled. A source commit and dependency binding do not establish package,
+installed, live or platform acceptance.
 
 ## Source identity
 

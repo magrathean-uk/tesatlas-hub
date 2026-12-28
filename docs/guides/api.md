@@ -317,8 +317,8 @@ wake follows the change by under a second.
 `GET /.well-known/teslatlas-hub` is not secret-bearing and is never cached
 (`Cache-Control: no-store`). Its `hub_id` is the stable installation UUID.
 `api_versions` currently contains `"1.0"`, `protocol` is `teslatlas-sync` and
-`protocol_major` is `1`, so Home Assistant keeps working unchanged. The
-`profile` member always names the wire profile the Hub serves,
+`protocol_major` is `1`. Existing Home Assistant installations use these values.
+The `profile` member always names the wire profile the Hub serves,
 `hub-http-v1@1.3.0`; it is the wire profile revision, which the `version` field
 (the Hub product version, `2026.36.2` for the accepted cohort) is not.
 
@@ -434,7 +434,7 @@ payloads, precise locations, or pack contents to a public issue.
 
 The accepted records for product `2026.36.2` cover synthetic journeys against a
 Hub built from source, on macOS 27 on Apple silicon and on Debian 13.6 on ARM64.
-A packed TypeScript client and two clients that have since been retired checked
+Three clients that have since been retired, including the TypeScript client, checked
 pairing, bearer rotation, current and history reads, bounded pagination and
 restart behaviour.
 

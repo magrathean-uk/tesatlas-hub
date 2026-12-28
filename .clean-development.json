@@ -5,12 +5,9 @@
   "heavy": false,
   "buildDirs": [
     "target",
-    "fuzz/target",
-    "sdk-typescript/dist"
+    "fuzz/target"
   ],
   "depDirs": [
-    "protocol/.venv",
-    "sdk-typescript/node_modules",
-    "home-assistant/.venv"
+    "protocol/.venv"
   ]
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run a command in a Hub checkout with the pinned toolchain, at low priority.
 # Usage: scripts/dev/run.sh PRODUCT COMMAND [ARG ...]
-# PRODUCT is hub, hub-protocol, hub-sdk-typescript or hub-home-assistant.
+# PRODUCT is hub or hub-protocol.
 # The checkout is the one that holds the current folder, or the one HUB_CHECKOUT names. Its path and
 # commit go to standard error first, so that a result can be tied to the source it came from.
 set -euo pipefail
@@ -16,8 +16,6 @@ shift
 case "$dev_product" in
   hub) dev_dir="." ;;
   hub-protocol) dev_dir="protocol" ;;
-  hub-sdk-typescript) dev_dir="sdk-typescript" ;;
-  hub-home-assistant) dev_dir="home-assistant" ;;
   *) echo "run.sh: unknown product: $dev_product" >&2; exit 2 ;;
 esac
 dev_checkout="$(git -C "${HUB_CHECKOUT:-.}" rev-parse --show-toplevel 2>/dev/null)" || dev_checkout=""
@@ -33,19 +31,4 @@ export TESATLAS_LAB="${TESATLAS_LAB:-${TESLATLAS_LAB:-$HOME/.local/state/tesatla
 export TESATLAS_DERIVED_DATA="${TESATLAS_DERIVED_DATA:-${XCODE_DERIVED_DATA_PATH:-$TESATLAS_LAB/derived-data}/tesatlas/$dev_product}"
 (umask 077; mkdir -p "$TESATLAS_LAB/tmp")
 cd "$dev_checkout/$dev_dir"
-if [[ "$dev_product" == "hub-sdk-typescript" ]]; then
-  dev_node_version="$(< .node-version)"
-  if [[ ! "$dev_node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "run.sh: invalid SDK Node version in .node-version" >&2
-    exit 2
-  fi
-  # A pinned copy wins; otherwise the Node on PATH must be the version that the SDK names.
-  dev_node_bin="${DEVMACHINE:-$HOME/dev/machine}/toolchains/node-pinned/v$dev_node_version/bin"
-  if [[ -x "$dev_node_bin/node" && -x "$dev_node_bin/npm" ]]; then
-    export PATH="$dev_node_bin:$PATH"
-  elif [[ "$(node --version 2>/dev/null || true)" != "v$dev_node_version" ]]; then
-    echo "run.sh: the SDK needs Node $dev_node_version, on PATH or in $dev_node_bin" >&2
-    exit 2
-  fi
-fi
 exec nice -n 12 "$@"
