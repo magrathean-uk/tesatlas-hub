@@ -56,21 +56,33 @@ runs exactly this against a fresh Debian 13 guest.
 ## Import and refresh tests
 
 `cargo test` reports the tests that need a recorder database as ignored. The
-incremental refresh, live head and hand-over tests and the golden replay corpus
-(`tests/fixtures/replay`) run with one script, which starts its own throwaway
-PostgreSQL server and needs no Docker:
+incremental refresh, live head, hand-over and physical capture tests and the
+golden replay corpus (`tests/fixtures/replay`) run with one script, which starts
+its own throwaway PostgreSQL server. It needs no Docker.
 
 ```sh
 scripts/test-history-postgres.sh                 # all of them
 scripts/test-history-postgres.sh replay_corpus   # the tests whose name holds this text
+scripts/test-history-postgres.sh physical_v3_capture_uses_one_exported_snapshot
 ```
 
-It loads this fixture for a reader called `fixture_reader`, gives every test a
-fresh copy, with the scale data where the test's `#[ignore]` text asks for it,
-and fails unless each test ran once and passed. It needs `cargo` and the
-PostgreSQL server tools (`initdb`, `pg_ctl`, `psql`; `PG_BIN` names their
-folder), and does not run as root. One test needs a statement to exceed 150 ms;
-set `TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS` lower on a faster machine.
+The script gives each test a fresh database. It uses the two-car or scale
+fixture for the reader `fixture_reader`. The physical capture test starts with
+an empty schema and adds its own migration versions and synthetic rows. Each
+test must run once and pass.
+
+Before the tests run, the script regenerates the schema and checks it against
+`schema.sql` byte for byte. If they differ, review the reader contract and
+[check the recorder release](../../docs/releases/source-schema-compatibility.md#review-the-next-release).
+After the review, regenerate the fixture from the repository root.
+
+```sh
+python3 -IB fixtures/history-recorder/generate-schema.py "$PWD" > fixtures/history-recorder/schema.sql
+```
+
+Use a non-root account with Python 3, `cargo` and the PostgreSQL server tools
+(`initdb`, `pg_ctl`, `psql`). `PG_BIN` names their folder. One test needs a
+statement to exceed 150 ms. Set `TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS` lower on a faster machine.
 
 ## Native PostgreSQL import and restore
 

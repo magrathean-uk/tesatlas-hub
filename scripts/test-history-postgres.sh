@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Runs the Hub's import and refresh tests that need a recorder database: every test under
 # src/import/source_db marked #[ignore = "needs the disposable ... PostgreSQL fixture ..."],
-# the golden replay corpus included.
+# including the golden replay corpus and physical capture.
 #
 #   scripts/test-history-postgres.sh [PART_OF_A_TEST_NAME]
 #   scripts/test-history-postgres.sh --find-postgres    # print the server tools it would use, and stop
@@ -52,8 +52,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# The marked tests: "two-car", "scale" or "replay", then the function name. The marker says which
-# database the test expects, so a new test joins this run by its marker alone.
+python3 -IB "$fixture/generate-schema.py" "$root" > "$work/schema.sql" \
+    || die "could not regenerate the synthetic schema. Review the reader contract and generator."
+cmp -s "$work/schema.sql" "$fixture/schema.sql" \
+    || die "schema.sql differs from the reader contract. See fixtures/history-recorder/README.md before regenerating it."
+
+# The marked tests: "two-car", "scale", "replay" or "physical", then the function name. The
+# marker says which database the test expects, so a new test joins this run by its marker alone.
 marker='#\[ignore = "needs the disposable .*PostgreSQL fixture'
 source_files=$(grep -rlE "$marker" "$root/src/import/source_db") || die "no test is marked for this fixture"
 printf '%s\n' "$source_files" | while IFS= read -r file; do
@@ -62,6 +67,7 @@ printf '%s\n' "$source_files" | while IFS= read -r file; do
             kind = "two-car"
             if (/with the scale history/) kind = "scale"
             if (/fixture server/) kind = "replay"
+            if (/with the empty physical schema/) kind = "physical"
             next
         }
         kind != "" && /^[[:space:]]*(pub(\([a-z]+\))? )?(async )?fn / {
@@ -108,8 +114,13 @@ owner() { # DATABASE [psql argument...]
 # The seeds insist on a database called "recorder". It is copied once without the scale data and
 # then becomes the scale database itself. The tests know the reader as fixture_reader.
 owner postgres -c 'CREATE DATABASE recorder'
-owner recorder -f "$fixture/schema.sql" -f "$fixture/two-car.sql"
+owner recorder -f "$fixture/schema.sql"
 sed 's/tesatlas_reader/fixture_reader/g' "$fixture/reader-role.sql" | owner recorder
+if grep -q '^physical ' "$work/tests"; then
+    owner postgres -c 'CREATE DATABASE physical TEMPLATE recorder'
+    owner physical -c 'TRUNCATE public.schema_migrations'
+fi
+owner recorder -f "$fixture/two-car.sql"
 owner recorder -c "ALTER ROLE fixture_reader PASSWORD 'fixture-password'" -c 'VACUUM ANALYZE'
 owner postgres -c 'CREATE DATABASE two_car TEMPLATE recorder'
 owner recorder -f "$fixture/scale.sql" -c 'VACUUM ANALYZE'
@@ -120,11 +131,17 @@ echo "test-history-postgres: $expected of $marked marked tests"
 passed=0
 failed=
 while read -r kind path <&3; do
-    case $kind in scale) template=recorder ;; *) template=two_car ;; esac
+    case $kind in scale) template=recorder ;; physical) template=physical ;; *) template=two_car ;; esac
     owner postgres -c 'DROP DATABASE IF EXISTS source_fixture WITH (FORCE)' \
         -c "CREATE DATABASE source_fixture TEMPLATE $template"
     status=0
-    cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
+    if [ "$kind" = physical ]; then
+        TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_URL="$TESATLAS_HUB_W07_TEST_SOURCE" \
+        TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_ADMIN_URL="postgresql://fixture_owner@/source_fixture?host=$socket&port=$port" \
+            cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
+    else
+        cargo test --locked --lib -- --ignored --exact "$path" > "$work/test.log" 2>&1 || status=$?
+    fi
     # A filter that matches nothing also exits 0, so the counts decide.
     if [ "$status" = 0 ] && grep -qx 'running 1 test' "$work/test.log" \
         && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$work/test.log"; then
