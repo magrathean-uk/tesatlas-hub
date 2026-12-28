@@ -199,6 +199,41 @@ journal_gets() { # PATTERN CURSOR SECONDS: wait for a line newer than CURSOR
         sleep 5; waited=$((waited + 5))
     done
 }
+restart_with_new_invocation() { # restart the active unit and print its new InvocationID
+    gr <<'EOF'
+set -eu
+unit=tesatlas-hub.service
+valid_id() { [[ $1 =~ ^[0-9a-f]{32}$ && $1 != 00000000000000000000000000000000 ]]; }
+systemctl is-active --quiet "$unit"
+old=$(systemctl show -p InvocationID --value "$unit")
+valid_id "$old"
+systemctl restart "$unit"
+systemctl is-active --quiet "$unit"
+new=$(systemctl show -p InvocationID --value "$unit")
+valid_id "$new"
+[ "$new" != "$old" ]
+printf '%s\n' "$new"
+EOF
+}
+journal_current_invocation_gets() { # INVOCATION_ID SECONDS: wait for this active invocation's refresh
+    local id=$1 limit=$2
+    [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] || return 1
+    gr <<EOF
+set -eu
+unit=tesatlas-hub.service
+expected='$id'
+for ((waited=0; ; waited+=5)); do
+  systemctl is-active --quiet "\$unit"
+  [ "\$(systemctl show -p InvocationID --value "\$unit")" = "\$expected" ]
+  entries=\$(journalctl --no-pager -o cat _SYSTEMD_UNIT="\$unit" _SYSTEMD_INVOCATION_ID="\$expected")
+  systemctl is-active --quiet "\$unit"
+  [ "\$(systemctl show -p InvocationID --value "\$unit")" = "\$expected" ]
+  if grep -q -E 'history refresh finished.*outcome=Current' <<< "\$entries"; then exit 0; fi
+  [ "\$waited" -lt $limit ] || exit 1
+  sleep 5
+done
+EOF
+}
 
 # db_compare LIVE RESTORED [TABLE,TABLE...]: print how two journey-probe "db" summaries differ (the
 # tables listed may differ in row count); the last line is EQUAL or DIFFERENT.
@@ -388,10 +423,10 @@ want_snapshot "$fixture_expected" 0 "API: car 101 only, completed drive 1101 wit
 # ---------------------------------------------------------------------------------------------
 step "the recorder moves on while the Hub runs: a refresh, each new ID once"
 "$fixture" advance --name "$fixture_name" --state "$fixture_state"
-g 'sudo systemctl restart tesatlas-hub.service'
+restart_invocation=$(restart_with_new_invocation) || restart_invocation=
 wait_ready "https://$guest_ip:8443/readyz" 300
 want_snapshot "$expected_1" 180 "API after the refresh at restart: drives 1101 and 1102, charges 1201 and 1202, each once, car 202 absent"
-yes_no "the refresh logged a current outcome" 'journal_has "history refresh finished.*outcome=Current"' "journal"
+yes_no "the refresh logged a current outcome" 'journal_current_invocation_gets "$restart_invocation" 180' "journal for the restarted invocation"
 
 step "stop the Hub, let the recorder move on, start: catch-up"
 g 'sudo systemctl stop tesatlas-hub.service'
