@@ -641,3 +641,29 @@ async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_ow
     assert_eq!(fixture.missing_routes(), left);
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), totals);
 }
+
+/// The incremental refresh stores a corrected drive's route itself. When a
+/// change on the full path then drops it, the backfill reads that drive in its
+/// ordinary place, not after every other drive without a route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_corrected_drive_stored_by_the_refresh_is_no_longer_left_for_last() {
+    let fixture = view_fixture("route-oversized-corrected").await;
+    fixture.backfill_all().await;
+    let drive = 1_010_500_i64;
+    fixture.store.defer_oversized_route(fixture.vehicle, drive);
+    fixture.change("correct", "UPDATE public.positions SET latitude = latitude + 0.5 WHERE drive_id = 1010500").await;
+    let (_, stats) = fixture.incremental("correct").await;
+    assert!(stats.writes.routes_written >= 1, "{stats:?}");
+    fixture.change("edit", "UPDATE public.positions SET latitude = latitude + 0.25 WHERE drive_id = 1010500").await;
+    let taken = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
+    )
+    .await
+    .expect("refresh");
+    assert!(taken.is_none(), "the full path is left to run");
+    let dropped = fixture.missing_routes();
+    assert!(dropped.contains(&drive) && dropped.len() > 1, "{dropped:?}");
+    assert_eq!(fixture.store.next_drive_routes_to_read(fixture.vehicle, u32::MAX, true).unwrap(), dropped);
+}

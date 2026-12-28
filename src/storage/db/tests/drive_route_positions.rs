@@ -225,6 +225,22 @@ fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
     assert_eq!(next(&reopened, 10, true), [6, 5], "a restart reads each of them once more");
 }
 
+/// A drive whose corrected route was stored is not oversized any more: if a
+/// rebuild then discards that route, the drive is read in its ordinary place.
+#[test]
+fn a_drive_whose_route_was_stored_is_no_longer_left_for_last() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4]);
+    let next = || store.next_drive_routes_to_read(vehicle, 10, true).unwrap();
+    store.defer_oversized_route(vehicle, 4);
+    store.defer_oversized_route(vehicle, 3);
+    assert_eq!(next(), [2, 1]);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    assert_eq!(store.commit_drive_routes(&gate, vehicle, &[(4, vec![route_position(40, 4, 1_000)])]).unwrap(), 1);
+    assert_eq!(next(), [2, 1], "the other one still waits");
+    assert_eq!(store.discard_drive_routes(&gate, vehicle, &[4]).unwrap(), 1);
+    assert_eq!(next(), [4, 2, 1]);
+}
+
 #[test]
 fn the_route_table_is_created_once_and_survives_a_reopen() {
     let temporary = crate::private_tempdir().expect("temporary store");

@@ -925,6 +925,7 @@ impl HubStore {
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        self.oversized_routes.stored(vehicle_id, commit.routes);
         Ok(Ok(writes))
     }
 }
@@ -1284,6 +1285,12 @@ impl OversizedRoutes {
         let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         act(all.entry(vehicle_id).or_default())
     }
+
+    /// These routes are committed, so their drives are not oversized now. One
+    /// that a rebuild discards later is read in its ordinary place.
+    fn stored(&self, vehicle_id: Uuid, routes: &[DriveRoute]) {
+        self.with(vehicle_id, |drives| drives.retain(|id| !routes.iter().any(|(stored, _)| stored == id)));
+    }
 }
 
 impl HubStore {
@@ -1407,6 +1414,7 @@ impl HubStore {
             }
         };
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        self.oversized_routes.stored(vehicle_id, routes);
         Ok(written)
     }
 

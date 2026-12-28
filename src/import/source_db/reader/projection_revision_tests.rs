@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "The route backfill reads the drives in another order: one over the limit for one drive comes after the others. The rows read for a drive, their projection, the stored route and the packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "6e7e4bb6cbfd8558f6c6d4f2accb4ff92c0d16ff676a6357e563daac093fb5c8",
+        decision: Decision::NoOutputChange(
+            "A committed drive route takes its drive off the in-memory list of oversized drives, so the backfill reads it in its ordinary place again. The rows read, their projection, the stored route and the packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "5c08ebd9c3695f517796fc6ac43e50c38fd4464866f8031d80f585fc7bba2869",
+    "73fe272db43b0cfe1b50b0fec800079a6c6949ccf0e8c0226ee05a3cea99d041",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
