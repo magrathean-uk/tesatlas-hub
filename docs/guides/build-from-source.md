@@ -59,8 +59,8 @@ Home Assistant integration and, on a Mac, the control app.
   [switch from mirroring to recording](../operations/switch-to-recording.md) and
   the way back with stand-ins, and has the same needs. On Linux it refuses to run
   beside an active `tesatlas-hub.service`.
-- `cargo test --locked --test credentials` runs the credential tests that need the
-  library without `cfg(test)`. Add `credential_decode_zeroise`,
+- `cargo test --locked --test credentials` runs the credential tests that link
+  the library without `cfg(test)`. Add `credential_decode_zeroise`,
   `credential_file_custody` or `credential_vault_production_claims` at the end to
   run one group. These three names are no longer targets for `--test`.
 
