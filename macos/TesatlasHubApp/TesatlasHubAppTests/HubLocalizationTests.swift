@@ -42,6 +42,48 @@ final class HubLocalizationTests: XCTestCase {
         }
     }
 
+    func testNoLanguageShowsARowNumberBeforeItsText() throws {
+        // Four languages once shipped values such as "77|Connecta l’historial", with the row number of a
+        // translation sheet still in front.
+        let rowNumber = #"^\s*\d+\s*\|"#
+        func leaves(_ value: Any) -> [String] {
+            if let text = value as? String { return [text] }
+            return (value as? [String: Any])?.values.flatMap(leaves) ?? []
+        }
+        XCTAssertNotNil("77|Connecta".range(of: rowNumber, options: .regularExpression))
+        XCTAssertNil("%1$@ | 77".range(of: rowNumber, options: .regularExpression))
+
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let languages = Bundle.main.localizations.filter { $0 != "Base" }
+        XCTAssertEqual(languages.count, 56)
+        for language in languages {
+            let directory = resources.appendingPathComponent("\(language).lproj")
+            for name in ["Localizable.strings", "Localizable.stringsdict"] {
+                let data = try Data(contentsOf: directory.appendingPathComponent(name))
+                let table = try XCTUnwrap(PropertyListSerialization.propertyList(
+                    from: data, format: nil
+                ) as? [String: Any])
+                XCTAssertFalse(table.isEmpty, "\(language): \(name)")
+                let numbered = table.filter { entry in
+                    leaves(entry.value).contains { $0.range(of: rowNumber, options: .regularExpression) != nil }
+                }
+                XCTAssertEqual(numbered.keys.sorted(), [], "\(language): \(name)")
+            }
+        }
+
+        // The first-run page, as the app looks its heading and button up.
+        let firstRun = ["bn": ["ইতিহাস সংযুক্ত করুন", "সেটআপ গাইড খুলুন"],
+                        "ca": ["Connecta l’historial", "Obre la guia de configuració"],
+                        "hi": ["इतिहास कनेक्ट करें", "सेटअप मार्गदर्शिका खोलें"],
+                        "hr": ["Povežite povijest", "Otvori upute za postavljanje"]]
+        for (language, expected) in firstRun {
+            let bundle = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("\(language).lproj")))
+            XCTAssertEqual([HubL10n.text("hub.historySetup.heading", fallback: "", bundle: bundle),
+                            HubL10n.text("hub.historySetup.openGuide", fallback: "", bundle: bundle)],
+                           expected, language)
+        }
+    }
+
     func testEveryTextKeyTheSourcesUseIsInTheEnglishTableAndTheTableHoldsNoOther() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("TesatlasHubApp")

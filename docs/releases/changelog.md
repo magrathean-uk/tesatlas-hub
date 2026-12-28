@@ -26,6 +26,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The tests now build in Swift language mode 6, as the app does, so the compiler
   checks them for data races too.
 
+### Mac app text
+
+- In Bengali, Catalan, Croatian and Hindi, 314 of the app's texts no longer start
+  with a row number and a bar, such as `77|` on the history heading at first run.
+  The translations themselves are unchanged.
+
 ### Data, sign-in and service
 
 - With the legacy sign-in, the running collector now logs
