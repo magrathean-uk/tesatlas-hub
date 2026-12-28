@@ -19,7 +19,7 @@ use std::{
 
 use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
-    coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store, open_coverage_windows,
+    coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
     lineage_publication_probe, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
     seal_always_on_coverage, store_holds_login,
@@ -375,6 +375,21 @@ fn write_ledger_handbacks(dir: &Path, ledger: &[Line<HubEntry>]) -> bool {
         }
     }
     written
+}
+
+/// The windows open in the store (grant sequence and digest), in sequence
+/// order; none when the store has no coverage table yet.
+fn open_coverage_windows(connection: &rusqlite::Connection) -> Result<Vec<(i64, String)>, CoverageError> {
+    if !connection.table_exists(None, "collection_coverage")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT seq, grant_digest FROM collection_coverage WHERE closed_at_ms IS NULL ORDER BY seq",
+    )?;
+    let windows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(windows)
 }
 
 /// The store's identity (sequence and grant digest) of the window `state`

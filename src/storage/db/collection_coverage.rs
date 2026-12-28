@@ -565,21 +565,6 @@ fn latest_hub_row_moment(
     )?)
 }
 
-/// The windows open in the store (grant sequence and digest), in sequence
-/// order; none when the store has no coverage table yet.
-pub fn open_coverage_windows(connection: &Connection) -> Result<Vec<(i64, String)>, CoverageError> {
-    if !coverage_table_present(connection)? {
-        return Ok(Vec::new());
-    }
-    let mut statement = connection.prepare(
-        "SELECT seq, grant_digest FROM collection_coverage WHERE closed_at_ms IS NULL ORDER BY seq",
-    )?;
-    let windows = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    Ok(windows)
-}
-
 /// Seals every window that is open in the store, except `running` (the grant
 /// sequence and digest of a window open on this host). Such a window is the
 /// mark of a restore of a backup taken inside a window: no window is open on
