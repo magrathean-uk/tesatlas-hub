@@ -150,12 +150,10 @@ async fn kept_drive_page_reader_answers_with_the_same_bytes_and_cursors() {
             assert_eq!(ids, (1..=DRIVES).rev().collect::<Vec<_>>(), "limit {limit}");
         }
     }
-    for (query, status) in [
-        ("limit=100&from_ms=100000&to_ms=150000", StatusCode::OK),
-        ("from_ms=900000000&to_ms=900000001", StatusCode::OK),
-    ] {
+    // A time range, and one without a drive.
+    for query in ["from_ms=100000&to_ms=150000", "from_ms=900000000&to_ms=900000001"] {
         let fresh = get(&fresh_app, query, &[]).await;
-        assert_eq!(fresh.0, status);
+        assert_eq!(fresh.0, StatusCode::OK);
         assert_eq!(get(&kept_app, query, &[]).await, fresh, "{query}");
         reads += 1;
     }
