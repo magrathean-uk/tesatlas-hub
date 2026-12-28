@@ -139,6 +139,86 @@ fn service_reclaim_retries_a_rolled_back_journal_batch() {
     assert_eq!(revisions(), vec![3, 4], "retry removes the batch and keeps protected and unpublished rows");
 }
 
+#[test]
+fn service_reclaim_reaches_later_vehicles_when_the_next_vehicle_is_removed() {
+    let (_temporary, store) = try_test_store().expect("store");
+    let db = store.open().expect("catalogue");
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)",
+        [],
+    ).expect("source");
+    db.execute(
+        "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 53)
+         INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+         SELECT printf('00000000-0000-0000-0000-%012d', n), 'synthetic-source',
+                printf('synthetic-%d', n), 0, 0 FROM numbers",
+        [],
+    ).expect("vehicles");
+    let removed = "00000000-0000-0000-0000-000000000051";
+    let last = "00000000-0000-0000-0000-000000000053";
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 1)",
+        [&last],
+    ).expect("later position");
+
+    assert!(store.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("first reclaim").is_some());
+    db.execute("DELETE FROM vehicles WHERE vehicle_id = ?1", [&removed]).expect("remove next vehicle");
+    assert!(store.reclaim_storage_if_due_at(true, 1_000, &|| false).expect("continued reclaim").is_some());
+    let remaining: i64 = db.query_row(
+        "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1 AND revision = 1",
+        [&last], |row| row.get(0),
+    ).expect("later position count");
+    assert_eq!(remaining, 0, "the later vehicle is reached within two passes");
+}
+
+#[test]
+fn journal_prune_revisits_a_gap_published_after_cancellation() {
+    let (_temporary, store) = try_test_store().expect("store");
+    let mut db = store.open().expect("catalogue");
+    let vehicle = Uuid::from_u128(42).to_string();
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)",
+        [],
+    ).expect("source");
+    db.execute(
+        "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+         VALUES (?1, 'synthetic-source', ?1, 0, 0)",
+        [&vehicle],
+    ).expect("vehicle");
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 0),
+                (?1, 2, 'position', 2, 1, 'upsert', '{}', 1)",
+        [&vehicle],
+    ).expect("positions");
+    let mut cursor = JournalPruneCursor::default();
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || {
+        let count = calls.get();
+        calls.set(count + 1);
+        count > 0
+    };
+    let removed = prune_published_sync_mutations_from(&mut db, 1, &cancelled, &mut cursor)
+        .expect("cancelled prune");
+    assert_eq!(removed, 0, "the unpublished revision uses the entire first batch");
+    assert_eq!(calls.get(), 2, "cancellation stops the next batch");
+    assert!(!format!("{cursor:?}").contains(&vehicle), "cursor debug must not expose vehicle identifiers");
+    db.execute("UPDATE sync_mutations SET published = 1 WHERE vehicle_id = ?1 AND revision = 1", [&vehicle])
+        .expect("publish gap");
+    for _ in 0..2 {
+        prune_published_sync_mutations_from(&mut db, 2_000, &|| false, &mut cursor).expect("resume prune");
+    }
+    let remaining: i64 = db.query_row(
+        "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1", [&vehicle], |row| row.get(0),
+    ).expect("remaining positions");
+    assert_eq!(remaining, 0, "the newly published gap is reached after wrap-around");
+}
+
 /// The content-addressed pack objects under `packs/sha256`, by file name, with
 /// the SHA-256 of their bytes.
 pub(super) fn pack_object_hashes(store: &HubStore) -> BTreeMap<String, String> {

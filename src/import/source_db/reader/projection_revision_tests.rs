@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "Journal cleanup shares its scan position across clones of the store and rotates between vehicles. The publication gate, live spans, rows protected for repair and all projection rules are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "05cceef4ffb2e405534da01dfa26f0b8752960aa2ef9e4aae03d3d1b25c98d55",
+        decision: Decision::NoOutputChange(
+            "The cleanup scan counts unpublished revisions towards its limit to avoid long write transactions. It still deletes only eligible published rows and leaves all projected values and record formats unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "d19e632714393429fb99f448ac8dd6af5785dd4ccd200b264a9b5f0fd149ca10",
+    "4ea7c9c6fde9979fdb211b5524440e49bac95faf6adeb63dee11347a3e701893",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

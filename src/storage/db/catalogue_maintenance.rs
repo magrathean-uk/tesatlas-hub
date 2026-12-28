@@ -406,7 +406,7 @@ fn delete_expired_pack_retention_rows(
     forget_removed_pack_offers(transaction, packs_dir)
 }
 
-/// The most published journal rows one reclaim walks, and the rows of one of
+/// The most journal rows one reclaim walks, and the rows of one of
 /// its transactions: a long backlog is worked off over several reclaims, and a
 /// collector's write waits for one small batch at a time.
 const SYNC_JOURNAL_PRUNE_ROWS: i64 = 100_000;
@@ -414,7 +414,7 @@ const SYNC_JOURNAL_PRUNE_BATCH: i64 = 2_000;
 
 #[derive(Clone, Default)]
 struct JournalPruneCursor {
-    // Last committed revision and the published high-water mark for this pass.
+    // Last committed revision and the journal high-water mark for this pass.
     after: HashMap<String, (i64, i64)>,
     next_vehicle: Option<String>,
 }
@@ -468,7 +468,7 @@ fn prune_published_sync_mutations_from(
     let mut removed = 0_u64;
     let mut batches_left = SYNC_JOURNAL_PRUNE_ROWS / batch_rows.max(1);
     while batches_left > 0 && !active.is_empty() && !cancelled() {
-        let index = active.pop_front().expect("active vehicle");
+        let Some(index) = active.pop_front() else { break };
         let vehicle = &vehicles[index];
         batches_left -= 1;
         let transaction = connection
@@ -477,19 +477,25 @@ fn prune_published_sync_mutations_from(
         let (after, through) = match cursor.after.get(vehicle).copied() {
             Some(range) => range,
             None => {
+                // The primary key supports this seek on both the full and the
+                // partial pending-index schema, without walking unpublished rows.
                 let through = transaction.query_row(
-                    "SELECT MAX(revision) FROM sync_mutations WHERE vehicle_id = ?1 AND published = 1",
+                    "SELECT MAX(revision) FROM sync_mutations WHERE vehicle_id = ?1",
                     params![vehicle],
                     |row| row.get::<_, Option<i64>>(0),
                 ).map_err(StoreError::LineageCatalog)?.unwrap_or(0);
                 (0, through)
             }
         };
+        // Count every row in the revision range, including unpublished rows.
+        // Otherwise a long unpublished run can make one write transaction
+        // scan far more than the batch limit. A completed pass is discarded so
+        // rows published after it passed them are revisited on the next pass.
         let last: Option<i64> = transaction
             .query_row(
                 "SELECT MAX(revision) FROM (
                          SELECT revision FROM sync_mutations
-                          WHERE vehicle_id = ?1 AND published = 1 AND revision > ?2 AND revision <= ?4
+                          WHERE vehicle_id = ?1 AND revision > ?2 AND revision <= ?4
                             AND revision < COALESCE(
                                 (SELECT MIN(from_revision) FROM sync_live_delta_spans
                                   WHERE vehicle_id = ?1), 9223372036854775807)
@@ -523,7 +529,7 @@ fn prune_published_sync_mutations_from(
         removed = removed.saturating_add(deleted as u64);
         cursor.after.insert(vehicle.clone(), (last, through));
         active.push_back(index);
-        cursor.next_vehicle = Some(vehicles[*active.front().expect("active vehicle")].clone());
+        cursor.next_vehicle = active.front().map(|next| vehicles[*next].clone());
     }
     Ok(removed)
 }
