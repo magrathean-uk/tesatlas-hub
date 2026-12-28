@@ -33,6 +33,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   and again for the first one after the stored sign-in changes. The
   [runbook](../operations/runbook.md#accepted-car-lists-with-the-legacy-sign-in)
   says how to read these lines.
+- When the Hub cannot open or verify a new history pack before publication,
+  it now tries to remove the unused file. Packs already in use stay in place.
 - On opening the live overlay, the Hub syncs the directories holding
   the App's history packs before it opens the journal. If the sync fails,
   the App receives its packs on the usual rebuild schedule. A later start

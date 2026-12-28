@@ -1237,19 +1237,24 @@ fn write_verified_production_pack_in(
     let built = ProjectionPackWriter::new(root)
         .with_source_set(source_set)
         .write_full_snapshot_2_2(request)?;
-    built
-        .metadata
-        .verify_reader(
-            File::open(&built.path).map_err(|error| reject(error.to_string()))?,
+    verify_built_production_pack(built, source, source_capture, |path| File::open(path), discard)
+}
+
+fn verify_built_production_pack(
+    built: BuiltProjectionPack,
+    source: &LogicalUpdatesStream,
+    source_capture: &ProductionUpdatesCaptureProof,
+    open_pack: impl FnOnce(&Path) -> io::Result<File>,
+    discard: impl FnOnce(&BuiltProjectionPack),
+) -> Result<(BuiltProjectionPack, LogicalUpdatesStream), UpdatesDeliveryError> {
+    let verification = (|| {
+        built.metadata.verify_reader(
+            open_pack(&built.path).map_err(|error| reject(error.to_string()))?,
             ProtocolLimits::default(),
-        )
-        .map_err(|error| reject(error.to_string()))?;
-    let hub = match verify_reopened_production_capture(
-        &built.metadata,
-        &built.path,
-        source,
-        source_capture,
-    ) {
+        ).map_err(|error| reject(error.to_string()))?;
+        verify_reopened_production_capture(&built.metadata, &built.path, source, source_capture)
+    })();
+    let hub = match verification {
         Ok(hub) => hub,
         Err(error) => {
             discard(&built);
