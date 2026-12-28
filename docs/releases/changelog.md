@@ -17,6 +17,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The TypeScript client has no runtime dependencies any more.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
+- The repository name check now waits for a match before aligning normalised
+  Unicode text with the original. It still searches both raw and decoded text.
 
 ### Mac app tests
 
