@@ -1084,6 +1084,13 @@ const LEDGER: &[Pin] = &[
             "Checking for later journal revisions changes when a resumed sweep can take another turn. The live span and latest drive and charge checks still protect the same history and only superseded or unreferenced rows can be removed.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "4f113221ec7e1e1ae54404c0706751af81ad4083dfc74617cb54c06440bdf413",
+        decision: Decision::NoOutputChange(
+            "Only the compressed scratch file is released after successful handback decode. The working stage and published projection are identical.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1223,6 +1230,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "50825315d329182cbeac0686b3a4b6bdc2b9d83e6f696d7076b905b8dc449f8e",
     "35955ec2080c5ff471db3f7e7996ff1a8ce8842c6d00453bf63bfe5f41215720",
     "93c321dd85d16ce99a0e9a76a0a36b100a9521beb870af909dbcc8d732af4bf1",
+    "b999d5e61b8ba96486a843713b69c0540c057766c2743351a18bed8497503567",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

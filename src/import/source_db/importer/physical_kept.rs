@@ -1499,7 +1499,7 @@ fn open_archived_working_in_scratch(
 
     let vehicle_id = binding.vehicle_id;
     let name = kept_archive_name(vehicle_id, archive.generation);
-    let copy = || -> std::io::Result<()> {
+    let copy = || -> std::io::Result<Option<(std::os::fd::OwnedFd, std::fs::File)>> {
         let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
         let kept_dir = rustix::fs::open(
             archive_directory,
@@ -1541,6 +1541,15 @@ fn open_archived_working_in_scratch(
                 "insufficient working space for kept archive",
             ));
         }
+        // Hold the scratch directory for best-effort cleanup, without making
+        // opening it an additional requirement for a successful handback.
+        let scratch_dir = rustix::fs::open(
+            scratch,
+            rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        ).ok();
         let mut target = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1557,9 +1566,20 @@ fn open_archived_working_in_scratch(
             ));
         }
 
-        Ok(())
+        let cleanup = scratch_dir.and_then(|directory| {
+            let scratch_metadata = rustix::fs::fstat(&directory).ok()?;
+            // The source and scratch may name the same directory. Never
+            // unlink through that directory, even if the paths differ.
+            if scratch_metadata.st_dev == dir.st_dev
+                && scratch_metadata.st_ino == dir.st_ino
+            {
+                return None;
+            }
+            Some((directory, target))
+        });
+        Ok(cleanup)
     };
-    copy().map_err(|error| format!("a private copy of the kept archive: {error}"))?;
+    let cleanup = copy().map_err(|error| format!("a private copy of the kept archive: {error}"))?;
     let working = SourceDbStage::decode_kept_archive(
         scratch,
         &name,
@@ -1572,6 +1592,18 @@ fn open_archived_working_in_scratch(
         },
     )
     .map_err(|error| format!("the kept archive: {error}"))?;
+    if let Some((directory, target)) = cleanup
+        && let Ok(file) = rustix::fs::fstat(&target)
+        && let Ok(entry) = rustix::fs::statat(
+            &directory,
+            name.as_str(),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        && entry.st_dev == file.st_dev
+        && entry.st_ino == file.st_ino
+    {
+        let _ = rustix::fs::unlinkat(&directory, name.as_str(), rustix::fs::AtFlags::empty());
+    }
     Ok(crate::source_db_stage::OwnedSourceDbStage::new(working))
 }
 
