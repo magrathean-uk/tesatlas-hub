@@ -19,6 +19,17 @@ final class HubLocalizationTests: XCTestCase {
         }
         let englishKeys = Set(try table(english, "Localizable.strings").keys)
         let pluralKeys = Set(try table(english, "Localizable.stringsdict").keys)
+        let releaseKeys = [
+            "hub.import.ackRelease",
+            "hub.HubController.1523.569",
+            "hub.HubController.1585.586",
+            "hub.HubController.1846.655",
+            "hub.ImportSheetController.9.1688",
+            "hub.OnboardingWindowController.1691.2113",
+            "hub.SourceServerImporter.747.2589",
+            "hub.SourceServerImporter.838.2672"
+        ]
+        let version = try NSRegularExpression(pattern: #"[0-9]+(?:\.[0-9]+)+"#)
         // M09-T12 adds the Fleet set-up lines in English only, and M06-T21 the backup space line:
         // every other language falls back to English for them until they are translated.
         let englishOnly = englishKeys.filter { $0.hasPrefix("hub.fleetSetup.") || $0 == "hub.backup.spaceNeeds" }
@@ -30,6 +41,16 @@ final class HubLocalizationTests: XCTestCase {
             let plurals = try table(directory, "Localizable.stringsdict")
             XCTAssertEqual(Set(strings.keys).subtracting(englishOnly), englishKeys.subtracting(englishOnly), language)
             XCTAssertEqual(Set(plurals.keys), pluralKeys, language)
+            for key in releaseKeys {
+                guard let value = strings[key] as? String else {
+                    XCTFail("\(language): missing or invalid \(key)")
+                    continue
+                }
+                let matches = version.matches(in: value, range: NSRange(value.startIndex..., in: value))
+                let releases = matches.compactMap { Range($0.range, in: value).map { String(value[$0]) } }
+                XCTAssertEqual(Set(releases), Set([HubSourceCheckResult.requiredSourceRelease]),
+                               "\(language): \(key)")
+            }
             XCTAssertTrue(strings.values.allSatisfy {
                 guard let text = $0 as? String else { return false }
                 return !text.isEmpty
