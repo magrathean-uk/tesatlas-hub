@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}};
-use tesatlas_hub::{CredentialVaultEntry, auth::credential_sign_in::{self as sign_in, CredentialCommandError, SignInAttempt, SignInSettings}, platform::service_coordination::{Completion, ReadinessBounds, ServiceBudgets, ServiceEffects, ServiceFailure}};
+use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+use tesatlas_hub::{CredentialVaultEntry, auth::credential_sign_in::{self as sign_in, CredentialCommandError, SignInAttempt, SignInSettings}};
 use zeroize::Zeroizing;
 
 static SIGN_IN_LOG: std::sync::OnceLock<Arc<Mutex<Zeroizing<Vec<u8>>>>> = std::sync::OnceLock::new();
@@ -70,39 +70,16 @@ fn assert_sign_in_logs(exchanges: &[CapturedExchange]) {
     }
 }
 
-struct RecordingService {
-    root: PathBuf,
-    loaded: bool,
-    events: Rc<RefCell<Vec<&'static str>>>,
-}
-impl ServiceEffects for RecordingService {
-    type Admission = Arc<AdmittedUserHub>;
-    type Error = std::io::Error;
-    fn now(&self) -> Instant { Instant::now() }
-    fn loaded(&mut self, _: Instant) -> Result<bool, Self::Error> { self.events.borrow_mut().push("loaded"); Ok(self.loaded) }
-    fn bootout(&mut self, _: Instant) -> Result<(), Self::Error> { self.events.borrow_mut().push("bootout"); self.loaded = false; Ok(()) }
-    fn wait_unloaded(&mut self, _: Instant) -> Result<(), Self::Error> { self.events.borrow_mut().push("wait_unloaded"); if self.loaded { Err(std::io::Error::other("loaded")) } else { Ok(()) } }
-    fn admit(&mut self, _: Instant) -> Result<Self::Admission, Self::Error> { self.events.borrow_mut().push("admit"); AdmittedUserHub::admit(&self.root).map_err(std::io::Error::other) }
-    fn bootstrap(&mut self, _: Instant) -> Result<(), Self::Error> { self.events.borrow_mut().push("bootstrap"); self.loaded = true; Ok(()) }
-    fn kickstart(&mut self, _: Instant) -> Result<(), Self::Error> { self.events.borrow_mut().push("kickstart"); Ok(()) }
-    fn wait_ready(&mut self, _: Instant, _: ReadinessBounds) -> Result<(), Self::Error> { self.events.borrow_mut().push("wait_ready"); Ok(()) }
-    fn record_unwind_restart_failure(&mut self, _: ServiceFailure<Self::Error>) { self.events.borrow_mut().push("restart_failed"); }
-}
 fn root() -> tempfile::TempDir {
     start_sign_in_log_capture();
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new().prefix("v2-cli-").permissions(fs::Permissions::from_mode(0o700)).tempdir().expect("synthetic root")
 }
 fn with_entry<T>(root: &Path, excluded: bool, work: impl FnOnce(&CredentialVaultEntry) -> Result<T, CredentialCommandError>) -> T {
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let mut service = RecordingService { root: root.to_owned(), loaded: true, events: Rc::clone(&events) };
-    let completion = sign_in::with_sign_in_scope_for_test(&mut service, ServiceBudgets::SCALED_TEST, root, excluded, work);
-    assert_eq!(&*events.borrow(), &["loaded", "bootout", "wait_unloaded", "admit", "loaded", "bootstrap", "kickstart", "wait_ready"]);
-    match completion {
-        Completion::Finished(Ok(value)) => value,
-        Completion::Finished(Err(error)) => panic!("sign-in scope: {error:?}"),
-        Completion::RestartFailed { .. } => panic!("sign-in restart failed"),
-    }
+    let scope = sign_in::SignInScope::open_for_test(root, excluded).expect("sign-in scope");
+    let value = work(scope.entry()).expect("sign-in work");
+    scope.release().expect("sign-in scope released");
+    value
 }
 fn projection(root: &Path) -> sign_in::CredentialStatus {
     sign_in::credential_status(&HubStore::open_read_only(root).expect("status lane"), root, current_epoch_ms().expect("clock")).expect("status")

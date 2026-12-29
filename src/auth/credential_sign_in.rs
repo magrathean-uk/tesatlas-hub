@@ -22,7 +22,6 @@ mod exchange;
 mod keep_answer;
 mod owner_session;
 mod discovery;
-mod service;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code, reason = "Observer stubs are unexported in release builds."))]
 mod observe;
 #[cfg(any(debug_assertions, feature = "interop-fixture"))]
@@ -73,10 +72,6 @@ pub use observe::{SecretBuffer, SecretText};
 #[doc(hidden)]
 pub use observe::{SecretDropEvent, observe_sign_in_secret_drops};
 pub(crate) use observe::{SecretDropObserver, current_secret_observer, note_secret_drop};
-pub use service::{SignInCompletion, SignInServiceError, SignInWorkError};
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub use service::with_sign_in_scope_for_test;
 #[cfg(any(debug_assertions, feature = "interop-fixture"))]
 #[doc(hidden)]
 pub use manager_fixture::{record_provider_admission_for_test, begin_refresh_for_test, pair_matches_for_test};
