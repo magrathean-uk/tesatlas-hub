@@ -647,6 +647,43 @@ impl ViewFixture {
     }
 }
 
+/// A discarded batch still uses the pass budget when its newest drive fits
+/// on the single-drive retry. A restart resumes with the older drive.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn discarded_route_batch_counts_against_the_pass_budget() {
+    let bounds = RouteBackfillBounds {
+        positions: 3, batch_positions: 2, single_drive_positions: 2, ..ROUTE_BACKFILL_BOUNDS
+    };
+    let mut fixture = view_fixture_of(
+        "route-discarded-budget",
+        "UPDATE public.drives SET end_date = '2026-12-01 12:11:00', end_position_id = 1303,
+             end_km = 120.0, distance = 0.0, duration_min = 1
+         WHERE id = 1102",
+    )
+    .await;
+    assert_eq!(fixture.missing_routes(), [1102, 1101]);
+    assert_eq!(fixture.source_routes().await[&1102], [1303]);
+    assert_eq!(fixture.source_routes().await[&1101], [1301, 1302]);
+
+    // The batch exceeds two positions. Its retry stores 1102 and spends the
+    // rest of the pass budget. 1101 must not be read in the same pass.
+    assert_eq!(fixture.backfill_pass(bounds).await, 1);
+    assert_eq!(fixture.missing_routes(), [1101]);
+    fixture.assert_route_pending(1101);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303]);
+
+    fixture.restart();
+    assert_eq!(fixture.missing_routes(), [1101]);
+    fixture.assert_route_pending(1101);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303]);
+    assert_eq!(fixture.backfill_pass(bounds).await, 1);
+    assert!(fixture.missing_routes().is_empty());
+    assert_eq!(fixture.served_route(1101).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303]);
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+}
+
 /// One drive a single position over the limit for one drive no longer keeps
 /// the older one from its route. The bounds are the service's, by a thousand.
 #[tokio::test]

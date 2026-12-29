@@ -1049,6 +1049,13 @@ const LEDGER: &[Pin] = &[
             "A committed drive route takes its drive off the in-memory list of oversized drives, so the backfill reads it in its ordinary place again. The rows read, their projection, the stored route and the packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "f68445bac265ffc179536aa8c9179821c06fe555cacd8ed434237a0a91cb5c66",
+        decision: Decision::NoOutputChange(
+            "The per-pass backfill budget includes discarded batches after a successful single-drive retry. Only the point at which a pass pauses changes. Each completed route has the same positions and projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1183,6 +1190,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
     "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
     "66cc6eb9926cafde014cabc73ece0fcc764634fa8c8868f58a9e08deb07f6657",
+    "ab7a3c5a541001fe8338340f39388f1dbda1183f2bf0900cd64fd00e1ecc7a15",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
