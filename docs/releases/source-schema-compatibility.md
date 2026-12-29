@@ -60,7 +60,14 @@ SOURCE_RELEASE_TAG=v4.6.0 cargo test --locked --lib latest_stable_release_requir
 
 The one selected test passes for the reviewed release. A different release needs
 review even when it shares the schema. A missing or mismatched tag fails with
-guidance. The check does not fetch metadata or change admission.
+guidance. This tag-only check cannot detect a tag that now points to a different
+commit. If public tag metadata provides the fully peeled commit, also set
+`SOURCE_RELEASE_REVISION` to its full 40-character commit ID alongside the tag
+in the same invocation. For an annotated tag, follow tag objects until reaching
+the commit. A tag object has its own ID. A missing tag or a blank,
+malformed or different supplied revision fails the check. The comparison uses
+the reviewed pin. It does not fetch or authenticate metadata, inspect source
+code, prove schema compatibility or change admission.
 
 1. Check the latest stable release and the exact release tag using public
    release metadata. Resolve an annotated tag to its commit and record both.

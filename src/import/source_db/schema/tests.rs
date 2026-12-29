@@ -41,13 +41,42 @@ fn current_review_document_matches_reviewed_source_set() {
     assert!(!current_review_matches(&document.replacen(current.source_revision, "wrong revision", 1)));
 }
 
+fn release_matches_current_review(tag: Option<&str>, revision: Option<&str>) -> bool {
+    tag == Some(format!("v{}", CURRENT_REVIEWED_SOURCE_SET.release).as_str())
+        && revision.is_none_or(|revision| revision == CURRENT_REVIEWED_SOURCE_SET.source_revision)
+}
+
+#[test]
+fn release_comparison_requires_the_reviewed_tag_and_optional_revision() {
+    let current = &CURRENT_REVIEWED_SOURCE_SET;
+    let tag = format!("v{}", current.release);
+    let revision = current.source_revision;
+    let replacement = if revision.starts_with('0') { "1" } else { "0" };
+    let changed_revision = format!("{}{}", replacement, &revision[1..]);
+    let (version_prefix, patch) = current.release.rsplit_once('.').expect("release patch version");
+    let adjacent_tag = format!("v{}.{}", version_prefix, patch.parse::<u64>().expect("numeric patch version") + 1);
+    assert!(release_matches_current_review(Some(&tag), None));
+    assert!(release_matches_current_review(Some(&tag), Some(revision)));
+    assert!(!release_matches_current_review(Some(&tag), Some(&changed_revision)));
+    assert!(!release_matches_current_review(Some(&adjacent_tag), Some(revision)));
+    assert!(!release_matches_current_review(None, Some(revision)));
+    assert!(!release_matches_current_review(Some(""), Some(revision)));
+    for invalid in ["", " ", "not-a-revision", &revision[..39], "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+        assert!(!release_matches_current_review(Some(&tag), Some(invalid)));
+    }
+}
+
 #[test]
 #[ignore = "maintainer check: supply SOURCE_RELEASE_TAG from public release metadata"]
 fn latest_stable_release_requires_compatibility_review() {
-    let tag = std::env::var("SOURCE_RELEASE_TAG")
-        .expect("Set SOURCE_RELEASE_TAG to the latest stable release tag from public metadata");
-    let expected = format!("v{}", CURRENT_REVIEWED_SOURCE_SET.release);
-    assert!(tag == expected, "The reviewed release is {expected}. A different release needs compatibility review.");
+    let tag = std::env::var("SOURCE_RELEASE_TAG").ok();
+    let revision = match std::env::var("SOURCE_RELEASE_REVISION") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => panic!("SOURCE_RELEASE_REVISION must be a valid peeled commit revision"),
+    };
+    assert!(release_matches_current_review(tag.as_deref(), revision.as_deref()),
+        "Supply the reviewed release tag and, if available, its exact peeled commit revision. A different release or revision needs compatibility review.");
 }
 
 pub(crate) const PINNED_MIGRATION_VERSIONS: [i64; SOURCE_DB_V4_MIGRATION_COUNT] = [
