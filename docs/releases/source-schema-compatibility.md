@@ -69,6 +69,36 @@ malformed or different supplied revision fails the check. The comparison uses
 the reviewed pin. It does not fetch or authenticate metadata, inspect source
 code, prove schema compatibility or change admission.
 
+For a local metadata lookup, use an authenticated GitHub CLI. Set
+`SOURCE_PUBLIC_OWNER` and `SOURCE_PUBLIC_REPOSITORY` in the environment to the
+public owner and repository name. Run this from the repository root.
+
+```bash
+bash <<'BASH'
+unset SOURCE_RELEASE_TAG SOURCE_RELEASE_REVISION
+[[ -n ${SOURCE_PUBLIC_OWNER:-} && -n ${SOURCE_PUBLIC_REPOSITORY:-} ]] || exit 1
+pair=$(gh api --hostname github.com graphql \
+  -f owner="$SOURCE_PUBLIC_OWNER" -f repo="$SOURCE_PUBLIC_REPOSITORY" \
+  -f query='query SourceRelease($owner:String!, $repo:String!) {
+    repository(owner:$owner, name:$repo) {
+      latestRelease { isDraft isPrerelease tagName tagCommit { oid } }
+    }
+  }' --jq '
+  .data.repository.latestRelease
+  | select(.isDraft == false and .isPrerelease == false
+    and (.tagName | type == "string") and (.tagCommit.oid | type == "string"))
+  | "\(.tagName):\(.tagCommit.oid)"') || exit 1
+[[ $pair =~ ^(v[0-9]+[.][0-9]+[.][0-9]+):([0-9a-f]{40})$ ]] || exit 1
+SOURCE_RELEASE_TAG=${BASH_REMATCH[1]} SOURCE_RELEASE_REVISION=${BASH_REMATCH[2]} \
+  cargo test --locked --lib latest_stable_release_requires_compatibility_review -- --ignored
+BASH
+```
+
+Count one selected test in the output. A pass means the fetched stable tag and
+commit match the reviewed pin. A failed lookup or invalid metadata stops the
+isolated shell before the test. The manual tag-only command above needs no
+network access.
+
 1. Check the latest stable release and the exact release tag using public
    release metadata. Resolve an annotated tag to its commit and record both.
 2. Use read-only catalogue probes on a database at that release. Sort the
