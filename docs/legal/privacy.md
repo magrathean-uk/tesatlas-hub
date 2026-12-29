@@ -28,11 +28,8 @@ That notice must describe these flows accurately.
 
 ## Optional geocoder-provider disclosure
 
-Geocoding is disabled by default. The Mac app offers it as a choice that is off
-until you tick it; turning it on there sets the endpoint to the public
-OpenStreetMap Nominatim service (https://nominatim.openstreetmap.org/), run by
-the OpenStreetMap Foundation, unless another endpoint is already set. In every
-other installation you supply an HTTPS endpoint yourself. For each uncached
+Geocoding is disabled by default, and Hub sets no provider for you: to turn it
+on, you supply an HTTPS endpoint yourself. For each uncached
 lookup, Hub sends the vehicle's precise latitude and longitude, zoom level 18,
 requested language, Hub user agent, operator IP address, and ordinary request
 metadata to that provider. A successful response can contain a precise street address and
@@ -41,7 +38,8 @@ the operator-controlled database.
 
 The operator selects the recipient and is responsible for its privacy,
 retention, transfer, attribution, database-right, and rate-limit terms. The
-public Nominatim service has its own usage policy
+public OpenStreetMap Nominatim service, run by the OpenStreetMap Foundation, has
+its own usage policy
 (https://operations.osmfoundation.org/policies/nominatim/). Read it before you
 turn geocoding on, and use a self-hosted or otherwise authorised
 Nominatim-compatible service if your use does not fit it. Disable all geocoder
@@ -59,8 +57,8 @@ providers therefore receive the operator IP address, request metadata, and an
 approximate one-degree location tile; Hub does not place the precise coordinate
 in the request URL. This is SRTMGL1 elevation data, not ESA WorldCover.
 
-Disable this egress with `terrain.enabled = false`. Source builds and packaged
-macOS and Debian configurations default to terrain disabled. Existing cached
+Disable this egress with `terrain.enabled = false`. Source builds and the
+packaged Debian and Docker configurations default to terrain disabled. Existing cached
 terrain remains operator-controlled local data.
 
 ## Default product expectations

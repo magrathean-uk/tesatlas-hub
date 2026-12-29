@@ -4,6 +4,16 @@ This file records material changes to licensing, attribution, provenance, privac
 Historical entries describe what the documents asserted at that time; they are
 not evidence that a private instrument exists or remains sufficient.
 
+## 2026-12-29 - Retired Mac app removed from the legal pages
+
+- With the owner's approval, updated `docs/legal/privacy.md`,
+  `docs/legal/provenance.md`, `docs/legal/third-party-notices.md` and
+  `docs/legal/source-availability.md` after the native macOS app and the
+  programme documents left the source. Commit `ab14455d` is the last one that
+  contains them.
+- The Tesla Auth notice and its MIT licence text stay. No licence, copyright
+  holder or required attribution changes.
+
 ## 2026-12-24 - Legal pages brought in line with the current source
 
 - With the owner's approval, updated `docs/legal/trademarks.md`,

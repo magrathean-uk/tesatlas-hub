@@ -85,12 +85,11 @@ tesatlas-hub licence
 tesatlas-hub source
 ```
 
-For a bound build, `source` and the macOS menu identify the exact
+For a bound build, `source` identifies the exact
 `/tree/<40-hex-commit>` URL embedded by the build. The `Cargo.lock` in that
 tree pins the Tesatlas Compute commit the build uses. An unbound developer build
 keeps the discovery schema valid by reporting the repository root, but the
 `source` command fails and the legal notice marks the build non-distributable.
-The macOS app omits its Corresponding Source menu item when unbound.
 
 An operator who modifies or hosts Hub must offer the source of the version
 actually running, not an unrelated tag or a newer `main` checkout.

@@ -14,9 +14,11 @@ Licence: MIT
 
 Copyright: © 2021 Adrian Kumpf
 
-The native macOS onboarding flow adapts the public OAuth endpoint, PKCE,
-callback, issuer-routing, and token-exchange behaviour from Tesla Auth. The
-upstream GUI/runtime is not bundled. The MIT licence text is included in the
+The sign-in window of the native macOS app, retired after commit `ab14455d`,
+adapted the public OAuth endpoint, PKCE, callback, issuer-routing, and
+token-exchange behaviour from Tesla Auth. The Hub's own sign-in sends the same
+public client values, callback address and scope. The upstream GUI/runtime is
+not bundled. The MIT licence text is included in the
 release notice bundle.
 
 > MIT License
@@ -100,7 +102,7 @@ USGS/NASA LP DAAC; dataset DOI:
 ESA is identified only as the fallback file host, not as the SRTM data owner.
 Use of that host remains subject to ESA's current website/service terms.
 
-Packaged macOS and Debian configurations disable terrain egress until the
+Packaged Debian and Docker configurations disable terrain egress until the
 operator enables it. See `docs/legal/privacy.md` and `docs/guides/configuration.md` for the
 location disclosure and disable control.
 
