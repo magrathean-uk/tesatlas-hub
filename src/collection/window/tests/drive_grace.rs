@@ -269,6 +269,23 @@ fn drive_grace_issuer_overlap_counts_the_grace() {
 }
 
 #[test]
+fn drive_grace_log_omits_drive_and_vehicle_identifiers() {
+    let rig = Rig::new();
+    let drive = Drive::new(DriveActivity::Driving(car("synthetic-vehicle-marker", 875319)));
+    let (_hub, mut supervisor, _slot) = run_to_last_step(&rig, &drive, 1800);
+    rig.clock.advance(10);
+    let captured = crate::test_log_capture::during(|| {
+        assert_eq!(supervisor.step().phase, Phase::Open);
+    });
+    let line = captured.lines().find(|line| line.contains("reached its signed expiry during a drive"))
+        .expect("drive grace event");
+    assert!(line.contains("until="), "{line}");
+    assert!(!line.contains("875319"), "{line}");
+    assert!(!line.contains("synthetic-vehicle-marker"), "{line}");
+    assert!(!line.contains("drive="), "{line}");
+}
+
+#[test]
 fn drive_grace_held_permit_stops_at_the_signed_end_and_one_new_run_starts() {
     let rig = Rig::new();
     let drive = Drive::new(driving());

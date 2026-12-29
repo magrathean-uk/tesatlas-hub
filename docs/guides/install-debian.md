@@ -204,10 +204,15 @@ hub source-check --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --postgres-password-file /etc/tesatlas-hub/source-password --accept-schema-evidence
 ```
 
-It reports whether the schema is a recognised one and lists the cars it found.
-`--accept-schema-evidence` acknowledges that the schema cannot prove which
-release of the recorder is running; see the
-[supported schemas](../releases/source-schema-compatibility.md).
+The JSON report describes the car you chose with `CAR_ID`. Check its name,
+model and history counts. It also shows whether a VIN is present, how many
+sessions are open for that car and totals across all cars. Keep the report
+private. It includes car and connection details.
+
+If you see `confirmation_required`, check the recorder's running release
+against the [supported schemas](../releases/source-schema-compatibility.md)
+before retrying with `--accept-schema-evidence`. That option acknowledges
+that the schema alone cannot prove which release is running.
 
 ## Import the first history
 
@@ -261,10 +266,9 @@ exist. What an interrupted import left in its staging and spool folders counts a
 because the next import removes it first.
 If `migrate` cannot count the car's rows and has only PostgreSQL's estimate for all
 cars, it logs a warning and starts. The import checks space again during its work.
-If it fails before committing history, the earlier published history stays in place. If
-the error says the legacy import committed but schema 2.2 publication failed, history was
-already committed and phone sync needs the publication to finish. Make room and retry
-the same selected-car import. Leave the Hub's staging and recovery files where they are.
+A refusal before the history commit leaves earlier published history in place.
+A later check can stop publication to the phone after the Hub has saved the history.
+In either case leave the staging and recovery files where they are.
 
 A later refresh of the history can also run with less temporary space for changed rows.
 If the changes do not fit, the refresh stops and the earlier history stays visible. Make
@@ -280,7 +284,7 @@ where a dropped terminal cannot stop it, such as `tmux`, or as a transient unit
 that logs to the journal:
 
 ```sh
-systemd-run --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
+systemd-run --collect --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
   /usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml migrate \
   --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --postgres-password-file /etc/tesatlas-hub/source-password \
@@ -288,8 +292,17 @@ systemd-run --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
 journalctl -u tesatlas-first-import -f
 ```
 
-The output ends with `"status":"imported"`. If it fails, nothing is published
-and the command's error names the cause.
+The `--collect` option frees the unit name when the import finishes, even if
+it fails. If an earlier attempt ran without `--collect` and the name is still
+in use, check `systemctl status tesatlas-first-import.service`. Wait for a
+running import to finish. Only if the unit has failed, read its journal and
+run `systemctl reset-failed tesatlas-first-import.service` before retrying.
+
+On success the output ends with `"status":"imported"`. On failure, read the
+error before retrying. If it says the legacy import committed, the Hub has
+saved that history. A failure to publish the schema 2.2 update can still keep
+it off the phone. For a space refusal, free room on the data volume and run
+the same command again with the same data folder and car.
 
 If the car was charging or driving when the import read the recorder, that
 session is still open in the snapshot. The import carries on and does not list

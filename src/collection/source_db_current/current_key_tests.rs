@@ -30,14 +30,16 @@ async fn mt4_5_unknown_current_key_stops_the_worker_and_keeps_serving() {
     let temporary = crate::private_tempdir().unwrap();
     let store = HubStore::initialize(temporary.path()).unwrap();
     store
-        .register_import_source("home-source", 1000, false)
+        .register_import_source("stored-private-source-key", 1000, false)
         .unwrap();
+    let vehicle_id = Uuid::parse_str("12345678-abcd-4abc-8abc-123456789abc").unwrap();
+    let password_file = temporary.path().join("intentionally-absent-password");
     let config = ImportSourceCurrentConfig {
-        source_url: "postgresql://reader@source.example/sourcedb".into(),
+        source_url: "postgresql://fixture-reader@source.example/sourcedb".into(),
         source_key: "unmatched-private-key".into(),
-        vehicle_id: Uuid::new_v4(),
-        car_id: 42,
-        password_file: temporary.path().join("intentionally-absent-password"),
+        vehicle_id,
+        car_id: 987654321,
+        password_file: password_file.clone(),
     };
     let admission = crate::hub_user_process::AdmittedUserHub::for_test(temporary.path()).unwrap();
     let captured = CapturedCurrentLog(Arc::new(Mutex::new(Vec::new())));
@@ -59,9 +61,23 @@ async fn mt4_5_unknown_current_key_stops_the_worker_and_keeps_serving() {
     .await
     .expect("unmatched worker must stop before remote polling");
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    let required = "The configured import source key for current positions matches no stored import source; stored keys: home-source";
-    assert_eq!(log.matches(required).count(), 1, "one diagnostic: {log}");
-    assert!(!log.contains("unmatched-private-key"));
+    assert_eq!(log.lines().count(), 1, "one error event");
+    assert!(log.contains("ERROR"), "an error was logged");
+    assert_eq!(log.matches("unmatched_import_source").count(), 1, "one fixed code");
+    assert!(log.contains("current position worker stopped"), "stop event");
+    for private in [
+        "unmatched-private-key",
+        "stored-private-source-key",
+        "fixture-reader",
+        "source.example",
+        "postgresql://fixture-reader@source.example/sourcedb",
+        "intentionally-absent-password",
+        "987654321",
+        "12345678-abcd-4abc-8abc-123456789abc",
+    ] {
+        assert!(!log.contains(private), "private value in log");
+    }
+    assert!(!log.contains(password_file.to_string_lossy().as_ref()), "private path in log");
     let response = crate::api::server::router(store)
         .oneshot(
             axum::http::Request::builder()

@@ -1813,6 +1813,45 @@ fn schema_2_2_pack_verifies_against_the_reviewed_tuple_of_its_own_revision() {
 }
 
 #[test]
+fn schema_2_2_v4_5_pack_verifies_only_against_its_reviewed_tuple() {
+    use crate::source_db_schema::{
+        SOURCE_DB_V4_5_MIGRATION_SET_SHA256, SOURCE_DB_V4_5_SOURCE_REVISION,
+        V4_5_REVIEWED_SOURCE_SET,
+    };
+    let temporary = crate::private_tempdir().expect("temporary root");
+    let source = snapshot_v2_2();
+    let request = request_v2_2(&source);
+    let row_count = source.row_count().expect("bounded rows");
+    let built = ProjectionPackWriter::new(temporary.path().join("packs"))
+        .with_source_set(&V4_5_REVIEWED_SOURCE_SET)
+        .write_full_snapshot_2_2(&request)
+        .expect("a v4.5 pack written before the upgrade");
+    let sqlite = zstd::stream::decode_all(File::open(&built.path).expect("pack file"))
+        .expect("decoded pack");
+    let path = temporary.path().join("v4_5.sqlite");
+    fs::write(&path, sqlite).expect("inspect SQLite");
+    let draft = ProjectionPackPurposeV2_2::DraftLocal;
+    assert_eq!(V4_5_REVIEWED_SOURCE_SET.source_revision, SOURCE_DB_V4_5_SOURCE_REVISION);
+    assert_eq!(V4_5_REVIEWED_SOURCE_SET.migration_set_sha256, SOURCE_DB_V4_5_MIGRATION_SET_SHA256);
+    verify_projection_sqlite_2_2(&path, &request, row_count, draft, &V4_5_REVIEWED_SOURCE_SET)
+        .expect("the historical pack verifies against its own tuple");
+    assert!(matches!(
+        verify_projection_sqlite_2_2(&path, &request, row_count, draft, &CURRENT_REVIEWED_SOURCE_SET),
+        Err(ProjectionPackError::Invalid(message))
+            if message == "schema 2.2 metadata key/value set is invalid"
+    ));
+    static MIXED: ReviewedSourceSet = ReviewedSourceSet {
+        migration_set_sha256: crate::source_db_schema::SOURCE_DB_V4_MIGRATION_SET_SHA256,
+        ..V4_5_REVIEWED_SOURCE_SET
+    };
+    assert!(matches!(
+        verify_projection_sqlite_2_2(&path, &request, row_count, draft, &MIXED),
+        Err(ProjectionPackError::Invalid(message))
+            if message == "schema 2.2 source set is not a reviewed source set"
+    ));
+}
+
+#[test]
 fn schema_2_2_draft_and_physical_publication_metadata_are_not_interchangeable() {
     let temporary = crate::private_tempdir().expect("temporary root");
     let source = snapshot_v2_2();

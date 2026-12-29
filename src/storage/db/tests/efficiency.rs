@@ -553,7 +553,7 @@ fn t65_an_undecodable_row_is_skipped_and_counted_and_never_blocks() {
     assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, Some(150.0));
     let logs = eff_plain(take_fill_logs());
     assert!(logs.contains("skipped=1"), "one skipped row counted: {logs}");
-    assert!(logs.contains(&v.to_string()), "the vehicle id is logged: {logs}");
+    assert!(!logs.contains(&v.to_string()), "the vehicle id is private: {logs}");
 }
 
 #[test]

@@ -11,6 +11,7 @@ use crate::{
         MAX_VALIDATED_MIGRATION, SOURCE_DB_V4_1_1_SOURCE_REVISION, SOURCE_DB_V4_MIGRATION_COUNT,
         SOURCE_DB_V4_MIGRATION_SET_SHA256, SOURCE_DB_V4_SOURCE_REVISION,
         V4_1_1_REVIEWED_SOURCE_SET, V4_2_REVIEWED_SOURCE_SET, V4_4_REVIEWED_SOURCE_SET,
+        V4_5_REVIEWED_SOURCE_SET,
     },
     updates_logical::{
         PINNED_CANONICAL_BYTES, PINNED_CANONICAL_SHA256, decode_updates_logical_stream,
@@ -689,6 +690,186 @@ fn registered_binding(store: &HubStore, selected_car_id: i64) -> ProjectionBindi
     }
 }
 
+fn verification_test_pack(
+    store: &HubStore,
+    binding: &ProjectionBinding,
+    source: &DirectUpdatesSourceV2_2,
+) -> (BuiltProjectionPack, LogicalUpdatesStream, ProductionUpdatesCaptureProof) {
+    let stream = encode_updates_logical_stream(&source.updates).expect("source stream");
+    let proof = production_updates_capture_proof(source);
+    let snapshot = production_updates_snapshot(source);
+    let request = ProjectionPackRequestV2_2 {
+        pack_id: Uuid::from_u128(101),
+        snapshot_id: Uuid::from_u128(102),
+        ordinal: 0,
+        binding: binding.clone(),
+        sequence: SequenceRange {
+            from_exclusive: 1,
+            to_inclusive: 1,
+        },
+        snapshot: &snapshot,
+    };
+    let built = ProjectionPackWriter::new(store.packs_dir())
+        .with_source_set(&CURRENT_REVIEWED_SOURCE_SET)
+        .write_full_snapshot_2_2(&request)
+        .expect("build pack");
+    (built, stream, proof)
+}
+
+#[test]
+fn production_pack_verification_failure_discards_and_retry_publishes() {
+    let temp = crate::private_tempdir().expect("store root");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let binding = registered_binding(&store, 7);
+    let source = production_source(7);
+    let key = CursorKey::from_bytes([48; 32]);
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (built, stream, proof) = verification_test_pack(&store, &binding, &source);
+    let path = built.path.clone();
+    assert!(built.may_remove_unpublished_file());
+    let error = verify_built_production_pack(
+        built,
+        &stream,
+        &proof,
+        |_| Err(io::Error::other("injected first open failure")),
+        |built| discard_unpublished_production_pack(&store, &gate, built),
+    )
+    .expect_err("first open fails");
+    assert_eq!(error.message, "injected first open failure");
+    assert!(!path.exists(), "new unretained pack is discarded");
+    assert!(store
+        .manifest_for_vehicle(binding.vehicle_id)
+        .expect("manifest")
+        .is_none());
+    drop(gate);
+
+    let first = publish_production_updates_schema_22(&store, &key, &binding, source.clone())
+        .expect("retry publishes");
+    let pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair");
+    let pack_path = ProjectionPackWriter::new(store.packs_dir()).content_path(
+        store
+            .manifest_for_vehicle(binding.vehicle_id)
+            .expect("manifest")
+            .expect("head")
+            .chunks[0]
+            .sha256,
+    );
+    let bytes = fs::read(&pack_path).expect("pack bytes");
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).expect("reopen after retry");
+    let repeat = publish_production_updates_schema_22(&store, &key, &binding, source)
+        .expect("unchanged repeat");
+    assert!(repeat.reused_current_snapshot);
+    assert_eq!(repeat.snapshot_id, first.snapshot_id);
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair"),
+        pair
+    );
+    assert_eq!(fs::read(pack_path).expect("pack bytes"), bytes);
+}
+
+#[test]
+fn production_pack_metadata_failure_discards_and_cleanup_failure_keeps_original_error() {
+    let temp = crate::private_tempdir().expect("store root");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let binding = registered_binding(&store, 7);
+    let source = production_source(7);
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (built, stream, proof) = verification_test_pack(&store, &binding, &source);
+    let path = built.path.clone();
+    // Simulate a bad read. The cleanup guard must still find the original bytes on disk.
+    let damaged = temp.path().join("bad-read");
+    fs::write(&damaged, b"corrupt synthetic pack").expect("bad read");
+    verify_built_production_pack(
+        built,
+        &stream,
+        &proof,
+        |_| File::open(damaged),
+        |built| discard_unpublished_production_pack(&store, &gate, built),
+    )
+    .expect_err("metadata rejects corrupt pack");
+    assert!(!path.exists());
+
+    let (built, stream, proof) = verification_test_pack(&store, &binding, &source);
+    let path = built.path.clone();
+    fs::remove_file(&path).expect("remove pack");
+    fs::create_dir(&path).expect("replace pack with directory to make unlink fail");
+    let error = verify_built_production_pack(
+        built,
+        &stream,
+        &proof,
+        |_| Err(io::Error::other("original verification failure")),
+        |built| discard_unpublished_production_pack(&store, &gate, built),
+    )
+    .expect_err("verification fails");
+    assert_eq!(error.message, "original verification failure");
+    assert!(
+        path.is_dir(),
+        "failed cleanup leaves the obstruction intact"
+    );
+    assert!(store
+        .manifest_for_vehicle(binding.vehicle_id)
+        .expect("manifest")
+        .is_none());
+}
+
+#[test]
+fn production_pack_verification_failure_preserves_reused_and_retained_files() {
+    let temp = crate::private_tempdir().expect("store root");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let binding = registered_binding(&store, 7);
+    let source = production_source(7);
+    let key = CursorKey::from_bytes([49; 32]);
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (first, _, _) = verification_test_pack(&store, &binding, &source);
+    let path = first.path.clone();
+    let original = fs::read(&path).expect("first pack");
+    let (reused, stream, proof) = verification_test_pack(&store, &binding, &source);
+    assert_eq!(reused.path, path);
+    assert!(!reused.may_remove_unpublished_file());
+    verify_built_production_pack(
+        reused,
+        &stream,
+        &proof,
+        |_| Err(io::Error::other("open failed")),
+        |built| discard_unpublished_production_pack(&store, &gate, built),
+    )
+    .expect_err("reused pack open fails");
+    assert_eq!(fs::read(&path).expect("reused pack survives"), original);
+
+    let prepared = prepare_initial_production_updates_schema_22_with_gate(
+        &store,
+        &key,
+        &binding,
+        source,
+        &gate,
+        0,
+    )
+    .expect("prepare publication");
+    assert!(prepared.built.may_remove_unpublished_file());
+    publish_updates_schema_22_with_gate(&store, &gate, &prepared.manifest, &prepared.noop)
+        .expect("retain pack before discard");
+    let retained_path = prepared.built.path.clone();
+    let retained_bytes = fs::read(&retained_path).expect("retained pack");
+    let pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair");
+    verify_built_production_pack(
+        prepared.built,
+        &stream,
+        &proof,
+        |_| Err(io::Error::other("open failed")),
+        |built| discard_unpublished_production_pack(&store, &gate, built),
+    )
+    .expect_err("retained pack open fails");
+    assert_eq!(
+        fs::read(retained_path).expect("retained pack survives"),
+        retained_bytes
+    );
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &key).expect("pair"),
+        pair
+    );
+}
+
 fn v4_2_production_source(car_id: i16) -> DirectUpdatesSourceV2_2 {
     earlier_set_production_source(car_id, &V4_2_REVIEWED_SOURCE_SET)
 }
@@ -707,7 +888,7 @@ fn earlier_set_production_source(
     source
 }
 
-/// A store published under the v4.4.0 set still verifies after the v4.5.0
+/// A store published under the v4.4.0 set still verifies after the current
 /// pin, a v4.4.0 capture is refused for new publications, and a current
 /// capture publishes a successor over it.
 #[test]
@@ -762,14 +943,88 @@ fn store_published_under_the_v4_4_set_verifies_and_publishes_a_current_successor
         successor.source_witness.source_revision,
         SOURCE_DB_V4_SOURCE_REVISION
     );
-    assert_eq!(successor.source_witness.observed_migration_count, 108);
+    assert_eq!(successor.source_witness.observed_migration_count, 109);
+    schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+        .expect("the successor pair verifies");
+}
+
+/// A v4.5 publication remains verifiable after a restart and a current
+/// publication preserves its history in the successor snapshot.
+#[test]
+fn store_published_under_the_v4_5_set_reopens_and_publishes_a_current_successor() {
+    let temp = crate::private_tempdir().expect("store root");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let cursor_key = CursorKey::from_bytes([48; 32]);
+    let binding = registered_binding(&store, 7);
+    let earlier = {
+        let gate = store.try_acquire_publication_gate().expect("gate");
+        let head = production_updates_head(&store, binding.vehicle_id).expect("head");
+        publish_production_updates_schema_22_admitting(
+            &store,
+            &cursor_key,
+            &binding,
+            earlier_set_production_source(7, &V4_5_REVIEWED_SOURCE_SET),
+            &gate,
+            &head,
+            None,
+            &V4_5_REVIEWED_SOURCE_SET,
+        )
+        .expect("the earlier release publishes under the v4.5 set")
+    };
+    assert_eq!(earlier.source_witness.source_revision, V4_5_REVIEWED_SOURCE_SET.source_revision);
+    assert_eq!(earlier.source_witness.observed_migration_count, 108);
+    assert_eq!(earlier.source_summary.row_count, 2);
+    let earlier_pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+        .expect("the v4.5 signed pair verifies");
+    let earlier_pack_path = ProjectionPackWriter::new(store.packs_dir())
+        .content_path(earlier.pack_sha256.parse().expect("published pack digest"));
+    let earlier_pack = fs::read(&earlier_pack_path).expect("read historical pack");
+    drop(store);
+
+    let store = HubStore::open_existing(temp.path()).expect("reopen store after upgrade");
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+            .expect("the historical pair verifies after restart"),
+        earlier_pair
+    );
+    let error = publish_production_updates_schema_22(
+        &store,
+        &cursor_key,
+        &binding,
+        earlier_set_production_source(7, &V4_5_REVIEWED_SOURCE_SET),
+    )
+    .expect_err("a v4.5 capture is no longer admitted");
+    assert!(error.message.contains("superseded reviewed source set 4.5.0"));
+    let mut mixed = earlier_set_production_source(7, &V4_5_REVIEWED_SOURCE_SET);
+    mixed.schema.pinned_migration_set_sha256 = SOURCE_DB_V4_MIGRATION_SET_SHA256;
+    let error = publish_production_updates_schema_22(&store, &cursor_key, &binding, mixed)
+        .expect_err("a v4.5 revision and current hash are not a reviewed tuple");
+    assert!(error.message.contains("contradicts"));
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+            .expect("the historical pair survives refused captures"),
+        earlier_pair
+    );
+
+    let successor = publish_production_updates_schema_22(
+        &store, &cursor_key, &binding, production_source(7),
+    )
+    .expect("a current capture publishes a successor");
+    assert!(!successor.reused_current_snapshot);
+    assert_ne!(successor.snapshot_id, earlier.snapshot_id);
+    assert!(successor.sequence > earlier.sequence);
+    assert_eq!(successor.source_witness.source_revision, SOURCE_DB_V4_SOURCE_REVISION);
+    assert_eq!(successor.source_witness.observed_migration_count, 109);
+    assert_eq!(successor.source_summary, earlier.source_summary);
+    assert_eq!(successor.source_logical_sha256, earlier.source_logical_sha256);
+    assert_eq!(fs::read(earlier_pack_path).expect("historical pack remains"), earlier_pack);
     schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
         .expect("the successor pair verifies");
 }
 
 /// Review REV-M03-T08 finding 1: a store published by the earlier release
-/// under the 20260808090000 set must still verify after the upgrade to the
-/// 20261014120000 set and must accept a successor from a current capture.
+/// under the 20260808090000 set must still verify after an upgrade and must
+/// accept a successor from a current capture.
 #[test]
 fn store_published_under_the_v4_2_set_verifies_and_publishes_a_current_successor() {
     let temp = crate::private_tempdir().expect("store root");

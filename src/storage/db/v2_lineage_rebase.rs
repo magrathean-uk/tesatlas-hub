@@ -109,6 +109,17 @@ fn put_v2_lineage_rebase_request_in(
 }
 
 impl HubStore {
+    /// Probe the persistent collector-history fence while publication is gated.
+    pub(crate) fn v2_live_delta_history(
+        &self,
+        _publication_gate: &PublicationGate,
+        vehicle_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        connection.busy_timeout(Duration::ZERO).map_err(StoreError::Configure)?;
+        v2_live_delta_history_in(&connection, &vehicle_id.to_string())
+    }
+
     /// Records that the vehicle's served head needs a fresh base. Idempotent:
     /// a request, or a refusal, that already names this head digest is left
     /// as it is; one that names another head (or does not read back) is
@@ -548,10 +559,9 @@ impl HubStore {
                 let built = write()
                     .map_err(|error| {
                         if let Some((digest, path)) = error.installed_object()
-                            && let Err(cleanup) =
-                                self.remove_unretained_pack(publication_gate, digest, path)
+                            && self.remove_unretained_pack(publication_gate, digest, path).is_err()
                         {
-                            tracing::warn!(%vehicle_id, error = %cleanup, "failed rebase pack left for repair");
+                            tracing::warn!("failed rebase pack left for repair");
                         }
                         match oversized {
                             Some(needed) if lineage_rebase_pack_capacity_error(&error) => {
@@ -640,8 +650,8 @@ impl HubStore {
                 rows,
             }),
             Err(error) => {
-                if let Err(cleanup) = self.remove_rebase_candidate_packs(publication_gate, &packs) {
-                    tracing::warn!(%vehicle_id, error = %cleanup, "fresh base candidate packs left for startup repair");
+                if self.remove_rebase_candidate_packs(publication_gate, &packs).is_err() {
+                    tracing::warn!("fresh base candidate packs left for startup repair");
                 }
                 Err(error)
             }
@@ -1071,8 +1081,8 @@ impl HubStore {
         match committed {
             Ok(head_sequence) => Ok(V2LineageRebaseOutcome::Rebased { head_sequence }),
             Err(error) => {
-                if let Err(cleanup) = self.discard_v2_lineage_rebase(publication_gate, candidate) {
-                    tracing::warn!(%vehicle_id, error = %cleanup, "fresh base candidate packs left for startup repair");
+                if self.discard_v2_lineage_rebase(publication_gate, candidate).is_err() {
+                    tracing::warn!("fresh base candidate packs left for startup repair");
                 }
                 self.settle_failed_v2_lineage_rebase(vehicle_id, head, now_ms, error)
             }
@@ -1090,13 +1100,13 @@ impl HubStore {
     ) -> Result<V2LineageRebaseOutcome, StoreError> {
         if error.refuses_lineage_rebase() {
             let code = v2_lineage_rebase_refusal_code(&error);
-            tracing::warn!(%vehicle_id, %error, "the compatibility lineage cannot take a fresh base");
+            tracing::warn!(%code, "the compatibility lineage cannot take a fresh base");
             if self.refuse_v2_lineage_rebase(vehicle_id, head, code)? {
                 return Ok(V2LineageRebaseOutcome::Refused(code));
             }
             return Ok(V2LineageRebaseOutcome::Superseded);
         }
-        tracing::info!(%vehicle_id, %error, "the fresh compatibility base waits for another attempt");
+        tracing::info!("the fresh compatibility base waits for another attempt");
         self.defer_v2_lineage_rebase(vehicle_id, now_ms)?;
         Ok(V2LineageRebaseOutcome::Deferred(error.to_string()))
     }

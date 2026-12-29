@@ -62,13 +62,12 @@ These steps apply to the earlier collector migration.
 
 1. Back up the source application and keep a recoverable copy. Do not remove the original
    installation after the first successful import.
-2. Update the source application to release 4.5.0 or later, start it once, and
-   let its database changes finish. A newer release is not automatically
-   supported: the check tells you. Release 4.5.0 adds one database migration to
-   4.4.0, so a 4.4.0 source is refused until it is updated. It also adds missing
-   elevation to ended drives and updates their ascent and descent, including
-   drives already imported; the next import brings those changed values into
-   the Hub.
+2. Update the source application to release 4.6.0, start it once, and let its
+   database changes finish. A newer release is not automatically supported.
+   The check admits only the reviewed set. A 4.5.0 source is refused until it
+   is updated. Release 4.5.0 added missing elevation to ended drives and updated
+   their ascent and descent, including drives already imported. The next import
+   brings those changed values into the Hub.
 3. Prepare your server address, SSH port, user and authentication. The account
    must be able to access the source application Docker deployment; if it needs sudo,
    select that option in the Mac form. Do not grant broad permissions simply
@@ -337,6 +336,10 @@ that adds migrations remains blocked until its schema delta is reviewed. The
 current contract and each review are in
 [Source schema compatibility](source-schema-compatibility.md).
 
+The nullable `car_settings.usable_kwh_new` value affects the history basis and
+checkpointing. It is not included in published schema 2.2 rows. A single
+position may be referenced by more than one drive or charge boundary.
+
 ### Imported records
 
 One import selects one source car. Run a separately reviewed import for each
@@ -484,6 +487,11 @@ source IDs newer than the stored row digests. Hub refuses a sparse direct
 update in that case. Preserve the existing database and reconcile the
 published history with the source before rebasing. A new import cannot
 prove that an earlier client received every deletion.
+
+If publication is interrupted, keep the existing history and retry the import
+after the Hub restarts. Do not discard the earlier signed history. Check the
+result and retain a verified backup before attempting rollback. See
+[Upgrade and rollback](upgrade.md).
 
 Source row identity, per-table watermarks, and a content fingerprint make a
 retry idempotent. Re-importing an unchanged capture skips a new history

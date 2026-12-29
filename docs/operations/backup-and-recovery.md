@@ -775,8 +775,9 @@ configuration have been checked.
 ## Missing or damaged pack of the current PhysicalV3 head
 
 When a pack file of the current public head is missing, truncated or changed,
-the Hub logs the digest of the pack. The next import or window hand-back repairs
-this by itself. If the rows did not change, it builds the file again under the
+the Hub logs the problem and the recovery action. The warning omits the pack
+digest. The next import or window hand-back repairs the damage automatically.
+If the rows did not change, it builds the file again under the
 same name. If they did, it publishes a complete new head, and devices download
 that head in full. The damaged head is not kept as a retained predecessor, so
 backups work again from that moment. No catalogue row has to be edited.
