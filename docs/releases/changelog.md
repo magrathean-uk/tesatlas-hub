@@ -12,6 +12,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
   with the official `pytest-homeassistant` plugin, and its Compose example pins
   that version. The minimum version is still 2026.8.3 and is still tested.
+  The local checks use separate environments so the two versions load their
+  own pytest plugins.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
