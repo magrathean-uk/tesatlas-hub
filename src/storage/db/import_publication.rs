@@ -32,6 +32,10 @@ pub(crate) struct ImportPublicationIntent {
     pub(crate) route_append: Option<crate::source_db_reader::VerifiedRouteAppend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) completed_dates: Option<CompletedHistoryDates>,
+    /// Without a checkpoint: the drives whose stored route is not what this
+    /// import captured. The commit that consumes `run_id` drops those routes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unproved_routes: Vec<i64>,
     /// Set by the commit that consumed `run_id`.
     #[serde(default)]
     pub(crate) committed: bool,
@@ -217,7 +221,8 @@ fn put_physical_v3_import_revision_in(
 /// import revision, so every earlier physical head is stale from this commit.
 /// A run marked uncaptured that `changes_history` becomes the revision too,
 /// with no head: every earlier head stays refused until the next import that
-/// records a capture publishes one.
+/// records a capture publishes one. The stored routes the import could not
+/// prove go in the same commit, or all of them when it kept no capture.
 fn commit_import_publication_revision_in(
     connection: &Connection,
     run_id: Uuid,
@@ -239,6 +244,7 @@ fn commit_import_publication_revision_in(
             .map_err(|_| StoreError::ImportGenerationConflict)?;
         superseded = physical_v3_import_revision_in(connection, vehicle_id)?
             .map(|previous| (vehicle_id, previous.run_id));
+        invalidate_retained_drive_routes_in(connection, vehicle_id, None, None)?;
         put_physical_v3_import_revision_in(
             connection,
             vehicle_id,
@@ -274,6 +280,8 @@ fn commit_import_publication_revision_in(
         }
         intent.committed = true;
         intent.superseding = None;
+        let unproved = std::mem::take(&mut intent.unproved_routes);
+        delete_drive_routes_in(connection, &vehicle_id.to_string(), &unproved)?;
         let value = serde_json::to_string(&intent).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(connection, &import_publication_intent_key(vehicle_id), &value)?;
         put_physical_v3_import_revision_in(

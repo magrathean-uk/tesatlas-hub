@@ -389,6 +389,40 @@ fn settle_interrupted_imports(
     Ok(())
 }
 
+/// Staged positions the route check decodes at a time.
+const ROUTE_CHECK_PAGE: u32 = 4_096;
+
+/// The drives whose stored route differs from the positions this import
+/// captured. Only an import without a source checkpoint asks: the others
+/// compare their checkpoint with the one the routes were read at.
+fn unproved_drive_routes(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    binding: &ProjectionBinding,
+    stage: &SourceDbStage,
+) -> Result<Vec<i64>, SourceDbImportError> {
+    let Some(mut check) = store.stored_route_check(publication_gate, binding.vehicle_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut after_id = 0;
+    loop {
+        let page = stage.page::<crate::source_db_projection::SourceDbPositionPhysicalV2_2>(
+            SourceDbStageTable::Positions, after_id, ROUTE_CHECK_PAGE,
+        )?;
+        for row in page.rows.into_iter().filter(|row| row.value.drive_id.is_some()) {
+            let position = crate::source_db_reader::compatibility_position_from_stage(row.value)?;
+            if let Some(position) = crate::source_db_projection::project_position(
+                &position, binding.selected_car_id, true,
+            )? {
+                check.observe(&position)?;
+            }
+        }
+        let Some(next) = page.next_after_id else { break };
+        after_id = next;
+    }
+    Ok(check.unproved(store)?)
+}
+
 /// Writes the import's capture durably and records its intent, before the
 /// import's first commit (issue #60). A failure leaves nothing named and the
 /// import must not commit.
@@ -405,6 +439,11 @@ fn capture_import_publication(
     position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
 ) -> Result<crate::db::ImportPublicationIntent, SourceDbImportError> {
     let vehicle_id = binding.vehicle_id;
+    let unproved_routes = if position_checkpoint.is_none() {
+        unproved_drive_routes(store, publication_gate, binding, stage)?
+    } else {
+        Vec::new()
+    };
     sweep_import_publication_files(store);
     // A run that failed after its capture had moved to the kept directory
     // left files there that no record names.
@@ -467,6 +506,7 @@ fn capture_import_publication(
                 drive_end_ms: drives.iter().map(|drive| drive.end_date_ms).max(),
                 charge_end_ms: charges.iter().filter_map(|charge| charge.end_date_ms).max(),
             }),
+            unproved_routes,
             committed: false,
             superseding: None,
         };

@@ -370,13 +370,13 @@ fn now_ms() -> i64 {
 }
 
 /// A paired 1.4 client's connection to the router.
-struct App {
-    app: axum::Router,
-    bearer: String,
+pub(super) struct App {
+    pub(super) app: axum::Router,
+    pub(super) bearer: String,
 }
 
 impl App {
-    fn pair(store: &HubStore, cursor_key: &CursorKey) -> Self {
+    pub(super) fn pair(store: &HubStore, cursor_key: &CursorKey) -> Self {
         let invitation = store
             .create_pairing("replay corpus", 0, i64::MAX)
             .expect("pairing");
