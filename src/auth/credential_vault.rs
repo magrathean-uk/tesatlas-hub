@@ -1050,10 +1050,10 @@ impl CredentialVault {
         let id = authority.write(|| state.connection.insert_sign_in_binding(slot, binding, now).map_err(Into::into))?;
         // M02-T12: a binding whose commit is not proven is removed again, so
         // a refused attempt leaves no binding behind.
-        let proven = (|| {
-            #[cfg(debug_assertions)] entry::test_boundary("sign_in_binding_committed")?;
-            state.barrier()
-        })();
+        #[cfg(debug_assertions)]
+        let proven = entry::test_boundary("sign_in_binding_committed").and_then(|()| state.barrier());
+        #[cfg(not(debug_assertions))]
+        let proven = state.barrier();
         if let Err(error) = proven {
             let _ = authority.write(|| { Self::discard_sign_in_binding(&mut state, id); Ok(()) });
             return Err(error);

@@ -28,7 +28,7 @@ async fn r9_every_scheduled_request_is_logged_at_debug_with_its_operation_class_
  {
     // One event per request at its completion: the operation, the class the
     // classifier gives the answer (`ok` for a success), the numeric status, the
-    // duration in milliseconds and the Hub id. Never the VIN, a Tesla id, a URL or
+    // duration in milliseconds. Never a Hub id, VIN, Tesla id, URL or
     // path, a token or a body.
     let log = DecisionLog::start();
     let mut bed = FleetBed::new(k7_policy(1_000, k7_billed_state_pricing()), "online").await;
@@ -59,12 +59,10 @@ async fn r9_every_scheduled_request_is_logged_at_debug_with_its_operation_class_
         assert!(line.contains(&format!("status={status}")), "{line}");
         assert!(line.contains("duration_ms="), "{line}");
     }
-    assert!(requests[0].contains("vehicle=account"), "{}", requests[0]);
-    assert!(
-        requests[1].contains(&format!("vehicle={hub}")),
-        "{}",
-        requests[1]
-    );
+    for line in &requests {
+        assert!(!line.contains(&hub.to_string()), "{line}");
+        assert!(!line.contains("vehicle="), "{line}");
+    }
     // Nothing that identifies the car, the connection or the credentials.
     // (Only the collector's own lines: the HTTP client logs its connections.)
     let own: String = text

@@ -439,14 +439,14 @@ async fn stream_audit_failure_is_logged_once_without_a_durable_row() {
             assert!(!bed.core.scheduler.vehicles[&id].stream.audit_failed);
             audit_failed_run(&mut bed, id).await;
             assert_eq!(audit_lines(&log), 2, "{}", log.contents());
-            // The entry is redacted: the car's Hub id, no Tesla id, no error text.
+            // The entry carries no vehicle identifier or error text.
             let entry = log
                 .contents()
                 .lines()
                 .find(|line| line.contains("stream_audit_failed"))
                 .expect("an audit entry")
                 .to_owned();
-            assert!(entry.contains(&hub_label), "{entry}");
+            assert!(!entry.contains(&hub_label), "{entry}");
             assert!(entry.contains("collector.decision"), "{entry}");
             assert!(!entry.contains("VIN"), "{entry}");
             assert!(!entry.contains("error="), "{entry}");

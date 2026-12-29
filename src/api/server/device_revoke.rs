@@ -59,8 +59,8 @@ pub(super) fn revocation_response(result: Result<(), crate::db::StoreError>) -> 
         // The device is gone since it authenticated: the same answer a
         // revoked bearer gets.
         Err(crate::db::StoreError::PairingRejected) => unauthorized(),
-        Err(error) => {
-            tracing::error!(%error, "cannot revoke paired device");
+        Err(_) => {
+            tracing::error!("cannot revoke paired device");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }

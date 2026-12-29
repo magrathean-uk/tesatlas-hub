@@ -8,14 +8,16 @@
 // the car), so the recorder is never written to, listened to or configured.
 
 /// The tables whose `pg_stat_user_tables` counters the probe reads.
-const TAIL_PROBE_TABLES: [&str; 9] = [
+const TAIL_PROBE_TABLES: [&str; 11] = [
     "addresses",
+    "car_settings",
     "cars",
     "charges",
     "charging_processes",
     "drives",
     "geofences",
     "positions",
+    "settings",
     "states",
     "updates",
 ];
@@ -148,7 +150,7 @@ impl TailSnapshot {
         if edited {
             return TailVerdict::Recent;
         }
-        if ["drives", "charging_processes", "states", "updates", "cars", "addresses", "geofences"]
+        if ["drives", "charging_processes", "states", "updates", "cars", "car_settings", "settings", "addresses", "geofences"]
             .into_iter()
             .any(moved)
             || self.newest_drive != previous.newest_drive
@@ -470,7 +472,7 @@ mod tail_probe_tests {
 
     #[test]
     fn edits_of_small_tables_and_sessions_take_the_tail_path() {
-        for table in ["drives", "charging_processes", "states", "updates", "cars", "addresses", "geofences"] {
+        for table in ["drives", "charging_processes", "states", "updates", "cars", "car_settings", "settings", "addresses", "geofences"] {
             for edit in [|c: &mut TailCounters| c.inserted += 1, |c: &mut TailCounters| c.updated += 1, |c: &mut TailCounters| c.deleted += 1] {
                 let mut now = snapshot();
                 bump(&mut now, table, edit);
@@ -496,6 +498,11 @@ mod tail_probe_tests {
         let mut reset = snapshot();
         bump(&mut reset, "drives", |c| *c = TailCounters::default());
         assert_eq!(reset.verdict_since(&snapshot()), TailVerdict::Sweep);
+        for table in ["car_settings", "settings"] {
+            let mut reset = snapshot();
+            bump(&mut reset, table, |c| *c = TailCounters::default());
+            assert_eq!(reset.verdict_since(&snapshot()), TailVerdict::Sweep, "{table}");
+        }
         let mut lower = snapshot();
         lower.max_position_id = Some(4_000);
         assert_eq!(lower.verdict_since(&snapshot()), TailVerdict::Sweep);

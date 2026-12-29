@@ -573,6 +573,61 @@ fn capturable_snapshot(stage: &SourceDbStage) -> (ProjectionSnapshot, Vec<Projec
 }
 
 #[test]
+fn fragment_late_pack_room_returns_typed_error_and_allows_retry() {
+    thread_local! {
+        static FREE: Cell<u64> = const { Cell::new(0) };
+    }
+    struct SpaceScope(Option<fn(&Path) -> u64>);
+    impl Drop for SpaceScope {
+        fn drop(&mut self) {
+            crate::hub_pack::TEST_PACK_SPACE.set(self.0);
+        }
+    }
+
+    let temporary = crate::private_tempdir().expect("temporary pack directory");
+    let floor = 1024;
+    let writer = ProjectionPackWriter::new(temporary.path()).with_minimum_free_bytes(floor);
+    let required = writer.incremental_capture_required_bytes(0, floor).unwrap();
+    let previous = crate::hub_pack::TEST_PACK_SPACE.replace(Some(|_| FREE.get()));
+    let _space_scope = SpaceScope(previous);
+    FREE.set(required);
+    writer.ensure_incremental_capture_capacity(floor).expect("initial admission");
+
+    let (_stage_directory, stage) = stage();
+    let (snapshot, states) = capturable_snapshot(&stage);
+    let sequence = SequenceRange { from_exclusive: 0, to_inclusive: 1 };
+    let mut sink = PackSink::new_with_schema_2_1(
+        &writer, binding(), Uuid::from_u128(47), sequence, states.clone(), true,
+    ).with_synchronous_pack_builds();
+    FREE.set(required - 1);
+    let error = sink.write(snapshot.clone()).expect_err("late pack space shortage");
+    assert!(matches!(
+        error,
+        SourceDbFragmentError::Pack(ProjectionPackError::InsufficientFreeSpace {
+            required: actual_required,
+            available,
+        }) if actual_required == required && available == required - 1
+    ));
+    assert!(sink.chunks.is_empty());
+    assert!(!sink.has_written_fragments());
+    drop(sink);
+    assert!(!temporary.path().join("sha256").exists());
+    assert_eq!(std::fs::read_dir(temporary.path().join(".staging")).unwrap().count(), 0);
+
+    FREE.set(required);
+    let mut retry = PackSink::new_with_schema_2_1(
+        &writer, binding(), Uuid::from_u128(47), sequence, states, true,
+    ).with_synchronous_pack_builds();
+    retry.write(snapshot).expect("retry after space returns");
+    assert_eq!(retry.chunks.len(), 1);
+    let candidate = retry.chunks[0].path.clone();
+    assert!(candidate.is_file());
+    drop(retry);
+    assert!(!candidate.exists());
+    assert_eq!(std::fs::read_dir(temporary.path().join(".staging")).unwrap().count(), 0);
+}
+
+#[test]
 fn dropped_candidate_sink_removes_unpublished_pack() {
     let temporary = crate::private_tempdir().unwrap();
     let writer = ProjectionPackWriter::new(temporary.path());
@@ -948,6 +1003,122 @@ fn legacy_bridge_refuses_update_rows_to_preserve_the_historical_layout() {
         !bridge.has_written_fragments(),
         "a rejected update must not alter historical bridge accounting"
     );
+}
+
+#[test]
+fn bounded_successor_discards_each_verified_fragment_and_counts_transport_rows() {
+    let temporary = crate::private_tempdir().expect("temporary directory");
+    let (_stage_directory, stage) = stage();
+    let (snapshot, states) = capturable_snapshot(&stage);
+    let sequence = SequenceRange { from_exclusive: 0, to_inclusive: 1 };
+    let normal_writer = ProjectionPackWriter::new(temporary.path().join("normal"));
+    let bounded_writer = ProjectionPackWriter::new(temporary.path().join("bounded"));
+    let mut normal = PackSink::new_with_schema_2_1(
+        &normal_writer, binding(), Uuid::from_u128(40), sequence, states.clone(), true,
+    ).with_synchronous_pack_builds();
+    let mut bounded = PackSink::new_with_schema_2_1(
+        &bounded_writer, binding(), Uuid::from_u128(40), sequence, states, true,
+    ).discard_verified_fragments();
+
+    for _ in 0..2 {
+        normal.write(snapshot.clone()).expect("normal fragment");
+        bounded.write(snapshot.clone()).expect("verified disposable fragment");
+        assert!(bounded.chunks.is_empty());
+        assert_eq!(std::fs::read_dir(temporary.path().join("bounded/sha256")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(temporary.path().join("bounded/.staging")).unwrap().count(), 0);
+    }
+    assert_eq!(normal.chunks.len(), 2);
+    assert!(normal.chunks.iter().all(|chunk| chunk.path.is_file()));
+    let expected = normal.chunks.iter().map(|chunk| chunk.metadata.row_count).sum::<u64>();
+    assert_eq!(expected, 11, "repeated parent rows and first-fragment state count");
+    assert_eq!(bounded.disposable_transport_rows(), Some(expected));
+    assert!(signed_full_snapshot_manifest(
+        &binding(), Uuid::from_u128(40), sequence, &bounded.chunks, expected,
+        &CursorKey::from_bytes([7; 32]),
+    ).is_err(), "a disposable candidate cannot form a manifest");
+}
+
+#[test]
+fn disposable_verification_keeps_a_matching_shared_pack() {
+    let temporary = crate::private_tempdir().expect("temporary directory");
+    let (_stage_directory, stage) = stage();
+    let (snapshot, states) = capturable_snapshot(&stage);
+    let writer = ProjectionPackWriter::new(temporary.path());
+    let request = ProjectionPackRequest {
+        pack_id: Uuid::from_u128(41),
+        snapshot_id: Uuid::from_u128(40),
+        ordinal: 0,
+        binding: binding(),
+        sequence: SequenceRange { from_exclusive: 0, to_inclusive: 1 },
+        snapshot: &snapshot,
+    };
+    let built = writer.write_full_snapshot_with_states_and_updates(&request, &states, &[])
+        .expect("install shared pack");
+    let before = std::fs::read(&built.path).expect("shared pack bytes");
+    let rows = writer.verify_disposable_full_snapshot_with_states_and_updates(&request, &states, &[])
+        .expect("verify matching shared pack");
+    assert_eq!(rows, built.metadata.row_count);
+    assert_eq!(std::fs::read(&built.path).unwrap(), before);
+    assert_eq!(std::fs::read_dir(temporary.path().join("sha256")).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn disposable_verification_does_not_follow_or_repair_a_prior_path() {
+    let temporary = crate::private_tempdir().expect("temporary directory");
+    let (_stage_directory, stage) = stage();
+    let (snapshot, states) = capturable_snapshot(&stage);
+    let writer = ProjectionPackWriter::new(temporary.path());
+    let request = ProjectionPackRequest {
+        pack_id: Uuid::from_u128(41),
+        snapshot_id: Uuid::from_u128(40),
+        ordinal: 0,
+        binding: binding(),
+        sequence: SequenceRange { from_exclusive: 0, to_inclusive: 1 },
+        snapshot: &snapshot,
+    };
+    let built = writer.write_full_snapshot_with_states_and_updates(&request, &states, &[])
+        .expect("install shared pack");
+    let unrelated = temporary.path().join("unrelated");
+    let bytes = b"unrelated synthetic bytes";
+    std::fs::write(&unrelated, bytes).expect("write unrelated file");
+    std::fs::remove_file(&built.path).expect("remove shared pack");
+    std::os::unix::fs::symlink(&unrelated, &built.path).expect("place prior symlink");
+
+    let rows = writer.verify_disposable_full_snapshot_with_states_and_updates(&request, &states, &[])
+        .expect("verify private fragment");
+    assert_eq!(rows, built.metadata.row_count);
+    assert_eq!(std::fs::read(&unrelated).unwrap(), bytes);
+    assert!(std::fs::symlink_metadata(&built.path).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_dir(temporary.path().join(".staging")).unwrap().count(), 0);
+}
+
+#[test]
+fn bounded_successor_refuses_missing_space_without_installing_fragments() {
+    let temporary = crate::private_tempdir().expect("temporary directory");
+    let (_stage_directory, stage) = stage();
+    let (snapshot, states) = capturable_snapshot(&stage);
+    let writer = ProjectionPackWriter::new(temporary.path());
+    let mut sink = PackSink::new_with_schema_2_1(
+        &writer, binding(), Uuid::from_u128(40),
+        SequenceRange { from_exclusive: 0, to_inclusive: 1 }, states, true,
+    ).discard_verified_fragments();
+    std::thread_local! {
+        static FREE: Cell<u64> = const { Cell::new(u64::MAX) };
+    }
+    // The first free-space check admits the build; the post-verification check
+    // refuses it before anything can be installed.
+    FREE.set(u64::MAX);
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| FREE.replace(0)));
+    let result = sink.write(snapshot);
+    crate::hub_pack::TEST_PACK_SPACE.set(None);
+    assert!(matches!(result, Err(SourceDbFragmentError::Pack(
+        crate::hub_pack::ProjectionPackError::InsufficientFreeSpace { .. }
+    ))));
+    assert!(sink.chunks.is_empty());
+    assert_eq!(sink.disposable_transport_rows(), Some(0));
+    assert_eq!(std::fs::read_dir(temporary.path().join("sha256")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(temporary.path().join(".staging")).unwrap().count(), 0);
 }
 
 #[test]
