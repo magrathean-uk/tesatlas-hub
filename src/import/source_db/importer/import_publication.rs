@@ -210,6 +210,8 @@ impl CapturedUpdatesV2_2 {
     fn is_from_earlier_source(&self) -> bool {
         crate::source_db_schema::reviewed_source_set(&self.pinned_source_revision).is_some_and(|set| {
             !set.is_current()
+                && self.minimum_supported_migration_version == set.newest_migration
+                && self.maximum_validated_migration_version == set.newest_migration
                 && u64::try_from(self.observed_migration_count).is_ok_and(|count| {
                     set.matches(
                         &self.pinned_migration_set_sha256,
@@ -855,27 +857,43 @@ fn pending_capture_from_earlier_source(
     let Some(intent) = intent.filter(|intent| intent.committed && intent.superseding.is_none()) else {
         return Ok(None);
     };
-    let (updates, _) = read_import_publication_files(store, &intent)
-        .map_err(|_| "its source facts or sessions are missing or differ from their record")?;
+    const FACTS: &str = "its source facts or sessions are missing or differ from their record";
+    const ARCHIVE: &str = "its archive could not be decoded and checked";
+    let archive = intent.kept.archive.as_ref().ok_or(FACTS)?;
+    let updates_file = fold_capture_file(store, &import_publication_updates_name(vehicle_id, archive.generation))
+        .map_err(|_| FACTS)?;
+    let source_file = fold_capture_file(store, &kept_generation_source_name(vehicle_id, archive.generation))
+        .map_err(|_| FACTS)?;
+    if updates_file.identity == source_file.identity {
+        return Err(FACTS);
+    }
+    let updates_identity = updates_file.identity;
+    let source_identity = source_file.identity;
+    let updates_bytes = updates_file.read().map_err(|_| FACTS)?;
+    if Sha256Digest::of_bytes(&updates_bytes).to_string() != intent.updates {
+        return Err(FACTS);
+    }
+    let updates: CapturedUpdatesV2_2 = serde_json::from_slice(&updates_bytes).map_err(|_| FACTS)?;
+    let source_bytes = source_file.read().map_err(|_| FACTS)?;
+    if Sha256Digest::of_bytes(&source_bytes).to_string() != intent.kept.source {
+        return Err(FACTS);
+    }
+    let source: KeptPhysicalSource = serde_json::from_slice(&source_bytes).map_err(|_| FACTS)?;
+    if source.binding != intent.binding {
+        return Err(FACTS);
+    }
     if !updates.is_from_earlier_source() {
         return Ok(None);
     }
-    let archive = intent
-        .kept
-        .archive
-        .as_ref()
-        .ok_or("it names no kept archive")?;
     let name = kept_archive_name(vehicle_id, archive.generation);
-    let captured = import_publication_dir(store);
-    let directory = if captured.join(&name).exists() {
-        captured
-    } else {
-        physical_kept_dir(store)
-    };
+    let (directory, identity) = fold_capture_location(store, &name).map_err(|_| ARCHIVE)?;
+    if identity == updates_identity || identity == source_identity {
+        return Err(ARCHIVE);
+    }
     // Decoding authenticates the archive's bytes, binding and rows. The copy
     // goes to the imports folder, where the next import reclaims it if this
     // one is killed.
-    SourceDbStage::decode_kept_archive_into(
+    SourceDbStage::decode_kept_archive_into_with_identity(
         directory,
         &name,
         crate::source_db_stage::KeptArchiveExpected {
@@ -886,10 +904,65 @@ fn pending_capture_from_earlier_source(
             decoded_bytes: archive.decoded_bytes,
         },
         Some(&store.imports_dir()),
+        Some(identity),
     )
     .and_then(SourceDbStage::discard)
     .map_err(|_| "its archive could not be decoded and checked")?;
     Ok(Some(intent))
+}
+
+/// Locate exactly one singly linked regular member across the publication folders.
+fn fold_capture_location(store: &HubStore, name: &str) -> Result<(std::path::PathBuf, (u64, u64)), ()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = None;
+    for directory in [import_publication_dir(store), physical_kept_dir(store)] {
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {},
+            Ok(_) => return Err(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(()),
+        }
+        let metadata = match std::fs::symlink_metadata(directory.join(name)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(()),
+        };
+        if found.is_some() || !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(());
+        }
+        found = Some((directory, (metadata.dev(), metadata.ino())));
+    }
+    found.ok_or(())
+}
+
+struct FoldCaptureFile {
+    file: std::fs::File,
+    identity: (u64, u64),
+}
+
+impl FoldCaptureFile {
+    fn read(mut self) -> Result<Vec<u8>, ()> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes).map_err(|_| ())?;
+        Ok(bytes)
+    }
+}
+
+fn fold_capture_file(store: &HubStore, name: &str) -> Result<FoldCaptureFile, ()> {
+    use std::os::unix::fs::MetadataExt;
+    let (directory, identity) = fold_capture_location(store, name)?;
+    let dir = rustix::fs::open(&directory,
+        rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty()).map_err(|_| ())?;
+    let file = std::fs::File::from(rustix::fs::openat(&dir, name,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty()).map_err(|_| ())?);
+    let opened = file.metadata().map_err(|_| ())?;
+    if !opened.is_file() || opened.nlink() != 1 || identity != (opened.dev(), opened.ino()) {
+        return Err(());
+    }
+    Ok(FoldCaptureFile { file, identity })
 }
 
 /// The capture's files as their intent records them, whichever reviewed

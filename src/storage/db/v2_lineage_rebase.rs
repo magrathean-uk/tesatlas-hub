@@ -352,6 +352,8 @@ pub(crate) struct V2LineageRebaseCandidate {
     pub(crate) vehicle_id: Uuid,
     pub(crate) expected: LineageManifestV2,
     pub(crate) binding: ProjectionBinding,
+    /// Exact import revision observed before building the candidate.
+    import_revision: Option<String>,
     /// Signed full-snapshot manifest of the new base, sequence
     /// `{sequence, sequence}`; ISS106c reserves that marker in the swap.
     pub(crate) manifest: SyncManifest,
@@ -455,6 +457,10 @@ impl HubStore {
         limits: V2LineageRebaseLimits,
         stop: &dyn Fn() -> bool,
     ) -> Result<V2LineageRebaseCandidate, StoreError> {
+        let import_revision = metadata_value_in(
+            &self.open_read_only_connection()?,
+            &physical_v3_import_revision_key(vehicle_id),
+        )?;
         let expected = self
             .lineage_manifest_for_vehicle_with_verification(
                 vehicle_id,
@@ -645,6 +651,7 @@ impl HubStore {
                 vehicle_id,
                 expected,
                 binding,
+                import_revision,
                 manifest,
                 packs,
                 rows,
@@ -793,11 +800,13 @@ fn import_generation_staging_in(connection: &Connection, vehicle_id: Uuid) -> Re
 /// Whether anything but the publication `stale` holds the vehicle's lineage
 /// (issue #501). `stale` must still be recorded exactly as the caller read it,
 /// committed under `binding`, replacing nothing, and name the vehicle's
-/// current import revision.
+/// current import revision, unchanged since the candidate was built. An
+/// adopted capture is safe only if the kept record still names that capture.
 fn v2_lineage_rebase_withheld_beside_in(
     connection: &Connection,
     binding: &ProjectionBinding,
     stale: &ImportPublicationIntent,
+    expected_revision: Option<&str>,
 ) -> Result<bool, StoreError> {
     let vehicle_id = binding.vehicle_id;
     if import_publication_holds_in(connection)?.all {
@@ -805,14 +814,54 @@ fn v2_lineage_rebase_withheld_beside_in(
     }
     let recorded = metadata_value_in(connection, &import_publication_intent_key(vehicle_id))?
         .and_then(|value| serde_json::from_str::<ImportPublicationIntent>(&value).ok());
+    // A second key can parse as the same vehicle (for example, an uppercase
+    // UUID). It is a separate hold even when it names the same generation.
+    if import_publication_intents_in(connection)?
+        .iter()
+        .filter(|(vehicle, _)| *vehicle == vehicle_id)
+        .count() != 1
+    {
+        return Ok(true);
+    }
+    let revision_value = metadata_value_in(connection, &physical_v3_import_revision_key(vehicle_id))?;
+    if revision_value.as_deref() != expected_revision {
+        return Ok(true);
+    }
+    let Some(value) = revision_value else {
+        return Ok(true);
+    };
+    // Do not treat a newer or damaged revision format as one we understand.
+    let fields = serde_json::from_str::<serde_json::Value>(&value).ok();
+    if !fields.as_ref().and_then(|value| value.as_object()).is_some_and(|fields| {
+        fields.keys().all(|key| matches!(key.as_str(), "run_id" | "kept" | "head" | "completed_dates"))
+            && fields.get("completed_dates").is_none_or(|dates| {
+                dates.is_null() || dates.as_object().is_some_and(|dates| {
+                    dates.keys().all(|key| matches!(key.as_str(), "drive_end_ms" | "charge_end_ms"))
+                })
+            })
+    }) {
+        return Ok(true);
+    }
+    let revision: PhysicalV3ImportRevision = serde_json::from_str(&value)
+        .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?;
+    let capture_generation = stale.kept.archive.as_ref().map(|archive| archive.generation);
     if recorded.as_ref() != Some(stale)
         || !stale.committed
         || stale.superseding.is_some()
         || &stale.binding != binding
-        || physical_v3_import_revision_in(connection, vehicle_id)?
-            .is_none_or(|revision| revision.run_id != stale.run_id)
+        || revision.run_id != stale.run_id
+        || (revision.head.is_some() && (revision.kept.is_none() || revision.kept != capture_generation))
+        || revision.completed_dates != stale.completed_dates
+        || (revision.kept.is_some() && revision.kept != capture_generation)
     {
         return Ok(true);
+    }
+    if revision.kept.is_some() {
+        let kept = metadata_value_in(connection, &physical_v3_kept_key(vehicle_id))?
+            .and_then(|value| serde_json::from_str::<PhysicalV3Kept>(&value).ok());
+        if kept.as_ref() != Some(&stale.kept) {
+            return Ok(true);
+        }
     }
     import_generation_staging_in(connection, vehicle_id)
 }
@@ -899,7 +948,9 @@ fn swap_v2_lineage_rebase_in_transaction(
         return Err(StoreError::LineageCatalogConflict);
     }
     let withheld = match stale {
-        Some(stale) => v2_lineage_rebase_withheld_beside_in(transaction, &candidate.binding, stale)?,
+        Some(stale) => v2_lineage_rebase_withheld_beside_in(
+            transaction, &candidate.binding, stale, candidate.import_revision.as_deref(),
+        )?,
         None => v2_lineage_rebase_withheld_in(transaction, vehicle_id)?,
     };
     if withheld {

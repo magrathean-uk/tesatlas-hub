@@ -1119,6 +1119,13 @@ const LEDGER: &[Pin] = &[
             "The check of a capture from an earlier recorder release now reports fixed reasons to the log. When a fold may run, and the rows it carries, are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "e1b116ce862f04c8f9cee8e35c52555242dff7a39174522560504517830ebf24",
+        decision: Decision::NoOutputChange(
+            "Verify capture identity, version bounds and the pinned import revision before folding an earlier capture. Preserve interruption recovery after publication. No change to projected rows or the wire format.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1263,6 +1270,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "244bd94866c826cdc4ed9175e2494f45cb374cdc1a5cc0b63a35d95786e2aa59",
     "281d5f95f430776aa827c161b2e4c3431eb15a9c7f643a68aa3519da705d464e",
     "6c1554ce0719a1dd97446fd115eb86d98e84d11fba6aaeb618a16e1dcf1bb65d",
+    "8032343bae20a45a63d6f561d802b9bc438619cdff22107589c2bde741f2fd7c",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

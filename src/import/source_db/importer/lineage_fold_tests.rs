@@ -520,6 +520,134 @@ fn a_full_import_folds_beside_a_pending_capture_from_an_earlier_source() {
     }
 }
 
+/// Both publication boundaries can leave a committed capture for an older
+/// build. A published head must not stop the replacement import folding.
+#[test]
+fn earlier_capture_interrupted_after_adoption_or_publication_allows_fold() {
+    for point in ["adopted", "published"] {
+        let root = crate::private_tempdir().expect("stage root");
+        let fixture = fixture();
+        let vehicle = fixture.binding.vehicle_id;
+        publish_physical(&fixture, history_stage(root.path(), "base", &base_history()), None)
+            .expect("base head")
+            .expect("served base");
+        collect(&fixture);
+        let (intent, stage, seam) =
+            commit_captured_import(&fixture, root.path(), point, &successor_history(), T + 3 * HOUR);
+        IMPORT_PUBLICATION_CRASH_AT.with(|at| at.set(Some(point)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finish_import_physical(
+                &fixture.store, &fixture.cursor_key, &fixture.gate, &intent, Some(stage), Some(&seam),
+            )
+        }));
+        assert!(crashed.is_err(), "{point}: interrupted before clearing intent");
+        let revision = fixture.store.physical_v3_import_revision(vehicle).expect("revision").expect("recorded");
+        assert_eq!(revision.run_id, intent.run_id);
+        assert_eq!(revision.kept, intent.kept.archive.as_ref().map(|archive| archive.generation));
+        assert_eq!(revision.head.is_some(), point == "published", "{point}");
+        assert_eq!(revision.completed_dates, intent.completed_dates);
+        assert_eq!(fixture.store.physical_v3_kept(vehicle).expect("kept"), Some(intent.kept.clone()));
+
+        let held_before_repin = client_of(&fixture.store, vehicle);
+        let served_before_repin = fixture.store.physical_v3_current_head_served(vehicle).expect("physical head");
+        repin_capture(&fixture.store, vehicle, &earlier_source_set());
+        assert_eq!(fixture.store.physical_v3_kept(vehicle).expect("kept"), Some(intent.kept.clone()));
+        assert_eq!(client_of(&fixture.store, vehicle), held_before_repin, "{point}: repinning preserves history");
+        assert_eq!(fixture.store.physical_v3_current_head_served(vehicle).expect("physical head"), served_before_repin);
+        let fixture = restart(fixture);
+        let outcomes = resume_import_publications(&fixture.store, &fixture.cursor_key, &fixture.gate).expect("resume");
+        assert!(matches!(outcomes.as_slice(), [(_, ImportPublicationOutcome::Refused(reason))]
+            if reason.contains("another reviewed source")), "{point}: {outcomes:?}");
+        let before = pending(&fixture);
+        let held = client_of(&fixture.store, vehicle);
+        let used = packs_in_use(&fixture);
+        let projected = project_vehicle(&later_history(), CAR).expect("projection");
+        let refused = import_successor(&fixture, &projected, T + 6 * HOUR, used).expect_err("no slot is left");
+        assert!(matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { .. }), "{point}: expected a full base before folding");
+        assert_eq!(pending(&fixture), before, "{point}: the refused import restores the intent");
+        assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Folded { before: used, after: 1 }, "{point}");
+        assert_eq!(pending(&fixture), before, "{point}: the fold preserves the intent and revision");
+        assert_eq!(client_of(&fixture.store, vehicle), held, "{point}: the fold preserves history");
+    }
+}
+
+/// A candidate must not overwrite metadata that changed after its build.
+#[test]
+fn earlier_adopted_capture_swap_rejects_changed_metadata_and_duplicate_intent() {
+    for point in ["adopted", "published"] {
+        for change in ["unadopted", "generation", "kept", "head", "duplicate"] {
+            let root = crate::private_tempdir().expect("stage root");
+            let fixture = fixture();
+            let vehicle = fixture.binding.vehicle_id;
+            publish_physical(&fixture, history_stage(root.path(), "base", &base_history()), None)
+                .expect("base head").expect("served base");
+            collect(&fixture);
+            let (intent, stage, seam) =
+                commit_captured_import(&fixture, root.path(), point, &successor_history(), T + 3 * HOUR);
+            IMPORT_PUBLICATION_CRASH_AT.with(|at| at.set(Some(point)));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                finish_import_physical(&fixture.store, &fixture.cursor_key, &fixture.gate, &intent, Some(stage), Some(&seam))
+            })).is_err(), "{point}: interruption");
+            let held = client_of(&fixture.store, vehicle);
+            let served = fixture.store.physical_v3_current_head_served(vehicle).expect("physical head");
+            repin_capture(&fixture.store, vehicle, &earlier_source_set());
+            assert_eq!(fixture.store.physical_v3_kept(vehicle).expect("kept"), Some(intent.kept.clone()));
+            assert_eq!(client_of(&fixture.store, vehicle), held, "{point}: repinning preserves history");
+            assert_eq!(fixture.store.physical_v3_current_head_served(vehicle).expect("physical head"), served);
+            let intent = pending_intent(&fixture);
+            assert_eq!(pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle).expect("capture"),
+                Some(intent.clone()), "{point}: valid capture");
+            let mut revision = fixture.store.physical_v3_import_revision(vehicle).expect("revision").expect("recorded");
+            assert_eq!(revision.kept, intent.kept.archive.as_ref().map(|archive| archive.generation));
+            let candidate = fixture.store.build_v2_lineage_rebase(&fixture.gate, vehicle, &fixture.cursor_key,
+                crate::db::V2LineageRebaseLimits::default(), &|| false).expect("candidate");
+            let duplicate_key = format!("import_publication_intent:{}", vehicle.simple());
+            match change {
+                "unadopted" => revision.kept = None,
+                "generation" => revision.kept = Some(Uuid::new_v4()),
+                "head" => revision.head = Some(Uuid::new_v4()),
+                "kept" => {
+                    let mut kept = intent.kept.clone();
+                    kept.source = Sha256Digest::of_bytes(b"replacement source").to_string();
+                    put_metadata(&fixture.store, &format!("physical_v3_kept:{vehicle}"),
+                        &serde_json::to_string(&kept).expect("kept JSON"));
+                }
+                "duplicate" => {
+                    fixture.store.open().expect("catalogue").execute(
+                        "INSERT INTO hub_metadata (key, value) VALUES (?1, ?2)",
+                        params![duplicate_key, serde_json::to_string(&intent).expect("intent JSON")],
+                    ).expect("duplicate intent");
+                }
+                _ => unreachable!(),
+            }
+            if matches!(change, "unadopted" | "generation" | "head") {
+                put_metadata(&fixture.store, &format!("physical_v3_import_revision:{vehicle}"),
+                    &serde_json::to_string(&revision).expect("revision JSON"));
+            }
+            let before = pending(&fixture);
+            let kept = fixture.store.physical_v3_kept(vehicle).expect("current kept");
+            let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage");
+            let held = client_of(&fixture.store, vehicle);
+            let served = fixture.store.physical_v3_current_head_served(vehicle).expect("physical head");
+            let result = fixture.store.commit_v2_lineage_rebase_beside(&fixture.gate, &candidate, Some(&intent));
+            assert!(matches!(result, Err(StoreError::LineageCatalogConflict)), "{point}/{change}: {result:?}");
+            fixture.store.discard_v2_lineage_rebase(&fixture.gate, candidate).expect("discard candidate");
+            if change == "duplicate" {
+                assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Kept, "{point}: duplicate intent");
+                let value: String = fixture.store.open().expect("catalogue").query_row(
+                    "SELECT value FROM hub_metadata WHERE key = ?1", params![duplicate_key], |row| row.get(0),
+                ).expect("duplicate remains");
+                assert_eq!(value, serde_json::to_string(&intent).expect("intent JSON"));
+            }
+            assert_eq!(pending(&fixture), before, "{point}/{change}: current revision and capture survive");
+            assert_eq!(fixture.store.physical_v3_kept(vehicle).expect("kept"), kept, "{point}/{change}");
+            assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage"), lineage, "{point}/{change}");
+            assert_eq!(client_of(&fixture.store, vehicle), held, "{point}/{change}: served history survives");
+            assert_eq!(fixture.store.physical_v3_current_head_served(vehicle).expect("physical head"), served, "{point}/{change}");
+        }
+    }
+}
+
 /// A fold beside a pending publication that ends before its swap commits
 /// leaves the old lineage and the publication, and the next one succeeds.
 #[test]
@@ -663,6 +791,135 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
     }
 }
 
+#[test]
+fn earlier_capture_guard_rejects_mismatched_version_bounds_with_matching_digest() {
+    for field in ["minimum_supported_migration_version", "maximum_validated_migration_version"] {
+        let root = crate::private_tempdir().expect("stage root");
+        let fixture = interrupted_under_an_earlier_source(root.path());
+        let vehicle = fixture.binding.vehicle_id;
+        let verified = pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle)
+            .expect("valid capture check");
+        assert_eq!(verified, Some(pending_intent(&fixture)), "{field}: valid capture before changing bounds");
+        let path = captured_updates_path(&fixture.store, vehicle);
+        let mut facts: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).expect("facts"))
+            .expect("facts JSON");
+        facts[field] = (earlier_source_set().newest_migration - 1).into();
+        let bytes = serde_json::to_vec(&facts).expect("facts bytes");
+        std::fs::write(path, &bytes).expect("changed facts");
+        let mut intent = pending_intent(&fixture);
+        intent.updates = Sha256Digest::of_bytes(&bytes).to_string();
+        put_intent(&fixture.store, vehicle, &intent);
+        let before = pending(&fixture);
+        let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage");
+        let result = pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle);
+        assert!(!matches!(result, Ok(Some(_))), "{field}: mismatched bound must be refused: {result:?}");
+        assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Kept, "{field}");
+        assert_eq!(pending(&fixture), before, "{field}: pending capture stays intact");
+        assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage"), lineage, "{field}");
+    }
+}
+
+#[test]
+fn earlier_capture_guard_rejects_duplicate_or_linked_capture_files() {
+    for moved in [false, true] {
+        for index in 0..3 {
+            for linked in [false, true] {
+                let root = crate::private_tempdir().expect("stage root");
+                let fixture = interrupted_under_an_earlier_source(root.path());
+                let vehicle = fixture.binding.vehicle_id;
+                let intent = pending_intent(&fixture);
+                let generation = intent.kept.archive.as_ref().expect("archive").generation;
+                let names = [kept_archive_name(vehicle, generation),
+                    kept_generation_source_name(vehicle, generation),
+                    import_publication_updates_name(vehicle, generation)];
+                let captured = import_publication_dir(&fixture.store);
+                let kept = physical_kept_dir(&fixture.store);
+                std::fs::create_dir_all(&kept).expect("kept directory");
+                if moved {
+                    for name in &names {
+                        std::fs::rename(captured.join(name), kept.join(name)).expect("move capture");
+                    }
+                }
+                let label = format!("moved={moved}, file={index}, linked={linked}");
+                assert_eq!(
+                    pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle).expect("valid capture"),
+                    Some(intent), "{label}: capture is valid before adding a duplicate or link"
+                );
+                let (source, other) = if moved { (&kept, &captured) } else { (&captured, &kept) };
+                let path = source.join(&names[index]);
+                if linked {
+                    let target = root.path().join("synthetic-capture-file");
+                    std::fs::rename(&path, &target).expect("move synthetic file");
+                    std::os::unix::fs::symlink(&target, &path).expect("link synthetic file");
+                } else {
+                    std::fs::copy(&path, other.join(&names[index])).expect("duplicate capture file");
+                }
+                let before = pending(&fixture);
+                let files = pack_files(&fixture.store);
+                let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage");
+                let result = pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle);
+                assert!(!matches!(result, Ok(Some(_))), "{label}: ambiguous or linked capture: {result:?}");
+                assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Kept, "{label}");
+                assert_eq!(pending(&fixture), before, "{label}: pending capture stays intact");
+                assert_eq!(pack_files(&fixture.store), files, "{label}: files stay in place");
+                assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage"), lineage, "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn earlier_capture_guard_accepts_capture_after_safe_move() {
+    let root = crate::private_tempdir().expect("stage root");
+    let fixture = interrupted_under_an_earlier_source(root.path());
+    let vehicle = fixture.binding.vehicle_id;
+    let intent = pending_intent(&fixture);
+    assert_eq!(pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle).expect("capture"),
+        Some(intent.clone()), "capture is valid before moving its kept pair");
+    install_import_publication_capture_files(&fixture.store, &fixture.gate, &intent).expect("move kept pair");
+    let before = pending(&fixture);
+    install_import_publication_capture_files(&fixture.store, &fixture.gate, &intent)
+        .expect("a retry adopts the already moved pair");
+    assert_eq!(pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle).expect("moved capture"),
+        Some(intent), "the moved pair remains valid");
+    assert!(matches!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Folded { .. }));
+    assert_eq!(pending(&fixture), before, "fold preserves the pending capture");
+}
+
+#[test]
+fn earlier_capture_guard_swap_rejects_same_run_with_changed_head_or_dates() {
+    for changed_head in [true, false] {
+        let root = crate::private_tempdir().expect("stage root");
+        let fixture = interrupted_under_an_earlier_source(root.path());
+        let vehicle = fixture.binding.vehicle_id;
+        let intent = pending_intent(&fixture);
+        assert_eq!(pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle).expect("capture"),
+            Some(intent.clone()), "head={changed_head}: capture is valid before revision changes");
+        let mut revision = fixture.store.physical_v3_import_revision(vehicle).expect("revision").expect("recorded");
+        assert_eq!(revision.run_id, intent.run_id, "head={changed_head}: revision starts at the capture run");
+        assert_eq!(revision.head, None, "head={changed_head}: revision starts pending");
+        assert_eq!(revision.completed_dates, intent.completed_dates, "head={changed_head}: dates start at the capture dates");
+        let candidate = fixture.store.build_v2_lineage_rebase(&fixture.gate, vehicle, &fixture.cursor_key,
+            crate::db::V2LineageRebaseLimits::default(), &|| false).expect("candidate");
+        if changed_head {
+            revision.head = Some(Uuid::new_v4());
+        } else {
+            revision.completed_dates = Some(crate::db::CompletedHistoryDates {
+                drive_end_ms: Some(T + 9 * HOUR), charge_end_ms: None,
+            });
+        }
+        put_metadata(&fixture.store, &format!("physical_v3_import_revision:{vehicle}"),
+            &serde_json::to_string(&revision).expect("revision JSON"));
+        let before = pending(&fixture);
+        let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage");
+        let result = fixture.store.commit_v2_lineage_rebase_beside(&fixture.gate, &candidate, Some(&intent));
+        assert!(matches!(result, Err(StoreError::LineageCatalogConflict)), "head={changed_head}: {result:?}");
+        fixture.store.discard_v2_lineage_rebase(&fixture.gate, candidate).expect("discard candidate");
+        assert_eq!(pending(&fixture), before, "head={changed_head}: revision and capture stay intact");
+        assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle).expect("lineage"), lineage, "head={changed_head}");
+    }
+}
+
 /// The swap itself compares the publication and its binding again, and
 /// routine maintenance keeps waiting for it.
 #[test]
@@ -790,4 +1047,45 @@ async fn full_import_at_the_fold_trigger_replaces_a_capture_from_an_earlier_sour
     store.quick_check().expect("catalogue check");
     drop(owner);
     owner_connection.await.expect("fixture task").expect("fixture owner closed");
+}
+
+#[test]
+fn earlier_capture_guard_log_excludes_private_values() {
+    let root = crate::private_tempdir().expect("stage root");
+    let fixture = interrupted_under_an_earlier_source(root.path());
+    let vehicle_id = fixture.binding.vehicle_id;
+    let path = captured_updates_path(&fixture.store, vehicle_id);
+    let filename = path.file_name().expect("capture filename").to_string_lossy().into_owned();
+    std::fs::remove_file(&path).expect("remove capture");
+    let fallback = physical_kept_dir(&fixture.store).join(&filename);
+    if fallback.exists() {
+        std::fs::remove_file(fallback).expect("remove fallback capture");
+    }
+    let detail = match pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle_id) {
+        Err(detail) => detail,
+        Ok(_) => panic!("the missing capture must be refused"),
+    };
+    let safe_reason = "its source facts or sessions are missing or differ from their record";
+    assert_eq!(detail, safe_reason);
+    assert!(!detail.contains(&filename), "the refusal omits the private capture name");
+    let raw_error = std::fs::File::open(&path).expect_err("missing capture").to_string();
+    let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage");
+    let packs = || -> BTreeMap<_, _> {
+        pack_files(&fixture.store).into_iter().map(|path| {
+            let bytes = std::fs::read(&path).expect("pack bytes");
+            (path, bytes)
+        }).collect()
+    };
+    let before = packs();
+    let log = crate::test_log_capture::during(|| {
+        assert_eq!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Kept);
+    });
+    assert!(log.lines().any(|line| line.contains("WARN")
+        && line.contains("the pending import capture was not verified")
+        && line.contains(safe_reason)), "{log}");
+    for private in [vehicle_id.to_string(), filename, fixture._temporary.path().display().to_string(), raw_error] {
+        assert!(!log.contains(&private), "private value appeared in log: {log}");
+    }
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage"), lineage);
+    assert_eq!(packs(), before, "retained pack files and contents are unchanged");
 }
