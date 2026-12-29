@@ -255,14 +255,16 @@ first import and 3.3 GB after the changed repeat.
 If the initial room check refuses, `migrate` reports `insufficient_free_space` and names
 the bytes needed, the bytes free and the folder. It creates no store or key and changes no
 history. On a new host the data folder and its lock file can already be there. A later
-space refusal also reports `insufficient_free_space` and the byte counts. By then the
-store or other import state may have been created. What an
-interrupted import left in its staging and spool folders counts as free, because the
-next import removes it first.
+projection pack space check can also report `insufficient_free_space` and the byte counts.
+The code may appear within the error message. By then the store or other import state may
+exist. What an interrupted import left in its staging and spool folders counts as free,
+because the next import removes it first.
 If `migrate` cannot count the car's rows and has only PostgreSQL's estimate for all
-cars, it logs a warning and starts. The import checks the space again at each step. A
-later step that refuses publishes nothing of a first import. Make room and run it
-again; leave the Hub's staging and recovery files where they are.
+cars, it logs a warning and starts. The import checks space again during its work.
+If it fails before committing history, the earlier published history stays in place. If
+the error says the legacy import committed but schema 2.2 publication failed, history was
+already committed and phone sync needs the publication to finish. Make room and retry
+the same selected-car import. Leave the Hub's staging and recovery files where they are.
 
 A later refresh of the history can also run with less temporary space for changed rows.
 If the changes do not fit, the refresh stops and the earlier history stays visible. Make

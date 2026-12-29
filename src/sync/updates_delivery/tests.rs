@@ -94,6 +94,68 @@ fn production_source(car_id: i16) -> DirectUpdatesSourceV2_2 {
 }
 
 #[test]
+fn schema_22_space_refusal_keeps_reason_before_and_after_commit() {
+    let temporary = crate::private_tempdir().expect("pack directory");
+    let source = production_source(7);
+    let stream = encode_updates_logical_stream(&source.updates).expect("source logical stream");
+    let capture = production_updates_capture_proof(&source);
+    let snapshot = production_updates_snapshot(&source);
+    let mut binding = pinned_updates_binding();
+    binding.selected_car_id = 7;
+    let request = ProjectionPackRequestV2_2 {
+        pack_id: Uuid::new_v4(),
+        snapshot_id: Uuid::new_v4(),
+        ordinal: 0,
+        binding,
+        sequence: SequenceRange { from_exclusive: 1, to_inclusive: 1 },
+        snapshot: &snapshot,
+    };
+    let required = 2 * ProtocolLimits::default().max_uncompressed_pack_bytes;
+    let available = required - 1;
+    let previous = crate::hub_pack::TEST_PACK_SPACE.replace(Some(|_| {
+        2 * ProtocolLimits::default().max_uncompressed_pack_bytes - 1
+    }));
+    let result = write_verified_production_pack_in(
+        temporary.path(), &request, &stream, &capture, &CURRENT_REVIEWED_SOURCE_SET,
+        |_| panic!("no pack was built"),
+    );
+    crate::hub_pack::TEST_PACK_SPACE.set(previous);
+    let error = result.expect_err("space below the transient limit must refuse the pack");
+    let original = ProjectionPackError::InsufficientFreeSpace { required, available }.to_string();
+    let diagnostic = format!("insufficient_free_space: {original}");
+    assert_eq!(error.message, diagnostic);
+
+    let before = crate::source_db_import::SourceDbImportError::Schema22Preparation(error.clone());
+    assert!(before.to_string().ends_with(&diagnostic));
+    let vehicle_id = Uuid::nil();
+    let legacy_snapshot_id = Uuid::nil();
+    let after = crate::source_db_import::SourceDbImportError::Schema22PostCommit {
+        vehicle_id, legacy_snapshot_id, source: error,
+    };
+    assert!(after.to_string().ends_with(&diagnostic));
+
+    let previous = crate::hub_pack::TEST_PACK_SPACE.replace(Some(|_| {
+        2 * ProtocolLimits::default().max_uncompressed_pack_bytes
+    }));
+    let control = write_verified_production_pack_in(
+        temporary.path(), &request, &stream, &capture, &CURRENT_REVIEWED_SOURCE_SET,
+        |_| panic!("the valid pack should verify"),
+    );
+    crate::hub_pack::TEST_PACK_SPACE.set(previous);
+    control.expect("valid production pack at the transient limit");
+}
+
+#[test]
+fn schema_22_similar_words_do_not_change_other_pack_errors() {
+    let error = ProjectionPackError::CreateDirectory {
+        path: PathBuf::from("synthetic"),
+        source: io::Error::other("insufficient free space"),
+    };
+    let original = error.to_string();
+    assert_eq!(UpdatesDeliveryError::from(error).message, original);
+}
+
+#[test]
 fn production_capture_publishes_dynamic_exact_pair_and_reuses_exact_bytes() {
     let temp = crate::private_tempdir().expect("store root");
     let store = HubStore::initialize(temp.path()).expect("store");
