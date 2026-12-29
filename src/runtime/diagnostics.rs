@@ -1478,6 +1478,7 @@ mod n1_current_key_tests {
                 .unwrap_err()
                 .to_string()
         );
+        assert!(check.detail.contains("home-source"));
         assert!(!check.detail.contains("unmatched-private-key"));
         config.import_source.current.as_mut().unwrap().source_key = "home-source".into();
         assert!(import_source_doctor_check(&store, &config).passed);
