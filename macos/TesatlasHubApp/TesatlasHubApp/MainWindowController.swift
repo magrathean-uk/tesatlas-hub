@@ -1071,6 +1071,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var vehicleControlAnnouncementView: NSView {
+        if selectedSection == .vehicles { return vehiclesView }
+        return dashboardView
+    }
+
     private func runVehicleControl(_ action: HubVehicleControl,
                                    vehicleID: UUID,
                                    vehicleName: String) {
@@ -1091,7 +1096,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                            enabled: false)
         vehicleActionButtons.forEach { $0.isEnabled = false }
         HubAccessibility.announce("\(action.title) for \(vehicleName) is pending.",
-                                  from: selectedSection == .vehicles ? vehiclesView : dashboardView)
+                                  from: vehicleControlAnnouncementView)
         controller.performVehicleControl(action, vehicleID: vehicleID) { [weak self] result in
             guard let self else { return }
             self.vehicleControlPending = false
@@ -1101,8 +1106,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                     vehicle: vehicleName))
                 self.update()
                 HubAccessibility.announce("\(action.title) accepted for \(vehicleName).",
-                                          from: self.selectedSection == .vehicles
-                                              ? self.vehiclesView : self.dashboardView)
+                                          from: self.vehicleControlAnnouncementView)
                 let accepted = NSAlert()
                 accepted.messageText = HubL10n.text("hub.MainWindowController.960.1835", fallback: "Command accepted")
                 accepted.informativeText = action.acceptedMessage
@@ -1113,15 +1117,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.update()
                     HubAccessibility.announce(
                         "\(action.title) outcome is unknown. Check \(vehicleName) before trying again.",
-                        from: self.selectedSection == .vehicles ? self.vehiclesView : self.dashboardView
+                        from: self.vehicleControlAnnouncementView
                     )
                     HubUIPresentation.presentInformation(Self.unknownVehicleControlOutcomeAlert())
                     return
                 }
                 self.update()
                 HubAccessibility.announce("\(action.title) failed: \(error.localizedDescription)",
-                                          from: self.selectedSection == .vehicles
-                                              ? self.vehiclesView : self.dashboardView)
+                                          from: self.vehicleControlAnnouncementView)
                 self.showError(error)
             }
         }

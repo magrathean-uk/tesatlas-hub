@@ -361,7 +361,8 @@ final class HubHeldPasswordFile {
     private func asidePath(_ aside: String) -> String {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(directory, F_GETPATH, &buffer) == 0 else { return aside }
-        return URL(fileURLWithPath: String(cString: buffer)).appendingPathComponent(aside).path
+        let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return URL(fileURLWithPath: path).appendingPathComponent(aside).path
     }
 
     /// Whether the held file still holds exactly the checked bytes, read again from the start.

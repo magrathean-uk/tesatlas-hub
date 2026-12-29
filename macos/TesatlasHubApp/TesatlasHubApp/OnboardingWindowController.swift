@@ -1796,6 +1796,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                      fallback: "This sign-in can no longer be resumed. Sign in with Tesla again.")
     }
 
+    static func configuredCarsMessage(_ count: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        HubL10n.format("hub.signIn.discovery.configured", fallback: "Cars configured: %1$@",
+                       arguments: [count.formatted(.number.locale(locale))], bundle: bundle, locale: locale)
+    }
+
     func setupFinished(_ result: Result<Void, Error>) {
         resetMigrationProgress()
         setBusy(false)
@@ -1809,7 +1814,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             }
             stopObservingDiscoveryRetryExpiry()
             configuredCarsNote = controller.lastVehiclesConfigured.map {
-                HubL10n.format("hub.signIn.discovery.configured", fallback: "Cars configured: %d", arguments: [$0])
+                Self.configuredCarsMessage($0)
             }
             state.advance()
             checks = []
