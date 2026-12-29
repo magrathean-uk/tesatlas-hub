@@ -205,6 +205,21 @@ impl CapturedUpdatesV2_2 {
         }
     }
 
+    /// Whether the capture names exactly one reviewed source set, and one that
+    /// this build no longer imports from.
+    fn is_from_earlier_source(&self) -> bool {
+        crate::source_db_schema::reviewed_source_set(&self.pinned_source_revision).is_some_and(|set| {
+            !set.is_current()
+                && u64::try_from(self.observed_migration_count).is_ok_and(|count| {
+                    set.matches(
+                        &self.pinned_migration_set_sha256,
+                        count,
+                        self.observed_migration_version,
+                    )
+                })
+        })
+    }
+
     /// The captured facts, only under the reviewed source this build pins.
     fn into_source(self) -> Result<DirectUpdatesSourceV2_2, String> {
         if self.pinned_source_revision != crate::source_db_schema::SOURCE_DB_V4_SOURCE_REVISION
@@ -810,10 +825,79 @@ fn resume_import_publication(
     }
 }
 
+/// The capture's schema-2.2 facts, for the reviewed source this build pins,
+/// and its source sessions, both checked against the intent.
 fn read_import_publication_capture(
     store: &HubStore,
     intent: &crate::db::ImportPublicationIntent,
 ) -> Result<(DirectUpdatesSourceV2_2, KeptPhysicalSource), String> {
+    let (updates, source) = read_import_publication_files(store, intent)?;
+    let updates = updates
+        .into_source()
+        .map_err(|reason| format!("the captured schema-2.2 facts: {reason}"))?;
+    Ok((updates, source))
+}
+
+/// The vehicle's pending publication, when it is a committed import captured
+/// under an earlier reviewed source (issue #501). This build can never finish
+/// it, only replace it, so a full import may fold the lineage beside it. Every
+/// capture file is checked against its record first; the swap checks that the
+/// publication is still the vehicle's current import revision. The error is a
+/// fixed text for the log: it names no vehicle and no file.
+fn pending_capture_from_earlier_source(
+    store: &HubStore,
+    _publication_gate: &PublicationGate,
+    vehicle_id: Uuid,
+) -> Result<Option<crate::db::ImportPublicationIntent>, &'static str> {
+    let intent = store
+        .import_publication_intent(vehicle_id)
+        .map_err(|_| "its record could not be read")?;
+    let Some(intent) = intent.filter(|intent| intent.committed && intent.superseding.is_none()) else {
+        return Ok(None);
+    };
+    let (updates, _) = read_import_publication_files(store, &intent)
+        .map_err(|_| "its source facts or sessions are missing or differ from their record")?;
+    if !updates.is_from_earlier_source() {
+        return Ok(None);
+    }
+    let archive = intent
+        .kept
+        .archive
+        .as_ref()
+        .ok_or("it names no kept archive")?;
+    let name = kept_archive_name(vehicle_id, archive.generation);
+    let captured = import_publication_dir(store);
+    let directory = if captured.join(&name).exists() {
+        captured
+    } else {
+        physical_kept_dir(store)
+    };
+    // Decoding authenticates the archive's bytes, binding and rows. The copy
+    // goes to the imports folder, where the next import reclaims it if this
+    // one is killed.
+    SourceDbStage::decode_kept_archive_into(
+        directory,
+        &name,
+        crate::source_db_stage::KeptArchiveExpected {
+            identity: kept_archive_identity(&intent.binding),
+            logical: &intent.kept.stage,
+            digest: &archive.digest,
+            bytes: archive.bytes,
+            decoded_bytes: archive.decoded_bytes,
+        },
+        Some(&store.imports_dir()),
+    )
+    .and_then(SourceDbStage::discard)
+    .map_err(|_| "its archive could not be decoded and checked")?;
+    Ok(Some(intent))
+}
+
+/// The capture's files as their intent records them, whichever reviewed
+/// source they were read from.
+fn read_import_publication_files(
+    store: &HubStore,
+    intent: &crate::db::ImportPublicationIntent,
+) -> Result<(CapturedUpdatesV2_2, KeptPhysicalSource), String> {
     let vehicle_id = intent.binding.vehicle_id;
     let archive = intent
         .kept
@@ -837,11 +921,9 @@ fn read_import_publication_capture(
         Err(reason) => return Err(reason),
     };
     let updates = match serde_json::from_slice::<CapturedUpdatesV2_2>(&updates)
-        .map_err(|error| error.to_string())
-        .and_then(CapturedUpdatesV2_2::into_source)
     {
         Ok(updates) => updates,
-        Err(reason) => return Err(format!("the captured schema-2.2 facts: {reason}")),
+        Err(error) => return Err(format!("the captured schema-2.2 facts: {error}")),
     };
     let source = match read_capture(kept_generation_source_name(vehicle_id, archive.generation)) {
         Ok(bytes) if Sha256Digest::of_bytes(&bytes).to_string() == intent.kept.source => bytes,

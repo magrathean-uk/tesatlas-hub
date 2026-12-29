@@ -1112,6 +1112,13 @@ const LEDGER: &[Pin] = &[
             "The seal of a restored window can keep a pending window's own row and still close the Hub's open sessions, as it does with no window. Only this host's window controller asks for it. The rows read from recorder history and their projection are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "1ec94443e0b4e9f352d16eb041a70ba05f8a060e1cbce6d6aa192370e30476cb",
+        decision: Decision::NoOutputChange(
+            "The check of a capture from an earlier recorder release now reports fixed reasons to the log. When a fold may run, and the rows it carries, are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1255,6 +1262,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "e5d1e58a9f49d7435ecd3457622bb22fee841f7d013fffcc22667334121b923a",
     "244bd94866c826cdc4ed9175e2494f45cb374cdc1a5cc0b63a35d95786e2aa59",
     "281d5f95f430776aa827c161b2e4c3431eb15a9c7f643a68aa3519da705d464e",
+    "6c1554ce0719a1dd97446fd115eb86d98e84d11fba6aaeb618a16e1dcf1bb65d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -598,6 +598,10 @@ With the direct owner sign-in and always-on recording on Linux:
   `503 service_unavailable`.
 - When the Hub retries a smaller group of routes, it now counts the positions
   already read from the discarded batch towards that refresh's budget.
+- A full import no longer stays blocked after an upgrade when the sync history is full
+  and an earlier import, read from the previous recorder release, was cut off before it
+  finished publishing. The Hub first checks what that import left, then makes room beside
+  it and keeps it until the new import replaces it. Rows the Hub collected stay.
 
 ### Backups
 
