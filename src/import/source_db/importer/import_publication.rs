@@ -1390,6 +1390,7 @@ async fn capture_direct_import_snapshot(
     source_id: Uuid,
     vehicle_id: Uuid,
     successor: bool,
+    fold_probe: bool,
     window_rebind: bool,
     legacy_bridge: bool,
     capture_physical: bool,
@@ -1452,8 +1453,11 @@ async fn capture_direct_import_snapshot(
         let mode = match cutover_policy {
             CaptureCutoverPolicy::HistoryRefresh { .. } => SuccessorCaptureMode::Bounded,
             CaptureCutoverPolicy::HistorySnapshot | CaptureCutoverPolicy::HistoryRebuild { .. } => {
-                // If the fence cannot be read, retain the full candidate.
-                if store.v2_live_delta_history(publication_gate, vehicle_id).unwrap_or(false) {
+                // A fold probe cannot publish its capture: unchanged history
+                // promotes the existing head, and changed history aborts before
+                // publication. The gate keeps the positive fold proof valid.
+                // Otherwise, retain the full candidate if the fence cannot be read.
+                if fold_probe || store.v2_live_delta_history(publication_gate, vehicle_id).unwrap_or(false) {
                     SuccessorCaptureMode::Disposable
                 } else {
                     SuccessorCaptureMode::Full

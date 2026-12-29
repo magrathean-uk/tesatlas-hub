@@ -1017,6 +1017,9 @@ async fn import_pass(
     };
     let window_rebind = window_lineage.is_some();
     let successor = prior_v2_head.is_some() && !legacy_bridge && !window_rebind;
+    let fold_trigger = lineage_fold_trigger(fold_ceiling);
+    // Only a positive proof survives capture; a negative or failed probe is checked again below.
+    let fold_probe = defer_fold && successor && lineage_can_fold(store, vehicle.vehicle_id, fold_trigger).unwrap_or(false);
     if refresh_budget.is_some() && (!successor || store.history_position_checkpoint(&binding)?.is_none()) {
         return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::NoStoredCheckpoint).into());
     }
@@ -1070,6 +1073,7 @@ async fn import_pass(
         registered_source.source_id,
         vehicle.vehicle_id,
         successor,
+        fold_probe,
         window_rebind,
         legacy_bridge,
         prepare_schema_22,
@@ -1188,11 +1192,10 @@ async fn import_pass(
     let unchanged_history = !legacy_bridge
         && !window_rebind
         && store.source_fingerprint_matches(vehicle.vehicle_id, direct.fingerprint)?;
-    let fold_trigger = lineage_fold_trigger(fold_ceiling);
     if defer_fold
         && successor
         && !unchanged_history
-        && lineage_can_fold(store, vehicle.vehicle_id, fold_trigger)?
+        && (fold_probe || lineage_can_fold(store, vehicle.vehicle_id, fold_trigger)?)
     {
         // No publication intent exists. Discard only this probe's new, unowned packs under the gate.
         store.abort_import_generation(run_id)?;

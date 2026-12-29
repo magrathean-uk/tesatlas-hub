@@ -1028,6 +1028,13 @@ const LEDGER: &[Pin] = &[
             "A live delta span or its durable fold marker rules out replacing the import base. Discard each verified full fragment in this case. The writer, row counts and published rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "9773f92aa8f2e68a4258760d73a86f6e33da310e603929fc1f47eb8d7a7d34b6",
+        decision: Decision::NoOutputChange(
+            "The eligibility probe cannot install a new base. It still verifies each fragment and retains the transport row total for unchanged history. A changed probe aborts before publication, as before.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1159,6 +1166,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f6dfa52fe0c8ec12abf20006ba00631b2f4eb5424d551452f1a78a7ccd6aba03",
     "823e60f00d580098d8e86bde9befa49259c507dacd86331725557722247c50c4",
     "498f841b054096845eb67cc66186dcd49a58f45c623f29372759d33a797cf882",
+    "925684423fc092a77e5508977807f3ff2ceda2590e0377dd4f0b328d02dd3c02",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
