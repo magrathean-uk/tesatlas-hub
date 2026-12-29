@@ -261,10 +261,9 @@ exist. What an interrupted import left in its staging and spool folders counts a
 because the next import removes it first.
 If `migrate` cannot count the car's rows and has only PostgreSQL's estimate for all
 cars, it logs a warning and starts. The import checks space again during its work.
-If it fails before committing history, the earlier published history stays in place. If
-the error says the legacy import committed but schema 2.2 publication failed, history was
-already committed and phone sync needs the publication to finish. Make room and retry
-the same selected-car import. Leave the Hub's staging and recovery files where they are.
+A refusal before the history commit leaves earlier published history in place.
+A later check can stop publication to the phone after the Hub has saved the history.
+In either case leave the staging and recovery files where they are.
 
 A later refresh of the history can also run with less temporary space for changed rows.
 If the changes do not fit, the refresh stops and the earlier history stays visible. Make
@@ -288,8 +287,11 @@ systemd-run --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
 journalctl -u tesatlas-first-import -f
 ```
 
-The output ends with `"status":"imported"`. If it fails, nothing is published
-and the command's error names the cause.
+On success the output ends with `"status":"imported"`. On failure, read the
+error before retrying. If it says the legacy import committed, the Hub has
+saved that history. A failure to publish the schema 2.2 update can still keep
+it off the phone. For a space refusal, free room on the data volume and run
+the same command again with the same data folder and car.
 
 If the car was charging or driving when the import read the recorder, that
 session is still open in the snapshot. The import carries on and does not list
