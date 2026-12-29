@@ -7,6 +7,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Toolchain and dependencies
 
+- The full gate now counts each Rust test once when a test runs itself again
+  in a child process. The checks and their exit codes stay the same.
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
@@ -17,6 +19,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The TypeScript client has no runtime dependencies any more.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
+- The repository name check now waits for a match before aligning normalised
+  Unicode text with the original. It still searches both raw and decoded text.
 
 ### Mac app tests
 
