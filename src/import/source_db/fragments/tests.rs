@@ -573,6 +573,61 @@ fn capturable_snapshot(stage: &SourceDbStage) -> (ProjectionSnapshot, Vec<Projec
 }
 
 #[test]
+fn fragment_late_pack_room_returns_typed_error_and_allows_retry() {
+    thread_local! {
+        static FREE: Cell<u64> = const { Cell::new(0) };
+    }
+    struct SpaceScope(Option<fn(&Path) -> u64>);
+    impl Drop for SpaceScope {
+        fn drop(&mut self) {
+            crate::hub_pack::TEST_PACK_SPACE.set(self.0);
+        }
+    }
+
+    let temporary = crate::private_tempdir().expect("temporary pack directory");
+    let floor = 1024;
+    let writer = ProjectionPackWriter::new(temporary.path()).with_minimum_free_bytes(floor);
+    let required = writer.incremental_capture_required_bytes(0, floor).unwrap();
+    let previous = crate::hub_pack::TEST_PACK_SPACE.replace(Some(|_| FREE.get()));
+    let _space_scope = SpaceScope(previous);
+    FREE.set(required);
+    writer.ensure_incremental_capture_capacity(floor).expect("initial admission");
+
+    let (_stage_directory, stage) = stage();
+    let (snapshot, states) = capturable_snapshot(&stage);
+    let sequence = SequenceRange { from_exclusive: 0, to_inclusive: 1 };
+    let mut sink = PackSink::new_with_schema_2_1(
+        &writer, binding(), Uuid::from_u128(47), sequence, states.clone(), true,
+    ).with_synchronous_pack_builds();
+    FREE.set(required - 1);
+    let error = sink.write(snapshot.clone()).expect_err("late pack space shortage");
+    assert!(matches!(
+        error,
+        SourceDbFragmentError::Pack(ProjectionPackError::InsufficientFreeSpace {
+            required: actual_required,
+            available,
+        }) if actual_required == required && available == required - 1
+    ));
+    assert!(sink.chunks.is_empty());
+    assert!(!sink.has_written_fragments());
+    drop(sink);
+    assert!(!temporary.path().join("sha256").exists());
+    assert_eq!(std::fs::read_dir(temporary.path().join(".staging")).unwrap().count(), 0);
+
+    FREE.set(required);
+    let mut retry = PackSink::new_with_schema_2_1(
+        &writer, binding(), Uuid::from_u128(47), sequence, states, true,
+    ).with_synchronous_pack_builds();
+    retry.write(snapshot).expect("retry after space returns");
+    assert_eq!(retry.chunks.len(), 1);
+    let candidate = retry.chunks[0].path.clone();
+    assert!(candidate.is_file());
+    drop(retry);
+    assert!(!candidate.exists());
+    assert_eq!(std::fs::read_dir(temporary.path().join(".staging")).unwrap().count(), 0);
+}
+
+#[test]
 fn dropped_candidate_sink_removes_unpublished_pack() {
     let temporary = crate::private_tempdir().unwrap();
     let writer = ProjectionPackWriter::new(temporary.path());

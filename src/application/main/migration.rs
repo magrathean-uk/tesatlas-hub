@@ -557,63 +557,98 @@ fn migration_import_error(error: tesatlas_hub::source_db_import::SourceDbImportE
 mod migration_import_error_tests {
     use super::*;
     use tesatlas_hub::{
+        db::StoreError,
         hub_pack::ProjectionPackError,
         import_projection_state::SourceDbProjectionStateError,
         physical_publication::SourceDbPhysicalPublicationError,
         source_db_direct::SourceDbDirectError,
+        source_db_fragments::SourceDbFragmentError,
         source_db_import::SourceDbImportError,
+        source_db_stage::SourceDbStageError,
     };
 
-    fn diagnostic(error: Box<dyn std::error::Error>) -> (u8, String) {
+    fn diagnostic(error: Box<dyn std::error::Error>, fleet: bool) -> (u8, String) {
         let mut stderr = Vec::new();
-        let status = report_outcome(Err(error), &mut stderr);
+        let status = if fleet { report_fleet_outcome(Err(error), &mut stderr) } else { report_outcome(Err(error), &mut stderr) };
         (status, String::from_utf8(stderr).expect("UTF-8 diagnostic"))
     }
 
     #[test]
     fn migration_late_space_refusals_keep_cause_and_name_reason() {
-        let errors: [fn() -> SourceDbImportError; 5] = [
-            || SourceDbImportError::Pack(
-                ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
-            ),
-            || SourceDbImportError::ProjectionState(
-                SourceDbProjectionStateError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
-            ),
-            || SourceDbImportError::Direct(SourceDbDirectError::Pack(
-                ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
+        fn pack() -> ProjectionPackError {
+            ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 }
+        }
+        fn stage() -> SourceDbStageError {
+            SourceDbStageError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 }
+        }
+        fn state() -> SourceDbProjectionStateError {
+            SourceDbProjectionStateError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 }
+        }
+        let errors: [fn() -> SourceDbImportError; 14] = [
+            || SourceDbImportError::Fragments(SourceDbFragmentError::Pack(pack())),
+            || SourceDbImportError::Pack(pack()),
+            || SourceDbImportError::ProjectionState(state()),
+            || SourceDbImportError::Direct(SourceDbDirectError::Pack(pack())),
+            || SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(state())),
+            || SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Pack(pack())),
+            || SourceDbImportError::Store(StoreError::SourceDbProjectionState(state())),
+            || SourceDbImportError::Direct(SourceDbDirectError::Store(StoreError::SourceDbProjectionState(state()))),
+            || SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Store(
+                StoreError::PhysicalV3Pack(pack()),
             )),
-            || SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(
-                SourceDbProjectionStateError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
-            )),
-            || SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Pack(
-                ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
-            )),
+            || SourceDbImportError::Fragments(SourceDbFragmentError::Stage(stage())),
+            || SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(state())),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Pack(pack()))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Stage(stage()))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state()))),
         ];
         for make_error in errors {
-            let (old_status, old_text) = diagnostic(Box::new(make_error()));
-            let (status, text) = diagnostic(migration_import_error(make_error()));
-            assert_eq!(status, old_status);
-            assert_eq!(status, 1);
-            assert!(!old_text.contains("insufficient_free_space"), "{old_text}");
-            assert!(old_text.contains("1451661760") && old_text.contains("1074511872"), "{old_text}");
-            assert_eq!(
-                text,
-                format!(
-                    "tesatlas-hub: insufficient_free_space: make room on the Hub data volume and retry the import\n{}",
-                    old_text.replacen("tesatlas-hub: ", "caused by: ", 1),
-                ),
-            );
+            for fleet in [false, true] {
+                let (old_status, old_text) = diagnostic(Box::new(make_error()), fleet);
+                let (status, text) = diagnostic(migration_import_error(make_error()), fleet);
+                assert_eq!(status, old_status);
+                assert_eq!(status, 1);
+                assert!(!old_text.contains("insufficient_free_space"), "{old_text}");
+                assert!(old_text.contains("1451661760") && old_text.contains("1074511872"), "{old_text}");
+                assert_eq!(
+                    text,
+                    format!(
+                        "tesatlas-hub: insufficient_free_space: make room on the Hub data volume and retry the import\n{}",
+                        old_text.replacen("tesatlas-hub: ", "caused by: ", 1),
+                    ),
+                );
+            }
         }
     }
 
     #[test]
     fn migration_other_import_errors_keep_their_diagnostic() {
-        let make_error = || SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow);
-        let old = diagnostic(Box::new(make_error()));
-        let actual = diagnostic(migration_import_error(make_error()));
-        assert_eq!(actual, old);
-        assert_eq!(actual.0, 1);
-        assert!(!actual.1.contains("insufficient_free_space"));
+        let errors: [fn() -> SourceDbImportError; 5] = [
+            || SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow),
+            || SourceDbImportError::Store(StoreError::WriteRefused("fixture")),
+            || SourceDbImportError::Fragments(SourceDbFragmentError::Stage(SourceDbStageError::Durability(
+                std::io::Error::other("fixture"),
+            ))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(
+                SourceDbProjectionStateError::StateCapacityOverflow,
+            ))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Pack(
+                ProjectionPackError::InstalledThenFailed {
+                    path: "fixture".into(),
+                    sha256: tesatlas_hub::protocol::Sha256Digest::from_bytes([0; 32]),
+                    source: Box::new(ProjectionPackError::Durability(std::io::Error::other("fixture"))),
+                },
+            ))),
+        ];
+        for make_error in errors {
+            for fleet in [false, true] {
+                let old = diagnostic(Box::new(make_error()), fleet);
+                let actual = diagnostic(migration_import_error(make_error()), fleet);
+                assert_eq!(actual, old);
+                assert_eq!(actual.0, 1);
+                assert!(!actual.1.contains("insufficient_free_space"));
+            }
+        }
     }
 }
 
