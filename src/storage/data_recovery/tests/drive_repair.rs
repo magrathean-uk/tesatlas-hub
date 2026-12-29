@@ -20,14 +20,14 @@ use crate::{
         restore_encrypted_backup,
     },
     db::{DriveRepairTarget, PhysicalV3RepairLayer},
-    hub_pack::{
-        ProjectionDrive, ProjectionFixedNumericV2_2, ProjectionFloat64BitsV2_2, ProjectionPosition,
-    },
+    hub_pack::ProjectionDrive,
     import::broken_drive_repair::{
         PlannedComponent,
         layer::{ComponentPreRows, DestinationSampleCounts, layer_component},
     },
-    source_db_projection::{SourceDbDrivePhysicalV2_2, SourceDbPositionPhysicalV2_2},
+    import::source_db::importer::repair_journey_fixture::{
+        materialised_drive, materialised_sample, physical_drive, physical_position,
+    },
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -36,169 +36,29 @@ const TEST_KDF: KdfParams = KdfParams {
     passes: 1,
     lanes: 1,
 };
-const PG_EPOCH_US: i64 = 946_684_800_000_000;
 const T: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60_000;
 const DESTINATION: i64 = 30;
 const KEY: [u8; 32] = [0x27; 32];
 const OTHER_KEY: [u8; 32] = [0x28; 32];
 
-fn pg(ms: i64) -> i64 {
-    ms * 1_000 - PG_EPOCH_US
-}
-
-/// A drive row; a closed one has its end, odometer span, distance and
-/// duration, an open one (a structural fragment) none of them.
-fn drive_row(id: i32, start_ms: i64, end_ms: Option<i64>, start_km: f64) -> SourceDbDrivePhysicalV2_2 {
-    let closed = end_ms.is_some();
-    let km = |value: f64| closed.then(|| ProjectionFloat64BitsV2_2::from_f64(value));
-    SourceDbDrivePhysicalV2_2 {
-        id,
-        car_id: 1,
-        start_date_pg_us: pg(start_ms),
-        end_date_pg_us: end_ms.map(pg),
-        start_position_id: None,
-        end_position_id: None,
-        start_address_id: None,
-        end_address_id: None,
-        start_geofence_id: None,
-        end_geofence_id: None,
-        outside_temp_avg_e1: None,
-        inside_temp_avg_e1: None,
-        speed_max: closed.then_some(50),
-        power_max: None,
-        power_min: None,
-        start_ideal_range_km_e2: None,
-        end_ideal_range_km_e2: None,
-        start_rated_range_km_e2: None,
-        end_rated_range_km_e2: None,
-        start_km: km(start_km),
-        end_km: km(start_km + 9.0),
-        distance: km(9.0),
-        duration_min: closed.then_some(30),
-        ascent: None,
-        descent: None,
-    }
-}
-
-fn position_row(id: i32, drive: i32, at_ms: i64, odometer: f64) -> SourceDbPositionPhysicalV2_2 {
-    SourceDbPositionPhysicalV2_2 {
-        id,
-        car_id: 1,
-        drive_id: Some(drive),
-        date_pg_us: pg(at_ms),
-        latitude_e6: ProjectionFixedNumericV2_2::Finite(47_500_000),
-        longitude_e6: ProjectionFixedNumericV2_2::Finite(19_000_000),
-        elevation: None,
-        speed: Some(40),
-        power: None,
-        odometer: Some(ProjectionFloat64BitsV2_2::from_f64(odometer)),
-        ideal_battery_range_km_e2: None,
-        est_battery_range_km_e2: None,
-        rated_battery_range_km_e2: None,
-        battery_level: None,
-        usable_battery_level: None,
-        battery_heater: None,
-        battery_heater_on: None,
-        battery_heater_no_power: None,
-        outside_temp_e1: None,
-        inside_temp_e1: None,
-        fan_status: None,
-        driver_temp_setting_e1: None,
-        passenger_temp_setting_e1: None,
-        is_climate_on: None,
-        is_rear_defroster_on: None,
-        is_front_defroster_on: None,
-        tpms_pressure_fl_e1: None,
-        tpms_pressure_fr_e1: None,
-        tpms_pressure_rl_e1: None,
-        tpms_pressure_rr_e1: None,
-    }
-}
-
-fn materialised_drive() -> ProjectionDrive {
-    ProjectionDrive {
-        id: DESTINATION,
-        car_id: 1,
-        optimized_at_ms: None,
-        start_date_ms: T + 3 * MINUTE,
-        end_date_ms: T + 33 * MINUTE,
-        distance_km: Some(9.0),
-        duration_min: Some(30),
-        efficiency: None,
-        outside_temp_avg: None,
-        inside_temp_avg: None,
-        speed_max: Some(50),
-        power_max: None,
-        power_min: None,
-        start_ideal_range_km: None,
-        end_ideal_range_km: None,
-        start_address: None,
-        end_address: None,
-        start_geofence: None,
-        end_geofence: None,
-        start_latitude: None,
-        start_longitude: None,
-        end_latitude: None,
-        end_longitude: None,
-        start_soc: None,
-        end_soc: None,
-        start_rated_range_km: None,
-        end_rated_range_km: None,
-        ascent: None,
-        descent: None,
-    }
-}
-
-fn materialised_position(id: i64, at_ms: i64, odometer: f64) -> ProjectionPosition {
-    ProjectionPosition {
-        id,
-        drive_id: None,
-        car_id: 1,
-        date_ms: at_ms,
-        latitude: 47.5,
-        longitude: 19.0,
-        speed: Some(40),
-        power: None,
-        battery_level: None,
-        usable_battery_level: None,
-        elevation: None,
-        odometer: Some(odometer),
-        ideal_battery_range_km: None,
-        est_battery_range_km: None,
-        rated_battery_range_km: None,
-        fan_status: None,
-        driver_temp_setting: None,
-        passenger_temp_setting: None,
-        is_climate_on: None,
-        is_rear_defroster_on: None,
-        is_front_defroster_on: None,
-        inside_temp: None,
-        outside_temp: None,
-        battery_heater: None,
-        battery_heater_on: None,
-        battery_heater_no_power: None,
-        tpms_pressure_fl: None,
-        tpms_pressure_fr: None,
-        tpms_pressure_rl: None,
-        tpms_pressure_rr: None,
-    }
-}
-
 /// Fragments 10 and 20 with one sample each, joined into destination 30.
 fn pre_rows() -> ComponentPreRows {
     ComponentPreRows {
-        destination: drive_row(30, T + 3 * MINUTE, Some(T + 33 * MINUTE), 103.0),
-        fragments: vec![drive_row(10, T, None, 0.0), drive_row(20, T + MINUTE, None, 0.0)],
-        samples: vec![position_row(100, 10, T, 100.0), position_row(200, 20, T + MINUTE, 100.5)],
+        destination: physical_drive(30, T + 3 * MINUTE, Some((T + 33 * MINUTE, 103.0))),
+        fragments: vec![physical_drive(10, T, None), physical_drive(20, T + MINUTE, None)],
+        samples: vec![
+            physical_position(100, 10, T, 100.0),
+            physical_position(200, 20, T + MINUTE, 100.5),
+        ],
         destination_samples: DestinationSampleCounts {
             outside_temp: 0,
             inside_temp: 0,
         },
-        materialised_destination: materialised_drive(),
+        materialised_destination: materialised_drive(DESTINATION, T + 3 * MINUTE, T + 33 * MINUTE),
         materialised_samples: vec![
-            materialised_position(100, T, 100.0),
-            materialised_position(200, T + MINUTE, 100.5),
+            materialised_sample(100, None, T, 100.0),
+            materialised_sample(200, None, T + MINUTE, 100.5),
         ],
     }
 }

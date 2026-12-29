@@ -65,10 +65,7 @@ impl CommandPublicKey {
     /// The public point as lowercase hex, the form Tesla's partner
     /// `public_key` answer uses.
     pub fn public_point_hex(&self) -> String {
-        self.point
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        hex::encode(&self.point)
     }
 
     #[cfg(test)]
