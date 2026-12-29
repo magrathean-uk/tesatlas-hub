@@ -1014,6 +1014,13 @@ const LEDGER: &[Pin] = &[
             "The cleanup scan counts unpublished revisions towards its limit to avoid long write transactions. It still deletes only eligible published rows and leaves all projected values and record formats unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "52391fa9b8a50da3f4e0d52ab3f0d7eb00115d54638ec2f67f9b6b28769c0e12",
+        decision: Decision::NoOutputChange(
+            "An independently opened backup starts with an empty in-memory journal scan cursor. It changes neither the rows nor the packs used for the published projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1143,6 +1150,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "d19e632714393429fb99f448ac8dd6af5785dd4ccd200b264a9b5f0fd149ca10",
     "4ea7c9c6fde9979fdb211b5524440e49bac95faf6adeb63dee11347a3e701893",
+    "84408ce59cdf0c819355dbde97f0437c91f6c029046465716e3e97220a2e313c",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
