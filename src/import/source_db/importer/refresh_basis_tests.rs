@@ -651,6 +651,18 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
             .unwrap()
             .snapshot_id
     };
+    // Count attempted installs at content-addressed paths, including files
+    // removed before the pass returns. Disposable verification also touches
+    // the directory itself, so exclude that directory's own counter.
+    let content_dir = store.packs_dir().join("sha256");
+    let installs = || {
+        let directory = content_dir.canonicalize().unwrap();
+        crate::platform::file_attempts::entries_under(&content_dir)
+            .into_iter()
+            .filter(|(path, _)| path != &directory)
+            .map(|(_, count)| count)
+            .sum::<usize>()
+    };
     let socket = std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket");
     let (owner, connection) = tokio_postgres::Config::new()
         .host_path(socket)
@@ -671,17 +683,24 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
             .unwrap(),
         1
     );
+    let installs_before_control = installs();
     let edit = finish(capture(512).await.unwrap());
     assert!(!edit.import.skipped);
+    assert!(installs() > installs_before_control, "an ordinary changed successor installs packs");
     let before = lineage();
     let physical_before = physical();
+    let checkpoint_before = store.history_refresh_checkpoint(vehicle).unwrap();
     let used = store.v2_lineage_pack_count(vehicle).unwrap();
     assert!(used > 1);
     let ceiling = used + 8;
     assert_eq!(lineage_fold_trigger(ceiling), used);
     assert_eq!(retired(), 0);
-    let same = finish(capture(ceiling).await.unwrap());
+    let installs_before_same = installs();
+    let same_capture = capture(ceiling).await.unwrap();
+    assert_eq!(installs(), installs_before_same, "the unchanged probe must not install base packs");
+    let same = finish(same_capture);
     assert!(same.import.skipped);
+    assert!(same.import.projected_rows > 0);
     assert_eq!(
         retired(),
         0,
@@ -689,7 +708,14 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     );
     assert_eq!(lineage(), before);
     assert_eq!(physical(), physical_before);
-    assert!(finish(capture_as(rebuild, ceiling).await.unwrap()).import.skipped);
+    let installs_before_rebuild = installs();
+    let same_rebuild_capture = capture_as(rebuild, ceiling).await.unwrap();
+    assert_eq!(installs(), installs_before_rebuild, "the unchanged rebuild probe must not install base packs");
+    let same_rebuild = finish(same_rebuild_capture);
+    assert!(same_rebuild.import.skipped);
+    assert_eq!(same_rebuild.import.projected_rows, same.import.projected_rows);
+    assert_eq!(same_rebuild.import.snapshot_id, same.import.snapshot_id);
+    assert_eq!(same_rebuild.import.sequence, same.import.sequence);
     assert_eq!(retired(), 0, "an unchanged rebuild must keep its served packs too");
     assert_eq!(lineage(), before);
     assert_eq!(physical(), physical_before);
@@ -706,8 +732,7 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
             .unwrap(),
         1
     );
-    // Stop at the retry boundary. The fingerprint probe wrote a full set
-    // of transport packs, but none of those new objects has a publisher.
+    // Stop at the retry boundary before the fold or its retry can publish.
     let objects = || {
         std::fs::read_dir(store.packs_dir().join("sha256"))
             .unwrap()
@@ -719,6 +744,7 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     };
     let original = objects();
     assert!(!original.is_empty());
+    let installs_before_probe = installs();
     let probe = Box::pin(import_pass(
         &store,
         &source,
@@ -736,23 +762,61 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     .await
     .unwrap();
     assert!(matches!(probe, ImportPass::ChangeAtFoldTrigger));
+    assert_eq!(installs(), installs_before_probe, "the changed probe must not install base packs");
     let remaining = objects();
     assert_eq!(remaining.len(), original.len(), "the aborted probe left packs");
     assert!(remaining == original, "a published pack changed before the fold");
     assert_eq!(retired(), 0);
     assert_eq!(lineage(), before);
     assert_eq!(physical(), physical_before);
+    assert_eq!(store.history_refresh_checkpoint(vehicle).unwrap(), checkpoint_before);
 
     let changed = finish(capture_as(rebuild, ceiling).await.unwrap());
     assert!(!changed.import.skipped);
     assert_eq!(retired(), 1);
     let after = lineage();
     assert_ne!(before.base.snapshot_id, after.base.snapshot_id);
+    let assert_retired_bytes = |store: &HubStore| {
+        for pack in &before.base.packs {
+            let path = store.packs_dir().join("sha256").join(format!("{}.sqlite.zst", pack.sha256));
+            let name = path.file_name().unwrap();
+            assert!(std::fs::read(&path).unwrap() == original[name], "the retired base keeps its original objects");
+        }
+    };
+    assert_retired_bytes(&store);
     let physical_after = physical();
     assert!(finish(capture(ceiling).await.unwrap()).import.skipped);
     assert_eq!(retired(), 1);
     assert_eq!(lineage(), after);
     assert_eq!(physical(), physical_after);
+    let reopened = HubStore::open_existing(root.path().join("hub")).unwrap();
+    assert_eq!(reopened.lineage_manifest_for_vehicle(vehicle).unwrap().unwrap(), after);
+    assert_eq!(
+        reopened.pending_physical_v3_control_admission_for_vehicle(vehicle).unwrap().unwrap().snapshot_id,
+        physical_after,
+    );
+    let retired_after_reopen: i64 = reopened.open().unwrap().query_row(
+        "SELECT COUNT(*) FROM sync_retired_lineages WHERE vehicle_id = ?1",
+        [vehicle.to_string()],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(retired_after_reopen, 1);
+    reopened.quick_check().unwrap();
+    let retry = import_with_fold_ceiling(
+        &reopened, &source, &password, &cursor_key, &request, limits, true,
+        Default::default(), CaptureCutoverPolicy::HistorySnapshot, ceiling,
+    ).await.unwrap();
+    let retry = finish_selected_schema_22_publication(&reopened, &cursor_key, retry).unwrap();
+    assert!(retry.import.skipped);
+    assert_eq!(reopened.lineage_manifest_for_vehicle(vehicle).unwrap().unwrap(), after);
+    assert_eq!(reopened.pending_physical_v3_control_admission_for_vehicle(vehicle).unwrap().unwrap().snapshot_id, physical_after);
+    let retired_after_retry: i64 = reopened.open().unwrap().query_row(
+        "SELECT COUNT(*) FROM sync_retired_lineages WHERE vehicle_id = ?1",
+        [vehicle.to_string()],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(retired_after_retry, 1);
+    assert_retired_bytes(&reopened);
     store.quick_check().unwrap();
     drop(owner);
     owner_connection.await.unwrap().unwrap();

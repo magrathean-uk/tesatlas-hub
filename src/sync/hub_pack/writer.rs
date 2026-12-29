@@ -241,6 +241,38 @@ impl ProjectionPackWriter {
         states: &[ProjectionState],
         updates: &[ProjectionUpdate],
     ) -> Result<BuiltProjectionPack, ProjectionPackError> {
+        self.finish_full_snapshot_with_states_and_updates(request, states, updates, |temporary, metadata, verified| {
+            let final_path = self.content_path(metadata.sha256);
+            let publication = publish_immutable(temporary, &final_path, &metadata, self.limits)?;
+            Ok(BuiltProjectionPack {
+                metadata,
+                path: final_path,
+                verified,
+                ownership: publication.ownership,
+                cleanup_state: publication.cleanup_state,
+            })
+        })
+    }
+
+    /// Verify a bounded successor's compatibility fragment without installing it.
+    pub(crate) fn verify_disposable_full_snapshot_with_states_and_updates(
+        &self,
+        request: &ProjectionPackRequest<'_>,
+        states: &[ProjectionState],
+        updates: &[ProjectionUpdate],
+    ) -> Result<u64, ProjectionPackError> {
+        self.finish_full_snapshot_with_states_and_updates(request, states, updates, |_, metadata, _| {
+            Ok(metadata.row_count)
+        })
+    }
+
+    fn finish_full_snapshot_with_states_and_updates<T>(
+        &self,
+        request: &ProjectionPackRequest<'_>,
+        states: &[ProjectionState],
+        updates: &[ProjectionUpdate],
+        finish: impl FnOnce(&mut StagedFile, TransportPack, VerifiedTransportPack) -> Result<T, ProjectionPackError>,
+    ) -> Result<T, ProjectionPackError> {
         validate_request(request, self.limits)?;
         validate_states(states, request.binding.selected_car_id)?;
         validate_updates(updates, request.binding.selected_car_id)?;
@@ -297,21 +329,12 @@ impl ProjectionPackWriter {
         };
         metadata.validate(self.limits)?;
         let verified = verify_file(&metadata, compressed_temp.path(), self.limits)?;
-        let final_path = self.content_path(sha256);
         self.ensure_free_bytes(
             self.transient_write_bytes()?
                 .checked_add(self.minimum_free_bytes)
                 .ok_or(ProjectionPackError::TooManyRows)?,
         )?;
-        let publication =
-            publish_immutable(&mut compressed_temp, &final_path, &metadata, self.limits)?;
-        Ok(BuiltProjectionPack {
-            metadata,
-            path: final_path,
-            verified,
-            ownership: publication.ownership,
-            cleanup_state: publication.cleanup_state,
-        })
+        finish(&mut compressed_temp, metadata, verified)
     }
 
     /// Write and locally verify one full schema-2.2 snapshot.

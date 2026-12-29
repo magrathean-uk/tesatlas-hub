@@ -11,6 +11,7 @@ use crate::{
         MAX_VALIDATED_MIGRATION, SOURCE_DB_V4_1_1_SOURCE_REVISION, SOURCE_DB_V4_MIGRATION_COUNT,
         SOURCE_DB_V4_MIGRATION_SET_SHA256, SOURCE_DB_V4_SOURCE_REVISION,
         V4_1_1_REVIEWED_SOURCE_SET, V4_2_REVIEWED_SOURCE_SET, V4_4_REVIEWED_SOURCE_SET,
+        V4_5_REVIEWED_SOURCE_SET,
     },
     updates_logical::{
         PINNED_CANONICAL_BYTES, PINNED_CANONICAL_SHA256, decode_updates_logical_stream,
@@ -645,7 +646,7 @@ fn earlier_set_production_source(
     source
 }
 
-/// A store published under the v4.4.0 set still verifies after the v4.5.0
+/// A store published under the v4.4.0 set still verifies after the current
 /// pin, a v4.4.0 capture is refused for new publications, and a current
 /// capture publishes a successor over it.
 #[test]
@@ -700,14 +701,88 @@ fn store_published_under_the_v4_4_set_verifies_and_publishes_a_current_successor
         successor.source_witness.source_revision,
         SOURCE_DB_V4_SOURCE_REVISION
     );
-    assert_eq!(successor.source_witness.observed_migration_count, 108);
+    assert_eq!(successor.source_witness.observed_migration_count, 109);
+    schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+        .expect("the successor pair verifies");
+}
+
+/// A v4.5 publication remains verifiable after a restart and a current
+/// publication preserves its history in the successor snapshot.
+#[test]
+fn store_published_under_the_v4_5_set_reopens_and_publishes_a_current_successor() {
+    let temp = crate::private_tempdir().expect("store root");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let cursor_key = CursorKey::from_bytes([48; 32]);
+    let binding = registered_binding(&store, 7);
+    let earlier = {
+        let gate = store.try_acquire_publication_gate().expect("gate");
+        let head = production_updates_head(&store, binding.vehicle_id).expect("head");
+        publish_production_updates_schema_22_admitting(
+            &store,
+            &cursor_key,
+            &binding,
+            earlier_set_production_source(7, &V4_5_REVIEWED_SOURCE_SET),
+            &gate,
+            &head,
+            None,
+            &V4_5_REVIEWED_SOURCE_SET,
+        )
+        .expect("the earlier release publishes under the v4.5 set")
+    };
+    assert_eq!(earlier.source_witness.source_revision, V4_5_REVIEWED_SOURCE_SET.source_revision);
+    assert_eq!(earlier.source_witness.observed_migration_count, 108);
+    assert_eq!(earlier.source_summary.row_count, 2);
+    let earlier_pair = schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+        .expect("the v4.5 signed pair verifies");
+    let earlier_pack_path = ProjectionPackWriter::new(store.packs_dir())
+        .content_path(earlier.pack_sha256.parse().expect("published pack digest"));
+    let earlier_pack = fs::read(&earlier_pack_path).expect("read historical pack");
+    drop(store);
+
+    let store = HubStore::open_existing(temp.path()).expect("reopen store after upgrade");
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+            .expect("the historical pair verifies after restart"),
+        earlier_pair
+    );
+    let error = publish_production_updates_schema_22(
+        &store,
+        &cursor_key,
+        &binding,
+        earlier_set_production_source(7, &V4_5_REVIEWED_SOURCE_SET),
+    )
+    .expect_err("a v4.5 capture is no longer admitted");
+    assert!(error.message.contains("superseded reviewed source set 4.5.0"));
+    let mut mixed = earlier_set_production_source(7, &V4_5_REVIEWED_SOURCE_SET);
+    mixed.schema.pinned_migration_set_sha256 = SOURCE_DB_V4_MIGRATION_SET_SHA256;
+    let error = publish_production_updates_schema_22(&store, &cursor_key, &binding, mixed)
+        .expect_err("a v4.5 revision and current hash are not a reviewed tuple");
+    assert!(error.message.contains("contradicts"));
+    assert_eq!(
+        schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
+            .expect("the historical pair survives refused captures"),
+        earlier_pair
+    );
+
+    let successor = publish_production_updates_schema_22(
+        &store, &cursor_key, &binding, production_source(7),
+    )
+    .expect("a current capture publishes a successor");
+    assert!(!successor.reused_current_snapshot);
+    assert_ne!(successor.snapshot_id, earlier.snapshot_id);
+    assert!(successor.sequence > earlier.sequence);
+    assert_eq!(successor.source_witness.source_revision, SOURCE_DB_V4_SOURCE_REVISION);
+    assert_eq!(successor.source_witness.observed_migration_count, 109);
+    assert_eq!(successor.source_summary, earlier.source_summary);
+    assert_eq!(successor.source_logical_sha256, earlier.source_logical_sha256);
+    assert_eq!(fs::read(earlier_pack_path).expect("historical pack remains"), earlier_pack);
     schema_22_signed_artifacts(&store, binding.vehicle_id, &cursor_key)
         .expect("the successor pair verifies");
 }
 
 /// Review REV-M03-T08 finding 1: a store published by the earlier release
-/// under the 20260808090000 set must still verify after the upgrade to the
-/// 20261014120000 set and must accept a successor from a current capture.
+/// under the 20260808090000 set must still verify after an upgrade and must
+/// accept a successor from a current capture.
 #[test]
 fn store_published_under_the_v4_2_set_verifies_and_publishes_a_current_successor() {
     let temp = crate::private_tempdir().expect("store root");

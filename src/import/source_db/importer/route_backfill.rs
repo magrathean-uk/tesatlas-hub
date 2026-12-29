@@ -198,8 +198,8 @@ async fn backfill_drive_routes_within(
             }
             written
         }
-        Err(error) => {
-            tracing::warn!(%error, "history refresh could not store drive routes; the next refresh tries again");
+        Err(_) => {
+            tracing::warn!("history refresh could not store drive routes; the next refresh tries again");
             0
         }
     }

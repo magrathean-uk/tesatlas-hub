@@ -3,8 +3,9 @@
 The Mac app does not offer Fleet yet: its setup shows only the owner sign-in.
 On Linux, use the `setup-fleet` command. Its steps are `public-key`, `register`,
 `figures`, `begin`, then `setup-fleet` without a step to exchange the code from
-the Tesla page, then `discover` and `activate`; see
-`tesatlas-hub setup-fleet --help`. Check that you can run it before you create an
+the Tesla page and find your cars, then `activate`. Use `discover` to repeat
+discovery with the stored sign-in. See `tesatlas-hub setup-fleet --help`.
+Check that you can run this command before you create an
 application or prepare a domain. Where the steps below name pages and buttons,
 they describe the app's Fleet pages, which are switched off in this release.
 
@@ -20,9 +21,20 @@ needs no inbound connection. It sends no vehicle command (Hub never does, on
 any provider). Hub runs no relay and Tesatlas supplies no shared application:
 the application, its client secret and its bill are yours.
 
-Hub sends nothing to Tesla outside an open
-[collection window](../operations/collection-windows.md). Registration,
-sign-in and car discovery each need the window to be Open.
+On a new Linux Hub that supports collection, set `provider = "fleet"`
+in `[collector]`. Leave `interval_seconds = 0` until you accept the cost of
+polling. A positive interval can allow billed reads as soon as the Hub
+has a login, a configured car and permission to collect. Start or restart
+the service with these settings.
+
+Check `collectionMode` and `phase` in `window status`. Registration, sign-in
+and discovery need `phase` to be `open`. In the default `windows` mode, this
+requires a [collection window](../operations/collection-windows.md).
+
+On Linux with [always-on collection](../operations/collection-windows.md#always-on-collection-linux),
+the phase can be `open` without a grant. The service refuses `window close`
+in this mode. Once you enable polling, billed reads can continue while the
+service runs.
 
 ## What you need
 
@@ -79,7 +91,7 @@ https://YOUR-DOMAIN/.well-known/appspecific/com.tesla.3p.public-key.pem
 
 ## 3. Register the application
 
-With the collection window open, choose **Register**. Hub gets a Tesla partner
+When the phase is `open`, choose **Register**. Hub gets a Tesla partner
 token with your client ID and secret, registers your domain, then reads back the
 key Tesla holds for it. Registration succeeds only when Tesla returns your
 domain and the key that Hub made. If Tesla holds a different key, or cannot
@@ -87,20 +99,19 @@ fetch one, Hub says so; fix the published file and register again.
 
 ## 4. Accept the cost
 
-Before anything that Tesla bills is sent, the app shows a consent page with
-this Hub's polling cadence, the price per request and the monthly cap. The
-figures come from the running service, not from the page. Nothing is sent until
-you accept, and your acceptance is kept as a record (time and figures, no
-secret).
+On Linux, run `setup-fleet figures` to see the configured polling intervals,
+the monthly cap and the prices built into the Hub. This command works
+without the service. It does not record consent or turn on polling.
+Continue only if you accept the cost.
 
 Hub enforces its own monthly cap on scheduled polling. The default is 1000
-cents (10 US dollars), and polling slows or stops when the cap is reached.
+cents (10 US dollars). Scheduled polling stops at the cap.
 Tesla's current rate is the source of truth for the bill: check the developer
 dashboard and keep your own billing limit set there too.
 
 ## 5. Sign in with Tesla
 
-With the window open, choose **Sign in with Tesla**. Hub starts one attempt,
+When the phase is `open`, choose **Sign in with Tesla**. Hub starts one attempt,
 valid for 10 minutes, and the app opens Tesla's authorisation page in its own
 window. Approve both scopes: vehicle information and vehicle location. The app
 checks the returned `state`, then hands the code to the service, which exchanges
@@ -118,18 +129,22 @@ the login is stored, the app offers to retry the discovery without signing in ag
 ## 6. Choose the car and start
 
 The last page shows your car and starts collection. If your account has several
-cars, choose one. Starting sets the polling interval (300 seconds if none was
-set) and Hub then polls inside an open window only. Nothing is polled before
-this step.
+cars, choose one.
 
-On Linux, `setup-fleet activate` does this step. It refuses without a stored
-sign-in or a configured car. The Debian package and the container may not change
+On Linux, `setup-fleet activate` requires a stored sign-in and a configured
+car. It changes `interval_seconds` from 0 to 300 and keeps any positive value.
+The [Fleet polling settings](configuration.md#fleet-polling-cadence-cost-and-cap)
+control how often the Hub reads vehicle data.
+
+The Debian package and the container may not change
 their configuration file; there the command names the line to add
 (`interval_seconds = 300` in `[collector]`) and the restart that starts
 collection.
 
-If the Hub app or service stops part way, reopen the app: it reads the service
-state and continues from the step that is unfinished.
+If the service restarts during sign-in, check `status` first. If the Hub
+stored the login, use `setup-fleet discover` to find the cars again. If it
+did not, start a new attempt with `setup-fleet begin` and obtain a new code.
+Never send the old code again.
 
 ## Check it
 
@@ -138,9 +153,11 @@ tesatlas-hub --config /absolute/path/config.toml status
 tesatlas-hub --config /absolute/path/config.toml doctor
 ```
 
-`status` shows provider `fleet`, a healthy Fleet credential and the request
-counter against the cap. A successful check proves the Hub's own path only; the
-latest observation advances while a window is open and the car is awake.
+Check that `status` shows `provider` as `fleet` and `fleetCredentials.present`
+as `true`. It can warn that you are near the cap or have reached it.
+It does not show a request count.
+During collection, check that `latestObservedAtMs` advances in the car's
+entry under `vehicles` while the car is in use.
 
 ## Not offered
 

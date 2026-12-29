@@ -67,6 +67,95 @@ impl ViewFixture {
     }
 }
 
+/// A recorder schema change cannot certify an old route. The service's full
+/// recovery must restore the corrected route before a quiet source can leave
+/// it stale indefinitely.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn service_recovers_corrected_route_after_source_schema_change() {
+    let mut fixture = view_fixture("route-schema-recovery").await;
+    assert_eq!(fixture.backfill_all().await, 1);
+    let positions = |fixture: &ViewFixture| {
+        fixture.served_route(1101).iter()
+            .map(|row| serde_json::to_value(&row.position).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let old = positions(&fixture);
+    assert_eq!(old.iter().map(|row| row["id"].as_i64().unwrap()).collect::<Vec<_>>(), [1301, 1302]);
+    let binding = fixture.store.history_refresh_basis(fixture.vehicle).unwrap().unwrap().0;
+
+    // Model the earlier review in the Hub's metadata alone. The recorder's
+    // actual catalogue, the binding and the imported rows stay untouched.
+    let key = format!("history_position_checkpoint:{}", fixture.vehicle);
+    let raw = rusqlite::Connection::open(fixture.store.database_path()).unwrap();
+    let value: String = raw.query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0)).unwrap();
+    let mut committed: serde_json::Value = serde_json::from_str(&value).unwrap();
+    let schema = committed["checkpoint"]["basis"]["schema"].as_str().unwrap().to_owned();
+    let earlier = "b".repeat(64);
+    assert_ne!(schema, earlier);
+    committed["checkpoint"]["basis"]["schema"] = serde_json::json!(earlier);
+    assert_eq!(raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key]).unwrap(), 1);
+    drop(raw);
+
+    let mut notes = HistoryRefreshNotes::default();
+    let mut route_append = None;
+    let probe = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Full, &mut notes, &mut route_append,
+    ).await.unwrap();
+    assert!(probe.is_none() && notes.basis_changed && route_append.is_none(), "an earlier schema proves no route");
+    assert_eq!(positions(&fixture), old);
+
+    fixture.change("correct a position", "UPDATE public.positions SET latitude = -37.5 WHERE id = 1301 AND car_id = 101").await;
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    let interrupted = refresh_selected_history_scoped(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        fixture.vehicle, view_refresh_limits(), HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), stop,
+    ).await;
+    assert!(matches!(interrupted, Err(SourceDbImportError::HistoryRefreshInterrupted)));
+    assert_eq!(positions(&fixture), old, "a stop before publication leaves the prior route intact");
+
+    let mut notes = HistoryRefreshNotes::default();
+    let result = refresh_selected_history_scoped(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        fixture.vehicle, view_refresh_limits(), HistoryRefreshScope::Full, &mut notes,
+        tokio_util::sync::CancellationToken::new(),
+    ).await;
+    assert!(notes.basis_changed);
+    match result {
+        Ok(_) => (),
+        Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::BasisChanged))) => {
+            rebuild_selected_history_with_routes(
+                &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+                view_refresh_limits(), Default::default(), &tokio_util::sync::CancellationToken::new(),
+            ).await.expect("service rebuild after basis refusal");
+        }
+        Err(error) => panic!("service recovery failed: {error:?}"),
+    }
+    let mut expected = old.clone();
+    expected[0]["latitude"] = serde_json::json!(-37.5);
+    assert_ne!(expected, old);
+    assert_eq!(positions(&fixture), expected, "the directly served route is corrected and ordered");
+    assert_eq!(fixture.store.history_refresh_basis(fixture.vehicle).unwrap().unwrap().0, binding);
+    assert!(!fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    assert!(!fixture.store.has_unpublished_sync_mutations(fixture.vehicle).unwrap());
+
+    let report = refresh_selected_history_scoped(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        fixture.vehicle, view_refresh_limits(), HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
+        tokio_util::sync::CancellationToken::new(),
+    ).await.expect("quiet duplicate");
+    assert!(report.skipped);
+    assert_eq!(positions(&fixture), expected);
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopened store");
+    assert_eq!(positions(&fixture), expected);
+    assert!(!fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    assert!(!fixture.store.has_unpublished_sync_mutations(fixture.vehicle).unwrap());
+}
+
 /// A full import publishes no routes; the backfill reads every drive's route
 /// from the recorder and the JSON route then serves exactly the recorder's
 /// positions for each.
@@ -490,6 +579,53 @@ async fn a_rebuild_after_a_tail_refresh_preserves_the_unchanged_neighbour_of_an_
         .await;
     publish().await;
     fixture.assert_route_pending(1101);
+}
+
+/// An ordinary migration does not ask for the history role, so it finishes
+/// without a refresh checkpoint, in either capture mode. Its drives have
+/// positions in the source and none here: never an empty page.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_drive_without_a_checkpoint_cannot_have_an_empty_route() {
+    let (history_source, password) = view_fixture_source();
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source");
+    assert!(history_source.verifies_history_role() && !source.verifies_history_role());
+    let cursor_key = CursorKey::from_bytes([135; 32]);
+    for snapshot in [false, true] {
+        let request = view_request(if snapshot { "no-checkpoint-snapshot" } else { "no-checkpoint-settled" });
+        let root = crate::private_tempdir().expect("fixture data root");
+        let store = HubStore::initialize(root.path().join("hub")).expect("fresh store");
+        let imported = if snapshot {
+            import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+                &store, &source, &password, &cursor_key, &request, view_import_limits(), Default::default(),
+            )
+            .await
+        } else {
+            import_selected_from_postgres_with_schema_22_and_progress(
+                &store, &source, &password, &cursor_key, &request, view_import_limits(), Default::default(),
+            )
+            .await
+        };
+        let vehicle = imported.expect("ordinary import").import.vehicle_id;
+        assert!(store.history_refresh_basis(vehicle).unwrap().is_none(), "no checkpoint was saved");
+        assert_eq!(store.drive_route_totals(vehicle).unwrap(), (0, 0));
+        let page = || {
+            store
+                .public_drive_positions_page(vehicle, 1101, 0, i64::MAX, None, 2_049)
+                .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
+        };
+        assert!(matches!(page(), Err(crate::db::StoreError::DriveRoutePending)), "snapshot {snapshot}");
+        let written = backfill_drive_routes(
+            &store, &source, &password, &request, vehicle, view_refresh_limits(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert!(written >= 1);
+        assert_eq!(page().unwrap(), [1301, 1302], "the next read has the route");
+    }
 }
 
 impl ViewFixture {
