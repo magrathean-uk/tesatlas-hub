@@ -1419,15 +1419,17 @@ chmod 0755 "$elf_bin/readelf"
 printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
+    'mode=' \
     'while [ "$#" -gt 2 ]; do' \
     '  case "$1" in' \
     '    -D) shift ;;' \
-    '    -m) shift 2 ;;' \
+    '    -m) mode=$2; shift 2 ;;' \
     '    *) exit 64 ;;' \
     '  esac' \
     'done' \
     'mkdir -p "$(dirname -- "$2")"' \
-    'cp "$1" "$2"' > "$elf_bin/install"
+    'cp "$1" "$2"' \
+    '[ -z "$mode" ] || chmod "$mode" "$2"' > "$elf_bin/install"
 chmod 0755 "$elf_bin/install"
 printf '%s\n' \
     '#!/bin/sh' \
@@ -1467,6 +1469,13 @@ printf '%s\n' \
     'cmp "$EXPECTED_ADDITIONAL_TERMS" "$1/usr/share/doc/tesatlas-hub/ADDITIONAL_TERMS.md"' \
     'cmp "$EXPECTED_SOURCE_AVAILABILITY" "$1/usr/share/doc/tesatlas-hub/SOURCE_AVAILABILITY.md"' \
     'cmp "$EXPECTED_RELEASE_VERIFICATION" "$1/usr/share/doc/tesatlas-hub/RELEASE_VERIFICATION.md"' \
+    'python3 - "$1/usr/share/doc/tesatlas-hub/dependency-legal" <<"PY"' \
+    'import os, stat, sys' \
+    'directory = sys.argv[1]' \
+    'assert stat.S_IMODE(os.stat(directory).st_mode) == 0o755, "dependency legal directory mode"' \
+    'for name in os.listdir(directory):' \
+    '    assert stat.S_IMODE(os.stat(os.path.join(directory, name)).st_mode) == 0o644, name' \
+    'PY' \
     'for legal_component in "$EXPECTED_LEGAL_BUNDLE"/*; do' \
     '  cmp "$legal_component" "$1/usr/share/doc/tesatlas-hub/dependency-legal/$(basename "$legal_component")"' \
     'done' \
@@ -1643,6 +1652,7 @@ if grep -Eiq 'command-proxy|fleet-telemetry|go-proxy|sidecar' "$root/scripts/bui
 fi
 
 : > "$strip_log"
+(umask 077; run_package good_amd64 amd64) || fail 'restrictive umask package rejected'
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
 grep -Eq '^strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
     || fail 'the packaged amd64 binary was not stripped with the native strip'

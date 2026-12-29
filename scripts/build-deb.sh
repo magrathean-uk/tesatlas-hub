@@ -376,6 +376,7 @@ install -D -m 0644 "$root/docs/releases/verification.md" \
     "$package_root/usr/share/doc/tesatlas-hub/RELEASE_VERIFICATION.md"
 dependency_legal="$package_root/usr/share/doc/tesatlas-hub/dependency-legal"
 mkdir -p "$dependency_legal"
+chmod 0755 "$dependency_legal"
 for legal_component in RUST_THIRD_PARTY_NOTICES.generated.md \
     rust-dependency-inventory.json rust-sbom.spdx.json legal-bundle-manifest.json; do
     install -m 0644 "$legal_bundle/$legal_component" "$dependency_legal/$legal_component"
