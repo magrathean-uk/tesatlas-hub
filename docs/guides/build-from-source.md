@@ -271,7 +271,8 @@ scripts/build-deb.sh \
 The package file is named after the full Debian version,
 `tesatlas-hub_<Debian version>_<architecture>.deb`, so it can stand beside the
 package of an earlier build that you keep for a rollback. `--output PATH` sets
-the file name yourself instead.
+the file name yourself instead. An interrupted build exits with an error and
+leaves no new package; an earlier package of that name stays as it was.
 
 The Debian version carries the build identity
 (`<version>-1+build<N>.<commit as letters>`), where `N` is the number of commits

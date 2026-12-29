@@ -32,6 +32,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The tests now build in Swift language mode 6, as the app does, so the compiler
   checks them for data races too.
 
+### Packaging
+
+- `scripts/build-deb.sh` now stops when it is interrupted. Before, a signal at
+  the wrong moment could still give a package that had the service unit but no
+  Hub program. A package already at the output path now stays as it was until
+  the new one is complete.
+
 ### Data, sign-in and service
 
 - The Fleet setup guide now explains when Linux can start polling, how
