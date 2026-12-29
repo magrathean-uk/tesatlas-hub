@@ -1077,6 +1077,13 @@ const LEDGER: &[Pin] = &[
             "The reopened pack check uses the surrounding layout for method calls. Only line breaks and trailing commas change. The verification and cleanup operations are identical.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "d0917ce13dcee5c6a31bd9c504f10e1b801169bd2be4732ea056fa893fd2a5c3",
+        decision: Decision::NoOutputChange(
+            "Checking for later journal revisions changes when a resumed sweep can take another turn. The live span and latest drive and charge checks still protect the same history and only superseded or unreferenced rows can be removed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1215,6 +1222,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a58b508ce640b3493a61e38a281ae16a1df8ba19acdfddd1387da4c19753ac3a",
     "50825315d329182cbeac0686b3a4b6bdc2b9d83e6f696d7076b905b8dc449f8e",
     "35955ec2080c5ff471db3f7e7996ff1a8ce8842c6d00453bf63bfe5f41215720",
+    "93c321dd85d16ce99a0e9a76a0a36b100a9521beb870af909dbcc8d732af4bf1",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
