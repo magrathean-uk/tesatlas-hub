@@ -17,19 +17,21 @@ published data formats. The manifest classifies these modules as
 
 ## Tesla Auth reference material
 
-The native macOS OAuth onboarding flow adapts the endpoint constants, PKCE
+The sign-in window of the native macOS app adapted the endpoint constants, PKCE
 authorization shape, `tesla://auth/callback` handling, China issuer routing,
 and no-redirect 30-second token exchange from Tesla Auth `v0.15.0`, revision
 `68da1f850e9cb87ac0e54c608d5a2e90d3ad1608` (MIT, © 2021 Adrian Kumpf).
-The Wry/Tao GUI and Rust dependency graph are not bundled; macOS uses native
-WebKit, CryptoKit, Security, and URLSession.
+The Wry/Tao GUI and Rust dependency graph were not bundled. The app is retired;
+commit `ab14455d` is the last one that contains it. The Hub's own sign-in sends
+the same public client values, callback address and scope, so the notice in
+[third-party notices](third-party-notices.md#tesla-auth-oauth-flow) stays.
 
 ## Retired companion programs
 
 Earlier source states built Tesla's `tesla-http-proxy`
 (https://github.com/teslamotors/vehicle-command) and a modified Fleet Telemetry
 receiver (https://github.com/teslamotors/fleet-telemetry), both Apache-2.0, as
-separate programs for the macOS app. The current source contains neither the
+separate programs for the macOS app, which is also retired. The current source contains neither the
 patches nor the build of either program, and no package carries them. The
 records for an earlier build are in the source commit it was built from.
 
@@ -48,8 +50,7 @@ Every release file must be classified as:
 `UNKNOWN` blocks release.
 
 The machine-readable baseline is `provenance-manifest.json`. It classifies
-every path returned by `git ls-files` exactly once, except the programme
-documents in `workspace/`, which are never part of a release. Paths may be named
+every path returned by `git ls-files` exactly once. Paths may be named
 explicitly or by a directory- and file-type-bounded glob. Third-party,
 generated and data/fact rules must record origin, licensing treatment and
 release treatment.
