@@ -727,16 +727,19 @@ def item_for(kind, number):
 
 
 class StubClient:
-    """What a Hub of this profile answers to the new cases, in memory; `fault` selects one defect."""
+    """What a Hub of this profile answers to the new cases, in memory; `fault` selects one defect and `spell` rewrites the JSON text of a page."""
 
     KINDS = {'drives': (1, 'drives'), 'charges': (2, 'charges'), 'drive_positions': (3, 'drive_positions'), 'charge_samples': (4, 'charge_samples')}
 
-    def __init__(self, profile, fault=None, total=TOTAL):
-        self.profile, self.fault, self.total = profile, fault, total
+    def __init__(self, profile, fault=None, total=TOTAL, spell=None):
+        self.profile, self.fault, self.total, self.spell = profile, fault, total, spell
         self.requests = 0
 
     def response(self, status, document):
-        body = json.dumps(document, separators=(',', ':')).encode()
+        text = json.dumps(document, separators=(',', ':'))
+        if self.spell is not None and 'items' in document:
+            text = self.spell(text)
+        body = text.encode()
         headers = {'content-type': 'application/json', 'cache-control': 'no-store', 'etag': '"' + hashlib.sha256(body).hexdigest() + '"'}
         return conf.Response(status, headers, body)
 
@@ -811,16 +814,58 @@ class StubClient:
         return document
 
 
-def native_run(fault=None, total=TOTAL, inputs=None):
+def native_run(fault=None, total=TOTAL, inputs=None, spell=None):
     profile = conf.Profile(PROFILE)
     given = {'bearer': 'a' * 64, 'vehicle_id': VEHICLE, 'drive_id': 7, 'charge_id': 9, 'full_page_vehicle_id': VEHICLE,
              'full_page_drive_id': 7, 'full_page_charge_id': 9}
     given.update(inputs or {})
-    run = conf.NativeRun(profile, {'inputs': given, 'endpoint': 'https://127.0.0.1:1', 'certificate_path': '/x', 'tls_pin': None}, client=StubClient(profile, fault, total))
+    run = conf.NativeRun(profile, {'inputs': given, 'endpoint': 'https://127.0.0.1:1', 'certificate_path': '/x', 'tls_pin': None}, client=StubClient(profile, fault, total, spell))
     run.advertised = None
     for case_id in NEW_CASES + ['current-success']:
         run.execute(case_id)
     return {case_id: result['status'] for case_id, result in run.results.items()}, run
+
+
+FULL_PAGE_CASES = ('drives-full-page', 'charges-full-page', 'positions-full-page', 'charge-samples-full-page')
+# Valid spellings of the start of a page that a compact serialiser does not write. Each stands for `{"items":[`.
+SPELLINGS = {
+    'a space before the bracket': '{"items": [',
+    'a space after the bracket': '{"items":[ ',
+    'a space before the colon': '{"items" :[',
+    'line breaks and tabs': '\r\n{\n\t"items"\t:\n\t[\r\n\t\t',
+    'an escaped key': '{"\\u0069tems":[',
+}
+
+
+def spelled(start):
+    def spell(text):
+        if not text.startswith('{"items":['):
+            raise AssertionError('the page no longer starts with its items')
+        return start + text[len('{"items":['):]
+    return spell
+
+
+class FirstItemTests(unittest.TestCase):
+    """The first item is measured as the Hub wrote it, wherever valid JSON puts it."""
+
+    def test_the_first_item_keeps_its_own_spelling(self):
+        # Serialising the parsed item again would change the decimal, the escape, the spacing and the length of the non-ASCII text.
+        item = '{ "id": 1.50e0, "name": "Zürich \\u00e9 🚗", "nested": {"items": [[1], {"a": "]}"}]} }'
+        for name, start in SPELLINGS.items():
+            for end in (']}', ' ]}', ' , {"id":2} ] , "next_cursor" : null }\n'):
+                with self.subTest(start=name, end=end):
+                    self.assertEqual(conf.first_item_bytes((start + item + end).encode()), item.encode())
+
+    def test_only_the_top_level_items_member_counts(self):
+        body = '{"note":"\\"items\\":[9]","other":{"items":[8]},"list":[{"items":[7]}],"next_cursor":null , "items":[6,5]}'
+        self.assertEqual(conf.first_item_bytes(body.encode()), b'6')
+
+    def test_a_body_without_a_first_item_fails(self):
+        for body, message in (('{}', 'no first item'), ('[]', 'no items array'), ('{"other":{"items":[1]}}', 'no items array'),
+                              ('{"items":{"items":[1]}}', 'no items array'), ('{"items":[]}', 'no first item'), ('{"items": [ ]}', 'no first item'),
+                              ('{"items":[', 'no first item'), ('{"items"', 'no first item'), ('', 'no first item')):
+            with self.subTest(body=body), self.assertRaisesRegex(conf.CheckFailure, message):
+                conf.first_item_bytes(body.encode())
 
 
 class NativeCaseTests(unittest.TestCase):
@@ -895,6 +940,31 @@ class NativeCaseTests(unittest.TestCase):
         # The same pages cut by the cap itself pass: the first page leaves no room for the next item.
         statuses, _ = native_run()
         self.assertEqual({statuses[case_id] for case_id in ('drives-full-page', 'positions-full-page')}, {'passed'})
+
+    def test_valid_json_spacing_and_escapes_pass_every_full_page_case(self):
+        for name, start in SPELLINGS.items():
+            statuses, run = native_run(spell=spelled(start))
+            for case_id in FULL_PAGE_CASES:
+                self.assertEqual(statuses[case_id], 'passed', (name, case_id, run.results[case_id]))
+
+    def test_a_defect_fails_each_full_page_case_whatever_the_spacing(self):
+        for fault, detail in (('early', 'before the byte cap'), ('skip', ''), ('repeat', '')):
+            statuses, run = native_run(fault, spell=spelled(SPELLINGS['line breaks and tabs']))
+            for case_id in FULL_PAGE_CASES:
+                self.assertEqual(statuses[case_id], 'failed', (fault, case_id, run.results[case_id]))
+                self.assertIn(detail, run.results[case_id]['detail'], (fault, case_id))
+                self.assertNotIn('a page body holds', run.results[case_id]['detail'], (fault, case_id))  # the defect itself, not the reading of the page
+
+    def test_the_byte_cap_is_exact_whatever_the_spacing(self):
+        # Trailing spaces, which are valid JSON, bring a page of 20 items to the size that leaves room for exactly one more item, then to one byte more.
+        room = conf.MAX_BYTES - 1 - ITEM_BYTES
+        start = spelled(SPELLINGS['a space before the bracket'])
+        for size, status in ((room, 'failed'), (room + 1, 'passed')):
+            statuses, run = native_run('early', spell=lambda text: start(text).ljust(size))
+            for case_id in FULL_PAGE_CASES:
+                self.assertEqual(statuses[case_id], status, (size - room, case_id, run.results[case_id]))
+                if status == 'failed':
+                    self.assertIn('before the byte cap', run.results[case_id]['detail'], case_id)
 
     def test_the_in_memory_hub_pages_hold_forty_items_that_fill_the_cap_and_a_forty_first_that_would_not_fit(self):
         profile = conf.Profile(PROFILE)
