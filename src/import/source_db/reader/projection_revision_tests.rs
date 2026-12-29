@@ -1063,6 +1063,13 @@ const LEDGER: &[Pin] = &[
             "An unchanged empty source session skips an unnecessary lifecycle write. The stored history, monotonic source watermarks, projected rows and pack format are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "fa902bc76a5f2bf4663349a87af3ee093de6f0a56080067769ac5e3d764adc7c",
+        decision: Decision::NoOutputChange(
+            "The collector reports the position count already returned by the lifecycle transaction. Removing the duplicate count leaves all stored rows and the published projection unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1199,6 +1206,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "66cc6eb9926cafde014cabc73ece0fcc764634fa8c8868f58a9e08deb07f6657",
     "ab7a3c5a541001fe8338340f39388f1dbda1183f2bf0900cd64fd00e1ecc7a15",
     "a58b508ce640b3493a61e38a281ae16a1df8ba19acdfddd1387da4c19753ac3a",
+    "50825315d329182cbeac0686b3a4b6bdc2b9d83e6f696d7076b905b8dc449f8e",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
