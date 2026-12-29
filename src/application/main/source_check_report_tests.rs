@@ -64,19 +64,13 @@ fn synthetic_source_check_snapshot() -> SourceDbCheckSnapshot {
 #[test]
 fn source_check_reports_neutral_keys_and_schema_recognised() {
     let actual = source_check_success_report(42, &synthetic_source_check_snapshot(), true, true);
-    let mut expected: serde_json::Value = serde_json::from_str(include_str!(
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
         "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-recognised.json"
     ))
     .unwrap();
-    // The report no longer carries the source-token keys (M02-T02): the
-    // check never inspects them and says so. The shared app fixture still
-    // holds them as nulls until the app side drops them.
-    let object = expected.as_object_mut().unwrap();
     for key in ["legacyTokenPair", "sourceTokensRelationPresent"] {
-        assert!(object.remove(key).is_some_and(|value| value.is_null()), "{key}");
         assert!(actual.get(key).is_none(), "{key}");
     }
-    object.insert("credentialsInspected".to_owned(), serde_json::json!(false));
     assert_eq!(actual, expected);
     assert_eq!(actual["sourceSchemaRecognised"], true);
     assert_eq!(actual["schemaSetLabel"], "0861c6d541fd");
