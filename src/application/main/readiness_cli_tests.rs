@@ -571,6 +571,16 @@ fn status_reads_stored_rows_written_by_a_later_build() {
     assert_eq!(report["historyFreshness"]["outcome"], "needs_attention");
     assert_eq!(report["historyFreshness"]["reason"], "unknown");
     assert_eq!(report["historyFreshness"]["lastSuccessMs"], 7);
+
+    write(
+        "history_refresh_state",
+        r#"{"outcome":"some_future_outcome","lastSuccessMs":7}"#,
+    );
+    let report = status(temporary.path(), &config, NOW_MS);
+    // The Mac app reads this exact word: HubHistoryFreshness.Outcome.
+    assert_eq!(report["historyFreshness"]["outcome"], "unknown");
+    assert_eq!(report["historyFreshness"]["lastSuccessMs"], 7);
+    assert_eq!(report["historyFreshness"]["stale"], true);
 }
 
 #[test]

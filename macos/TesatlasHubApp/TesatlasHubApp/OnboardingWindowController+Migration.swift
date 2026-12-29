@@ -151,7 +151,7 @@ extension OnboardingWindowController {
         if let version = session.sourceVersion {
             views.append(featureRow(HubL10n.format("hub.OnboardingWindowController.915.1997", fallback: "Source application %1$@", arguments: [String(describing: version)]), "info.circle", color: HubPalette.mutedForeground))
         }
-        let acknowledgement = HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
+        let acknowledgement = HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.6.0 or later and will not be updated during the import.")
         migrationVersionAcknowledgement.setAccessibilityLabel(acknowledgement)
         views.append(wrappingCheckbox(migrationVersionAcknowledgement, title: acknowledgement))
         migrationKeyViews = [migrationVersionAcknowledgement]
@@ -319,7 +319,7 @@ extension OnboardingWindowController {
             migrationSuccessCard(host: migrationServer.stringValue, readyToImport: true),
             wrappingCheckbox(
                 migrationVersionAcknowledgement,
-                title: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
+                title: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.6.0 or later and will not be updated during the import.")
             )
         ])
         stack.orientation = .vertical
@@ -622,8 +622,8 @@ extension OnboardingWindowController {
             setBusy(false)
             compatibility = HubSourceCheckResult(
                 compatible: false,
-                message: HubL10n.text("hub.OnboardingWindowController.1691.2113", fallback: "A schema check cannot establish the source application release. Confirm that the running server is at release 4.5.0 or later, then continue."),
-                reasonCode: "v4_5_version_unconfirmed",
+                message: HubL10n.text("hub.OnboardingWindowController.1691.2113", fallback: "A schema check cannot establish the source application release. Confirm that the running server is at release 4.6.0 or later, then continue."),
+                reasonCode: "v4_6_version_unconfirmed",
                 requiredVersion: HubSourceCheckResult.requiredSourceRelease
             )
             render()

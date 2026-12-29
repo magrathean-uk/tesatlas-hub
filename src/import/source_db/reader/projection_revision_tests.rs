@@ -1002,7 +1002,70 @@ const LEDGER: &[Pin] = &[
     },
     Pin {
         revision: 9,
-        sources: "6be8c2be070721b97df23d2150c654854a35add763382881fc92038b005d2eaa",
+        sources: "c401ba09aeeb41ec73bc6a5ee0d126c68a3ddba3ec2c9b8205db6c7e0266671a",
+        decision: Decision::NoOutputChange(
+            "Linux now compiles the recording reserve as a child module. Allocation, pressure thresholds and transaction writes stay the same. No projected row changes.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "7a495d88b6c9089d3996a54b2d78cc286df46b2abf9a8b8042c5d05dcbc3aa4c",
+        decision: Decision::NoOutputChange(
+            "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "891a9cb1935f6befb38266a1518147be279e460bb672cefe48b0352bd7a7f18d",
+        decision: Decision::NoOutputChange(
+            "The fixture now checks a positive value in a setting outside the published rows. All Rust changes are confined to the synthetic tests and their discovery markers.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "7731fbb7ccc4cc111c211cf881e63dc33caf8a70ce70ab9cdb54d173dfcde195",
+        decision: Decision::NoOutputChange(
+            "Pack replacement and cleanup warnings now omit the digest, staging path and raw error. The operations, receipts, projected data and published pack bytes are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "bfb358f289abc5d0eea8676bd40a6ccb4bef20e72797b1e0851b09428030f392",
+        decision: Decision::NoOutputChange(
+            "The eligibility probe cannot install a new base. It still verifies each fragment and retains the transport row total for unchanged history. A changed probe aborts before publication, as before.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "ac622c6f7d8d01e3c6feee08e54d98bc4158251ccf851d44e67ed029b33dc7e2",
+        decision: Decision::NoOutputChange(
+            "The public position page also asks the import inventory, on its own read snapshot, before it answers an empty page. The read writes nothing: imported rows, stored routes, checkpoints and packs are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "059bd88c1fb425312e1233ae02ff805bc430326b7491cef7073c0264f6df792f",
+        decision: Decision::NoOutputChange(
+            "A committed drive route takes its drive off the in-memory list of oversized drives, so the backfill reads it in its ordinary place again. The rows read, their projection, the stored route and the packs are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "f68445bac265ffc179536aa8c9179821c06fe555cacd8ed434237a0a91cb5c66",
+        decision: Decision::NoOutputChange(
+            "The per-pass backfill budget includes discarded batches after a successful single-drive retry. Only the point at which a pass pauses changes. Each completed route has the same positions and projection.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "c7083179ce2d57e11531ba097a8570077a23ccc0f4bad5fe404523b1cbdea2c8",
+        decision: Decision::NoOutputChange(
+            "An unchanged empty source session skips an unnecessary lifecycle write. The stored history, monotonic source watermarks, projected rows and pack format are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "fa902bc76a5f2bf4663349a87af3ee093de6f0a56080067769ac5e3d764adc7c",
         decision: Decision::NoOutputChange(
             "The collector reports the position count already returned by the lifecycle transaction. Removing the duplicate count leaves all stored rows and the published projection unchanged.",
         ),
@@ -1134,7 +1197,16 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
-    "07041c3d8f412e6ab211039e78f0c4be3679fdf494315aac9056908d1c66e1f6",
+    "707c04dbedc1798dcfc907f07c7c3b85ee4bce3994aacd54aea95ede290cafa2",
+    "fa869996660fbf1ef66363302626e40303b2a6f82df5152321b111ce470bec00",
+    "90bf254e659c2b9332bb80f5f0d101714c05fb669cd34b950809eb7e6165a310",
+    "2325d61b80bc0c35a48d2cb9ed2511015dfcf2bd74aef38f3f7726cb2ba71159",
+    "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
+    "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
+    "66cc6eb9926cafde014cabc73ece0fcc764634fa8c8868f58a9e08deb07f6657",
+    "ab7a3c5a541001fe8338340f39388f1dbda1183f2bf0900cd64fd00e1ecc7a15",
+    "a58b508ce640b3493a61e38a281ae16a1df8ba19acdfddd1387da4c19753ac3a",
+    "50825315d329182cbeac0686b3a4b6bdc2b9d83e6f696d7076b905b8dc449f8e",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
