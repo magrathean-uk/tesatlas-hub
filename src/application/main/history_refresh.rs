@@ -496,15 +496,29 @@ async fn run_selected_history_pipeline(
 #[cfg(unix)]
 fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportError) -> bool {
     use tesatlas_hub::{
+        db::StoreError,
         hub_pack::ProjectionPackError,
         import_projection_state::SourceDbProjectionStateError,
         physical_fragments::SourceDbPhysicalFragmentError,
         physical_publication::SourceDbPhysicalPublicationError,
         source_db_direct::SourceDbDirectError,
+        source_db_fragments::SourceDbFragmentError,
         source_db_import::SourceDbImportError,
         source_db_reader::SourceDbReaderError,
         source_db_stage::SourceDbStageError,
     };
+    fn store_short_of_room(error: &StoreError) -> bool {
+        matches!(error,
+            StoreError::SourceDbProjectionState(SourceDbProjectionStateError::InsufficientFreeSpace { .. })
+                | StoreError::PhysicalV3Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+        )
+    }
+    if let SourceDbImportError::Store(error)
+        | SourceDbImportError::Direct(SourceDbDirectError::Store(error))
+        | SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Store(error)) = error
+    {
+        return store_short_of_room(error);
+    }
     matches!(
         error,
         SourceDbImportError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
@@ -526,6 +540,16 @@ fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportEr
                             | SourceDbPhysicalFragmentError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
                     )
             )
+            | SourceDbImportError::Fragments(
+                SourceDbFragmentError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+                    | SourceDbFragmentError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
+                    | SourceDbFragmentError::ProjectionState(SourceDbProjectionStateError::InsufficientFreeSpace { .. })
+            )
+            | SourceDbImportError::Direct(SourceDbDirectError::Fragment(
+                SourceDbFragmentError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+                    | SourceDbFragmentError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
+                    | SourceDbFragmentError::ProjectionState(SourceDbProjectionStateError::InsufficientFreeSpace { .. })
+            ))
             | SourceDbImportError::ProjectionState(SourceDbProjectionStateError::InsufficientFreeSpace { .. })
             | SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(
                 SourceDbProjectionStateError::InsufficientFreeSpace { .. }
@@ -662,18 +686,21 @@ mod history_refresh_source_error_tests {
     #[test]
     fn a_volume_short_of_room_is_named_on_every_layer_that_checks_it() {
         use tesatlas_hub::{
+            db::StoreError,
             hub_pack::ProjectionPackError,
             runtime::history_refresh::HistoryRefreshReason,
             import_projection_state::SourceDbProjectionStateError,
             physical_fragments::SourceDbPhysicalFragmentError,
             physical_publication::SourceDbPhysicalPublicationError,
             source_db_direct::SourceDbDirectError,
+            source_db_fragments::SourceDbFragmentError,
             source_db_stage::SourceDbStageError,
         };
         let pack = || ProjectionPackError::InsufficientFreeSpace { required: 2, available: 1 };
         let stage = || SourceDbStageError::InsufficientFreeSpace { required: 2, available: 1 };
         let state = || SourceDbProjectionStateError::InsufficientFreeSpace { required: 2, available: 1 };
         for error in [
+            SourceDbImportError::Fragments(SourceDbFragmentError::Pack(pack())),
             SourceDbImportError::Pack(pack()),
             SourceDbImportError::Stage(stage()),
             SourceDbImportError::Direct(SourceDbDirectError::Pack(pack())),
@@ -684,20 +711,50 @@ mod history_refresh_source_error_tests {
             SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Fragment(
                 SourceDbPhysicalFragmentError::Pack(pack()),
             )),
+            SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Fragment(
+                SourceDbPhysicalFragmentError::Stage(stage()),
+            )),
+            SourceDbImportError::Store(StoreError::SourceDbProjectionState(state())),
+            SourceDbImportError::Direct(SourceDbDirectError::Store(StoreError::SourceDbProjectionState(state()))),
+            SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Store(
+                StoreError::PhysicalV3Pack(pack()),
+            )),
+            SourceDbImportError::Fragments(SourceDbFragmentError::Stage(stage())),
+            SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(state())),
+            SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Pack(pack()))),
+            SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Stage(stage()))),
+            SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state()))),
             SourceDbImportError::ProjectionState(state()),
             SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(state())),
         ] {
+            assert!(super::import_short_of_room(&error), "{error}");
             assert_eq!(
                 history_refresh_refusal(&error),
                 (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::InsufficientFreeSpace),
                 "{error}"
             );
         }
-        // Other pack and stage failures keep the general reason.
-        assert_eq!(
-            history_refresh_refusal(&SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow)).1,
-            HistoryRefreshReason::ImportFailed
-        );
+        // Capacity, generic I/O and fragment failures do not prove a short volume.
+        for error in [
+            SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow),
+            SourceDbImportError::Store(StoreError::WriteRefused("fixture")),
+            SourceDbImportError::Fragments(SourceDbFragmentError::Stage(SourceDbStageError::Durability(
+                io::Error::other("fixture"),
+            ))),
+            SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Pack(
+                ProjectionPackError::InstalledThenFailed {
+                    path: "fixture".into(),
+                    sha256: tesatlas_hub::protocol::Sha256Digest::from_bytes([0; 32]),
+                    source: Box::new(ProjectionPackError::Durability(io::Error::other("fixture"))),
+                },
+            ))),
+            SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(
+                SourceDbProjectionStateError::StateCapacityOverflow,
+            )),
+        ] {
+            assert!(!super::import_short_of_room(&error), "{error}");
+            assert_eq!(history_refresh_refusal(&error).1, HistoryRefreshReason::ImportFailed, "{error}");
+        }
     }
 
     #[test]

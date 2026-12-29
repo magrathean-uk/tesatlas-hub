@@ -541,6 +541,9 @@ With the direct owner sign-in and always-on recording on Linux:
 - After a recording window, the Hub releases the temporary compressed copy of the
   history as soon as the working copy has been verified. The original stays available
   for a retry.
+- When a later space check stops a history import, `migrate` now reports
+  `insufficient_free_space` and keeps the byte counts. If history has already
+  been saved, the message still says which publication needs to finish.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.

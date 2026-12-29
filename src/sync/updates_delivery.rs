@@ -77,7 +77,11 @@ impl From<UpdatesLogicalError> for UpdatesDeliveryError {
 impl From<ProjectionPackError> for UpdatesDeliveryError {
     fn from(error: ProjectionPackError) -> Self {
         Self {
-            message: error.to_string(),
+            message: if matches!(error, ProjectionPackError::InsufficientFreeSpace { .. }) {
+                format!("insufficient_free_space: {error}")
+            } else {
+                error.to_string()
+            },
         }
     }
 }

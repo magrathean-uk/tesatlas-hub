@@ -1098,6 +1098,13 @@ const LEDGER: &[Pin] = &[
             "Service and API diagnostics omit identifiers and private request data. The same source and stored rows are projected.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "bdfdc44d705188ba7c7c9eb38bec76591d91f50fa88590958c9bf2be195f5538",
+        decision: Decision::NoOutputChange(
+            "Only the pack space refusal message changes as the updates writer passes it to the caller. Successful rows, pack bytes, limits and publication order are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1239,6 +1246,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "93c321dd85d16ce99a0e9a76a0a36b100a9521beb870af909dbcc8d732af4bf1",
     "b999d5e61b8ba96486a843713b69c0540c057766c2743351a18bed8497503567",
     "e5d1e58a9f49d7435ecd3457622bb22fee841f7d013fffcc22667334121b923a",
+    "244bd94866c826cdc4ed9175e2494f45cb374cdc1a5cc0b63a35d95786e2aa59",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
