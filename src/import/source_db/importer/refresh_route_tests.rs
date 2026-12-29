@@ -218,37 +218,27 @@ async fn a_route_backfill_cannot_restore_a_point_corrected_under_the_same_import
         }
     }
 
-    let mut fixture = view_fixture("route-backfill-same-run").await;
     // 1099 and 1100 each have one position in the ID range of 1302 and
     // 200,000 far above it. A change in that range names them with 1101.
-    for (drive, low, high, day) in [(1099, 1290, 300_000_000, 1), (1100, 1291, 400_000_000, 2)] {
-        fixture
-            .change(
-                "a long older drive",
-                &format!(
-                    "INSERT INTO public.drives (id, car_id, start_date, start_km)
-                        VALUES ({drive}, 101, '2026-11-0{day} 10:00:00', 1.0);
-                     INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
-                        VALUES ({low}, 101, {drive}, '2026-11-0{day} 10:00:00', -38.0, -15.0, 1.0);
-                     INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
-                        SELECT {high} + g, 101, {drive},
-                               timestamp '2026-11-0{day} 10:00:00' + g * interval '100 milliseconds',
-                               -38.0 + g * 0.000001, -15.0, 1.0 + g * 0.0001
-                          FROM generate_series(1, 200000) AS g;
-                     UPDATE public.drives SET end_date = '2026-11-0{day} 15:33:20', start_position_id = {low},
-                            end_position_id = {high} + 200000, end_km = 21.0, distance = 20.0, duration_min = 333
-                      WHERE id = {drive}"
-                ),
+    let long_drives: String = [(1099, 1290, 300_000_000, 1), (1100, 1291, 400_000_000, 2)]
+        .map(|(drive, low, high, day)| {
+            format!(
+                "INSERT INTO public.drives (id, car_id, start_date, start_km)
+                    VALUES ({drive}, 101, '2026-11-0{day} 10:00:00', 1.0);
+                 INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+                    VALUES ({low}, 101, {drive}, '2026-11-0{day} 10:00:00', -38.0, -15.0, 1.0);
+                 INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+                    SELECT {high} + g, 101, {drive},
+                           timestamp '2026-11-0{day} 10:00:00' + g * interval '100 milliseconds',
+                           -38.0 + g * 0.000001, -15.0, 1.0 + g * 0.0001
+                      FROM generate_series(1, 200000) AS g;
+                 UPDATE public.drives SET end_date = '2026-11-0{day} 15:33:20', start_position_id = {low},
+                        end_position_id = {high} + 200000, end_km = 21.0, distance = 20.0, duration_min = 333
+                  WHERE id = {drive};"
             )
-            .await;
-    }
-    let report = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
-        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
-        view_import_limits(), Default::default(),
-    )
-    .await
-    .expect("import the long drives");
-    assert!(!report.import.skipped);
+        })
+        .concat();
+    let mut fixture = view_fixture_of("route-backfill-same-run", &long_drives).await;
     fixture.backfill_all().await;
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (3, 400_004));
     {
