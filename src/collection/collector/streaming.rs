@@ -463,6 +463,24 @@ fn new_stream_event_channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<Stre
     mpsc::channel(STREAM_EVENT_CHANNEL_CAPACITY)
 }
 
+/// Whether the credential lets a stream start now. Stream creation is synchronous at
+/// the call sites. A request holds the fuse and the manager until its reply is judged,
+/// so with the manager free a contended fuse only awaits a request not sent yet, and
+/// the manager's own stop decides. With both contended the answer is no, so a sixth 401
+/// cannot race a new stream.
+fn stream_start_allowed(auth: &CollectionAuth) -> bool {
+    let CollectionAuth::Legacy { manager, fuse, refresh, .. } = auth;
+    if refresh.has_sensitive_failure() {
+        return false;
+    }
+    if let Ok(fuse) = fuse.try_lock() {
+        return !fuse.is_blown();
+    }
+    manager.try_lock().is_ok_and(|manager| {
+        !matches!(manager.wait_view(epoch_seconds_of(SystemTime::now())), AuthWait::Stopped)
+    })
+}
+
 fn ensure_vehicle_stream(
     store: &HubStore,
     streams: &mut Vec<VehicleStreamRuntime>,
@@ -478,20 +496,11 @@ fn ensure_vehicle_stream(
 ) -> bool {
     let CollectionAuth::Legacy {
         manager,
-        fuse,
         refresh,
         region,
         ..
     } = auth;
-    if refresh.has_sensitive_failure() {
-        return false;
-    }
-    // Stream creation is synchronous at this call site. A contended fuse is
-    // treated conservatively, so a sixth 401 cannot race a new stream.
-    let Ok(fuse) = fuse.try_lock() else {
-        return false;
-    };
-    if fuse.is_blown() {
+    if !stream_start_allowed(auth) {
         return false;
     }
     let refresh_failure = Some(Arc::clone(refresh));
@@ -1394,7 +1403,7 @@ impl StreamDrainResult {
 /// `pending` and settled at the loop's next drain.
 struct StreamPump<'a> {
     store: &'a HubStore,
-    streams: &'a mut [VehicleStreamRuntime],
+    streams: &'a mut Vec<VehicleStreamRuntime>,
     projection_car_ids: &'a mut HashMap<VehicleId, StreamContext>,
     pending: &'a mut StreamDrainResult,
     /// The instant of the previous drain, shared by every wait of the loop.
@@ -1572,6 +1581,19 @@ impl StreamPump<'_> {
     /// Whether a backlog asks for the next drain at once.
     fn backlog(&self) -> bool {
         self.budget.backlog
+    }
+
+    /// Whether the stream just started for `id` may still become healthy: it has not
+    /// yet, its run goes on, and no drain has met a failure of it.
+    fn awaits_first_health(&self, scheduler: &VehicleScheduler, id: VehicleId) -> bool {
+        self.pending.terminal_error.is_none()
+            && self.pending.transition != StreamAuthenticationTransition::Rejected
+            && !self.pending.ended.contains(&id)
+            && self.streams.iter().any(|stream| stream.vehicle_id == id)
+            && scheduler.vehicles.get(&id).is_some_and(|vehicle| {
+                !vehicle.stream.connected && !vehicle.stream.outage_reported
+            })
+            && scheduler.should_start_stream(id)
     }
 
     /// Whether the loop has nothing to do for its streams: every queue is empty and
@@ -2504,27 +2526,6 @@ fn apply_gate_revocations(scheduler: &mut VehicleScheduler, streams: &[VehicleSt
     });
 }
 
-/// The gates of the running streams, kept apart from the streams themselves so a
-/// handler can revoke while the queues are lent out.
-fn stream_gates(streams: &[VehicleStreamRuntime]) -> Vec<(VehicleId, Arc<StreamPowerGate>)> {
-    streams
-        .iter()
-        .map(|stream| (stream.vehicle_id, Arc::clone(&stream.power_gate)))
-        .collect()
-}
-
-/// [`apply_gate_revocations`] over [`stream_gates`].
-fn revoke_requested_gates(
-    scheduler: &mut VehicleScheduler,
-    gates: &[(VehicleId, Arc<StreamPowerGate>)],
-) {
-    apply_gate_revocations_with(scheduler, |vehicle_id| {
-        for (_, gate) in gates.iter().filter(|(id, _)| *id == vehicle_id) {
-            gate.revoke();
-        }
-    });
-}
-
 /// Stop and start the streams as the scheduler says (C3 R28): the cars whose stream
 /// is no longer wanted, or that have left the scheduler, are stopped together
 /// (`stop_vehicle_streams`: every signal first, concurrent five-second deadlines,
@@ -2564,28 +2565,13 @@ async fn reconcile_streams(
     .await?;
     // Limit the shorter delay to one start per reconciliation. Keep
     // the normal spread when the service starts a fleet together.
-    let mut used_short_jitter = false;
+    let mut used_short_jitter = scheduler.take_short_start_in_tick();
+    let starter = StreamStarter { auth, client, health_timeout, stream_endpoint };
     for vehicle in scheduler.vehicles() {
         let short_wake_jitter = scheduler.take_wake_stream_start(vehicle.id) && !used_short_jitter;
         if scheduler.should_start_stream(vehicle.id) {
             used_short_jitter |= short_wake_jitter;
-            // Carry the existing Hub label into the stream task, never a Tesla id.
-            let span =
-                tracing::info_span!(target: "collector.decision", "legacy_stream", vehicle = %scheduler.hub_label(vehicle.id));
-            let _entered = span.enter();
-            ensure_vehicle_stream(
-                store,
-                streams,
-                vehicle.id,
-                vehicle.stream_id,
-                auth,
-                client,
-                health_timeout,
-                Some(stream_endpoint),
-                scheduler.write_guard(),
-                Arc::clone(&budget.telemetry_queued),
-                short_wake_jitter,
-            );
+            starter.start(store, scheduler, streams, budget, &vehicle, short_wake_jitter);
         }
     }
     Ok(())

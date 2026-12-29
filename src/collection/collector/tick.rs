@@ -7,8 +7,9 @@
 // the gaps of R8. The commit happens once, when every request of the tick has
 // completed (M04-T01: one transaction per tick; the C3 R5 commit age that split a
 // slow tick into two transactions is retired, and a tick's wait is bounded by the
-// request timeout instead). A tick whose requests produced nothing to store writes
-// nothing.
+// request timeout instead). The one exception is the first stream of a car just
+// confirmed driving (`start_first_stream`). A tick whose requests produced nothing to store
+// writes nothing.
 //
 // The scheduler keeps its decisions in memory and reports the outcome:
 // `commit_succeeded` moves its persisted views, `commit_failed` returns it to
@@ -1819,107 +1820,6 @@ fn is_stream_power_not_confirmed_result<T>(result: &Result<T, CollectorError>) -
 /// One request of a tick, ready to run.
 type TickFuture<'a> =
     futures_util::future::BoxFuture<'a, (TickKey, Result<TickPayload, CollectorError>)>;
-
-/// Run a tick's requests concurrently and commit under the bound of C3 R5. Each
-/// request resolves to a key and a result; `handle` applies one result to the
-/// scheduler and the batch (the caller's code: its effects on streams and state
-/// are its own) and returns whether to go on. The batch commits once, when the
-/// last request has completed (M04-T01, review round 2 finding 4: one transaction
-/// per tick, also when one car answers late; each request is bounded by the
-/// request timeout). With no requests the batch commits at once, so a list's
-/// result and the scheduler's own changes are stored.
-async fn drive_requests<Handle>(
-    run: &mut TickRun<'_>,
-    requests: Vec<TickFuture<'_>>,
-    mut pump: Option<StreamPump<'_>>,
-    mut handle: Handle,
-) -> Result<ReadFlow, CollectorError>
-where
-    Handle: FnMut(
-        &mut TickRun<'_>,
-        TickKey,
-        Result<TickPayload, CollectorError>,
-        Instant,
-    ) -> Result<ReadFlow, CollectorError>,
-{
-    use futures_util::StreamExt;
-    let mut pending: futures_util::stream::FuturesUnordered<TickFuture<'_>> =
-        requests.into_iter().collect();
-    // Keep draining between request results. A ready result gets a turn even
-    // if a stream's queue remains backlogged.
-    while !pending.is_empty() {
-        let completed = match pump.as_mut() {
-            Some(pump) => pump.while_waiting(run.scheduler, pending.next()).await?,
-            None => pending.next().await,
-        };
-        if let Some((key, result)) = completed {
-            // Only a reply with a send time can be overtaken by a frame.
-            let read = match (key, &result) {
-                (TickKey::Read(id) | TickKey::Probe(id, _), Ok(TickPayload::Data(data)))
-                    if data.sent_at.is_some() =>
-                {
-                    Some(id)
-                }
-                _ => None,
-            };
-            // Taken before the drain, which can wait for a busy writer.
-            let received_ms = read.map(|_| run.scheduler.clock.wall_now_ms());
-            let drained = match (pump.as_mut(), read) {
-                (Some(pump), Some(id)) => pump
-                    .drain_before_reply(run.scheduler, id)
-                    .await
-                    .map(|busy| run.batch.unstored = run.batch.unstored.take().or(busy)),
-                _ => Ok(()),
-            };
-            // C3 R2: time is read through the scheduler's clock seam.
-            let now = run.scheduler.clock.mono_now();
-            run.batch.note_result(now);
-            run.batch.reply_received_ms = received_ms;
-            // A drain fault still keeps the reply: it ends the run below.
-            let flow = handle(run, key, result, now);
-            let flow = drained.and(flow);
-            let rate_limit_active = if run.scheduler.mode.is_owner_wire() {
-                run.scheduler.wait_running(WaitReason::RateLimited, now)
-            } else {
-                run.scheduler.provider_deadline().is_some_and(|until| until > now)
-            };
-            match flow {
-                Ok(ReadFlow::Continue) if !rate_limit_active => {}
-                Ok(flow) => {
-                    // The Owner fuse or Fleet manager holds later requests until
-                    // the current answer returns. Commit the received results and
-                    // account state, then drop pending requests and release the cars
-                    // so they can be scheduled again.
-                    run.batch.waiting = pump.as_ref().map(|p| p.waiting_cars(run.scheduler)).unwrap_or_default();
-                    run.commit_now(now).await?;
-                    drop(pending);
-                    run.scheduler.release_in_flight();
-                    return Ok(flow);
-                }
-                Err(error) => {
-                    // A result that ends the run must not hide the error that
-                    // ended it. The loss of the process's sensitive access (R47,
-                    // B2 clarification) writes nothing: the admission that
-                    // guards the store is what failed. Any other error that ends
-                    // a run keeps the snapshots already received in this tick:
-                    // they are stored, best effort, and the error that ended
-                    // collection is reported, not a store fault met on the way
-                    // out.
-                    if !loses_sensitive_access(&error) {
-                        run.batch.unstored = None; // No later tick can store a held poll.
-                        if let Some(p) = pump.as_mut() { p.store_before_last_commit(run.scheduler, &run.batch.snapshots).await?; }
-                        let _ = run.commit_now(now).await;
-                    }
-                    return Err(error);
-                }
-            }
-        }
-    }
-    let now = run.scheduler.clock.mono_now();
-    run.batch.waiting = pump.as_ref().map(|p| p.waiting_cars(run.scheduler)).unwrap_or_default();
-    run.commit_now(now).await?;
-    Ok(ReadFlow::Continue)
-}
 
 // ---------------------------------------------------------------------------
 // Start path (C3 R4, R7, R8) and status (C3 R13).

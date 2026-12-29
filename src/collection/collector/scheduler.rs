@@ -1536,6 +1536,9 @@ struct VehicleScheduler {
     /// dispatcher's events and every transition into Suspended. The scheduler only
     /// records them; the loop owns the gates.
     gate_revocations: BTreeSet<VehicleId>,
+    /// A stream started inside the tick took the short delay after a wake, which one
+    /// reconciliation gives once.
+    short_start_in_tick: bool,
     /// The run's write guard (B2 fix round, P3b fix 2, R-P3bF2-1): the irreversible
     /// admission-loss fence with the retained admission. Every store mutation the loop
     /// makes through the scheduler (the tick's identities and transaction, the stream
@@ -1618,6 +1621,7 @@ impl VehicleScheduler {
             held_polls: Vec::new(),
             stored_motion: BTreeMap::new(),
             gate_revocations: BTreeSet::new(),
+            short_start_in_tick: false,
             write_guard: None,
         }
     }

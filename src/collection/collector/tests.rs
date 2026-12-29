@@ -121,3 +121,4 @@ include!("tests/unlisted_evidence.rs");
 include!("tests/refusal_probe_loop.rs");
 include!("tests/refusal_start_and_retry.rs");
 include!("tests/owner_settings_kept.rs");
+include!("tests/first_stream_start.rs");

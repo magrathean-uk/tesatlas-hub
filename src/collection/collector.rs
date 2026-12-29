@@ -123,6 +123,7 @@ include!("collector/scheduler_holds.rs");
 include!("collector/scheduler_refusal.rs");
 include!("collector/scheduler_counters.rs");
 include!("collector/tick.rs");
+include!("collector/tick_requests.rs");
 include!("collector/projection.rs");
 include!("collector/errors.rs");
 

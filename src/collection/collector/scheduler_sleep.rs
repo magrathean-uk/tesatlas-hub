@@ -803,6 +803,35 @@ impl VehicleScheduler {
             && self.should_start_stream(id)
     }
 
+    /// Whether the car is driving and its first stream is due: none is in `streams`, and
+    /// no earlier run failed. A failed one keeps its normal spacing.
+    fn first_driving_stream_due(&self, id: VehicleId, streams: &[VehicleStreamRuntime]) -> bool {
+        self.vehicles.get(&id).is_some_and(|vehicle| {
+            vehicle.phase == PollPhase::Driving
+                && vehicle.stream.task_failures == 0
+                && vehicle.stream.restart_not_before.is_none()
+        }) && self.should_start_stream(id)
+            && !streams.iter().any(|stream| stream.vehicle_id == id)
+    }
+
+    /// Note that the car's stream starts inside the tick, before the reconciliation at
+    /// the tick's end: `streams_to_stop` then stops it if a later reply of the tick
+    /// takes the reason for it away. Returns whether it takes the tick's one short
+    /// delay.
+    fn start_stream_in_tick(&mut self, id: VehicleId) -> bool {
+        let short = self.take_wake_stream_start(id) && !self.short_start_in_tick;
+        self.short_start_in_tick |= short;
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.stream_wanted = true;
+        }
+        short
+    }
+
+    /// Whether a stream started inside the tick took its one short delay.
+    fn take_short_start_in_tick(&mut self) -> bool {
+        std::mem::take(&mut self.short_start_in_tick)
+    }
+
     /// The cars for which `should_start_stream` turned false since the last call:
     /// the loop disconnects their streams (C3 R28; C4 R56 a, b). A car that stops
     /// being wanted for a reason of C3's own (asleep, offline, a setting) also loses

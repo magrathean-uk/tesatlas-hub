@@ -704,11 +704,7 @@ where
                                 ledger_ref,
                             ));
                         }
-                        // The result handler revokes gates through these handles, so
-                        // the queues can be lent to the pump while requests are
-                        // pending (C3 R11, C4 R56 g).
-                        let gates = stream_gates(&streams);
-                        let flow = drive_requests(
+                        let flow = drive_requests_with_streams(
                             &mut run,
                             requests,
                             Some(StreamPump {
@@ -717,6 +713,12 @@ where
                                 projection_car_ids: &mut stream_projection_car_ids,
                                 pending: &mut pending_drain,
                                 budget: &mut drain_budget,
+                            }),
+                            Some(StreamStarter {
+                                auth: &auth,
+                                client: &client,
+                                health_timeout: cadence.stream_health_timeout,
+                                stream_endpoint: &stream_endpoint,
                             }),
                             |run: &mut TickRun<'_>, key, result, now| {
                                 match (key, result) {
@@ -774,7 +776,6 @@ where
                                             ProbeOutcome::Read(reply),
                                             now,
                                         );
-                                        revoke_requested_gates(run.scheduler, &gates);
                                         if let Some(vehicle) = vehicle {
                                             run.batch.admit_snapshot(
                                                 SnapshotItem {
@@ -812,8 +813,6 @@ where
                                         );
                                         run.scheduler
                                             .vehicle_read_succeeded(vehicle_id, reply, now);
-                                        // Entering Suspended revokes the car's gate (R36).
-                                        revoke_requested_gates(run.scheduler, &gates);
                                         if let Some(vehicle) = vehicle {
                                             run.batch.admit_snapshot(
                                                 SnapshotItem {
