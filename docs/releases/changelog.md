@@ -53,6 +53,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - In Bengali, Catalan, Croatian and Hindi, 314 of the app's texts no longer start
   with a row number and a bar, such as `77|` on the history heading at first run.
   The translations themselves are unchanged.
+- The Mac tests check that every language shows the required recorder
+  version in all eight setup messages.
 
 ### Data, sign-in and service
 
