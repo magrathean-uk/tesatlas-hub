@@ -1105,6 +1105,13 @@ const LEDGER: &[Pin] = &[
             "Only the pack space refusal message changes as the updates writer passes it to the caller. Successful rows, pack bytes, limits and publication order are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "4059d304ba665abf2960cf499adfa6f47ded353ab52a38463f0cef90cf882420",
+        decision: Decision::NoOutputChange(
+            "The seal of a restored window can keep a pending window's own row and still close the Hub's open sessions, as it does with no window. Only this host's window controller asks for it. The rows read from recorder history and their projection are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1247,6 +1254,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b999d5e61b8ba96486a843713b69c0540c057766c2743351a18bed8497503567",
     "e5d1e58a9f49d7435ecd3457622bb22fee841f7d013fffcc22667334121b923a",
     "244bd94866c826cdc4ed9175e2494f45cb374cdc1a5cc0b63a35d95786e2aa59",
+    "281d5f95f430776aa827c161b2e4c3431eb15a9c7f643a68aa3519da705d464e",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

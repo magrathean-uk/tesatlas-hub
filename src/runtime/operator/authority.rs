@@ -1913,7 +1913,9 @@ impl SupervisorThread {
                         );
                     }
                     // Always-on collection sealed what the collector stored
-                    // (no window closes): its 1.4 heads are planned again.
+                    // (no window closes), or a `window open` that opened none
+                    // sealed a restore's window (#477): the 1.4 heads are
+                    // planned again.
                     if controller.take_coverage_sealed() {
                         spawn_handback_publication(
                             controller.data_dir(),
@@ -1924,9 +1926,10 @@ impl SupervisorThread {
                     }
                     // A handback that did not reach the store's coverage is
                     // written again; the heads stay refused until it is, and
-                    // then the window's data is published (M03-T22).
+                    // then the window's data is published (M03-T22). So is
+                    // the seal of a window a restored store left open (#477).
                     if controller.coverage_unreconciled() && controller.reconcile_coverage() {
-                        tracing::info!("the window's handback reached the store's coverage");
+                        tracing::info!("the store's coverage holds every closed window again");
                         spawn_handback_publication(
                             controller.data_dir(),
                             &mut publications,
