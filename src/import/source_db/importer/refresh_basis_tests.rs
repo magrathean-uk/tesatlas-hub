@@ -776,11 +776,14 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     assert_eq!(retired(), 1);
     let after = lineage();
     assert_ne!(before.base.snapshot_id, after.base.snapshot_id);
-    for pack in &before.base.packs {
-        let path = store.packs_dir().join(&pack.relative_path);
-        let name = path.file_name().unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), original[name], "the retired base keeps its original objects");
-    }
+    let assert_retired_bytes = |store: &HubStore| {
+        for pack in &before.base.packs {
+            let path = store.packs_dir().join("sha256").join(format!("{}.sqlite.zst", pack.sha256));
+            let name = path.file_name().unwrap();
+            assert!(std::fs::read(&path).unwrap() == original[name], "the retired base keeps its original objects");
+        }
+    };
+    assert_retired_bytes(&store);
     let physical_after = physical();
     assert!(finish(capture(ceiling).await.unwrap()).import.skipped);
     assert_eq!(retired(), 1);
@@ -813,6 +816,7 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
         |row| row.get(0),
     ).unwrap();
     assert_eq!(retired_after_retry, 1);
+    assert_retired_bytes(&reopened);
     store.quick_check().unwrap();
     drop(owner);
     owner_connection.await.unwrap().unwrap();
