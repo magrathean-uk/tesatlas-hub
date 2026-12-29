@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "वाहन %2$@ साठी %1$@ आदेश स्वीकारला गेला";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "मागे";
-"hub.HubVehicleViews.102.1640" = "केबिनचे हवामान नियंत्रण सुरू किंवा बंद करा.";
-"hub.HubVehicleViews.103.1642" = "तुमचे वाहन लॉक किंवा अनलॉक करा.";
-"hub.HubVehicleViews.104.1643" = "वाहन जागे करा, दिवे चमकवा किंवा हॉर्न वाजवा.";
-"hub.HubVehicleViews.106.1645" = "इतर आदेश";
-"hub.HubVehicleViews.128.1647" = "वाहन नियंत्रणे";
 "hub.HubVehicleViews.205.1653" = "अज्ञात";
 "hub.HubVehicleViews.28.1622" = "साठवलेल्या टेलीमेट्रीची स्थिती सध्याची, कॅश केलेली की अज्ञात आहे";
-"hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry द्वारे जोडलेला असताना वाहन आदेश उपलब्ध असतात.";
 "hub.HubVehicleViews.376.1673" = "कॉन्फिगर केलेली वाहने नाहीत";
 "hub.HubVehicleViews.469.1683" = "तुमची कॉन्फिगर केलेली वाहने.";
 "hub.HubVehicleViews.500.1685" = "येथे वाहने पाहण्यासाठी Tesla खाते जोडा आणि Hub सुरू करा.";
-"hub.HubVehicleViews.access_group" = "प्रवेश";
 "hub.HubVehicleViews.battery_label" = "बॅटरी";
-"hub.HubVehicleViews.climate_group" = "हवामान नियंत्रण";
 "hub.HubVehicleViews.location_label" = "स्थान";
 "hub.HubVehicleViews.state_label" = "स्थिती";
 "hub.HubVehicleViews.telemetry_label" = "टेलीमेट्री";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "हे साइन इन आता पुन्हा सुरू करता येणार नाही. पुन्हा Tesla मध्ये साइन इन करा.";
 
-"hub.signIn.discovery.configured" = "कॉन्फिगर केलेल्या कार: %d";
+"hub.signIn.discovery.configured" = "कॉन्फिगर केलेल्या कार: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub साइन इनची पुष्टी करू शकले नाही. पुन्हा Tesla मध्ये साइन इन करा.";
 

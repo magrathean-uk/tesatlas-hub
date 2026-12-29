@@ -25,6 +25,16 @@ final class SourceReportModelTests: XCTestCase {
         XCTAssertTrue(report.mayImport)
     }
 
+    func testSourceCheckReportWithObsoleteNullFieldsAdmits() throws {
+        var value = try fixture("source-check-recognised")
+        XCTAssertEqual(value.removeValue(forKey: "credentialsInspected") as? Bool, false)
+        value["legacyTokenPair"] = NSNull()
+        value["sourceTokensRelationPresent"] = NSNull()
+        let report = try XCTUnwrap(HubSourceCheckResult.parse(output(value), historyOnly: true))
+        XCTAssertTrue(report.compatible)
+        XCTAssertTrue(report.mayImport)
+    }
+
     func testSourceCheckReportNotRecognisedFixtureRefuses() throws {
         let value = try fixture("source-check-not-recognised")
         XCTAssertNil(value["credentialScope"])

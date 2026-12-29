@@ -5,6 +5,80 @@ use super::*;
 // Counted independently on the reviewed 4.6.0 catalogue.
 const REVIEWED_PHYSICAL_COLUMN_COUNT: usize = 170;
 
+fn current_review_matches(document: &str) -> bool {
+    let current = &CURRENT_REVIEWED_SOURCE_SET;
+    let mut lines = document.lines().map(str::trim)
+        .skip_while(|line| !line.starts_with("## Current contract:"));
+    if lines.next() != Some(format!("## Current contract: schema {}", current.newest_migration).as_str()) {
+        return false;
+    }
+    let rows: Vec<_> = lines.take_while(|line| !line.starts_with("## "))
+        .filter_map(|line| line.strip_prefix('|')?.split_once('|'))
+        .map(|(key, value)| (key.trim(), value.trim_end_matches('|').trim().trim_matches('`')))
+        .collect();
+    let expected = [
+        ("Source application release", format!("v{}", current.release)),
+        ("Annotated tag peeled revision", current.source_revision.to_owned()),
+        ("Newest migration", current.newest_migration.to_string()),
+        ("Migration count", current.migration_count.to_string()),
+        ("Migration set SHA-256", current.migration_set_sha256.to_owned()),
+    ];
+    expected.iter().all(|(key, value)| {
+        rows.iter().filter(|(name, _)| name == key).count() == 1
+            && rows.iter().any(|(name, actual)| name == key && *actual == value.as_str())
+    })
+}
+
+#[test]
+fn current_review_document_matches_reviewed_source_set() {
+    let document = include_str!("../../../../docs/releases/source-schema-compatibility.md");
+    assert!(current_review_matches(document), "current contract table must match the reviewed source set");
+    let header = format!("## Current contract: schema {}", CURRENT_REVIEWED_SOURCE_SET.newest_migration);
+    assert!(!current_review_matches(&document.replacen(&header, "## Current contract: schema 0", 1)));
+    assert!(!current_review_matches(&document.replacen(&header, "## Historic contract", 1)));
+    let current = &CURRENT_REVIEWED_SOURCE_SET;
+    assert!(!current_review_matches(&document.replacen(current.migration_set_sha256, "wrong digest", 1)));
+    assert!(!current_review_matches(&document.replacen(current.source_revision, "wrong revision", 1)));
+}
+
+fn release_matches_current_review(tag: Option<&str>, revision: Option<&str>) -> bool {
+    tag == Some(format!("v{}", CURRENT_REVIEWED_SOURCE_SET.release).as_str())
+        && revision.is_none_or(|revision| revision == CURRENT_REVIEWED_SOURCE_SET.source_revision)
+}
+
+#[test]
+fn release_comparison_requires_the_reviewed_tag_and_optional_revision() {
+    let current = &CURRENT_REVIEWED_SOURCE_SET;
+    let tag = format!("v{}", current.release);
+    let revision = current.source_revision;
+    let replacement = if revision.starts_with('0') { "1" } else { "0" };
+    let changed_revision = format!("{}{}", replacement, &revision[1..]);
+    let (version_prefix, patch) = current.release.rsplit_once('.').expect("release patch version");
+    let adjacent_tag = format!("v{}.{}", version_prefix, patch.parse::<u64>().expect("numeric patch version") + 1);
+    assert!(release_matches_current_review(Some(&tag), None));
+    assert!(release_matches_current_review(Some(&tag), Some(revision)));
+    assert!(!release_matches_current_review(Some(&tag), Some(&changed_revision)));
+    assert!(!release_matches_current_review(Some(&adjacent_tag), Some(revision)));
+    assert!(!release_matches_current_review(None, Some(revision)));
+    assert!(!release_matches_current_review(Some(""), Some(revision)));
+    for invalid in ["", " ", "not-a-revision", &revision[..39], "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+        assert!(!release_matches_current_review(Some(&tag), Some(invalid)));
+    }
+}
+
+#[test]
+#[ignore = "maintainer check: supply SOURCE_RELEASE_TAG from public release metadata"]
+fn latest_stable_release_requires_compatibility_review() {
+    let tag = std::env::var("SOURCE_RELEASE_TAG").ok();
+    let revision = match std::env::var("SOURCE_RELEASE_REVISION") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => panic!("SOURCE_RELEASE_REVISION must be a valid peeled commit revision"),
+    };
+    assert!(release_matches_current_review(tag.as_deref(), revision.as_deref()),
+        "Supply the reviewed release tag and, if available, its exact peeled commit revision. A different release or revision needs compatibility review.");
+}
+
 pub(crate) const PINNED_MIGRATION_VERSIONS: [i64; SOURCE_DB_V4_MIGRATION_COUNT] = [
     20190330150000,
     20190330160000,
