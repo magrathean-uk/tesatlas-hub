@@ -515,14 +515,24 @@ fn prune_published_sync_mutations_from(
             )
             .map_err(StoreError::LineageCatalog)?;
         let Some(last) = last else {
-            // A rebind may publish rows already visited. Revisit now only if
-            // the original first pending row was visited and is no longer
-            // pending. Other changes are picked up by a later scheduled pass.
-            let revisit = if resumed.remove(vehicle) && pending.is_some_and(|revision| revision <= after) {
-                !transaction.query_row(
+            // A rebind may publish visited rows, and a newer mutation can
+            // make a visited drive or charge obsolete. Both checks are
+            // indexed seeks; an unchanged range needs no second pass.
+            let revisit = if resumed.remove(vehicle) {
+                let published = if pending.is_some_and(|revision| revision <= after) {
+                    !transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sync_mutations
+                          WHERE vehicle_id = ?1 AND revision = ?2 AND published = 0)",
+                        params![vehicle, pending],
+                        |row| row.get::<_, bool>(0),
+                    ).map_err(StoreError::LineageCatalog)?
+                } else {
+                    false
+                };
+                published || transaction.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sync_mutations
-                      WHERE vehicle_id = ?1 AND revision = ?2 AND published = 0)",
-                    params![vehicle, pending],
+                      WHERE vehicle_id = ?1 AND revision > ?2)",
+                    params![vehicle, through],
                     |row| row.get::<_, bool>(0),
                 ).map_err(StoreError::LineageCatalog)?
             } else {

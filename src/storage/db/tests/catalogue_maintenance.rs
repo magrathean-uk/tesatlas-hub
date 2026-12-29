@@ -82,6 +82,79 @@ fn journal_prune_finishes_a_full_protected_range_without_repeating_it() {
 }
 
 #[test]
+fn journal_prune_revisits_published_entities_superseded_after_a_full_budget() {
+    for live_span in [false, true] {
+        let (_temporary, store) = try_test_store().expect("store");
+        let mut db = store.open().expect("catalogue");
+        let vehicle = Uuid::from_u128(1).to_string();
+        let other = Uuid::from_u128(2).to_string();
+        db.execute(
+            "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+             VALUES ('synthetic-source', 'synthetic', 1, 0)", [],
+        ).expect("source");
+        for id in [&vehicle, &other] {
+            db.execute(
+                "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+                 VALUES (?1, 'synthetic-source', ?1, 0, 0)", [id],
+            ).expect("vehicle");
+        }
+        db.execute(
+            "INSERT INTO sync_mutations
+                 (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+             VALUES (?1, 1, 'drive', 1, 1, 'upsert', '{}', 1),
+                    (?1, 2, 'charge', 2, 1, 'upsert', '{}', 1),
+                    (?2, 1, 'position', 1, 1, 'upsert', '{}', 1)",
+            params![vehicle, other],
+        ).expect("published journal");
+        let mut cursor = JournalPruneCursor::default();
+        assert_eq!(prune_published_sync_mutations_from(
+            &mut db, SYNC_JOURNAL_PRUNE_ROWS, &|| false, &mut cursor,
+        ).expect("spend budget on protected rows"), 0);
+        assert_eq!(cursor.after.get(&vehicle), Some(&(2, 2, None)));
+
+        db.execute(
+            "INSERT INTO sync_mutations
+                 (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+             VALUES (?1, 3, 'drive', 1, 1, 'upsert', '{}', 1),
+                    (?1, 4, 'charge', 2, 1, 'upsert', '{}', 1),
+                    (?1, 5, 'position', 3, 1, 'upsert', '{}', 0)", [&vehicle],
+        ).expect("newer mutations");
+        if live_span {
+            let digest = "a".repeat(64);
+            db.execute(
+                "INSERT INTO sync_deltas(vehicle_id, from_sequence, to_sequence, parent_chain_digest,
+                    chain_digest, pack_digest, pack_json) VALUES (?1, 0, 1, ?2, ?2, ?2, X'7B7D')",
+                params![vehicle, digest],
+            ).expect("delta");
+            db.execute(
+                "INSERT INTO sync_live_delta_spans(vehicle_id, from_sequence, to_sequence,
+                    from_revision, to_revision, pack_digest) VALUES (?1, 0, 1, 2, 2, ?2)",
+                params![vehicle, digest],
+            ).expect("live span");
+        }
+        let removed = prune_published_sync_mutations_from(
+            &mut db, SYNC_JOURNAL_PRUNE_BATCH, &|| false, &mut cursor,
+        ).expect("resume and revisit with spare budget");
+        assert_eq!(removed, if live_span { 2 } else { 3 });
+        let revisions: Vec<i64> = db.prepare(
+            "SELECT revision FROM sync_mutations WHERE vehicle_id = ?1 ORDER BY revision",
+        ).expect("revision query").query_map([&vehicle], |row| row.get(0))
+            .expect("revisions").collect::<Result<_, _>>().expect("revision rows");
+        assert_eq!(revisions, if live_span { vec![2, 3, 4, 5] } else { vec![3, 4, 5] });
+        let other_count: i64 = db.query_row(
+            "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1", [&other], |row| row.get(0),
+        ).expect("other vehicle count");
+        assert_eq!(other_count, 0, "the other vehicle gets its turn");
+        if live_span {
+            db.execute("DELETE FROM sync_deltas WHERE vehicle_id = ?1", [&vehicle]).expect("retire span");
+            assert_eq!(prune_published_sync_mutations_from(
+                &mut db, SYNC_JOURNAL_PRUNE_BATCH, &|| false, &mut cursor,
+            ).expect("reclaim after span retirement"), 1);
+        }
+    }
+}
+
+#[test]
 fn journal_prune_revisits_a_published_drive_superseded_by_rebind() {
     let (_temporary, store) = try_test_store().expect("store");
     let mut db = store.open().expect("catalogue");
