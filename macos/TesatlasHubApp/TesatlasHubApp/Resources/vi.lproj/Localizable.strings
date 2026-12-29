@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Lệnh %1$@ đã được chấp nhận cho xe %2$@";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Quay lại";
-"hub.HubVehicleViews.102.1640" = "Khởi động hoặc dừng điều hòa trong cabin.";
-"hub.HubVehicleViews.103.1642" = "Khóa hoặc mở khóa xe.";
-"hub.HubVehicleViews.104.1643" = "Đánh thức xe, nháy đèn hoặc bấm còi.";
-"hub.HubVehicleViews.106.1645" = "Lệnh khác";
-"hub.HubVehicleViews.128.1647" = "Điều khiển xe";
 "hub.HubVehicleViews.205.1653" = "Không rõ";
 "hub.HubVehicleViews.28.1622" = "Dữ liệu đo từ xa đã lưu đang hiện tại, được lưu trong bộ nhớ đệm hay không rõ.";
-"hub.HubVehicleViews.31.1623" = "Có thể gửi lệnh cho xe khi Hub kết nối thông qua Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Chưa có xe nào được cấu hình";
 "hub.HubVehicleViews.469.1683" = "Các xe đã cấu hình của bạn.";
 "hub.HubVehicleViews.500.1685" = "Kết nối tài khoản Tesla và khởi động Hub để xem xe tại đây.";
-"hub.HubVehicleViews.access_group" = "Truy cập";
 "hub.HubVehicleViews.battery_label" = "Pin";
-"hub.HubVehicleViews.climate_group" = "Điều hòa";
 "hub.HubVehicleViews.location_label" = "Vị trí";
 "hub.HubVehicleViews.state_label" = "Trạng thái";
 "hub.HubVehicleViews.telemetry_label" = "Dữ liệu đo từ xa";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Không thể tiếp tục lần đăng nhập này nữa. Hãy đăng nhập lại bằng Tesla.";
 
-"hub.signIn.discovery.configured" = "Xe đã cấu hình: %d";
+"hub.signIn.discovery.configured" = "Xe đã cấu hình: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub không thể xác nhận lần đăng nhập. Hãy đăng nhập lại bằng Tesla.";
 

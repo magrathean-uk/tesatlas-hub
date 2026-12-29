@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "รับคำสั่ง %1$@ สำหรับ %2$@ แล้ว";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "ย้อนกลับ";
-"hub.HubVehicleViews.102.1640" = "เริ่มหรือหยุดระบบปรับอากาศในห้องโดยสาร";
-"hub.HubVehicleViews.103.1642" = "ล็อกหรือปลดล็อกรถของคุณ";
-"hub.HubVehicleViews.104.1643" = "ปลุก เปิดไฟกะพริบ หรือบีบแตร";
-"hub.HubVehicleViews.106.1645" = "คำสั่งอื่นๆ";
-"hub.HubVehicleViews.128.1647" = "การควบคุมรถ";
 "hub.HubVehicleViews.205.1653" = "ไม่ทราบ";
 "hub.HubVehicleViews.28.1622" = "ระบุว่าข้อมูลเทเลเมทรีที่บันทึกไว้เป็นข้อมูลล่าสุด อยู่ในแคช หรือไม่ทราบสถานะ";
-"hub.HubVehicleViews.31.1623" = "คำสั่งรถใช้ได้เมื่อ Hub เชื่อมต่อผ่าน Fleet Telemetry";
 "hub.HubVehicleViews.376.1673" = "ไม่มีรถที่กำหนดค่าไว้";
 "hub.HubVehicleViews.469.1683" = "รถที่คุณกำหนดค่าไว้";
 "hub.HubVehicleViews.500.1685" = "เชื่อมต่อบัญชี Tesla และเริ่ม Hub เพื่อดูรถที่นี่";
-"hub.HubVehicleViews.access_group" = "การเข้าถึง";
 "hub.HubVehicleViews.battery_label" = "แบตเตอรี่";
-"hub.HubVehicleViews.climate_group" = "ระบบปรับอากาศ";
 "hub.HubVehicleViews.location_label" = "ตำแหน่งที่ตั้ง";
 "hub.HubVehicleViews.state_label" = "สถานะ";
 "hub.HubVehicleViews.telemetry_label" = "เทเลเมทรี";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "การลงชื่อเข้าใช้นี้ไม่สามารถดำเนินการต่อได้อีกแล้ว ลงชื่อเข้าใช้ด้วย Tesla อีกครั้ง";
 
-"hub.signIn.discovery.configured" = "รถที่กำหนดค่าแล้ว: %d";
+"hub.signIn.discovery.configured" = "รถที่กำหนดค่าแล้ว: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub ไม่สามารถยืนยันการลงชื่อเข้าใช้ได้ ลงชื่อเข้าใช้ด้วย Tesla อีกครั้ง";
 
