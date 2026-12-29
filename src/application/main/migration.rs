@@ -540,6 +540,84 @@ fn final_migration_capture_scope(online_snapshot: bool) -> MigrationCaptureScope
 }
 
 #[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+#[error("{}: make room on the Hub data volume and retry the import", tesatlas_hub::runtime::history_refresh::HistoryRefreshReason::InsufficientFreeSpace.as_str())]
+struct MigrationImportSpaceError(#[source] tesatlas_hub::source_db_import::SourceDbImportError);
+
+#[cfg(unix)]
+fn migration_import_error(error: tesatlas_hub::source_db_import::SourceDbImportError) -> Box<dyn std::error::Error> {
+    if import_short_of_room(&error) {
+        Box::new(MigrationImportSpaceError(error))
+    } else {
+        Box::new(error)
+    }
+}
+
+#[cfg(all(unix, test))]
+mod migration_import_error_tests {
+    use super::*;
+    use tesatlas_hub::{
+        hub_pack::ProjectionPackError,
+        import_projection_state::SourceDbProjectionStateError,
+        physical_publication::SourceDbPhysicalPublicationError,
+        source_db_direct::SourceDbDirectError,
+        source_db_import::SourceDbImportError,
+    };
+
+    fn diagnostic(error: Box<dyn std::error::Error>) -> (u8, String) {
+        let mut stderr = Vec::new();
+        let status = report_outcome(Err(error), &mut stderr);
+        (status, String::from_utf8(stderr).expect("UTF-8 diagnostic"))
+    }
+
+    #[test]
+    fn migration_late_space_refusals_keep_cause_and_name_reason() {
+        let errors: [fn() -> SourceDbImportError; 5] = [
+            || SourceDbImportError::Pack(
+                ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
+            ),
+            || SourceDbImportError::ProjectionState(
+                SourceDbProjectionStateError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
+            ),
+            || SourceDbImportError::Direct(SourceDbDirectError::Pack(
+                ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
+            )),
+            || SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(
+                SourceDbProjectionStateError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
+            )),
+            || SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Pack(
+                ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 },
+            )),
+        ];
+        for make_error in errors {
+            let (old_status, old_text) = diagnostic(Box::new(make_error()));
+            let (status, text) = diagnostic(migration_import_error(make_error()));
+            assert_eq!(status, old_status);
+            assert_eq!(status, 1);
+            assert!(!old_text.contains("insufficient_free_space"), "{old_text}");
+            assert!(old_text.contains("1451661760") && old_text.contains("1074511872"), "{old_text}");
+            assert_eq!(
+                text,
+                format!(
+                    "tesatlas-hub: insufficient_free_space: make room on the Hub data volume and retry the import\n{}",
+                    old_text.replacen("tesatlas-hub: ", "caused by: ", 1),
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn migration_other_import_errors_keep_their_diagnostic() {
+        let make_error = || SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow);
+        let old = diagnostic(Box::new(make_error()));
+        let actual = diagnostic(migration_import_error(make_error()));
+        assert_eq!(actual, old);
+        assert_eq!(actual.0, 1);
+        assert!(!actual.1.contains("insufficient_free_space"));
+    }
+}
+
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn import_direct_migration_snapshot(
     store: &HubStore,
@@ -578,7 +656,7 @@ async fn import_direct_migration_snapshot(
                 limits,
                 progress,
             )
-            .await?
+            .await
         }
         MigrationCaptureScope::SettledWithoutCredentials => {
             import_selected_from_postgres_with_schema_22_and_progress(
@@ -590,9 +668,9 @@ async fn import_direct_migration_snapshot(
                 limits,
                 progress,
             )
-            .await?
+            .await
         }
-    };
+    }.map_err(migration_import_error)?;
     Ok((selected.import, selected.summary))
 }
 

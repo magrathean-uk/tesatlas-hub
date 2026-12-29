@@ -252,9 +252,11 @@ they share the volume. A measured first import of 12.4 million positions peaked 
 earlier releases needed about 21 GB for the first. The data folder was 2.7 GB after the
 first import and 3.3 GB after the changed repeat.
 
-With too little room, `migrate` refuses with `insufficient_free_space` and names the
-bytes needed, the bytes free and the folder. It creates no store or key and changes no
-history; on a new host the data folder and its lock file can already be there. What an
+If the initial room check refuses, `migrate` reports `insufficient_free_space` and names
+the bytes needed, the bytes free and the folder. It creates no store or key and changes no
+history. On a new host the data folder and its lock file can already be there. A later
+space refusal also reports `insufficient_free_space` and the byte counts. By then the
+store or other import state may have been created. What an
 interrupted import left in its staging and spool folders counts as free, because the
 next import removes it first.
 If `migrate` cannot count the car's rows and has only PostgreSQL's estimate for all
