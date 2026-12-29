@@ -65,6 +65,14 @@ class MatcherTests(unittest.TestCase):
     def test_extra_pattern(self):
         self.assertEqual(len(gate.find_matches('prefix synthetic-label', ['synthetic-label'])), 1)
 
+    def test_expanding_a_prefix_keeps_both_ends_of_the_decoded_match(self):
+        # The ligature expands during normalisation and the sharp s during case folding.
+        for prefix in ('\ufb01', '\u00df'):
+            with self.subTest(prefix=prefix):
+                text = prefix + FIRST + r'\u0020' + LAST
+                hits = gate.find_matches(text + '!')
+                self.assertEqual(hits, [dict(offset=len(prefix), end=len(text), line=1)])
+
     def test_whole_nfkc_composition_and_multiple_decodes_keep_source_offset(self):
         prefix = 'e\u0301 reordering a\u0315\u0300 %20 &#32; <b>prefix</b>\n'
         sample = prefix + FIRST + r'\u0020' + LAST
