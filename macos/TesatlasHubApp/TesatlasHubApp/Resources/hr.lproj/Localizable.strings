@@ -809,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Ova se prijava više ne može nastaviti. Ponovno se prijavite putem Tesle.";
 
-"hub.signIn.discovery.configured" = "Konfigurirani automobili: %d";
+"hub.signIn.discovery.configured" = "Konfigurirani automobili: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub nije mogao potvrditi prijavu. Ponovno se prijavite putem Tesle.";
 

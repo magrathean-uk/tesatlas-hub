@@ -549,6 +549,8 @@ With the direct owner sign-in and always-on recording on Linux:
   configuration before the app saves it. The app and its service are signed with the
   hardened runtime, which keeps other programs' code out of the service that reads the
   backup password.
+- After sign-in, the app shows the number of configured cars in the selected
+  language and formats the number for the current region.
 - The app no longer contains the Fleet command proxy and the telemetry receiver, which
   the Hub could not start. Building it no longer needs a Go toolchain.
 - The Mac app builds without the warning about a redundant service file check.
