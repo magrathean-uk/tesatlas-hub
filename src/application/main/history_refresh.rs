@@ -575,6 +575,16 @@ fn history_refresh_refusal(
         return attention(HistoryRefreshReason::InsufficientFreeSpace);
     }
     let reader = match error {
+        // UpdatesDeliveryError exposes only a message. The pack converter
+        // reserves the first field for a machine-readable reason.
+        SourceDbImportError::Schema22Preparation(error)
+        | SourceDbImportError::Schema22PostCommit { source: error, .. }
+            if error.message.split_once(": ").is_some_and(|(code, detail)| {
+                code == HistoryRefreshReason::InsufficientFreeSpace.as_str() && !detail.trim().is_empty()
+            }) =>
+        {
+            return attention(HistoryRefreshReason::InsufficientFreeSpace);
+        }
         SourceDbImportError::Reader(reader)
         | SourceDbImportError::Direct(SourceDbDirectError::Reader(reader)) => reader,
         SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(limit)) => {
@@ -679,6 +689,40 @@ mod history_refresh_source_error_tests {
                 outcome_for_source_io(kind),
                 HistoryRefreshOutcome::NeedsAttention
             );
+        }
+    }
+
+    #[test]
+    fn schema_22_pack_space_refusal_uses_only_the_leading_machine_code() {
+        use tesatlas_hub::{
+            hub_pack::ProjectionPackError,
+            runtime::history_refresh::HistoryRefreshReason,
+            updates_delivery::UpdatesDeliveryError,
+        };
+        use uuid::Uuid;
+
+        let space: UpdatesDeliveryError = ProjectionPackError::InsufficientFreeSpace {
+            required: 2, available: 1,
+        }.into();
+        let other: UpdatesDeliveryError = ProjectionPackError::CapacityOverflow.into();
+        // Callers can construct an arbitrary message. Require a complete leading field.
+        for (error, reason) in [
+            (space, HistoryRefreshReason::InsufficientFreeSpace),
+            (other, HistoryRefreshReason::ImportFailed),
+            (UpdatesDeliveryError { message: "not enough free space".into() }, HistoryRefreshReason::ImportFailed),
+            (UpdatesDeliveryError { message: "other: insufficient_free_space: detail".into() }, HistoryRefreshReason::ImportFailed),
+            (UpdatesDeliveryError { message: "insufficient_free_space_extra: detail".into() }, HistoryRefreshReason::ImportFailed),
+            (UpdatesDeliveryError { message: "insufficient_free_space:   ".into() }, HistoryRefreshReason::ImportFailed),
+            (UpdatesDeliveryError { message: "insufficient_free_space:detail".into() }, HistoryRefreshReason::ImportFailed),
+        ] {
+            for wrapped in [
+                SourceDbImportError::Schema22Preparation(error.clone()),
+                SourceDbImportError::Schema22PostCommit {
+                    vehicle_id: Uuid::nil(), legacy_snapshot_id: Uuid::nil(), source: error,
+                },
+            ] {
+                assert_eq!(history_refresh_refusal(&wrapped), (HistoryRefreshOutcome::NeedsAttention, reason));
+            }
         }
     }
 

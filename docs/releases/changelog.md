@@ -473,6 +473,8 @@ With the direct owner sign-in and always-on recording on Linux:
 - When a later space check stops a history import, `migrate` now reports
   `insufficient_free_space` and keeps the byte counts. If history has already
   been saved, the message still says which publication needs to finish.
+- Background refreshes and rebuilds now report `insufficient_free_space`
+  when the updates writer refuses to prepare or publish a pack for lack of room.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.

@@ -403,11 +403,12 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   `minimum_free_bytes` (at least 1 GiB), about 18 GB (16 GiB) at 12.6 million rows,
   and a repeat below 1,000 bytes per row plus the same, about 13 GB (12 GiB); a repeat
   that starts below the rebuild's figure logs a warning.
-- **Failure.** A failed rebuild keeps the previous history, logs the named reason
-  (`insufficient_free_space`, `source_refused`, `import_failed`, and the earlier
-  reasons) and waits for the next interval; a source that cannot be reached is
-  retried on the usual one-minute offline retry, but still not before the
-  interval.
+- **Failure.** A rebuild that stops before it commits leaves the previous
+  history in place. If a space check stops publication after history commits,
+  the phone can still be waiting for the update. The service records the reason
+  (including `insufficient_free_space`, `source_refused` or `import_failed`)
+  and waits for the next interval. If the source is unreachable, the usual
+  one-minute offline retry still waits until that interval has passed.
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
   scheduled backup or broken-drive repair waits for it to finish. The one that
   only brings the App's packs up to the JSON view gives way instead: a backup
