@@ -2102,14 +2102,19 @@ impl HubStore {
                     .map_err(|_| StoreError::InvalidLifecycleSession)
             })
             .transpose()?;
-        let mut previous_open = self.load_imported_open_session(source_id, vehicle_id)?;
         let seeded = crate::lifecycle::seed_imported_open_session_state(
             source_id,
             session,
             previous_state.as_ref(),
         )
         .map_err(|_| StoreError::InvalidLifecycleSession)?;
-        let same_seed = previous_state
+        let empty_snapshot = session.drive.is_none()
+            && session.drive_positions.is_empty()
+            && session.charge.is_none()
+            && session.charge_samples.is_empty()
+            && session.state.is_none()
+            && session.standalone_positions.is_empty();
+        let refs_match = previous_state
             .as_ref()
             .and_then(|state| state.imported_open.as_ref())
             .is_some_and(|refs| {
@@ -2118,10 +2123,34 @@ impl HubStore {
                     && refs.charge_source_row_id == session.charge.as_ref().map(|row| row.id)
                     && refs.state_source_row_id == session.state.as_ref().map(|row| row.id)
                     && refs.standalone_position_count == session.standalone_positions.len() as u64
-            })
-            && previous_open
+            });
+        let empty_candidate = empty_snapshot && expected.is_none() && refs_match
+            && previous.as_ref().is_some_and(|record| record.car_id == car_id);
+        let same_seed = if empty_candidate {
+            // Read all evidence for the empty repeat from one SQLite snapshot.
+            let mut connection = self.open()?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(StoreError::Begin)?;
+            ensure_source_exists(&transaction, source_id)?;
+            ensure_vehicle_source(&transaction, vehicle_id, source_id)?;
+            let current = load_lifecycle_state_in_transaction(&transaction, vehicle_id)?;
+            let mut previous_open = Self::load_imported_open_session_for_seed(
+                &transaction, source_id, vehicle_id, Some(car_id),
+            )?;
+            let mut resulting = seeded.clone();
+            raise_id_cursors_above_watermarks(&transaction, vehicle_id, &mut resulting)?;
+            seed_imported_version_from_updates(&transaction, vehicle_id, &mut resulting)?;
+            current == previous
+                && previous_state.as_ref() == Some(&resulting)
+                && previous_open.as_mut().is_some_and(|old| imported_open_session_is_unchanged(old, session))
+        } else if !empty_snapshot && expected.is_none() && refs_match {
+            self.load_imported_open_session(source_id, vehicle_id)?
                 .as_mut()
-                .is_some_and(|old| imported_open_session_is_unchanged(old, session));
+                .is_some_and(|old| imported_open_session_is_unchanged(old, session))
+        } else {
+            false
+        };
         if same_seed {
             return Ok(OpenSessionSeedReport {
                 no_op: true,
@@ -2362,6 +2391,17 @@ impl HubStore {
             return Err(StoreError::NilVehicleId);
         }
         let connection = self.open()?;
+        Self::load_imported_open_session_for_seed(&connection, source_id, vehicle_id, None)
+    }
+
+    // Only the seed comparison may reconstruct an empty session, and only
+    // when all six watermark rows exist for this source and vehicle.
+    fn load_imported_open_session_for_seed(
+        connection: &rusqlite::Connection,
+        source_id: Uuid,
+        vehicle_id: Uuid,
+        empty_car_id: Option<i64>,
+    ) -> Result<Option<SourceDbOpenSession>, StoreError> {
         let mut statement = connection
             .prepare(
                 "SELECT domain, row_json FROM lifecycle_open_rows
@@ -2429,8 +2469,10 @@ impl HubStore {
                 },
             )
             .map_err(StoreError::Query)?;
+        let mut watermark_count = 0;
         for watermark in watermarks {
             let (domain, value) = watermark.map_err(StoreError::Query)?;
+            watermark_count += 1;
             match domain.as_str() {
                 "drives" => session.watermarks.drives = value,
                 "positions" => session.watermarks.positions = value,
@@ -2442,6 +2484,10 @@ impl HubStore {
             }
         }
         if !found {
+            if let Some(car_id) = empty_car_id.filter(|_| watermark_count == 6) {
+                session.car_id = car_id;
+                return Ok(Some(session));
+            }
             return Ok(None);
         }
         session.car_id = session

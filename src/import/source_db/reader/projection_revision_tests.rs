@@ -1056,6 +1056,13 @@ const LEDGER: &[Pin] = &[
             "The per-pass backfill budget includes discarded batches after a successful single-drive retry. Only the point at which a pass pauses changes. Each completed route has the same positions and projection.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "c7083179ce2d57e11531ba097a8570077a23ccc0f4bad5fe404523b1cbdea2c8",
+        decision: Decision::NoOutputChange(
+            "An unchanged empty source session skips an unnecessary lifecycle write. The stored history, monotonic source watermarks, projected rows and pack format are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1191,6 +1198,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
     "66cc6eb9926cafde014cabc73ece0fcc764634fa8c8868f58a9e08deb07f6657",
     "ab7a3c5a541001fe8338340f39388f1dbda1183f2bf0900cd64fd00e1ecc7a15",
+    "a58b508ce640b3493a61e38a281ae16a1df8ba19acdfddd1387da4c19753ac3a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

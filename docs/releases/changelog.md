@@ -527,6 +527,9 @@ With the direct owner sign-in and always-on recording on Linux:
   out of the existing schema 2.2 packs.
 - When a recorder check needs confirmation, the command line now asks for
   consent to use the schema as evidence. The recorder release stays unknown.
+- A repeated import with no open sessions now leaves the stored session and
+  history revision alone when the source has made no progress. A later
+  source watermark still advances the history.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.
