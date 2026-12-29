@@ -432,9 +432,10 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   needs no change.
 
 The current-state key must match an existing `source_db` import identity. On a
-mismatch, the worker stops with the stored keys in its guidance and `doctor`
-reports the same failure. Hub continues serving. An explicit second historical
-source needs a distinct `--source-key` and `--new-import-source`.
+mismatch, the worker stops and logs `unmatched_import_source`. The Hub keeps
+serving. Run `tesatlas-hub doctor` to see the stored keys and correct the
+configured key. An explicit second historical source needs a distinct
+`--source-key` and `--new-import-source`.
 
 ### History refresh interval
 

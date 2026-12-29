@@ -2052,7 +2052,7 @@ async fn drain_without_collector_counts_logs_and_continues_after_a_vehicle_read_
             1,
             "variant {variant}: logged once: {log}"
         );
-        assert!(log.contains(&broken.to_string()), "variant {variant}: names the Hub vehicle UUID");
+        assert!(!log.contains(&broken.to_string()), "variant {variant}: broken vehicle UUID is private");
         assert!(!log.contains(&sound.to_string()), "variant {variant}");
         assert!(!log.contains(DRAIN_VIN) && !log.contains(DRAIN_VIN_TWO), "variant {variant}");
 

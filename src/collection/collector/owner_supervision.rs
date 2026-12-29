@@ -631,7 +631,7 @@ where
                                 ProbeKind::ServiceRecord => RequestCategory::State,
                                 ProbeKind::Read => RequestCategory::Data,
                             };
-                            let log = RequestLog::for_vehicle(run.scheduler, vehicle_id);
+                            let log = RequestLog::for_vehicle(run.scheduler);
                             // C5 R39, Codex R08: the credential unit decides at the
                             // request's own start whether it may go, and the request is
                             // counted when it is really sent. A wait or a stop leaves it
@@ -662,7 +662,7 @@ where
                         }
                         for vehicle_id in checks {
                             // C3 R25: a targeted record check is a `state` request.
-                            let log = RequestLog::for_vehicle(run.scheduler, vehicle_id);
+                            let log = RequestLog::for_vehicle(run.scheduler);
                             requests.push(Box::pin(logged_request(log, async move {
                                 let result = vehicle_state_counted(
                                     client_ref,
@@ -1340,8 +1340,8 @@ fn read_owner_actions(store: &HubStore) -> Vec<OwnerActionRow> {
             .iter()
             .filter_map(OwnerActionRow::from_record)
             .collect(),
-        Err(error) => {
-            tracing::warn!(error = %error, "owner actions could not be read");
+        Err(_) => {
+            tracing::warn!("owner actions could not be read");
             Vec::new()
         }
     }
@@ -1397,7 +1397,7 @@ fn owner_read_future<'a>(
             )
         });
     }
-    let log = RequestLog::for_vehicle(scheduler, vehicle_id);
+    let log = RequestLog::for_vehicle(scheduler);
     // C5 R39, Codex R08: the credential unit decides at the read's own start whether
     // it may go, and the read is counted when it is really sent. A wait or a stop
     // leaves it unsent, uncounted and still due, with no failure, and so does a
@@ -1494,8 +1494,8 @@ fn refresh_status_inputs(
     supervised_settings_refresh();
     match store.collection_gap_counts() {
         Ok((_, unnotified)) => scheduler.set_alert_gap_count(unnotified),
-        Err(error) => {
-            tracing::warn!(error = %error, "collection gap counts could not be read");
+        Err(_) => {
+            tracing::warn!("collection gap counts could not be read");
         }
     }
     *owner_actions = read_owner_actions(store);
@@ -1932,7 +1932,7 @@ fn renew_supervised_collector_heartbeat_at(
             if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
                 tracing::warn!(target: "recorder.capacity", "collector heartbeat could not be stored because the volume is full");
             } else {
-                tracing::warn!(%error, "supervised collector heartbeat write deferred");
+                tracing::warn!("supervised collector heartbeat write deferred");
             }
             Ok(())
         }
@@ -2134,7 +2134,6 @@ fn replay_export_outbox_blocking(
             let pack_count = store.v2_lineage_pack_count(claim.vehicle_id)?;
             if live_delta_compaction_required(pack_count, ProtocolLimits::default()) {
                 tracing::info!(
-                    vehicle_id = %claim.vehicle_id,
                     pack_count,
                     "deferred derived lineage compaction until active streams stop"
                 );
@@ -2158,7 +2157,7 @@ fn replay_export_outbox_blocking(
             Err(error) => {
                 check_optional_write(guard, "export-failure-claim")?;
                 store.fail_export_outbox(&claim, "publication_failed", now_ms)?;
-                note_vehicle_failure(claim.vehicle_id, "publication_failed", error.into())?;
+                note_vehicle_failure("publication_failed", error.into())?;
                 return Ok(0);
             }
         };
@@ -2208,7 +2207,6 @@ fn replay_export_outbox_blocking(
                 ) {
                     store.fail_export_outbox(&claim, "lineage_capacity_exhausted", now_ms)?;
                     tracing::warn!(
-                        vehicle_id = %claim.vehicle_id,
                         "the 1.x compatibility lineage is full; pending changes stay queued \
                          until a fresh base is published"
                     );
@@ -2442,7 +2440,6 @@ fn compact_v2_lineage_if_needed_with_limits_guarded(
         Err(error) if may_defer_compaction_capacity_error(&error, pack_count, limits) => {
             request_v2_lineage_rebase(store, vehicle_id, "compaction_pack_oversized", guard)?;
             tracing::warn!(
-                vehicle_id = %vehicle_id,
                 pack_count,
                 %error,
                 "deferred oversized lineage compaction while aggregate slots remain"
@@ -2502,7 +2499,6 @@ fn compact_v2_lineage_if_needed_with_limits_guarded(
         {
             request_v2_lineage_rebase(store, vehicle_id, "compaction_catalogue_oversized", guard)?;
             tracing::warn!(
-                vehicle_id = %vehicle_id,
                 pack_count,
                 %error,
                 "deferred aggregate-oversized lineage compaction while a slot remains"
@@ -2516,7 +2512,6 @@ fn compact_v2_lineage_if_needed_with_limits_guarded(
         Err(error) => return Err(error),
     }
     tracing::info!(
-        vehicle_id = %vehicle_id,
         replaced_delta_packs = replaced,
         compacted_delta_packs = 1,
         "compacted collector-owned V2 lineage suffix"
@@ -2547,12 +2542,8 @@ fn request_v2_lineage_rebase(
             .map(|_| ()),
         None => Ok(()),
     });
-    if let Err(error) = requested {
-        tracing::warn!(
-            vehicle_id = %vehicle_id,
-            %error,
-            "the request for a fresh compatibility base was not recorded"
-        );
+    if requested.is_err() {
+        tracing::warn!("the request for a fresh compatibility base was not recorded");
     }
     Ok(())
 }
@@ -2657,10 +2648,9 @@ async fn publication_wait(stop: &mut watch::Receiver<bool>, duration: Duration) 
 }
 
 /// A vehicle's own failure (a store read or a publication turn): log it once
-/// with the Hub vehicle UUID and a fixed reason, then let the pass go on. Only
+/// with a fixed reason and error class, then let the pass go on. Only
 /// the loss of sensitive access or a closed window ends the run.
 fn note_vehicle_failure(
-    vehicle_id: Uuid,
     reason: &'static str,
     error: CollectorError,
 ) -> Result<(), CollectorError> {
@@ -2669,7 +2659,6 @@ fn note_vehicle_failure(
     }
     tracing::warn!(
         target: "collector.publication",
-        vehicle_id = %vehicle_id,
         reason,
         error_class = error.class(),
         "publication of a vehicle failed; the work is retained"
@@ -2712,7 +2701,7 @@ async fn drain_pending_publication_pass(
                     continue;
                 }
                 Err(error) => {
-                    note_vehicle_failure(*vehicle_id, "publication_read_failed", error.into())?;
+                    note_vehicle_failure("publication_read_failed", error.into())?;
                     pass.failed += 1;
                     continue;
                 }
@@ -2728,11 +2717,7 @@ async fn drain_pending_publication_pass(
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(error) => {
-                        note_vehicle_failure(
-                            *vehicle_id,
-                            "publication_read_failed",
-                            error.into(),
-                        )?;
+                        note_vehicle_failure("publication_read_failed", error.into())?;
                         failed = true;
                         break;
                     }
@@ -2772,7 +2757,7 @@ async fn drain_pending_publication_pass(
                         tokio::task::yield_now().await;
                     }
                     Err(error) => {
-                        note_vehicle_failure(*vehicle_id, "publication_failed", error)?;
+                        note_vehicle_failure("publication_failed", error)?;
                         store.note_publication_failure(*vehicle_id, now_ms);
                         failed = true;
                         break;

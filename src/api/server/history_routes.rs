@@ -230,8 +230,8 @@ pub(super) async fn drives(
                 lookahead_limit(query),
             ) {
             Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot load public drive page");
+            Err(_) => {
+                tracing::error!("cannot load public drive page");
                 return service_unavailable(DRIVE_HISTORY_TEXT.unavailable);
             }
         };
@@ -256,8 +256,8 @@ pub(super) async fn drives(
         lookahead_limit(query),
     ) {
         Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public drive page");
+        Err(_) => {
+            tracing::error!("cannot load public drive page");
             return service_unavailable(DRIVE_HISTORY_TEXT.unavailable);
         }
     };
@@ -319,8 +319,8 @@ pub(super) async fn drive(State(state): State<AppState>, uri: Uri, headers: Head
                 &DRIVE_HISTORY_TEXT,
             ),
             Ok(None) => drive_not_found(),
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot load public drive");
+            Err(_) => {
+                tracing::error!("cannot load public drive");
                 service_unavailable(DRIVE_HISTORY_TEXT.unavailable)
             }
         };
@@ -334,8 +334,8 @@ pub(super) async fn drive(State(state): State<AppState>, uri: Uri, headers: Head
             &DRIVE_HISTORY_TEXT,
         ),
         Ok(None) => drive_not_found(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public drive");
+        Err(_) => {
+            tracing::error!("cannot load public drive");
             service_unavailable(DRIVE_HISTORY_TEXT.unavailable)
         }
     }
@@ -364,8 +364,8 @@ pub(super) async fn drive_positions(
     {
         Ok(Some(_)) => {}
         Ok(None) => return drive_not_found(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public positions parent drive");
+        Err(_) => {
+            tracing::error!("cannot load public positions parent drive");
             return service_unavailable(POSITION_HISTORY_TEXT.unavailable);
         }
     }
@@ -400,12 +400,12 @@ pub(super) async fn drive_positions(
     let rows = match read {
         Ok((Ok(rows), _)) => rows,
         Ok((Err(crate::db::StoreError::DriveRoutePending), wait)) => return drive_route_pending(wait),
-        Ok((Err(error), _)) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public position page");
+        Ok((Err(_), _)) => {
+            tracing::error!("cannot load public position page");
             return service_unavailable(POSITION_HISTORY_TEXT.unavailable);
         }
-        Err(error) => {
-            tracing::error!(%error, "the public position page task ended early");
+        Err(_) => {
+            tracing::error!("the public position page task ended early");
             return service_unavailable(POSITION_HISTORY_TEXT.unavailable);
         }
     };
@@ -446,8 +446,8 @@ pub(super) async fn charges(
         lookahead_limit(query),
     ) {
         Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public charge page");
+        Err(_) => {
+            tracing::error!("cannot load public charge page");
             return service_unavailable(CHARGE_HISTORY_TEXT.unavailable);
         }
     };
@@ -457,7 +457,7 @@ pub(super) async fn charges(
         // The store only returns closed sessions, so a missing end date is a
         // catalogue fault, never an item to serve.
         let Some(item) = PublicCharge::from_projection(vehicle_id, charge) else {
-            tracing::error!(%vehicle_id, "public charge page returned an unfinished session");
+            tracing::error!("public charge page returned an unfinished session");
             return service_unavailable(CHARGE_HISTORY_TEXT.unavailable);
         };
         items.push(item);
@@ -492,13 +492,13 @@ pub(super) async fn charge(
         Ok(Some(charge)) => match PublicCharge::from_projection(vehicle_id, charge) {
             Some(item) => public_item_response(&item, &CHARGE_HISTORY_TEXT),
             None => {
-                tracing::error!(%vehicle_id, "public charge was returned unfinished");
+                tracing::error!("public charge was returned unfinished");
                 service_unavailable(CHARGE_HISTORY_TEXT.unavailable)
             }
         },
         Ok(None) => charge_not_found(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public charge");
+        Err(_) => {
+            tracing::error!("cannot load public charge");
             service_unavailable(CHARGE_HISTORY_TEXT.unavailable)
         }
     }
@@ -527,8 +527,8 @@ pub(super) async fn charge_samples(
     {
         Ok(Some(_)) => {}
         Ok(None) => return charge_not_found(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public samples parent charge");
+        Err(_) => {
+            tracing::error!("cannot load public samples parent charge");
             return service_unavailable(CHARGE_SAMPLE_HISTORY_TEXT.unavailable);
         }
     }
@@ -551,8 +551,8 @@ pub(super) async fn charge_samples(
         lookahead_limit(query),
     ) {
         Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public charge sample page");
+        Err(_) => {
+            tracing::error!("cannot load public charge sample page");
             return service_unavailable(CHARGE_SAMPLE_HISTORY_TEXT.unavailable);
         }
     };

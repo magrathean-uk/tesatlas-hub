@@ -93,10 +93,7 @@ impl HubStore {
             mark_export_dirty_in_transaction(&transaction, vehicle_id)?;
         }
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
-        // R59: the vehicle id, the count and the outcome only; never the fence
-        // name or any coordinate (R7).
         tracing::info!(
-            vehicle_id = %vehicle_id,
             filled = changed,
             "missing charge costs filled"
         );

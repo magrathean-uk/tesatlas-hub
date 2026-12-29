@@ -308,7 +308,7 @@ pub(crate) struct PendingRotation {
     /// When the rotation was first requested; none for a request an earlier
     /// build recorded.
     pub requested_at_ms: Option<i64>,
-    /// The roots that forced it, as logged (may be empty).
+    /// The roots that forced it, as stored (may be empty).
     pub roots: String,
 }
 
@@ -816,10 +816,8 @@ impl LiveStore {
         )?;
         if changed == 1 {
             tracing::info!(
-                %vehicle_id,
                 reason = reason.as_str(),
-                roots = roots.as_str(),
-                replaced = pending.as_ref().map_or("none", |pending| pending.stored.as_str()),
+                replaced = pending.as_ref().map_or("none", |pending| pending.reason.map_or("unknown", |reason| reason.as_str())),
                 pauses_live_service = reason.pauses_live_service(),
                 "live head fold requested"
             );

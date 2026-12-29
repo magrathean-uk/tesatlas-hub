@@ -630,7 +630,6 @@ impl HistoryRebuilder {
                 };
                 let next_attempt_ms = now.saturating_add(wait_ms);
                 tracing::warn!(
-                    %error,
                     next_attempt_ms,
                     unparseable,
                     "could not read the history rebuild record; deferring"
@@ -715,8 +714,8 @@ impl HistoryRebuilder {
         // A run that ends without a result after it was told to stop was
         // stopped: the import names that as an error of its own.
         let run = match run {
-            RebuildRun::Failed(failure) if stop.is_cancelled() => {
-                tracing::info!(error = %failure.error, "the stopped history rebuild ended");
+            RebuildRun::Failed(_) if stop.is_cancelled() => {
+                tracing::info!("the stopped history rebuild ended");
                 RebuildRun::Interrupted
             }
             run => run,
@@ -765,7 +764,6 @@ impl HistoryRebuilder {
             RebuildRun::Failed(failure) => {
                 tracing::warn!(
                     reason = failure.reason.as_str(),
-                    error = %failure.error,
                     elapsed_s,
                     next_attempt_ms = next,
                     "history rebuild failed; the previous history stays published"
@@ -1232,18 +1230,18 @@ async fn read_live_source_rows_within(
             _ = session.finish() => {}
         }
     }
-    let error = match counted {
+    let reason = match counted {
         Ok(Ok(rows)) => return LiveSourceRows::Counted(rows),
-        Ok(Err(error)) => error.to_string(),
-        Err(_) => "the read ran out of time".to_owned(),
+        Ok(Err(_)) => "source_read_failed",
+        Err(_) => "timeout",
     };
     match estimate {
         Some(rows) => {
-            tracing::warn!(%error, rows, "source rows taken from the catalogue estimate: the exact count did not finish");
+            tracing::warn!(reason, rows, "source rows taken from the catalogue estimate: the exact count did not finish");
             LiveSourceRows::Estimated(rows)
         }
         None => {
-            tracing::warn!(%error, "could not read the source's rows for the free-space check");
+            tracing::warn!(reason, "could not read the source's rows for the free-space check");
             LiveSourceRows::Unknown
         }
     }

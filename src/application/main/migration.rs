@@ -462,7 +462,6 @@ async fn run_macos_migration_prepared(
     let fleet_still_present = tesatlas_hub::auth::credential_sign_in::credential_status(&store, &config.data_dir, current_epoch_ms()?)?.fleet_credentials.present;
     progress.advance_finalizing(3, 4);
     tracing::info!(
-        selected_car_id = car_id,
         projected_rows = report.projected_rows,
         fleet_tokens_preserved = fleet_still_present,
         "Source database history imported; source PostgreSQL was not written; no credential was read or changed"
@@ -554,10 +553,6 @@ async fn import_direct_migration_snapshot(
     progress: SourceDbMigrationProgressReporter,
 ) -> Result<(SourceDbImportReport, SourceDbImportSummary), Box<dyn std::error::Error>> {
     tracing::info!(
-        host = source.host(),
-        port = source.port(),
-        database = source.database_name(),
-        car_id,
         "starting source database read-only snapshot import"
     );
     let imported_at_ms = current_epoch_ms()?;
@@ -633,8 +628,8 @@ fn migration_progress_reporter(online_snapshot: bool) -> SourceDbMigrationProgre
         drop(previous);
         let stdout = std::io::stdout();
         let mut output = stdout.lock();
-        if let Err(error) = write_migration_progress_event(&mut output, &event) {
-            tracing::warn!(%error, "could not write source database migration progress");
+        if write_migration_progress_event(&mut output, &event).is_err() {
+            tracing::warn!("could not write source database migration progress");
         }
     })
 }

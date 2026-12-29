@@ -195,7 +195,7 @@ fn roots_at_or_below(drives: &[i64], head_drive: i64, charges: &[i64], head_char
 
 /// A refresh that keeps a fold says why and for how long: a rebuild that
 /// never publishes (a refusal, no room) leaves the published head served,
-/// and only this line shows it. Ids only, never row content.
+/// and only this line shows it.
 fn log_pending_fold(
     store: &LiveStore,
     vehicle_id: Uuid,
@@ -205,17 +205,15 @@ fn log_pending_fold(
 ) -> Result<(), LiveStoreError> {
     match store.rotation_requested(vehicle_id)? {
         Some(pending) => tracing::info!(
-            %vehicle_id,
             ?cause,
-            reason = pending.stored.as_str(),
-            roots = pending.roots.as_str(),
+            reason = pending.reason.map_or("unknown", |reason| reason.as_str()),
             pending_secs = pending.age_secs(now_ms),
             pauses_live_service = pending.pauses_live_service(),
             "live head fold pending"
         ),
         None => {
             let due = store.fold_due(vehicle_id, bound)?;
-            tracing::info!(%vehicle_id, ?cause, bound = ?due, "live head fold pending");
+            tracing::info!(?cause, bound = ?due, "live head fold pending");
         }
     }
     Ok(())
@@ -700,7 +698,6 @@ impl LiveOverlay {
         let tables_behind = !behind.is_empty();
         if tables_behind {
             tracing::info!(
-                %vehicle_id,
                 tables = ?behind,
                 "live sync does not carry these changed tables; a new head is needed"
             );

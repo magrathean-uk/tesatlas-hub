@@ -1281,7 +1281,13 @@ fn a_pausing_rotation_replaces_a_pending_one_that_does_not_pause() {
     let mut fx = Fx::new();
     let mut tomb = fx.mutation("drive", 2_500, json!({}));
     tomb.operation = "tombstone".into();
-    assert_eq!(fx.apply(&[tomb]), ApplyOutcome::NeedsRotation(RotationReason::Tombstone));
+    let log = crate::test_log_capture::during(|| {
+        assert_eq!(fx.apply(&[tomb]), ApplyOutcome::NeedsRotation(RotationReason::Tombstone));
+    });
+    let event = log.lines().find(|line| line.contains("live head fold requested")).expect("fold event");
+    assert!(event.contains("tombstone"));
+    assert!(!event.contains(&fx.vehicle.to_string()));
+    assert!(!event.contains("2500"));
     let first = fx.store.rotation_requested(fx.vehicle).unwrap().expect("pending");
     assert_eq!(first.reason, Some(RotationReason::Tombstone));
     assert_eq!(first.roots, "drives:2500");
