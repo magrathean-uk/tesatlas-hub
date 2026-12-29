@@ -1002,21 +1002,21 @@ const LEDGER: &[Pin] = &[
     },
     Pin {
         revision: 9,
-        sources: "2f36ce863c1a3bfc87b2febe9df33f0fe3eccb27337d2033241b6fe4b74a6806",
+        sources: "c401ba09aeeb41ec73bc6a5ee0d126c68a3ddba3ec2c9b8205db6c7e0266671a",
         decision: Decision::NoOutputChange(
-            "The 4.6 recorder schema has its own fingerprint. Its nullable capacity setting changes refresh checks but adds no field to a published row. Existing history uses its original source revision and the same projection.",
+            "Linux now compiles the recording reserve as a child module. Allocation, pressure thresholds and transaction writes stay the same. No projected row changes.",
         ),
     },
     Pin {
         revision: 9,
-        sources: "6b9cba202b7b00e560757a780554b8f601a67632c1c8c45264fd8fd851564cfb",
+        sources: "7a495d88b6c9089d3996a54b2d78cc286df46b2abf9a8b8042c5d05dcbc3aa4c",
         decision: Decision::NoOutputChange(
             "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
         ),
     },
     Pin {
         revision: 9,
-        sources: "8ec154a805394e05cd5fd9ea7cbb295d227a2019ffe07676fa7f3660d88b365e",
+        sources: "891a9cb1935f6befb38266a1518147be279e460bb672cefe48b0352bd7a7f18d",
         decision: Decision::NoOutputChange(
             "The fixture now checks a positive value in a setting outside the published rows. All Rust changes are confined to the synthetic tests and their discovery markers.",
         ),
@@ -1148,9 +1148,9 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
-    "defe75b1867e962afc4f64fef1856271bccdbdb9fdaa84698b3c5cf06406ec23",
-    "f6dfa52fe0c8ec12abf20006ba00631b2f4eb5424d551452f1a78a7ccd6aba03",
-    "9bcd48ff8a28fb5504a2ab6b1ed02ab60af15ff0d3ce02a0940ef828ba185135",
+    "707c04dbedc1798dcfc907f07c7c3b85ee4bce3994aacd54aea95ede290cafa2",
+    "fa869996660fbf1ef66363302626e40303b2a6f82df5152321b111ce470bec00",
+    "90bf254e659c2b9332bb80f5f0d101714c05fb669cd34b950809eb7e6165a310",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

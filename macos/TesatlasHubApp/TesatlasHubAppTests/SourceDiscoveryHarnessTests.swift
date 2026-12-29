@@ -115,6 +115,46 @@ final class SourceDiscoveryHarnessTests: XCTestCase {
         XCTAssertEqual(result.classification, .tooOld("4.1.1"))
         XCTAssertFalse(result.versionAdmitted)
     }
+    func testOCIVersionMetadataClassificationAndAdmission() throws {
+        let cases: [(String?, SourceVersionClassification, Bool, Bool)] = [
+            ("refs/tags/v4.6.0+build-12", .supported("4.6.0+build-12"), true, false),
+            ("v4.6.1+build.12-abc", .supported("4.6.1+build.12-abc"), true, false),
+            ("4.6.0", .supported("4.6.0"), true, false),
+            ("v4.6", .supported("4.6"), true, false),
+            ("4.5.9+build-12", .tooOld("4.5.9+build-12"), false, false),
+            ("4.5.9+bad_value", .tooOld("4.5.9"), false, false),
+            ("refs/tags/v4.5.9+build+12", .tooOld("4.5.9"), false, false),
+            ("4.5.9+", .tooOld("4.5.9"), false, false),
+            ("4.5.9+" + String(repeating: "a", count: 122), .tooOld("4.5.9+" + String(repeating: "a", count: 122)), false, false),
+            ("4.5.9+" + String(repeating: "a", count: 129), .tooOld("4.5.9"), false, false),
+            ("4.5.9-rc.1+bad_value", .unknown, true, true),
+            (String(repeating: "0", count: 129) + ".5.9+bad_value", .unknown, true, true),
+            ("4.6.0-rc.1+build-12", .unknown, true, true),
+            ("4.6.0+", .unknown, true, true),
+            ("4.6.0+build..12", .unknown, true, true),
+            ("4.6.0+build_12", .unknown, true, true),
+            ("4.6.0+build+12", .unknown, true, true),
+            ("4.+6.0", .unknown, true, true),
+            ("4.6.-1", .unknown, true, true),
+            ("4.6.0+" + String(repeating: "a", count: 129), .unknown, true, true),
+            ("999999999999999999999999.6.0", .unknown, true, true),
+            ("<no value>", .unknown, true, true),
+            (nil, .unknown, true, true)
+        ]
+        for (label, classification, admitted, acknowledgement) in cases {
+            let result = try checked(scenario(version: label))
+            XCTAssertEqual(result.status, 0)
+            XCTAssertEqual(result.classification, classification, "label: \(label ?? "nil")")
+            XCTAssertEqual(result.versionAdmitted, admitted, "label: \(label ?? "nil")")
+            XCTAssertEqual(result.acknowledgementRequired, acknowledgement, "label: \(label ?? "nil")")
+        }
+        XCTAssertEqual(SourceDiscovery.classifyVersion(ociVersion: nil), .unknown)
+        XCTAssertNil(try SourceDiscovery.admittedVersion(ociVersion: nil))
+        XCTAssertThrowsError(try SourceDiscovery.admittedVersion(ociVersion: "4.5.9+build-12")) { error in
+            guard case let HubActionError.commandFailed(message) = error else { return XCTFail("Expected commandFailed") }
+            XCTAssertEqual(message, HubL10n.text("hub.SourceServerImporter.747.2589", fallback: "Guided import requires source application release 4.6.0 or later."))
+        }
+    }
     func testMissingOCIRequiresAcknowledgement() throws {
         let result = try checked(scenario(version: nil))
         XCTAssertEqual(result.classification, .unknown)
