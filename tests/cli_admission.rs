@@ -1975,16 +1975,17 @@ fn explicit_healthcheck_leaves_moved_config_alone() {
 #[test]
 fn source_check_json_stays_on_stdout_with_logging() {
     let hub = Hub::new();
-    let password = hub.secret("password");
-    fs::write(&password, b"fixture-password").expect("password fixture");
+    let car_id = "32749";
+    let password = hub.secret("synthetic-password-path-marker");
+    fs::write(&password, b"synthetic-password-value-marker").expect("password fixture");
     fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).expect("password mode");
     // This listener drops each connection without reading or replying.
     let recorder = CountingEndpoint::spawn();
     let address = recorder.address.strip_prefix("http://").expect("loopback address");
-    let source = format!("postgresql://reader@{address}/sourcedb");
+    let source = format!("postgresql://synthetic_reader_marker@{address}/synthetic_database_marker");
     for level in [None, Some("info"), Some("off")] {
         let arguments = [
-            "source-check", "--source", &source, "--car-id", "7", "--postgres-password-file", &password,
+            "source-check", "--source", &source, "--car-id", car_id, "--postgres-password-file", &password,
             "--accept-schema-evidence",
         ];
         let mut command = hub.command_at(&hub.path("config.toml"), &arguments, &[]);
@@ -1994,12 +1995,21 @@ fn source_check_json_stays_on_stdout_with_logging() {
         assert_eq!(output.status.code(), Some(1));
         let report: serde_json::Value =
             serde_json::from_slice(&output.stdout).expect("one JSON document on stdout");
-        assert_eq!(report["selectedCarId"], 7);
+        assert_eq!(report["selectedCarId"], 32749);
         assert_eq!(report["status"], "unavailable");
         assert_eq!(report["reasonCode"], "source_unavailable");
         let diagnostic = stderr(&output);
         assert_eq!(diagnostic.contains("read-only compatibility check"), level == Some("info"));
         assert!(!diagnostic.contains("is deprecated"));
+        // Compare complete fields so a timestamp or loopback port cannot match the ID.
+        assert!(
+            !diagnostic.split_whitespace().flat_map(|part| part.split('='))
+                .any(|part| part.trim_matches(|c: char| !c.is_ascii_digit()) == car_id),
+            "selected car ID leaked on stderr: {diagnostic}"
+        );
+        for private in ["synthetic_reader_marker", "synthetic_database_marker", "synthetic-password-path-marker", "synthetic-password-value-marker"] {
+            assert!(!diagnostic.contains(private), "private marker leaked on stderr: {private}");
+        }
     }
     assert!(!hub.data().exists());
     assert_eq!(hub.endpoint.connections(), 0);

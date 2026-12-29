@@ -226,7 +226,7 @@ fn source_check_success_report(
         "openSessions":snapshot.open_sessions,"selectedCarCounts":snapshot.selected_car_counts,
         "sourceTotals":snapshot.source_totals,"sourceNeverMutated":true,
         "credentialScope":"history-only","credentialsInspected":false,
-        "applicationVersionStatus":if history_only {"unknown"} else {"operator-acknowledged"},
+        "applicationVersionStatus":if !history_only && accept_schema_evidence {"operator-acknowledged"} else {"unknown"},
         "versionEvidence":"database_schema_only","schemaEvidence":"v4_6_compatible_schema",
         "versionAcknowledged":accept_schema_evidence,"guidance":guidance,
         "sourceSchemaRecognised":true,"schemaSetLabel":schema_set_label(snapshot.schema.pinned_migration_set_sha256)
@@ -362,6 +362,15 @@ fn source_check_failure_details(
 }
 
 #[cfg(unix)]
+fn source_check_confirmation_error(history_only: bool) -> &'static str {
+    if history_only {
+        "schema-only history acknowledgement required; see JSON report"
+    } else {
+        "source application version confirmation required; see JSON report"
+    }
+}
+
+#[cfg(unix)]
 async fn run_source_check(
     source_url: &str,
     car_id: i64,
@@ -431,10 +440,7 @@ async fn run_source_check(
             if accept_schema_evidence {
                 Ok(())
             } else {
-                Err(std::io::Error::other(
-                    "source application version confirmation required; see JSON report",
-                )
-                .into())
+                Err(std::io::Error::other(source_check_confirmation_error(history_only)).into())
             }
         }
         Err(error) => {

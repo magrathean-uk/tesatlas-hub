@@ -10,7 +10,8 @@ enum it reads. This page records each review. The admission rules are in
 
 | Fact | Value |
 |---|---|
-| Source application release | v4.6.0, annotated tag peeled revision `accf75e5c9353f7a851e6cd1951e3abc841208c7` |
+| Source application release | `v4.6.0` |
+| Annotated tag peeled revision | `accf75e5c9353f7a851e6cd1951e3abc841208c7` |
 | Newest migration | `20261208120000` |
 | Migration count | 109 |
 | Migration set SHA-256 | `0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe` |
@@ -43,11 +44,65 @@ The other relevant codes are `v4_6_version_unconfirmed` and
 `v4_6_schema_acknowledgement_required`. Only the current reviewed set is
 admitted for new reads.
 
+The command-line `source-check` reads history only, even on a Hub that can
+record. Its `versionAcknowledged` field records whether the user accepted
+schema evidence. Its `applicationVersionStatus` stays `unknown` because
+the database cannot identify the running application release.
+
 Mac setup also checks that `schemaSetLabel` is `0861c6d541fd`, the first twelve
 hexadecimal digits of the migration set digest. This keeps the setup report
 consistent with the Hub. The reader still checks the full set at import.
 
 ## Review the next release
+
+To check whether a review is due, find the latest stable release tag in the
+source application's public release metadata. From the repository root, pass
+that tag to this opt-in local check. Replace the example value with the tag you found.
+
+```sh
+SOURCE_RELEASE_TAG=v4.6.0 cargo test --locked --lib latest_stable_release_requires_compatibility_review -- --ignored
+```
+
+The one selected test passes for the reviewed release. A different release needs
+review even when it shares the schema. A missing or mismatched tag fails with
+guidance. This tag-only check cannot detect a tag that now points to a different
+commit. If public tag metadata provides the fully peeled commit, also set
+`SOURCE_RELEASE_REVISION` to its full 40-character commit ID alongside the tag
+in the same invocation. For an annotated tag, follow tag objects until reaching
+the commit. A tag object has its own ID. A missing tag or a blank,
+malformed or different supplied revision fails the check. The comparison uses
+the reviewed pin. It does not fetch or authenticate metadata, inspect source
+code, prove schema compatibility or change admission.
+
+For a local metadata lookup, use an authenticated GitHub CLI. Set
+`SOURCE_PUBLIC_OWNER` and `SOURCE_PUBLIC_REPOSITORY` in the environment to the
+public owner and repository name. Run this from the repository root.
+
+```bash
+bash <<'BASH'
+unset SOURCE_RELEASE_TAG SOURCE_RELEASE_REVISION
+[[ -n ${SOURCE_PUBLIC_OWNER:-} && -n ${SOURCE_PUBLIC_REPOSITORY:-} ]] || exit 1
+pair=$(gh api --hostname github.com graphql \
+  -f owner="$SOURCE_PUBLIC_OWNER" -f repo="$SOURCE_PUBLIC_REPOSITORY" \
+  -f query='query SourceRelease($owner:String!, $repo:String!) {
+    repository(owner:$owner, name:$repo) {
+      latestRelease { isDraft isPrerelease tagName tagCommit { oid } }
+    }
+  }' --jq '
+  .data.repository.latestRelease
+  | select(.isDraft == false and .isPrerelease == false
+    and (.tagName | type == "string") and (.tagCommit.oid | type == "string"))
+  | "\(.tagName):\(.tagCommit.oid)"') || exit 1
+[[ $pair =~ ^(v[0-9]+[.][0-9]+[.][0-9]+):([0-9a-f]{40})$ ]] || exit 1
+SOURCE_RELEASE_TAG=${BASH_REMATCH[1]} SOURCE_RELEASE_REVISION=${BASH_REMATCH[2]} \
+  cargo test --locked --lib latest_stable_release_requires_compatibility_review -- --ignored
+BASH
+```
+
+Count one selected test in the output. A pass means the fetched stable tag and
+commit match the reviewed pin. A failed lookup or invalid metadata stops the
+isolated shell before the test. The manual tag-only command above needs no
+network access.
 
 1. Check the latest stable release and the exact release tag using public
    release metadata. Resolve an annotated tag to its commit and record both.

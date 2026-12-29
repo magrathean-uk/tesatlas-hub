@@ -64,19 +64,13 @@ fn synthetic_source_check_snapshot() -> SourceDbCheckSnapshot {
 #[test]
 fn source_check_reports_neutral_keys_and_schema_recognised() {
     let actual = source_check_success_report(42, &synthetic_source_check_snapshot(), true, true);
-    let mut expected: serde_json::Value = serde_json::from_str(include_str!(
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
         "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-recognised.json"
     ))
     .unwrap();
-    // The report no longer carries the source-token keys (M02-T02): the
-    // check never inspects them and says so. The shared app fixture still
-    // holds them as nulls until the app side drops them.
-    let object = expected.as_object_mut().unwrap();
     for key in ["legacyTokenPair", "sourceTokensRelationPresent"] {
-        assert!(object.remove(key).is_some_and(|value| value.is_null()), "{key}");
         assert!(actual.get(key).is_none(), "{key}");
     }
-    object.insert("credentialsInspected".to_owned(), serde_json::json!(false));
     assert_eq!(actual, expected);
     assert_eq!(actual["sourceSchemaRecognised"], true);
     assert_eq!(actual["schemaSetLabel"], "0861c6d541fd");
@@ -91,6 +85,37 @@ fn source_check_reports_neutral_keys_and_schema_recognised() {
     assert_eq!(pending["status"], "confirmation_required");
     assert_eq!(pending["sourceSchemaRecognised"], true);
     assert_eq!(pending["schemaSetLabel"], "0861c6d541fd");
+}
+
+#[test]
+fn source_check_acknowledgement_reports_are_consistent_in_both_modes() {
+    let snapshot = synthetic_source_check_snapshot();
+    let reference = source_check_success_report(42, &snapshot, false, false);
+    for (history_only, accept, status, reason, version_status) in [
+        (false, false, "confirmation_required", "v4_6_version_unconfirmed", "unknown"),
+        (false, true, "compatible", "v4_6_compatible_schema", "operator-acknowledged"),
+        (true, false, "confirmation_required", "v4_6_schema_acknowledgement_required", "unknown"),
+        (true, true, "compatible", "v4_6_compatible_schema", "unknown"),
+    ] {
+        let report = source_check_success_report(42, &snapshot, history_only, accept);
+        assert_eq!(report.as_object().unwrap().keys().collect::<Vec<_>>(),
+            reference.as_object().unwrap().keys().collect::<Vec<_>>());
+        assert_eq!(report["status"], status);
+        assert_eq!(report["reasonCode"], reason);
+        assert_eq!(report["applicationVersionStatus"], version_status);
+        assert_eq!(report["versionAcknowledged"], accept);
+        assert_eq!(report["versionEvidence"], "database_schema_only");
+        assert_eq!(report["schemaEvidence"], "v4_6_compatible_schema");
+        assert_eq!(report["sourceSchemaRecognised"], true);
+    }
+}
+
+#[test]
+fn source_check_confirmation_error_matches_the_mode() {
+    assert_eq!(source_check_confirmation_error(true),
+        "schema-only history acknowledgement required; see JSON report");
+    assert_eq!(source_check_confirmation_error(false),
+        "source application version confirmation required; see JSON report");
 }
 
 #[test]

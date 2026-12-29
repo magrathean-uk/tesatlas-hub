@@ -46,6 +46,8 @@ for constant, table in tables.items():
         )
         for name, nullable, sql_type in columns
     ]
+    if table == "car_settings":
+        fields.append('    CHECK ("usable_kwh_new" > 0)')
     print(f'CREATE TABLE public."{table}" (\n' + ",\n".join(fields) + "\n);")
 
 migrations = schema_tests.split("const PINNED_MIGRATION_VERSIONS:", 1)[1].split("];", 1)[0]

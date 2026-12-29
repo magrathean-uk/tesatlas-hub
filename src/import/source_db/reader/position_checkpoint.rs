@@ -1059,8 +1059,8 @@ pub(crate) async fn read_source_db_position_checkpoint(
     // refresh takes the full path.
     match read_source_db_refresh_basis(lease, source, password, selected_car_id, limits, schema_fingerprint).await {
         Ok(basis) => checkpoint.basis = Some(basis),
-        Err(error) => {
-            tracing::warn!(%error, "refresh basis unavailable; the next refresh reads the whole history");
+        Err(_) => {
+            tracing::warn!("refresh basis unavailable; the next refresh reads the whole history");
         }
     }
     Ok(checkpoint)
@@ -2680,6 +2680,20 @@ async fn read_enum_fixture(client: &Client) -> SourceDbPositionCheckpoint {
 async fn recorder_46_checkpoint_tracks_schema_and_unpublished_setting() {
     let (client, owner, connections) = connect_enum_fixture().await;
     let limits = SourceDbReadLimits::default();
+
+    // Each statement runs separately so a rejected value does not abort a transaction.
+    for value in ["NULL", "73.50"] {
+        let sql = format!("UPDATE public.car_settings SET usable_kwh_new = {value} WHERE id = 101");
+        assert_eq!(owner.execute(&sql, &[]).await.unwrap(), 1);
+    }
+    for value in ["0", "-1"] {
+        let sql = format!("UPDATE public.car_settings SET usable_kwh_new = {value} WHERE id = 101");
+        let error = owner.execute(&sql, &[]).await.unwrap_err();
+        assert_eq!(error.code(), Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION));
+    }
+    assert_eq!(owner.execute(
+        "UPDATE public.car_settings SET usable_kwh_new = NULL WHERE id = 101", &[],
+    ).await.unwrap(), 1);
 
     // Recreate the fingerprint the previous release recorded from this same
     // catalogue, before its one new migration and column existed.

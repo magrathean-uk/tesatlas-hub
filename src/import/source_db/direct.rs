@@ -358,7 +358,6 @@ where
         }
         progress.report(SourceDbMigrationPhase::Counting, 0, total_rows);
         tracing::info!(
-            selected_car_id,
             total_rows,
             duration_ms = elapsed_millis(source_count_started),
             "counted source database migration source rows"
@@ -402,8 +401,8 @@ where
             .await
             {
                 Ok(checkpoint) => Some(checkpoint),
-                Err(error) => {
-                    tracing::warn!(%error, "position checkpoint unavailable for this history import");
+                Err(_) => {
+                    tracing::warn!("position checkpoint unavailable; reading all positions for this history import");
                     None
                 }
             }
@@ -477,7 +476,6 @@ where
                         SourceDbDirectError::Fragment(SourceDbFragmentError::TooManyFragments),
                     )?;
                     tracing::warn!(
-                        selected_car_id,
                         previous_max_rows_per_fragment = fragment_limits.max_rows_per_fragment,
                         next_max_rows_per_fragment = next.max_rows_per_fragment,
                         previous_max_projected_json_bytes =
@@ -516,7 +514,6 @@ where
         capture.physical_stage = physical_stage;
         capture.position_checkpoint = position_checkpoint;
         tracing::info!(
-            selected_car_id,
             duration_ms = elapsed_millis(capture_started),
             "finished source database direct capture"
         );
@@ -557,7 +554,6 @@ async fn write_direct_full_snapshot_once(
     progress.report(SourceDbMigrationPhase::Metadata, 0, total_rows);
     let metadata_started = Instant::now();
     tracing::debug!(
-        snapshot_id = %snapshot_id,
         direct_retained_row_units = retention.retained_row_units,
         related_position_cache_ids = retention.related_position_cache_ids,
         "admitted bounded direct source database retention"
@@ -636,7 +632,6 @@ async fn write_direct_full_snapshot_once(
         total_rows,
     );
     tracing::info!(
-        selected_car_id,
         address_rows = source_counts.addresses,
         geofence_rows = source_counts.geofences,
         duration_ms = elapsed_millis(metadata_started),
@@ -659,10 +654,7 @@ async fn write_direct_full_snapshot_once(
             return Err(error.into());
         }
     };
-    tracing::debug!(
-        snapshot_id = %snapshot_id,
-        "capturing source database snapshot"
-    );
+    tracing::debug!("capturing source database snapshot");
     let result = write_from_session(
         lane.client(),
         selected_car_id,
@@ -1294,7 +1286,6 @@ async fn write_from_session(
     )
     .await?;
     tracing::info!(
-        selected_car_id,
         related_position_rows = related_positions.len(),
         duration_ms = elapsed_millis(related_positions_started),
         "prefetched source database related positions"
@@ -2051,7 +2042,6 @@ async fn write_positions(
     );
     let phase_started = Instant::now();
     tracing::info!(
-        selected_car_id,
         "starting source database position history capture"
     );
     let mut accept = |position: SourceDbPosition| -> Result<(), SourceDbDirectError> {
@@ -2081,7 +2071,6 @@ async fn write_positions(
                 progress_total_rows,
             );
             tracing::info!(
-                selected_car_id,
                 source_position_rows,
                 projected_positions = report.projected_positions,
                 "staging source database position history"
@@ -2175,7 +2164,6 @@ async fn write_positions(
         )
         .await?;
         tracing::info!(
-            selected_car_id,
             "Source database position history stream opened"
         );
         while let Some(row) = within_source_reply_deadline(reply_deadline, rows.next_row()).await? {
@@ -2195,7 +2183,6 @@ async fn write_positions(
         progress_total_rows,
     );
     tracing::info!(
-        selected_car_id,
         source_position_rows,
         projected_positions = report.projected_positions,
         duration_ms = elapsed_millis(phase_started),
@@ -2442,7 +2429,6 @@ async fn write_charges(
         progress_total_rows,
     );
     tracing::info!(
-        selected_car_id,
         source_charge_rows = charge_rows,
         projected_charge_samples = report.projected_charge_samples,
         duration_ms = elapsed_millis(phase_started),

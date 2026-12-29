@@ -1289,7 +1289,7 @@ async fn native_complete_corpus_direct_import_projects_every_kind_when_configure
 }
 
 #[tokio::test]
-#[ignore = "needs an explicitly configured read-only PostgreSQL source and expected aggregate counts"]
+#[ignore = "needs the disposable PostgreSQL fixture with a broken drive or an explicitly configured read-only source and expected aggregate counts"]
 async fn broken_drive_native_import_preserves_all_positions_when_configured() {
     let (source, password) = configured_native_postgres_source().expect("configured source");
     let expected = |name| {
