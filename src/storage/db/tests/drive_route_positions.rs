@@ -188,6 +188,59 @@ fn drives_missing_a_route_are_listed_newest_first() {
     assert!(matches!(store.drive_ids_missing_route(Uuid::nil(), 2), Err(StoreError::NilVehicleId)));
 }
 
+/// A drive over the backfill's limit gives way to every other drive, however
+/// many there are, and stays pending. Only then is the one that has waited
+/// longest offered again, and only when asked for.
+#[test]
+fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
+    let (temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4, 5]);
+    let next = |store: &HubStore, limit, recheck| store.next_drive_routes_to_read(vehicle, limit, recheck).unwrap();
+    assert_eq!(next(&store, 2, true), [5, 4]);
+    store.clone().defer_oversized_route(vehicle, 5);
+    store.defer_oversized_route(vehicle, 3);
+    assert_eq!(next(&store, 2, true), [4, 2], "the limit counts the drives that are offered");
+    assert_eq!(store.drive_ids_missing_route(vehicle, 10).unwrap(), [5, 4, 3, 2, 1], "none is forgotten");
+    assert!(store.drive_route_backfill_pending(vehicle).unwrap());
+
+    let route = |id| (id, vec![route_position(id * 10, id, 1_000)]);
+    route_put(&store, vehicle, &[route(4), route(2), route(1)], true);
+    assert!(next(&store, 10, false).is_empty());
+    assert_eq!(next(&store, 10, true), [5], "one alone");
+    store.defer_oversized_route(vehicle, 5);
+    assert_eq!(next(&store, 10, true), [3], "each has its turn");
+    // Another path stored it meanwhile.
+    route_put(&store, vehicle, &[route(3)], true);
+    assert_eq!(next(&store, 10, true), [5]);
+    // A new drive goes first again.
+    store.open().unwrap()
+        .execute(
+            "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, 6, 1, ?2)",
+            params![vehicle.to_string(), public_history_drive_json(6, 1_000, Some(9_000))],
+        )
+        .unwrap();
+    assert_eq!(next(&store, 10, true), [6]);
+
+    drop(store);
+    let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
+    assert_eq!(next(&reopened, 10, true), [6, 5], "a restart reads each of them once more");
+}
+
+/// A drive whose corrected route was stored is not oversized any more: if a
+/// rebuild then discards that route, the drive is read in its ordinary place.
+#[test]
+fn a_drive_whose_route_was_stored_is_no_longer_left_for_last() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4]);
+    let next = || store.next_drive_routes_to_read(vehicle, 10, true).unwrap();
+    store.defer_oversized_route(vehicle, 4);
+    store.defer_oversized_route(vehicle, 3);
+    assert_eq!(next(), [2, 1]);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    assert_eq!(store.commit_drive_routes(&gate, vehicle, &[(4, vec![route_position(40, 4, 1_000)])]).unwrap(), 1);
+    assert_eq!(next(), [2, 1], "the other one still waits");
+    assert_eq!(store.discard_drive_routes(&gate, vehicle, &[4]).unwrap(), 1);
+    assert_eq!(next(), [4, 2, 1]);
+}
+
 #[test]
 fn the_route_table_is_created_once_and_survives_a_reopen() {
     let temporary = crate::private_tempdir().expect("temporary store");
@@ -357,4 +410,97 @@ fn a_backfill_brings_routes_beside_the_seam() {
     put_metadata_in(&connection, ALWAYS_ON_RECORDER_KEY, "3000000").unwrap();
     assert!(matches!(page(1000), Err(StoreError::DriveRoutePending)));
     assert_eq!(store.drive_route_wait(vehicle_id, 1000).unwrap(), DriveRouteWait::Recording);
+}
+
+/// An ordinary migration saves no refresh checkpoint. The inventory of the
+/// import, in its current form or the one older catalogues hold, still names
+/// the drives whose positions are missing here. Everything else that has no
+/// position stays an empty page.
+#[test]
+fn an_imported_drive_without_a_checkpoint_never_answers_an_empty_page() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    for older_catalogue in [false, true] {
+        let temporary = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temporary.path()).unwrap();
+        let drives = [(1, 100_000), (2, 200_000), (3, 300_000), (4, 400_000)]
+            .map(|(id, start)| seam_drive(id, 10, start, start + 50_000));
+        let (vehicle, _, car, _) = direct_materialised_base(&store, &drives);
+        let vehicle_id = vehicle.vehicle_id;
+        let key = vehicle_id.to_string();
+        let connection = store.open().unwrap();
+        // The shared base names a kind of its own; an import registers this one.
+        connection.execute("UPDATE sources SET source_kind = ?1", [IMPORT_SOURCE_KIND]).unwrap();
+        if older_catalogue {
+            let heads = crate::db::import_table_names::import_projection_state_heads_table!();
+            let rows = crate::db::import_table_names::import_projection_state_rows_table!();
+            let older_heads = crate::db::import_table_names::import_projection_heads_table!();
+            let older_rows = crate::db::import_table_names::import_projection_rows_table!();
+            connection
+                .execute_batch(&format!(
+                    "DELETE FROM {older_heads};
+                     INSERT INTO {older_heads}(vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
+                     SELECT vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence FROM {heads};
+                     INSERT INTO {older_rows}(vehicle_id, entity, entity_id)
+                     SELECT vehicle_id, 'drive', entity_id FROM {rows} WHERE entity_ordinal = 1;
+                     DELETE FROM {heads};"
+                ))
+                .unwrap();
+            let left: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {rows}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(left, 0, "only the older inventory is left");
+        }
+        assert_eq!(metadata_value_in(&connection, &history_position_checkpoint_key(vehicle_id)).unwrap(), None);
+        // No import lists this one.
+        seam_hub_drive(&store, &vehicle, &seam_drive(20, car.id, 600_000, 650_000));
+        // The Hub holds a position of its own for drive 2.
+        connection
+            .execute(
+                "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+                 VALUES (?1, 50, 2, ?2, ?3)",
+                params![key, car.id, public_history_position_json(50, 2, 210_000)],
+            )
+            .unwrap();
+
+        let window = |drive, from, to, after| {
+            store
+                .public_drive_positions_page(vehicle_id, drive, from, to, after, 10)
+                .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
+        };
+        let page = |drive| window(drive, 0, i64::MAX, None);
+        for drive in [1, 3, 4] {
+            assert!(matches!(page(drive), Err(StoreError::DriveRoutePending)), "drive {drive}, {older_catalogue}");
+            assert_eq!(store.drive_route_wait(vehicle_id, drive).unwrap(), DriveRouteWait::Source);
+        }
+        assert!(matches!(window(1, 1, 2, None), Err(StoreError::DriveRoutePending)), "a filter does not hide it");
+        assert_eq!(page(2).unwrap(), [50]);
+        assert!(window(2, 1, 2, None).unwrap().is_empty(), "outside a collected drive's positions");
+        assert!(page(20).unwrap().is_empty());
+
+        // The next read after a backfill has the route, an empty one included.
+        let gate = store.try_acquire_publication_gate().unwrap();
+        let routes = [(1, vec![route_position(60, 1, 110_000)]), (3, Vec::new())];
+        assert_eq!(store.commit_drive_routes(&gate, vehicle_id, &routes).unwrap(), 2);
+        assert_eq!(page(1).unwrap(), [60]);
+        assert!(window(1, 0, i64::MAX, Some((110_000, 60))).unwrap().is_empty(), "past the last point");
+        assert!(page(3).unwrap().is_empty(), "a route without positions is a complete one");
+
+        // The other two explanations do not need a checkpoint either.
+        seam_hub_drive(&store, &vehicle, &seam_drive(HUB_ID_BASE, car.id, 700_000, 750_000));
+        assert!(page(HUB_ID_BASE).unwrap().is_empty(), "a drive the Hub recorded without a position");
+        seam_window(&store, 1, 700_000, Some(800_000));
+        connection
+            .execute(
+                "INSERT INTO import_seam_links(vehicle_id, entity, loser_id, winner_id, decided_seq)
+                 VALUES (?1, 'drive', 4, ?2, 1)",
+                params![key, HUB_ID_BASE],
+            )
+            .unwrap();
+        assert!(matches!(page(4), Err(StoreError::DriveRoutePending)));
+        assert_eq!(store.drive_route_wait(vehicle_id, 4).unwrap(), DriveRouteWait::Merged);
+        put_metadata_in(&connection, ALWAYS_ON_RECORDER_KEY, "3000000").unwrap();
+        assert!(matches!(page(4), Err(StoreError::DriveRoutePending)));
+        assert_eq!(store.drive_route_wait(vehicle_id, 4).unwrap(), DriveRouteWait::Recording);
+    }
 }

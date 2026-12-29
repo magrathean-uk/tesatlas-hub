@@ -48,6 +48,67 @@ const OWN_RANGE_HEAD_DRIVE_SQL: &str = "
            end_position_id = 200000099, end_km = 501.0, distance = 1.0, duration_min = 17
      WHERE id = 2000000";
 
+/// A fresh head includes the standalone endpoint, although the open charge
+/// that shares it is withheld. An update must reach the same result by a
+/// fold when the drive-scoped live read cannot supply that endpoint.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn stationary_drive_endpoint_shared_with_open_charge_matches_fresh_head_after_fold() {
+    use crate::runtime::{
+        history_rebuild::FoldCause,
+        live_overlay::{CatchUp, LiveOverlay, RecorderRoutes},
+    };
+    let fixture = Box::pin(view_fixture("live-shared-endpoint")).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    let (drive, process, endpoint) = (3_000_001_i64, 3_100_001_i64, 300_015_000_i64);
+    fixture.change("closed drive and open charge", &format!(
+        "{};
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+             VALUES ({endpoint}, 101, NULL, '2026-12-02 11:01:00', -38.25, -15.25, 230.0);
+         UPDATE public.drives SET end_position_id = {endpoint} WHERE id = {drive};
+         UPDATE public.charging_processes SET position_id = {endpoint}, end_date = NULL WHERE id = {process}",
+        live_trial_sql(1, 3)
+    )).await;
+
+    let fresh = Box::pin(fresh_publication_rows(&fixture)).await;
+    let drive_key = ("drives".to_owned(), drive);
+    let endpoint_key = ("positions".to_owned(), endpoint);
+    assert!(fresh.contains_key(&drive_key) && fresh.contains_key(&endpoint_key), "bootstrap keeps the drive and its endpoint");
+    assert!(!fresh.contains_key(&("charging_processes".to_owned(), process)), "bootstrap withholds the open charge");
+
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "the incomplete live root folds");
+    assert!(!overlay.live_rows(fixture.vehicle).iter().any(|row| row.table == "drives" && row.id == drive));
+    drop(overlay);
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("restart overlay");
+    let repeated = overlay.catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &routes, epoch_ms_now()).await.expect("retry");
+    assert_eq!(repeated, CatchUp::Fold(FoldCause::UnpublishableChange), "restart and retry retain the fold");
+
+    Box::pin(full_import_now(&fixture)).await;
+    let admission = fixture.store.pending_physical_v3_control_admission_for_vehicle(fixture.vehicle).unwrap().unwrap();
+    let binding = crate::hub_pack::ProjectionBinding {
+        installation_id: admission.installation_id,
+        account_id: admission.account_id,
+        vehicle_id: admission.vehicle_id,
+        generation: admission.manifest.generation,
+        selected_car_id: admission.selected_car_id,
+    };
+    for (table, id, key) in [("drives", drive, drive_key), ("positions", endpoint, endpoint_key)] {
+        let rows = crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), table).unwrap();
+        assert_eq!(rows.iter().find(|row| row.id == id).map(|row| row.digest()), fresh.get(&key).copied(), "{table} matches fresh capture");
+        if table == "drives" {
+            assert_eq!(rows.iter().find(|row| row.id == id).and_then(|row| row.int("end_position_id")), Some(endpoint));
+        } else {
+            assert_eq!(rows.iter().find(|row| row.id == id).and_then(|row| row.int("drive_id")), None);
+        }
+    }
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "the folded head serves: {carried:?}");
+}
+
 /// Review H-4: an append whose first rows share a source checkpoint range
 /// with a head drive's last position and a head charge's last sample. The
 /// refresh re-reads those head sessions and writes them unchanged; the

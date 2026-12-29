@@ -196,11 +196,14 @@ so keep them as you would keep a backup password.
 
 | Command | Purpose |
 |---|---|
-| `source-check` | Read-only source application compatibility and inventory check. |
+| `source-check` | Read-only source application compatibility and inventory check. Prints one JSON document on standard output. Logs are quiet by default. Set `RUST_LOG` to send logs to standard error. |
 | `migrate` | Import history from a read-only source connection. |
 | `take-over-source-token` | [Transfer the stored login](../releases/migration.md#command-line-take-over) after importing history and stopping the source application. |
 | `observation-watermark` | Capture a durable cutover watermark. |
 | `verify-observation` | Prove a newer observation was committed. |
+
+When standard output and standard error are combined, requested log lines and
+refusal diagnostics share that stream with the `source-check` report.
 
 `take-over-source-token` uses the source application's database role. For a
 remote source, use `?sslmode=verify-full` on the `--source` URL or forward

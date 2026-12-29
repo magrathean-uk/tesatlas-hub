@@ -454,7 +454,7 @@ pub(crate) struct LifecycleCommitCounts {
 
 /// Statistics of one paged read of stored open children (C1 R88): the number
 /// of pages that held at least one row and the largest page. A closing commit
-/// and the collector's count report them so the bound can be tested. The empty
+/// reports them so the bound can be tested. The empty
 /// read that ends a parent whose last page was exactly full is not a page.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClosePageStats {
@@ -549,49 +549,6 @@ fn drain_open_child_pages(
         }
         for (id, json) in &page {
             visit(*id, json)?;
-        }
-        if !full {
-            return Ok(());
-        }
-    }
-}
-
-/// Read the ids only of the stored children of one parent, page by page, into
-/// `ids` (C1 R88, the collector's count).
-fn collect_open_child_ids(
-    connection: &rusqlite::Connection,
-    vehicle_key: &str,
-    kind: OpenChildKind,
-    parent_id: i64,
-    page_rows: usize,
-    ids: &mut std::collections::HashSet<i64>,
-    stats: &mut ClosePageStats,
-) -> Result<(), StoreError> {
-    let limit = i64::try_from(page_rows.max(1)).unwrap_or(i64::MAX);
-    let mut statement = connection
-        .prepare(
-            "SELECT source_row_id FROM lifecycle_open_rows
-             WHERE vehicle_id = ?1 AND domain = ?2
-               AND parent_source_row_id = ?3 AND source_row_id > ?4
-             ORDER BY source_row_id
-             LIMIT ?5",
-        )
-        .map_err(StoreError::Query)?;
-    let mut after = i64::MIN;
-    loop {
-        let page = statement
-            .query_map(
-                params![vehicle_key, kind.domain(), parent_id, after, limit],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(StoreError::Query)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StoreError::Query)?;
-        stats.record(page.len());
-        let full = page.len() as i64 >= limit;
-        for id in &page {
-            ids.insert(*id);
-            after = *id;
         }
         if !full {
             return Ok(());
