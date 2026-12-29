@@ -110,3 +110,5 @@ mod frozen_base;
 mod drive_repair;
 #[path = "tests/upgrade_start_checks.rs"]
 mod upgrade_start_checks;
+#[path = "tests/stored_route_check.rs"]
+mod stored_route_check;

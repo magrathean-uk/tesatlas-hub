@@ -1126,6 +1126,13 @@ const LEDGER: &[Pin] = &[
             "Verify capture identity, version bounds and the pinned import revision before folding an earlier capture. Preserve interruption recovery after publication. No change to projected rows or the wire format.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "9571a9001ddeddf205b2edec655c9668798f58083c085ad30d5ada47785c22ae",
+        decision: Decision::NoOutputChange(
+            "An import without a source checkpoint compares the stored drive routes with the positions it captured and drops those that differ in its own commit. The routes serve the public position pages and the track exports, so a dropped one leaves that track partly held or not held. The rows read from the recorder and their packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1271,6 +1278,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "281d5f95f430776aa827c161b2e4c3431eb15a9c7f643a68aa3519da705d464e",
     "6c1554ce0719a1dd97446fd115eb86d98e84d11fba6aaeb618a16e1dcf1bb65d",
     "8032343bae20a45a63d6f561d802b9bc438619cdff22107589c2bde741f2fd7c",
+    "3f706402ad3b6946ccc6ff5d3db76024106aa66d65a23b1ae822eb2acad8a559",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

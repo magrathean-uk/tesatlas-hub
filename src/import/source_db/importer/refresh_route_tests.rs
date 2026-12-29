@@ -840,3 +840,200 @@ async fn a_corrected_drive_stored_by_the_refresh_is_no_longer_left_for_last() {
     assert!(dropped.contains(&drive) && dropped.len() > 1, "{dropped:?}");
     assert_eq!(fixture.store.next_drive_routes_to_read(fixture.vehicle, u32::MAX, true).unwrap(), dropped);
 }
+
+const CORRECT_1101: &str = "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1302";
+
+impl ViewFixture {
+    fn request_for(&self, car: i64) -> SourceDbImportRequest {
+        SourceDbImportRequest { scope: SourceDbImportScope::Selected(car), ..self.request.clone() }
+    }
+
+    /// The snapshot import `migrate` runs on an installation that is not
+    /// history-only: it keeps no source checkpoint.
+    async fn ordinary_import(&self, car: i64) -> Result<SourceDbSelectedImportReport, SourceDbImportError> {
+        let source = ReadOnlySource::parse(
+            &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+        )
+        .expect("credential-free fixture source");
+        assert!(!source.verifies_history_role());
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &self.store, &source, &self.password, &self.cursor_key, &self.request_for(car),
+            view_import_limits(), Default::default(),
+        )
+        .await
+    }
+
+    /// Car 202 beside car 101, with its route.
+    async fn second_car(&self) -> Uuid {
+        let request = self.request_for(202);
+        let vehicle = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &self.store, &self.source, &self.password, &self.cursor_key, &request,
+            view_import_limits(), Default::default(),
+        )
+        .await
+        .expect("second car")
+        .import
+        .vehicle_id;
+        let written = backfill_drive_routes(
+            &self.store, &self.source, &self.password, &request, vehicle, view_refresh_limits(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(written, 1, "car 202 has one closed drive");
+        vehicle
+    }
+
+    /// The start of a new process: every pending publication is resolved.
+    async fn restart_and_resume(&mut self) {
+        self.store = HubStore::initialize(self._root.path().join("hub")).expect("reopened store");
+        let gate = self.store.acquire_publication_gate().await.expect("gate");
+        resume_import_publications(&self.store, &self.cursor_key, &gate).expect("resumed publications");
+    }
+
+    fn latitudes(&self, drive: i64) -> Vec<f64> {
+        self.served_route(drive).iter().map(|row| row.position.latitude).collect()
+    }
+}
+
+/// A paired client's read of one drive's positions, with the ETag it holds.
+async fn read_paired_route(
+    app: &replay_corpus::App,
+    vehicle: Uuid,
+    drive: i64,
+    profile: &str,
+    held: Option<&str>,
+) -> (u16, Option<String>, Vec<u8>) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .uri(format!("/v1/vehicles/{vehicle}/drives/{drive}/positions"))
+        .header(axum::http::header::AUTHORIZATION, format!("Bearer {}", app.bearer))
+        .header(crate::server::SYNC_PROFILE_HEADER, profile);
+    if let Some(held) = held {
+        request = request.header(axum::http::header::IF_NONE_MATCH, held);
+    }
+    let response = app
+        .app
+        .clone()
+        .oneshot(request.body(axum::body::Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status().as_u16();
+    let etag = response.headers().get(axum::http::header::ETAG).map(|value| value.to_str().unwrap().to_owned());
+    (status, etag, response.into_body().collect().await.expect("body").to_bytes().to_vec())
+}
+
+/// #531: an import without a source checkpoint left every stored route as it
+/// was, so a paired client had a corrected route confirmed as unchanged.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn an_ordinary_import_never_confirms_a_corrected_route() {
+    let mut fixture = view_fixture("route-ordinary").await;
+    fixture.change("close 1102", VIEW_APPEND_DRIVE_AND_CHARGE).await;
+    fixture.incremental("close 1102").await;
+    fixture.backfill_all().await;
+    let second = fixture.second_car().await;
+    let app = replay_corpus::App::pair(&fixture.store, &fixture.cursor_key);
+    let profiles = ["hub-sync-v1@1.3.0", "hub-sync-v1@1.4.0"];
+    let first = fixture.vehicle;
+    let mut held = Vec::new();
+    for profile in profiles {
+        for (vehicle, drive) in [(first, 1101), (first, 1102), (second, 2101)] {
+            let (status, etag, body) = read_paired_route(&app, vehicle, drive, profile, None).await;
+            assert_eq!(status, 200, "drive {drive}");
+            held.push((profile, vehicle, drive, etag.expect("etag"), body));
+        }
+    }
+    let corrected = fixture.latitudes(1101)[1] + 0.125;
+
+    fixture.change("correct 1101", CORRECT_1101).await;
+    // The first import publishes the correction, the second finds nothing new.
+    for (label, skipped) in [("correction", false), ("repeat", true)] {
+        let report = fixture.ordinary_import(101).await.expect("ordinary import");
+        assert_eq!(report.import.skipped, skipped, "{label}");
+        for reopened in [false, true] {
+            if reopened {
+                fixture.restart_and_resume().await;
+            }
+            for (profile, vehicle, drive, etag, body) in &held {
+                let conditional = read_paired_route(&app, *vehicle, *drive, profile, Some(etag)).await;
+                let full = read_paired_route(&app, *vehicle, *drive, profile, None).await;
+                if *drive == 1101 {
+                    assert_eq!((conditional.0, full.0), (503, 503), "{label}: the earlier points are gone");
+                    assert!(conditional.1.is_none() && full.1.is_none(), "{label}");
+                } else {
+                    // An unchanged route stays, in the corrected car as well.
+                    assert_eq!((conditional.0, full.0), (304, 200), "{label}: drive {drive}");
+                    assert_eq!(&full.2, body, "{label}: drive {drive}");
+                }
+            }
+        }
+    }
+
+    // The next history import with a backfill brings the corrected route.
+    import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )
+    .await
+    .expect("history import");
+    fixture.backfill_all().await;
+    assert!((fixture.latitudes(1101)[1] - corrected).abs() < 1e-9);
+    let (_, _, _, stale, _) = &held[0];
+    let (status, etag, _) = read_paired_route(&app, first, 1101, profiles[0], Some(stale)).await;
+    assert_eq!(status, 200);
+    assert_ne!(etag.as_ref(), Some(stale));
+    // An ordinary import of the same rows proves that route and keeps it.
+    fixture.ordinary_import(101).await.expect("ordinary import");
+    assert_eq!(read_paired_route(&app, first, 1101, profiles[0], etag.as_deref()).await.0, 304);
+}
+
+/// A route the incremental view edited goes when the source returns to the
+/// rows of the last import: the import then finds its history unchanged.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn an_ordinary_import_of_reverted_rows_drops_the_route_the_view_edited() {
+    let fixture = view_fixture("route-ordinary-revert").await;
+    fixture.backfill_all().await;
+    let original = fixture.latitudes(1101);
+    fixture.change("edit", CORRECT_1101).await;
+    fixture.incremental("edit").await;
+    assert_ne!(fixture.latitudes(1101), original);
+    fixture
+        .change("revert", "UPDATE public.positions SET latitude = latitude - 0.125 WHERE id = 1302")
+        .await;
+    fixture.ordinary_import(101).await.expect("ordinary import");
+    fixture.assert_route_pending(1101);
+}
+
+/// An import that ends before its commit leaves the routes of the last
+/// committed state; one that ends after it has dropped the outdated route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn an_interrupted_ordinary_import_drops_a_corrected_route_only_with_its_commit() {
+    use futures_util::FutureExt;
+
+    for (point, committed) in [("captured", false), ("schema_22", true)] {
+        let mut fixture = view_fixture(&format!("route-ordinary-{point}")).await;
+        fixture.backfill_all().await;
+        let earlier = fixture.latitudes(1101);
+        fixture.change("correct 1101", CORRECT_1101).await;
+        IMPORT_PUBLICATION_CRASH_AT.with(|at| at.set(Some(point)));
+        let crashed = std::panic::AssertUnwindSafe(fixture.ordinary_import(101)).catch_unwind().await;
+        assert!(crashed.is_err(), "the import ended at {point}");
+        for _ in 0..2 {
+            if committed {
+                fixture.assert_route_pending(1101);
+            } else {
+                assert_eq!(fixture.latitudes(1101), earlier, "{point}: nothing was committed");
+            }
+            fixture.restart_and_resume().await;
+        }
+        fixture.ordinary_import(101).await.expect("the retry");
+        fixture.assert_route_pending(1101);
+        // Each round starts from the fixture's own rows.
+        fixture
+            .change("undo", "UPDATE public.positions SET latitude = latitude - 0.125 WHERE id = 1302")
+            .await;
+    }
+}

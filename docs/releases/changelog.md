@@ -76,6 +76,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   opens none until the session is closed. An always-on Hub still tries only at
   its start. See
   [collection windows](../operations/collection-windows.md#how-a-window-works).
+- After an import on an installation that is not history-only, a paired client
+  could still get a drive's earlier points, and `304 Not Modified` for them,
+  although the recorder had corrected the drive. The import now drops each stored
+  route that differs from the positions it read, in the same commit. Such a drive
+  then answers `503 service_unavailable`, and its exported track is `not held` or
+  `partly held`. Only a history-only refresh or rebuild reads the route again, so
+  on this kind of installation it stays unavailable. The other routes stay.
 - On opening the live overlay, the Hub syncs the directories holding
   the App's history packs before it opens the journal. If the sync fails,
   the App receives its packs on the usual rebuild schedule. A later start
