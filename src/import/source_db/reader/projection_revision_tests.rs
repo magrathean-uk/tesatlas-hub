@@ -1002,7 +1002,42 @@ const LEDGER: &[Pin] = &[
     },
     Pin {
         revision: 9,
-        sources: "4b06afd6f587ca4131e9c9919348f0ad23cc1e06a1dd5a1b5d2889d06811a9c0",
+        sources: "c401ba09aeeb41ec73bc6a5ee0d126c68a3ddba3ec2c9b8205db6c7e0266671a",
+        decision: Decision::NoOutputChange(
+            "Linux now compiles the recording reserve as a child module. Allocation, pressure thresholds and transaction writes stay the same. No projected row changes.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "7a495d88b6c9089d3996a54b2d78cc286df46b2abf9a8b8042c5d05dcbc3aa4c",
+        decision: Decision::NoOutputChange(
+            "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "891a9cb1935f6befb38266a1518147be279e460bb672cefe48b0352bd7a7f18d",
+        decision: Decision::NoOutputChange(
+            "The fixture now checks a positive value in a setting outside the published rows. All Rust changes are confined to the synthetic tests and their discovery markers.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "7731fbb7ccc4cc111c211cf881e63dc33caf8a70ce70ab9cdb54d173dfcde195",
+        decision: Decision::NoOutputChange(
+            "Pack replacement and cleanup warnings now omit the digest, staging path and raw error. The operations, receipts, projected data and published pack bytes are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "bfb358f289abc5d0eea8676bd40a6ccb4bef20e72797b1e0851b09428030f392",
+        decision: Decision::NoOutputChange(
+            "The eligibility probe cannot install a new base. It still verifies each fragment and retains the transport row total for unchanged history. A changed probe aborts before publication, as before.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "ac622c6f7d8d01e3c6feee08e54d98bc4158251ccf851d44e67ed029b33dc7e2",
         decision: Decision::NoOutputChange(
             "The public position page also asks the import inventory, on its own read snapshot, before it answers an empty page. The read writes nothing: imported rows, stored routes, checkpoints and packs are unchanged.",
         ),
@@ -1134,7 +1169,12 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
-    "b10b0dcb9c72509bac90a4bed68f0af514bc1f9a31c08d94f184b9ce1f42e332",
+    "707c04dbedc1798dcfc907f07c7c3b85ee4bce3994aacd54aea95ede290cafa2",
+    "fa869996660fbf1ef66363302626e40303b2a6f82df5152321b111ce470bec00",
+    "90bf254e659c2b9332bb80f5f0d101714c05fb669cd34b950809eb7e6165a310",
+    "2325d61b80bc0c35a48d2cb9ed2511015dfcf2bd74aef38f3f7726cb2ba71159",
+    "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
+    "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

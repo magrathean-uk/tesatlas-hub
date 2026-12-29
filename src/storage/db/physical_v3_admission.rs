@@ -28,10 +28,10 @@ pub(crate) struct PhysicalV3PublicationBase {
 }
 
 /// The refusal of a head with a missing or damaged pack. The log names the
-/// pack and the remedy, which the error, shared with a catalogue that
+/// problem and the remedy, which the error, shared with a catalogue that
 /// contradicts itself, cannot.
-fn physical_v3_head_pack_damaged(pack: Sha256Digest) -> StoreError {
-    tracing::warn!(%pack, "a pack file of the current physical head is missing or damaged; an import or a hand-back publishes the head again");
+fn physical_v3_head_pack_damaged() -> StoreError {
+    tracing::warn!("a pack file of the current physical head is missing or damaged; an import or a hand-back publishes the head again");
     StoreError::PhysicalV3AdmissionConflict
 }
 
@@ -462,11 +462,11 @@ impl HubStore {
         self.commit_physical_v3_rotation(transaction, &rotation, serve_state)?;
         self.reclaim_displaced_delivery_packs(gate, displaced);
         if serve_state == "public_first"
-            && let Err(error) = self.reclaim_expired_physical_deliveries(
+            && self.reclaim_expired_physical_deliveries(
                 gate, &connection, &rotation.next, retained_at_ms,
-            )
+            ).is_err()
         {
-            tracing::warn!(%error, "expired physical delivery cleanup deferred");
+            tracing::warn!("expired physical delivery cleanup deferred");
         }
         Ok(rotation.next)
     }
@@ -842,8 +842,8 @@ impl HubStore {
             .map_err(StoreError::Query)?;
         match serve_state.as_str() {
             "public_first" => {
-                if let Some(pack) = damaged_pack {
-                    tracing::warn!(%pack, "a pack file of the current physical head is missing or damaged; this publication replaces the head");
+                if damaged_pack.is_some() {
+                    tracing::warn!("a pack file of the current physical head is missing or damaged; this publication replaces the head");
                 }
                 Ok(PhysicalV3PublicationBase {
                     state: PhysicalV3PublicationState::Public(current),
@@ -851,8 +851,8 @@ impl HubStore {
                 })
             }
             "blocked_rotation" => {
-                if let Some(pack) = damaged_pack {
-                    return Err(physical_v3_head_pack_damaged(pack));
+                if damaged_pack.is_some() {
+                    return Err(physical_v3_head_pack_damaged());
                 }
                 let receipt_id = self
                     .immediate_retained_physical_v3_receipt(vehicle_id, current.head_sequence)?
@@ -957,8 +957,6 @@ impl HubStore {
         // the head published for that import revision is served.
         if !physical_v3_import_revision_serves_in(connection, vehicle_id, snapshot_id) {
             tracing::info!(
-                %vehicle_id,
-                %snapshot_id,
                 "physical 1.4 head refused: a committed import has not published its head yet"
             );
             return Ok(false);
@@ -968,8 +966,6 @@ impl HubStore {
         // was planned with none, so a store without repairs serves as before.
         if !physical_v3_repair_layer_serves_in(connection, vehicle_id, snapshot_id)? {
             tracing::info!(
-                %vehicle_id,
-                %snapshot_id,
                 "physical 1.4 head refused: it was planned with another repair layer than the \
                  vehicle's; the next plan applies the current one"
             );
@@ -988,8 +984,6 @@ impl HubStore {
             .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?
         {
             tracing::info!(
-                %vehicle_id,
-                %snapshot_id,
                 "physical 1.4 head refused: a window's handback has not reached the store's \
                  coverage yet"
             );
@@ -1005,8 +999,6 @@ impl HubStore {
         let served = planned_with.as_deref() == Some(current.as_str());
         if !served {
             tracing::info!(
-                %vehicle_id,
-                %snapshot_id,
                 "physical 1.4 head refused: it was planned with other coverage than the \
                  vehicle's; a handback or the next import plans it again"
             );
@@ -1033,8 +1025,8 @@ impl HubStore {
         else {
             return Ok(None);
         };
-        if let Some(pack) = head.damaged_pack {
-            tracing::warn!(%pack, "a pack file of the current physical head is missing or truncated; the head is withheld until it is published again");
+        if head.damaged_pack.is_some() {
+            tracing::warn!("a pack file of the current physical head is missing or truncated; the head is withheld until it is published again");
             return Ok(Some(false));
         }
         self.physical_v3_admission_served(vehicle_id, head.admission.snapshot_id)
@@ -1543,8 +1535,8 @@ impl HubStore {
         else {
             return Ok(None);
         };
-        if let Some(pack) = head.damaged_pack {
-            return Err(physical_v3_head_pack_damaged(pack));
+        if head.damaged_pack.is_some() {
+            return Err(physical_v3_head_pack_damaged());
         }
         Ok(head.visible.then_some(head.admission))
     }

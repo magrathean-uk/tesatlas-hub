@@ -1419,15 +1419,17 @@ chmod 0755 "$elf_bin/readelf"
 printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
+    'mode=' \
     'while [ "$#" -gt 2 ]; do' \
     '  case "$1" in' \
     '    -D) shift ;;' \
-    '    -m) shift 2 ;;' \
+    '    -m) mode=$2; shift 2 ;;' \
     '    *) exit 64 ;;' \
     '  esac' \
     'done' \
     'mkdir -p "$(dirname -- "$2")"' \
-    'cp "$1" "$2"' > "$elf_bin/install"
+    'cp "$1" "$2"' \
+    '[ -z "$mode" ] || chmod "$mode" "$2"' > "$elf_bin/install"
 chmod 0755 "$elf_bin/install"
 printf '%s\n' \
     '#!/bin/sh' \
@@ -1450,7 +1452,9 @@ printf '%s\n' \
     '  duplicate) printf "%s\\n" "shlibs:Depends=libc6" "shlibs:Depends=libgcc-s1" ;;' \
     '  fail) exit 1 ;;' \
     '  *) exit 64 ;;' \
-    'esac' > "$elf_bin/dpkg-shlibdeps"
+    'esac' \
+    '[ "${FAKE_INTERRUPT_AT:-}" != dpkg-shlibdeps ] || kill -s "$FAKE_INTERRUPT_SIGNAL" "$(cat "$BUILDER_PID_FILE")"' \
+    > "$elf_bin/dpkg-shlibdeps"
 chmod 0755 "$elf_bin/dpkg-shlibdeps"
 printf '%s\n' \
     '#!/bin/sh' \
@@ -1467,6 +1471,13 @@ printf '%s\n' \
     'cmp "$EXPECTED_ADDITIONAL_TERMS" "$1/usr/share/doc/tesatlas-hub/ADDITIONAL_TERMS.md"' \
     'cmp "$EXPECTED_SOURCE_AVAILABILITY" "$1/usr/share/doc/tesatlas-hub/SOURCE_AVAILABILITY.md"' \
     'cmp "$EXPECTED_RELEASE_VERIFICATION" "$1/usr/share/doc/tesatlas-hub/RELEASE_VERIFICATION.md"' \
+    'python3 - "$1/usr/share/doc/tesatlas-hub/dependency-legal" <<"PY"' \
+    'import os, stat, sys' \
+    'directory = sys.argv[1]' \
+    'assert stat.S_IMODE(os.stat(directory).st_mode) == 0o755, "dependency legal directory mode"' \
+    'for name in os.listdir(directory):' \
+    '    assert stat.S_IMODE(os.stat(os.path.join(directory, name)).st_mode) == 0o644, name' \
+    'PY' \
     'for legal_component in "$EXPECTED_LEGAL_BUNDLE"/*; do' \
     '  cmp "$legal_component" "$1/usr/share/doc/tesatlas-hub/dependency-legal/$(basename "$legal_component")"' \
     'done' \
@@ -1484,8 +1495,26 @@ printf '%s\n' \
     'if (cd "$1" && find . | grep -Eiq "proxy|fleet|sidecar|terminal-failure"); then exit 1; fi' \
     '! grep -Eiq "command-proxy|fleet-telemetry" "$1/usr/lib/systemd/system/tesatlas-hub.service" "$1/DEBIAN/control"' \
     'cp "$1/DEBIAN/control" "$CAPTURED_CONTROL"' \
-    ': > "$2"' > "$elf_bin/dpkg-deb"
+    'printf "%s\\n" "${FAKE_DEB_CONTENT:-package}" > "$2"' \
+    '[ "${FAKE_INTERRUPT_AT:-}" != dpkg-deb ] || kill -s "$FAKE_INTERRUPT_SIGNAL" "$(cat "$BUILDER_PID_FILE")"' \
+    > "$elf_bin/dpkg-deb"
 chmod 0755 "$elf_bin/dpkg-deb"
+# Runs the builder under a known process id, with the default signal handling: a
+# shell cannot trap a signal that was ignored when it started, as in a
+# background job or under nohup.
+cat >"$elf_bin/run-interruptible" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import sys
+
+for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(number, signal.SIG_DFL)
+with open(os.environ["BUILDER_PID_FILE"], "w") as pid_file:
+    pid_file.write(str(os.getpid()))
+os.execvp(sys.argv[1], sys.argv[1:])
+PY
+chmod 0755 "$elf_bin/run-interruptible"
 strip_log="$test_root/strip.log"
 for strip_name in strip x86_64-linux-gnu-strip aarch64-linux-gnu-strip; do
     printf '%s\n' \
@@ -1604,8 +1633,9 @@ run_package() {
             EXPECTED_HISTORY_EXAMPLE="$root/packaging/linux/config.history-only.example.toml" \
             EXPECTED_ADDRESS_EXAMPLE="$root/packaging/linux/config.address-lookup.example.toml" \
             STRIP_LOG="$strip_log" \
+            BUILDER_PID_FILE="$test_root/builder.pid" \
             PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
-            sh "$package_builder" "$@"
+            run-interruptible sh "$package_builder" "$@"
     ) > "$test_root/package-output" 2>&1
 }
 
@@ -1643,6 +1673,7 @@ if grep -Eiq 'command-proxy|fleet-telemetry|go-proxy|sidecar' "$root/scripts/bui
 fi
 
 : > "$strip_log"
+(umask 077; run_package good_amd64 amd64) || fail 'restrictive umask package rejected'
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
 grep -Eq '^strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
     || fail 'the packaged amd64 binary was not stripped with the native strip'
@@ -1664,6 +1695,66 @@ grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254)' "$captured_contr
 run_package good_amd64 amd64 good 1.0.0-beta.1 || fail 'valid prerelease rejected'
 grep -Fqx "Version: 1.0.0~beta.1-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh" "$captured_control" \
     || fail 'prerelease does not sort before the stable Debian package'
+
+# An interrupted build ends with the signal's status. It leaves no package, or
+# the earlier one untouched, and no staging directory.
+assert_no_staging() {
+    [ -z "$(find "$test_root" -maxdepth 1 -name '*tesatlas-hub-deb.*')" ] \
+        || fail "$1 left a staging directory"
+}
+assert_no_staging 'a finished build'
+for interrupt in HUP:129 INT:130 TERM:143; do
+    interrupt_signal=${interrupt%:*}
+    for interrupt_at in dpkg-shlibdeps dpkg-deb; do
+        for earlier_package in none kept; do
+            interrupt_case="$interrupt_signal during $interrupt_at with earlier package $earlier_package"
+            rm -f "$test_root/output.deb"
+            [ "$earlier_package" = none ] || printf '%s\n' earlier >"$test_root/output.deb"
+            interrupt_status=0
+            FAKE_INTERRUPT_AT=$interrupt_at FAKE_INTERRUPT_SIGNAL=$interrupt_signal \
+                run_package good_amd64 amd64 || interrupt_status=$?
+            [ "$interrupt_status" -eq "${interrupt#*:}" ] \
+                || fail "$interrupt_case exited $interrupt_status, expected ${interrupt#*:}"
+            if [ "$earlier_package" = none ]; then
+                [ ! -e "$test_root/output.deb" ] || fail "$interrupt_case produced a package"
+            else
+                [ "$(cat "$test_root/output.deb")" = earlier ] \
+                    || fail "$interrupt_case changed the earlier package"
+            fi
+            assert_no_staging "$interrupt_case"
+        done
+    done
+done
+# A finished build replaces the earlier package of that name.
+FAKE_DEB_CONTENT=later run_package good_amd64 amd64 || fail 'a build over an earlier package was refused'
+[ "$(cat "$test_root/output.deb")" = later ] || fail 'a finished build did not replace the earlier package'
+assert_no_staging 'a build over an earlier package'
+# As with dpkg-deb, an output that is a directory receives the full file name.
+rm -f "$test_root/output.deb"
+mkdir "$test_root/output.deb"
+run_package good_amd64 amd64 || fail 'an output directory was refused'
+[ -f "$test_root/output.deb/tesatlas-hub_1.0.0-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh_amd64.deb" ] \
+    || fail 'an output directory did not receive a named package'
+[ "$(ls -A "$test_root/output.deb" | wc -l)" -eq 1 ] || fail 'an output directory holds more than the package'
+rm -rf "$test_root/output.deb"
+# The move into place must not replace a device or a pipe, directly or by a link.
+mkfifo "$test_root/output-pipe"
+for special_output in pipe link; do
+    if [ "$special_output" = pipe ]; then
+        mv "$test_root/output-pipe" "$test_root/output.deb"
+    else
+        mv "$test_root/output.deb" "$test_root/output-pipe"
+        ln -s output-pipe "$test_root/output.deb"
+    fi
+    special_status=0
+    run_package good_amd64 amd64 || special_status=$?
+    [ "$special_status" -eq 65 ] || fail "an output $special_output exited $special_status, expected 65"
+    grep -Fq 'output exists and is not a regular file' "$test_root/package-output" \
+        || fail "an output $special_output has no stable diagnostic"
+    [ -p "$test_root/output.deb" ] || fail "an output $special_output was replaced"
+    assert_no_staging "an output $special_output"
+done
+rm -f "$test_root/output.deb" "$test_root/output-pipe"
 
 # Build identity: the Debian version orders builds by the commit's
 # ancestor count (never by the caller's clock) and two different

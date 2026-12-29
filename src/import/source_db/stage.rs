@@ -334,9 +334,9 @@ impl OwnedSourceDbStage {
 impl Drop for OwnedSourceDbStage {
     fn drop(&mut self) {
         if let Some(stage) = self.0.take()
-            && let Err(error) = stage.discard()
+            && stage.discard().is_err()
         {
-            tracing::error!(%error, "could not discard unpublished physical source stage");
+            tracing::error!("could not discard unpublished physical source stage");
         }
     }
 }
