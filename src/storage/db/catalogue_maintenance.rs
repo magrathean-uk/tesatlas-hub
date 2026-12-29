@@ -461,8 +461,11 @@ fn prune_published_sync_mutations_from(
     }
     let start = cursor.next_vehicle.as_ref()
         .map_or(0, |next| vehicles.partition_point(|vehicle| vehicle < next) % vehicles.len());
-    // An exhausted snapshot leaves this invocation, but can be revisited on a
-    // later reclaim for late publications or newly released live spans.
+    // A range resumed from an earlier reclaim may have passed rows that were
+    // subsequently published, including by a window rebind. Once it finishes,
+    // allow one fresh pass in this reclaim. A pass started here still leaves
+    // on exhaustion, so protected rows cannot cause an endless loop.
+    let mut resumed: std::collections::HashSet<String> = cursor.after.keys().cloned().collect();
     let mut active: std::collections::VecDeque<usize> =
         (start..vehicles.len()).chain(0..start).collect();
     let mut removed = 0_u64;
@@ -507,6 +510,11 @@ fn prune_published_sync_mutations_from(
         let Some(last) = last else {
             transaction.commit().map_err(StoreError::LineageCatalog)?;
             cursor.after.remove(vehicle);
+            if resumed.remove(vehicle) {
+                // Rejoin at the back: the fresh pass consumes the same batch
+                // budget and takes its turn behind the other vehicles.
+                active.push_back(index);
+            }
             let next = active.front().copied().unwrap_or((index + 1) % vehicles.len());
             cursor.next_vehicle = Some(vehicles[next].clone());
             continue;

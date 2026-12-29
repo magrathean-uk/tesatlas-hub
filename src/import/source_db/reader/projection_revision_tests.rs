@@ -1021,6 +1021,13 @@ const LEDGER: &[Pin] = &[
             "An independently opened backup starts with an empty in-memory journal scan cursor. It changes neither the rows nor the packs used for the published projection.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "374228ab8015b1272a770ca2dbc2a5f02e30cb1201ad2de49a9597c7f5b18d37",
+        decision: Decision::NoOutputChange(
+            "Journal cleanup can revisit published rows after resuming a saved range. It leaves projections, packs and live spans unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1151,6 +1158,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "d19e632714393429fb99f448ac8dd6af5785dd4ccd200b264a9b5f0fd149ca10",
     "4ea7c9c6fde9979fdb211b5524440e49bac95faf6adeb63dee11347a3e701893",
     "84408ce59cdf0c819355dbde97f0437c91f6c029046465716e3e97220a2e313c",
+    "15e4524216596b6e5967e58e9888098b5fa6bdf4113f051483febda784e4953a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -175,6 +175,58 @@ fn service_reclaim_reaches_later_vehicles_when_the_next_vehicle_is_removed() {
 }
 
 #[test]
+fn journal_prune_revisits_rebound_rows_when_the_saved_range_is_exhausted() {
+    let (_temporary, store) = try_test_store().expect("store");
+    let mut db = store.open().expect("catalogue");
+    let rebound = Uuid::from_u128(1).to_string();
+    let other = Uuid::from_u128(2).to_string();
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)", [],
+    ).expect("source");
+    for vehicle in [&rebound, &other] {
+        db.execute(
+            "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+             VALUES (?1, 'synthetic-source', ?1, 0, 0)", [vehicle],
+        ).expect("vehicle");
+    }
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 0),
+                (?1, 2, 'position', 2, 1, 'upsert', '{}', 0),
+                (?2, 1, 'position', 1, 1, 'upsert', '{}', 1)",
+        params![rebound, other],
+    ).expect("journal rows");
+    let mut cursor = JournalPruneCursor::default();
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || {
+        let count = calls.get();
+        calls.set(count + 1);
+        count > 0
+    };
+    assert_eq!(prune_published_sync_mutations_from(&mut db, 2, &cancelled, &mut cursor)
+        .expect("advance over unpublished rows"), 0);
+    assert_eq!(calls.get(), 2, "stop after the rebound car's first batch");
+
+    // A window rebind supersedes the retired lineage's unpublished rows.
+    // Here its rebuilt journal is empty, so there is nothing above revision 2.
+    db.execute(
+        "UPDATE sync_mutations SET published = 1, claimed_until_ms = 0
+          WHERE vehicle_id = ?1 AND published = 0", [&rebound],
+    ).expect("supersede retired mutations");
+    db.execute("DELETE FROM sync_mutations WHERE vehicle_id = ?1 AND revision >= 3", [&rebound])
+        .expect("replace reconciliation journal");
+
+    let removed = prune_published_sync_mutations_from(&mut db, 2, &|| false, &mut cursor)
+        .expect("reclaim after rebind");
+    assert_eq!(removed, 3, "the next reclaim reaches both cars with budget to spare");
+    let remaining: i64 = db.query_row("SELECT count(*) FROM sync_mutations", [], |row| row.get(0))
+        .expect("remaining rows");
+    assert_eq!(remaining, 0, "the rebound rows and the other car's row are reclaimed");
+}
+
+#[test]
 fn journal_prune_revisits_a_gap_published_after_cancellation() {
     let (_temporary, store) = try_test_store().expect("store");
     let mut db = store.open().expect("catalogue");
