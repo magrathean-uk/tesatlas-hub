@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "已接受 %1$@ 指令（車輛：%2$@）";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "返回";
-"hub.HubVehicleViews.102.1640" = "啟動或停止車廂恆溫控制。";
-"hub.HubVehicleViews.103.1642" = "鎖上或解鎖您的車輛。";
-"hub.HubVehicleViews.104.1643" = "喚醒車輛、閃爍車燈或鳴響喇叭。";
-"hub.HubVehicleViews.106.1645" = "其他指令";
-"hub.HubVehicleViews.128.1647" = "車輛控制";
 "hub.HubVehicleViews.205.1653" = "未知";
 "hub.HubVehicleViews.28.1622" = "已儲存的遙測資料是最新資料、快取資料，還是狀態未知";
-"hub.HubVehicleViews.31.1623" = "透過 Fleet Telemetry 連接 Hub 時，才可使用車輛指令。";
 "hub.HubVehicleViews.376.1673" = "沒有已設定的車輛";
 "hub.HubVehicleViews.469.1683" = "您已設定的車輛。";
 "hub.HubVehicleViews.500.1685" = "連接 Tesla 帳戶並啟動 Hub 後，車輛便會顯示在這裏。";
-"hub.HubVehicleViews.access_group" = "車門控制";
 "hub.HubVehicleViews.battery_label" = "電池";
-"hub.HubVehicleViews.climate_group" = "恆溫控制";
 "hub.HubVehicleViews.location_label" = "位置";
 "hub.HubVehicleViews.state_label" = "狀態";
 "hub.HubVehicleViews.telemetry_label" = "遙測資料";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "此次登入已無法繼續。請再次使用 Tesla 登入。";
 
-"hub.signIn.discovery.configured" = "已設定的車輛：%d";
+"hub.signIn.discovery.configured" = "已設定的車輛：%1$@";
 
 "hub.signIn.reportInvalid" = "Hub 無法確認此次登入。請再次使用 Tesla 登入。";
 

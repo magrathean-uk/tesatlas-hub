@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Komanda „%1$@“ priimta transporto priemonei „%2$@“.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Atgal";
-"hub.HubVehicleViews.102.1640" = "Įjunkite arba išjunkite salono klimato kontrolę.";
-"hub.HubVehicleViews.103.1642" = "Užrakinkite arba atrakinkite transporto priemonę.";
-"hub.HubVehicleViews.104.1643" = "Pažadinkite transporto priemonę, sumirksinkite žibintais arba supypsinkite garso signalu.";
-"hub.HubVehicleViews.106.1645" = "Kitos komandos";
-"hub.HubVehicleViews.128.1647" = "Transporto priemonės valdymas";
 "hub.HubVehicleViews.205.1653" = "Nežinoma";
 "hub.HubVehicleViews.28.1622" = "Nurodo, ar išsaugota telemetrija yra aktuali, paimta iš talpyklos, ar jos būsena nežinoma.";
-"hub.HubVehicleViews.31.1623" = "Transporto priemonės komandos pasiekiamos, kai Hub jungiasi per Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Nesukonfigūruota nė viena transporto priemonė";
 "hub.HubVehicleViews.469.1683" = "Jūsų sukonfigūruotos transporto priemonės.";
 "hub.HubVehicleViews.500.1685" = "Prijunkite „Tesla“ paskyrą ir paleiskite Hub, kad čia matytumėte transporto priemones.";
-"hub.HubVehicleViews.access_group" = "Prieiga";
 "hub.HubVehicleViews.battery_label" = "Akumuliatorius";
-"hub.HubVehicleViews.climate_group" = "Klimato kontrolė";
 "hub.HubVehicleViews.location_label" = "Vieta";
 "hub.HubVehicleViews.state_label" = "Būsena";
 "hub.HubVehicleViews.telemetry_label" = "Telemetrija";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Šio prisijungimo nebegalima tęsti. Prisijunkite per „Tesla“ iš naujo.";
 
-"hub.signIn.discovery.configured" = "Sukonfigūruoti automobiliai: %d";
+"hub.signIn.discovery.configured" = "Sukonfigūruoti automobiliai: %1$@";
 
 "hub.signIn.reportInvalid" = "„Hub“ nepavyko patvirtinti prisijungimo. Prisijunkite per „Tesla“ iš naujo.";
 

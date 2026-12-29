@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Kommandot %1$@ accepterades för fordonet %2$@";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Tillbaka";
-"hub.HubVehicleViews.102.1640" = "Starta eller stäng av klimatanläggningen i kupén.";
-"hub.HubVehicleViews.103.1642" = "Lås eller lås upp fordonet.";
-"hub.HubVehicleViews.104.1643" = "Väck fordonet, blinka med lamporna eller tuta.";
-"hub.HubVehicleViews.106.1645" = "Övriga kommandon";
-"hub.HubVehicleViews.128.1647" = "Fordonsreglage";
 "hub.HubVehicleViews.205.1653" = "Okänd";
 "hub.HubVehicleViews.28.1622" = "Om lagrad telemetri är aktuell, cachelagrad eller okänd";
-"hub.HubVehicleViews.31.1623" = "Fordonskommandon är tillgängliga när Hub ansluter via Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Inga konfigurerade fordon";
 "hub.HubVehicleViews.469.1683" = "Dina konfigurerade fordon.";
 "hub.HubVehicleViews.500.1685" = "Anslut ett Tesla-konto och starta Hub för att se fordon här.";
-"hub.HubVehicleViews.access_group" = "Åtkomst";
 "hub.HubVehicleViews.battery_label" = "Batteri";
-"hub.HubVehicleViews.climate_group" = "Klimat";
 "hub.HubVehicleViews.location_label" = "Plats";
 "hub.HubVehicleViews.state_label" = "Tillstånd";
 "hub.HubVehicleViews.telemetry_label" = "Telemetri";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Den här inloggningen kan inte längre återupptas. Logga in med Tesla igen.";
 
-"hub.signIn.discovery.configured" = "Konfigurerade bilar: %d";
+"hub.signIn.discovery.configured" = "Konfigurerade bilar: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub kunde inte bekräfta inloggningen. Logga in med Tesla igen.";
 

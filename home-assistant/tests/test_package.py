@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 from custom_components.tesatlas_hub.current_hub_client import (
@@ -17,6 +18,24 @@ INTEGRATION = ROOT / "custom_components" / "tesatlas_hub"
 
 def _load_json(path: Path) -> dict[str, object]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_gate_dry_run_uses_isolated_locked_environments() -> None:
+    result = subprocess.run(
+        ["sh", str(ROOT / "tools/gate.sh"), "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.splitlines() == [
+        "gate: uv run --isolated --locked pytest",
+        "gate: uv run --isolated --locked --no-default-groups --group floor pytest",
+        "gate: uv run --isolated --locked ruff check .",
+        "gate: compatibility/hub.json profile hash",
+        "gate: ok",
+    ]
+    assert result.stderr == ""
 
 
 def test_manifest_declares_local_poll_hub() -> None:

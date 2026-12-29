@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "%1$@ diterima untuk %2$@";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Kembali";
-"hub.HubVehicleViews.102.1640" = "Nyalakan atau matikan pengatur suhu kabin.";
-"hub.HubVehicleViews.103.1642" = "Kunci atau buka kunci kendaraan Anda.";
-"hub.HubVehicleViews.104.1643" = "Bangunkan kendaraan, kedipkan lampu, atau bunyikan klakson.";
-"hub.HubVehicleViews.106.1645" = "Perintah lainnya";
-"hub.HubVehicleViews.128.1647" = "Kontrol kendaraan";
 "hub.HubVehicleViews.205.1653" = "Tidak diketahui";
 "hub.HubVehicleViews.28.1622" = "Menunjukkan apakah telemetri tersimpan adalah data terkini, dari cache, atau tidak diketahui";
-"hub.HubVehicleViews.31.1623" = "Perintah kendaraan tersedia jika Hub terhubung melalui Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Tidak ada kendaraan yang dikonfigurasi";
 "hub.HubVehicleViews.469.1683" = "Kendaraan yang telah Anda konfigurasi.";
 "hub.HubVehicleViews.500.1685" = "Hubungkan akun Tesla dan mulai Hub untuk melihat kendaraan di sini.";
-"hub.HubVehicleViews.access_group" = "Akses";
 "hub.HubVehicleViews.battery_label" = "Baterai";
-"hub.HubVehicleViews.climate_group" = "Pengatur suhu";
 "hub.HubVehicleViews.location_label" = "Lokasi";
 "hub.HubVehicleViews.state_label" = "Status";
 "hub.HubVehicleViews.telemetry_label" = "Telemetri";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Proses masuk ini tidak dapat dilanjutkan lagi. Masuk lagi dengan Tesla.";
 
-"hub.signIn.discovery.configured" = "Mobil yang dikonfigurasi: %d";
+"hub.signIn.discovery.configured" = "Mobil yang dikonfigurasi: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub tidak dapat mengonfirmasi proses masuk. Masuk lagi dengan Tesla.";
 
