@@ -117,6 +117,15 @@ async fn backfill_drive_routes_within(
     }
     let started = std::time::Instant::now();
     let pass = async {
+        // The snapshot covers every batch, including drives we have not yet
+        // looked up. Remember the import and the last route invalidation
+        // before opening it. An import or a refresh may publish a correction,
+        // or drop the routes it names, while this pass is reading the recorder.
+        let revision = || {
+            let run = store.physical_v3_import_revision(vehicle_id)?.map(|row| row.run_id);
+            Ok::<_, StoreError>((run, store.drive_route_invalidation(vehicle_id)?))
+        };
+        let started_on = revision()?;
         let (lease, selected_car_id_i16, _schema) =
             crate::source_db_reader::open_exported_snapshot_lease(source, password, selected_car_id, limits).await?;
         let lane = crate::source_db_reader::open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await;
@@ -172,6 +181,11 @@ async fn backfill_drive_routes_within(
                 };
                 read += dropped + routes.iter().map(|(_, route)| route.len()).sum::<usize>().max(1);
                 let gate = store.acquire_publication_gate().await?;
+                // Only an import or refresh of this car supersedes this
+                // snapshot. Check under the same gate that protects the write.
+                if revision()? != started_on {
+                    break;
+                }
                 let stored = store.commit_drive_routes(&gate, vehicle_id, &routes)?;
                 written += stored;
                 if stored == 0 {

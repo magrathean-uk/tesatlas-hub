@@ -1133,6 +1133,13 @@ const LEDGER: &[Pin] = &[
             "An import without a source checkpoint compares the stored drive routes with the positions it captured and drops those that differ in its own commit. The routes serve the public position pages and the track exports, so a dropped one leaves that track partly held or not held. The rows read from the recorder and their packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "2098aed7648f2cd29acb2ad20687d257fcff4c2c91b71e83c3a3333ea9ea8351",
+        decision: Decision::NoOutputChange(
+            "A drive route backfill now also stands aside when a refresh or an import invalidated routes of the same car after its snapshot. The new per-car marker is local metadata. Source projection, archive contents, sync packs and the checkpoint are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1279,6 +1286,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6c1554ce0719a1dd97446fd115eb86d98e84d11fba6aaeb618a16e1dcf1bb65d",
     "8032343bae20a45a63d6f561d802b9bc438619cdff22107589c2bde741f2fd7c",
     "3f706402ad3b6946ccc6ff5d3db76024106aa66d65a23b1ae822eb2acad8a559",
+    "9fbb63594b1c6d67e57e5abaf7bd49c96d8ac19a9aceafc6373621a6998fb241",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

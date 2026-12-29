@@ -1652,6 +1652,10 @@ use imported_session_retirement::{RefreshedSessions, retire_finished_inherited_s
 #[path = "db/stored_route_check.rs"]
 mod stored_route_check;
 use stored_route_check::drop_unproved_routes_in;
+
+#[path = "db/route_invalidation.rs"]
+mod route_invalidation;
+use route_invalidation::mark_drive_routes_invalidated_in;
 #[path = "db/hub_ids.rs"]
 pub mod hub_ids;
 #[path = "db/history_export.rs"]

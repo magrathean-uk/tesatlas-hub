@@ -570,6 +570,10 @@ With the direct owner sign-in and always-on recording on Linux:
   It does the same while checking whether nearly full sync history needs
   to be folded. It still builds the complete candidate when a replacement
   base is possible.
+- When a new import commits, or a history refresh changes drives or drops their
+  routes, while the Hub is reading missing routes for that car, the Hub stops the
+  earlier read. The next pass reads the missing routes from a fresh snapshot so a
+  late result cannot put corrected points back as they were.
 - Packs that a new head displaces, and small expired ones, are removed earlier. A pack
   that a head, a download, a backup or a phone within its retention needs always stays.
 - An impossible reading of the recorder no longer stops an import. The reading is left

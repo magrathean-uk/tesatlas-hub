@@ -923,6 +923,11 @@ impl HubStore {
         };
         let value = serde_json::to_string(&view).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
+        // By the drives named, not the routes written: a changed drive may
+        // have had no route, and an added one may be open on an older snapshot.
+        if !commit.drive_ids.is_empty() || !commit.unrouted.is_empty() {
+            mark_drive_routes_invalidated_in(&transaction, vehicle_id)?;
+        }
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         self.oversized_routes.stored(vehicle_id, commit.routes);
@@ -1225,6 +1230,8 @@ fn invalidate_retained_drive_routes_in(
         )
         .map_err(StoreError::Query)?;
     if !present {
+        // A backfill already reading may be about to store the first route.
+        mark_drive_routes_invalidated_in(connection, vehicle_id)?;
         return Ok(0);
     }
     let vehicle_key = vehicle_id.to_string();
@@ -1260,6 +1267,9 @@ fn invalidate_retained_drive_routes_in(
         } else {
             changed = Some(drives);
         }
+    }
+    if changed.as_ref().is_none_or(|drives| !drives.is_empty()) {
+        mark_drive_routes_invalidated_in(connection, vehicle_id)?;
     }
     match changed {
         Some(drives) => delete_drive_routes_in(connection, &vehicle_key, &drives.into_iter().collect::<Vec<_>>()),
@@ -1436,6 +1446,9 @@ impl HubStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         let removed = delete_drive_routes_in(&transaction, &vehicle_key, drive_ids)?;
+        if !drive_ids.is_empty() {
+            mark_drive_routes_invalidated_in(&transaction, vehicle_id)?;
+        }
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(removed)
     }
