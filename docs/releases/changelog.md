@@ -16,6 +16,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   that version. The minimum version is still 2026.8.3 and is still tested.
 - The source manifest test now compares different file modes even when new
   files are private by default.
+  The local checks use separate environments so the two versions load their
+  own pytest plugins.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
