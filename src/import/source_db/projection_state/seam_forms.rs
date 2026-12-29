@@ -139,7 +139,7 @@ impl SourceDbProjectionState {
             .and_then(|mut statement| {
                 statement.execute(params![i64::from(entity.ordinal()), id, car_id, payload])
             })
-            .map_err(SourceDbProjectionStateError::Sqlite)?;
+            .map_err(|error| self.write_error(error))?;
         Ok(())
     }
 
@@ -186,7 +186,7 @@ impl SourceDbProjectionState {
             let finish = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
             self.connection
                 .execute_batch(finish)
-                .map_err(SourceDbProjectionStateError::Sqlite)?;
+                .map_err(|error| self.write_error(error))?;
         }
         let applied = result?;
         let (changed_rows, changed_bytes): (i64, i64) = self
@@ -429,14 +429,14 @@ impl SourceDbProjectionState {
                 "DELETE FROM changed_rows WHERE entity_ordinal = ?1 AND entity_id = ?2",
                 params![ordinal, id],
             )
-            .map_err(SourceDbProjectionStateError::Sqlite)?;
+            .map_err(|error| self.write_error(error))?;
         self.connection
             .execute(
                 "UPDATE current_rows SET projection_sha256 = ?3
                   WHERE entity_ordinal = ?1 AND entity_id = ?2",
                 params![ordinal, id, digest.as_bytes().as_slice()],
             )
-            .map_err(SourceDbProjectionStateError::Sqlite)?;
+            .map_err(|error| self.write_error(error))?;
         if let Some(payload) = payload {
             let payload = std::str::from_utf8(payload)
                 .map_err(SourceDbProjectionStateError::CanonicalPayloadUtf8)?;
@@ -456,7 +456,7 @@ impl SourceDbProjectionState {
                         payload_bytes
                     ],
                 )
-                .map_err(SourceDbProjectionStateError::Sqlite)?;
+                .map_err(|error| self.write_error(error))?;
         }
         Ok(())
     }

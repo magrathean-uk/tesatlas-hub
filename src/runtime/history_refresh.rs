@@ -141,6 +141,9 @@ pub enum HistoryRefreshReason {
     SourceTlsDeclined,
     /// The data volume lacks the room a background rebuild needs.
     InsufficientFreeSpace,
+    /// The new and changed rows outgrew the import's own working file, whose
+    /// limit is `maximum_stage_bytes`. The disk is not full.
+    ChangeTooLarge,
     /// The JSON read model is ahead of the App's sync packs (an incremental
     /// refresh); only a full rebuild brings the packs up to it. Never a
     /// refresh result: the history is current.
@@ -174,6 +177,7 @@ impl HistoryRefreshReason {
             Self::SourceRefused => "source_refused",
             Self::SourceTlsDeclined => "source_tls_declined",
             Self::InsufficientFreeSpace => "insufficient_free_space",
+            Self::ChangeTooLarge => "change_too_large",
             Self::SyncPacksBehind => "sync_packs_behind",
             Self::RebuildCrashed => "rebuild_crashed",
             Self::ImportFailed => "import_failed",

@@ -532,6 +532,24 @@ fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportEr
     )
 }
 
+/// The new and changed rows outgrew the import's working file, not the disk.
+#[cfg(unix)]
+fn import_over_working_file_limit(error: &tesatlas_hub::source_db_import::SourceDbImportError) -> bool {
+    use tesatlas_hub::{
+        source_db_direct::SourceDbDirectError, source_db_fragments::SourceDbFragmentError,
+        source_db_import::SourceDbImportError,
+    };
+    match error {
+        SourceDbImportError::ProjectionState(state)
+        | SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(state))
+        | SourceDbImportError::Direct(
+            SourceDbDirectError::ProjectionState(state)
+            | SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state)),
+        ) => state.is_spool_limit(),
+        _ => false,
+    }
+}
+
 #[cfg(unix)]
 fn history_refresh_refusal(
     error: &tesatlas_hub::source_db_import::SourceDbImportError,
@@ -549,6 +567,9 @@ fn history_refresh_refusal(
     // writes; a short volume is named, whichever path ran.
     if import_short_of_room(error) {
         return attention(HistoryRefreshReason::InsufficientFreeSpace);
+    }
+    if import_over_working_file_limit(error) {
+        return attention(HistoryRefreshReason::ChangeTooLarge);
     }
     let reader = match error {
         SourceDbImportError::Reader(reader)
@@ -695,6 +716,45 @@ mod history_refresh_source_error_tests {
         // Other pack and stage failures keep the general reason.
         assert_eq!(
             history_refresh_refusal(&SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow)).1,
+            HistoryRefreshReason::ImportFailed
+        );
+    }
+
+    #[test]
+    fn a_change_over_the_working_file_limit_is_told_apart_from_a_full_disk() {
+        use tesatlas_hub::{
+            import_projection_state::SourceDbProjectionStateError,
+            runtime::history_refresh::HistoryRefreshReason,
+            source_db_direct::SourceDbDirectError,
+            source_db_fragments::SourceDbFragmentError,
+        };
+        let limits: [fn() -> SourceDbProjectionStateError; 2] = [
+            || SourceDbProjectionStateError::StateLimitReached { maximum: 1 },
+            || SourceDbProjectionStateError::ChangedPayloadLimitExceeded { maximum: 1 },
+        ];
+        for limit in limits {
+            for error in [
+                SourceDbImportError::ProjectionState(limit()),
+                SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(limit())),
+                SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(limit())),
+                SourceDbImportError::Direct(SourceDbDirectError::Fragment(
+                    SourceDbFragmentError::ProjectionState(limit()),
+                )),
+            ] {
+                assert_eq!(
+                    history_refresh_refusal(&error),
+                    (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::ChangeTooLarge),
+                    "{error}"
+                );
+            }
+        }
+        assert!(!HistoryRefreshReason::ChangeTooLarge.routes_to_full_rebuild());
+        // Another failure of the working file keeps the general reason.
+        assert_eq!(
+            history_refresh_refusal(&SourceDbImportError::ProjectionState(
+                SourceDbProjectionStateError::StateCapacityOverflow
+            ))
+            .1,
             HistoryRefreshReason::ImportFailed
         );
     }

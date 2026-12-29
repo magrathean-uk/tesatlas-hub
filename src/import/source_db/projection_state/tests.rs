@@ -171,6 +171,41 @@ fn changed_rows_name_the_spool_budget_before_packing() {
     );
 }
 
+/// SQLite says "database or disk is full" for a file at its page limit too.
+/// The state names its own limit while the volume has room, on each write path.
+#[test]
+fn a_state_at_its_file_limit_is_not_reported_as_a_full_disk() {
+    for changed in [true, false] {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut state = SourceDbProjectionState::create(
+            temporary.path(),
+            SourceDbProjectionStateLimits {
+                max_rows: 100_000,
+                max_state_bytes: 128 * 1024,
+                max_changed_payload_bytes: 128 * 1024,
+                minimum_free_bytes: 0,
+            },
+        )
+        .unwrap();
+        let refusal = (1..=100_000)
+            .find_map(|id| {
+                let entity = SourceDbProjectionStateEntity::Position;
+                let row = serde_json::json!({ "id": id, "note": "x".repeat(600) });
+                if changed {
+                    state.record_changed(entity, id, 1, &row).err()
+                } else {
+                    state.record(entity, id, 1, &row).err()
+                }
+            })
+            .expect("the file reaches its limit");
+        assert!(
+            matches!(refusal, SourceDbProjectionStateError::StateLimitReached { maximum: 131_072 }),
+            "{refusal}"
+        );
+        assert!(refusal.is_spool_limit());
+    }
+}
+
 #[test]
 fn retains_only_changed_payloads_and_pages_digests() {
     let temporary = tempfile::tempdir().expect("temporary directory");

@@ -1056,3 +1056,74 @@ async fn repeated_full_import_follows_changed_removed_and_reassigned_parked_posi
     let served: Vec<_> = held(&head, MOVED).iter().map(|row| row.0).collect();
     assert_eq!(served, [Some(1101)], "the head serves it once, in the drive");
 }
+
+/// A repeat import that outgrows its working file names that limit, not a full
+/// disk, and leaves the earlier history published. With room it takes in every
+/// new position, and a repeat changes nothing, also after a restart.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_repeat_import_over_its_working_file_limit_keeps_the_history_and_then_catches_up() {
+    const DRIVES: u64 = 250;
+    let fixture = view_fixture("large-repeat-import").await;
+    let head = |store: &HubStore| store.v2_head(fixture.vehicle).expect("head").expect("published head");
+    let rows = |store: &HubStore| {
+        let drives = view_ids(&view_read_model(store, fixture.vehicle), "drives").len() as u64;
+        (drives, store.history_rebuild_source_rows(fixture.vehicle).expect("checkpoint").expect("source rows"))
+    };
+    let before = rows(&fixture.store);
+    let first = head(&fixture.store);
+    fixture
+        .change(
+            "new drives",
+            &format!("INSERT INTO public.drives (id, car_id, start_date, end_date, start_km, end_km, distance, duration_min)
+             SELECT 2000000 + n, 101, day, day + interval '1190 seconds', n * 20.0, n * 20.0 + 12, 12, 20
+               FROM (SELECT n, timestamp '2019-01-01 08:00:00' + n * interval '12 hours' AS day
+                       FROM generate_series(1, {DRIVES}) AS n) AS journey;
+             INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+             SELECT drive.id * 120 + point, 101, drive.id, drive.start_date + point * interval '10 seconds',
+                    -38.012 + point * 0.00001, -15.003 - point * 0.00001, drive.start_km + point * 12.0 / 119
+               FROM public.drives AS drive CROSS JOIN generate_series(0, 119) AS point
+              WHERE drive.id > 2000000;
+             UPDATE public.drives SET start_position_id = id * 120, end_position_id = id * 120 + 119
+              WHERE id > 2000000"),
+        )
+        .await;
+    let import = |store: HubStore, limits: SourceDbReadLimits| {
+        let (source, password, key, request) =
+            (&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request);
+        async move {
+            import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+                &store, source, password, key, request, limits, Default::default(),
+            )
+            .await
+        }
+    };
+
+    let small = SourceDbReadLimits { maximum_stage_bytes: 12 * 1024 * 1024, ..view_import_limits() };
+    let refusal = import(fixture.store.clone(), small).await.expect_err("the working file is too small");
+    assert!(
+        matches!(
+            &refusal,
+            SourceDbImportError::Direct(
+                SourceDbDirectError::ProjectionState(state)
+                | SourceDbDirectError::Fragment(crate::source_db_fragments::SourceDbFragmentError::ProjectionState(state))
+            ) if state.is_spool_limit()
+        ),
+        "{refusal}"
+    );
+    assert_eq!(head(&fixture.store), first, "the earlier history stays published");
+    assert_eq!(rows(&fixture.store), before);
+
+    let imported = import(fixture.store.clone(), view_import_limits()).await.expect("large repeat import");
+    assert!(!imported.import.skipped);
+    let second = head(&fixture.store);
+    assert_ne!(second, first);
+    let after = rows(&fixture.store);
+    assert_eq!(after, (before.0 + DRIVES, before.1 + DRIVES * 120));
+
+    let reopened = HubStore::initialize(fixture._root.path().join("hub")).expect("restarted store");
+    let repeated = import(reopened.clone(), view_import_limits()).await.expect("unchanged repeat");
+    assert!(repeated.import.skipped, "an unchanged source publishes nothing");
+    assert_eq!(head(&reopened), second);
+    assert_eq!(rows(&reopened), after);
+}

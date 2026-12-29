@@ -1055,17 +1055,88 @@ fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
     assert_eq!(initial.max_rows, 11_079_064);
     assert!(initial.max_state_bytes < 2 * 1024 * 1024 * 1024);
     assert_eq!(initial.max_changed_payload_bytes, 1);
-    assert!(successor.max_state_bytes < 3 * 1024 * 1024 * 1024);
-    assert_eq!(
-        successor.max_changed_payload_bytes,
-        DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES
-    );
-    assert_eq!(successor.max_changed_payload_bytes, 256 * 1024 * 1024);
-    assert!(successor.max_state_bytes > initial.max_state_bytes);
+    // Every row may be new or changed, so a successor may use the whole
+    // configured stage limit, and never more. A rebind keeps its own budget.
+    assert_eq!(successor.max_state_bytes, limits.maximum_stage_bytes);
+    assert!(successor.max_changed_payload_bytes > 1024 * 1024 * 1024);
+    let rebind = direct_projection_state_limits(counts, limits, DirectCaptureMode::WindowRebind)
+        .expect("measured-size rebind spool");
+    assert_eq!(rebind.max_changed_payload_bytes, 256 * 1024 * 1024);
+    assert_eq!(rebind.max_changed_payload_bytes, DIRECT_REBIND_RETAINED_PAYLOAD_BYTES);
+    assert!(rebind.max_state_bytes < 3 * 1024 * 1024 * 1024);
     let projected_output =
         direct_projected_output_estimate(counts).expect("selected-car output estimate");
     assert!(projected_output > 1024 * 1024 * 1024);
     assert!(projected_output < 2 * 1024 * 1024 * 1024);
+}
+
+/// A repeat import after a long gap finds most rows new. Its spool once held
+/// 256 MiB of them, whatever the disk had free.
+#[test]
+fn a_successor_spool_holds_more_than_256_mib_of_changed_rows() {
+    const ROWS: i64 = 40_000;
+    let counts = SourceDbCounts {
+        cars: 0,
+        drives: 0,
+        positions: ROWS as u64,
+        charging_processes: 0,
+        charges: 0,
+        states: 0,
+        addresses: 0,
+        geofences: 0,
+        updates: 0,
+    };
+    let read_limits = SourceDbReadLimits { minimum_free_bytes: 0, ..SourceDbReadLimits::default() };
+    let mode = DirectCaptureMode::SuccessorDiff { require_checkpoint: false };
+    let temporary = crate::private_tempdir().expect("state directory");
+    let limits = direct_projection_state_limits(counts, read_limits, mode).expect("limits");
+    let mut state = SourceDbProjectionState::create(temporary.path(), limits).expect("state");
+    let note = "x".repeat(7_500);
+    for id in 1..=ROWS {
+        state
+            .record_changed(SourceDbProjectionStateEntity::Position, id, 1, &serde_json::json!({ "id": id, "note": note }))
+            .unwrap_or_else(|error| panic!("row {id}: {error}"));
+    }
+    let stats = state.seal().expect("seal");
+    assert_eq!(stats.changed_row_count, ROWS as u64);
+    assert!(stats.changed_payload_bytes > 256 * 1024 * 1024);
+}
+
+/// A spool that admission cut to the free space names the disk when the
+/// changed rows outgrow it; one at its configured limit does not.
+#[test]
+fn an_outgrown_spool_names_the_disk_only_when_the_disk_cut_it() {
+    let planned = SourceDbProjectionStateLimits {
+        max_state_bytes: 1_000_000,
+        max_changed_payload_bytes: 900_000,
+        ..SourceDbProjectionStateLimits::default()
+    };
+    let cut = SourceDbProjectionStateLimits {
+        max_state_bytes: 400_000,
+        max_changed_payload_bytes: 300_000,
+        ..planned
+    };
+    let limit = || SourceDbProjectionStateError::StateLimitReached { maximum: 400_000 };
+    let raised: [fn(SourceDbProjectionStateError) -> SourceDbDirectError; 2] =
+        [SourceDbDirectError::ProjectionState, |state| {
+            SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state))
+        }];
+    for raise in raised {
+        assert!(matches!(
+            name_short_direct_spool(raise(limit()), Some(planned), Some(cut)),
+            SourceDbDirectError::ProjectionState(SourceDbProjectionStateError::InsufficientFreeSpace {
+                required: 1_000_000,
+                available: 400_000,
+            })
+        ));
+        let kept = name_short_direct_spool(raise(limit()), Some(planned), Some(planned));
+        assert_eq!(kept.to_string(), limit().to_string());
+    }
+    // Any other failure of a cut spool keeps its own name.
+    assert!(matches!(
+        name_short_direct_spool(SourceDbProjectionStateError::StateSealed.into(), Some(planned), Some(cut)),
+        SourceDbDirectError::ProjectionState(SourceDbProjectionStateError::StateSealed)
+    ));
 }
 
 /// The first import onto a Hub that already collected in windows retains the

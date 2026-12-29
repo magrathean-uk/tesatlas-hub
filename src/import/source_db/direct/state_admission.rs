@@ -48,6 +48,30 @@ fn admit_direct_spool(
     Err(error)
 }
 
+/// A spool that admission cut to the free space is short of disk, not of its
+/// configured limit, when the changed rows outgrow it: name that instead.
+fn name_short_direct_spool(
+    error: SourceDbDirectError,
+    planned: Option<SourceDbProjectionStateLimits>,
+    admitted: Option<SourceDbProjectionStateLimits>,
+) -> SourceDbDirectError {
+    let outgrown = match &error {
+        SourceDbDirectError::ProjectionState(state)
+        | SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state)) => state.is_spool_limit(),
+        _ => false,
+    };
+    match (planned, admitted) {
+        (Some(planned), Some(admitted)) if outgrown && admitted.max_state_bytes < planned.max_state_bytes => {
+            SourceDbProjectionStateError::InsufficientFreeSpace {
+                required: planned.max_state_bytes,
+                available: admitted.max_state_bytes,
+            }
+            .into()
+        }
+        _ => error,
+    }
+}
+
 /// Turn exact exported-snapshot row counts into the tight durable spool limit
 /// used by both SQLite and pack-writer admission. This avoids reserving the
 /// configured 4 GiB safety ceiling for a small source while still preventing
@@ -84,13 +108,14 @@ fn direct_projection_state_limits(
             maximum: read_limits.maximum_stage_bytes,
         });
     }
-    // A rebind retains the source rows in or near the Hub's own windows, as a
-    // successor does, so it has the same room for payloads.
+    // A successor retains every row that is new or changed since the last
+    // import, which can be most of the history: it may use the whole stage
+    // limit, and admission cuts that to the free space. A rebind retains only
+    // the source rows in or near the Hub's own windows.
+    let payload_room = read_limits.maximum_stage_bytes.saturating_sub(base_state_bytes).max(1);
     let changed_payload_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } | DirectCaptureMode::WindowRebind => read_limits
-            .maximum_stage_bytes
-            .saturating_sub(base_state_bytes)
-            .clamp(1, DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES),
+        DirectCaptureMode::SuccessorDiff { .. } => payload_room,
+        DirectCaptureMode::WindowRebind => payload_room.min(DIRECT_REBIND_RETAINED_PAYLOAD_BYTES),
         DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => 1,
     };
     let max_state_bytes = match capture_mode {

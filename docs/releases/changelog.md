@@ -470,6 +470,11 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Imports and history
 
+- A repeat import can take in several hundred thousand new or changed rows at once.
+  Its working file held at most 256 MiB of them, whatever the disk had free. It now
+  uses up to `maximum_stage_bytes`, within the free space. An import that still meets
+  that limit reports `change_too_large` instead of `database or disk is full`, and the
+  earlier history stays.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.

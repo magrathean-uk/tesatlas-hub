@@ -834,7 +834,7 @@ impl SourceDbProjectionState {
             }
             Err(error) => {
                 self.close_empty_pending_write_transaction();
-                Err(SourceDbProjectionStateError::Sqlite(error))
+                Err(self.write_error(error))
             }
         }
     }
@@ -918,7 +918,7 @@ impl SourceDbProjectionState {
                     };
                 }
                 Ok(_) => return Err(SourceDbProjectionStateError::InvalidStoredAccounting),
-                Err(error) => return Err(SourceDbProjectionStateError::Sqlite(error)),
+                Err(error) => return Err(self.write_error(error)),
             }
             let changed = self.connection.execute(
                 "INSERT INTO changed_rows( \
@@ -942,7 +942,7 @@ impl SourceDbProjectionState {
                         id,
                     });
                 }
-                Err(error) => return Err(SourceDbProjectionStateError::Sqlite(error)),
+                Err(error) => return Err(self.write_error(error)),
             }
             self.connection
                 .execute_batch("RELEASE SAVEPOINT projection_state_row")
@@ -966,6 +966,27 @@ impl SourceDbProjectionState {
             self.total_changed_payload_bytes() + payload_bytes
         );
         self.finish_pending_write(1, 1, payload_bytes)
+    }
+
+    /// SQLite reports a full disk and a file at its page limit with one code.
+    /// The free space tells them apart: every write batch starts with this
+    /// headroom above the floor, so a volume that still has it is not full.
+    fn write_error(&self, error: rusqlite::Error) -> SourceDbProjectionStateError {
+        if error.sqlite_error_code() != Some(ErrorCode::DiskFull) {
+            return SourceDbProjectionStateError::Sqlite(error);
+        }
+        match self.path.parent().map(available_bytes) {
+            Some(Ok(available)) if available < WRITE_BATCH_HEADROOM_BYTES => {
+                SourceDbProjectionStateError::InsufficientFreeSpace {
+                    required: self.limits.minimum_free_bytes.saturating_add(WRITE_BATCH_HEADROOM_BYTES),
+                    available,
+                }
+            }
+            Some(Ok(_)) => SourceDbProjectionStateError::StateLimitReached {
+                maximum: self.limits.max_state_bytes,
+            },
+            _ => SourceDbProjectionStateError::Sqlite(error),
+        }
     }
 
     fn total_row_count(&self) -> u64 {
@@ -1054,7 +1075,7 @@ impl SourceDbProjectionState {
         if let Err(error) = self.connection.execute_batch("COMMIT") {
             self.abort_pending_write_transaction();
             self.write_failed = true;
-            return Err(SourceDbProjectionStateError::Sqlite(error));
+            return Err(self.write_error(error));
         }
         self.row_count = committed_rows;
         self.changed_row_count = committed_changed_rows;

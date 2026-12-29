@@ -626,6 +626,8 @@ pub enum SourceDbProjectionStateError {
         "changed rows exceed the projection-state spool limit of {maximum} bytes (separate from pack capacity)"
     )]
     ChangedPayloadLimitExceeded { maximum: u64 },
+    #[error("the import's working file reached its limit of {maximum} bytes; the disk is not full")]
+    StateLimitReached { maximum: u64 },
     #[error(
         "projection-state changed payload row is too large ({payload_bytes} bytes; maximum {maximum})"
     )]
@@ -684,6 +686,14 @@ pub enum SourceDbProjectionStateError {
         path: PathBuf,
         source: std::io::Error,
     },
+}
+
+impl SourceDbProjectionStateError {
+    /// The rows outgrew the limits the state was created with. The disk is
+    /// not known to be full.
+    pub fn is_spool_limit(&self) -> bool {
+        matches!(self, Self::ChangedPayloadLimitExceeded { .. } | Self::StateLimitReached { .. })
+    }
 }
 
 #[cfg(test)]
@@ -746,6 +756,7 @@ mod import_source_db_projection_state_transfer_validation_display_tests {
                 SourceDbProjectionStateError::ConcurrentChangedWrite { .. } => (),
                 SourceDbProjectionStateError::RowLimitExceeded { .. } => (),
                 SourceDbProjectionStateError::ChangedPayloadLimitExceeded { .. } => (),
+                SourceDbProjectionStateError::StateLimitReached { .. } => (),
                 SourceDbProjectionStateError::ChangedPayloadRowLimitExceeded { .. } => (),
                 SourceDbProjectionStateError::InvalidChangedPagePayloadLimit { .. } => (),
                 SourceDbProjectionStateError::ChangedPagePayloadLimitExceeded { .. } => (),
@@ -924,6 +935,9 @@ mod import_source_db_projection_state_transfer_validation_display_tests {
         check_source_db_projection_state_error(
             SourceDbProjectionStateError::ChangedPayloadLimitExceeded { maximum: example() },
         );
+        check_source_db_projection_state_error(SourceDbProjectionStateError::StateLimitReached {
+            maximum: example(),
+        });
         check_source_db_projection_state_error(
             SourceDbProjectionStateError::ChangedPayloadRowLimitExceeded {
                 maximum: example(),

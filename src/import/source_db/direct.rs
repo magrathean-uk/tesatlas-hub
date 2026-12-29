@@ -77,11 +77,12 @@ enum DirectCaptureMode {
 // Measured against the exact STRICT/WITHOUT ROWID spool schema, an initial
 // digest row occupies about 97 bytes and a fully changed row with empty JSON
 // about 153 bytes. These rounded-up bounds include B-tree/index slack. Changed
-// JSON has its own explicit budget below.
+// JSON takes the rest of the capture's stage limit in a successor, and has its
+// own explicit budget below in a rebind.
 const DIRECT_INITIAL_STATE_BYTES_PER_ROW: u64 = 128;
 const DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW: u64 = 192;
 const DIRECT_STATE_FIXED_BYTES: u64 = 32 * 1024;
-const DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const DIRECT_REBIND_RETAINED_PAYLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const DIRECT_OUTPUT_FIXED_BYTES: u64 = 64 * 1024 * 1024;
 const DIRECT_OUTPUT_CAR_BYTES: u64 = 64 * 1024;
 const DIRECT_OUTPUT_DRIVE_BYTES: u64 = 2 * 1024;
@@ -372,9 +373,10 @@ where
             | DirectCaptureMode::SuccessorDiff { .. } => direct_projected_output_estimate(source_counts)?,
             DirectCaptureMode::LegacyBridgeCapture => 0,
         };
+        let planned_state_limits = state_limits;
         let state_limits = admit_direct_spool(
             &capture_writer,
-            state_limits,
+            planned_state_limits,
             capture_mode,
             estimated_final_bytes,
             read_limits.minimum_free_bytes,
@@ -480,7 +482,10 @@ where
                     );
                     fragment_limits = next;
                 }
-                result => break result?,
+                Err(error) => {
+                    return Err(name_short_direct_spool(error, planned_state_limits, state_limits));
+                }
+                Ok(capture) => break capture,
             }
         };
         if physical_stage.is_none() && let Some(imports_dir) = physical_imports_dir {

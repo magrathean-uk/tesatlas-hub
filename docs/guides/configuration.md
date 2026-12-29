@@ -404,10 +404,15 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   and a repeat below 1,000 bytes per row plus the same, about 13 GB (12 GiB); a repeat
   that starts below the rebuild's figure logs a warning.
 - **Failure.** A failed rebuild keeps the previous history, logs the named reason
-  (`insufficient_free_space`, `source_refused`, `import_failed`, and the earlier
-  reasons) and waits for the next interval; a source that cannot be reached is
-  retried on the usual one-minute offline retry, but still not before the
-  interval.
+  (`insufficient_free_space`, `change_too_large`, `source_refused`,
+  `import_failed`, and the earlier reasons) and waits for the next interval; a
+  source that cannot be reached is retried on the usual one-minute offline
+  retry, but still not before the interval. `change_too_large` means that the
+  rows that are new or changed since the last import outgrew the import's
+  working file, while the disk still had room. The file may use up to
+  `maximum_stage_bytes` in `[import_source]` (16 GiB by default): raise it and
+  import again. When free space is what bounds the file, the reason is
+  `insufficient_free_space`.
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
   scheduled backup or broken-drive repair waits for it to finish. The one that
   only brings the App's packs up to the JSON view gives way instead: a backup
