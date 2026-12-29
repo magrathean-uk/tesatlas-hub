@@ -509,6 +509,8 @@ With the direct owner sign-in and always-on recording on Linux:
 - When a drive ends at a position shared with a charge, the Hub rebuilds
   the history if the live update cannot include that position. The open
   charge stays out of the published history.
+- Mac setup recognises a stable recorder version with a hyphen in the build
+  label, such as `4.6.0+build-12`. The database checks still apply.
 - History import and Mac setup now require the [recorder 4.6.0
   schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
   The Hub can still verify history it published from earlier supported releases.
