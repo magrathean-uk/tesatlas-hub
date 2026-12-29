@@ -88,7 +88,12 @@ pub(crate) enum SuccessorCaptureMode {
 const DIRECT_INITIAL_STATE_BYTES_PER_ROW: u64 = 128;
 const DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW: u64 = 192;
 const DIRECT_STATE_FIXED_BYTES: u64 = 32 * 1024;
+// Every successor is offered this much changed JSON, and a larger source
+// more: a position's payload is under 1 KiB, so every row may change at once.
+// Twice the payload in file room covers pages filled to about half.
 const DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const DIRECT_SUCCESSOR_CHANGED_BYTES_PER_ROW: u64 = 1024;
+const DIRECT_SUCCESSOR_PAGE_FACTOR: u64 = 2;
 const DIRECT_OUTPUT_FIXED_BYTES: u64 = 64 * 1024 * 1024;
 const DIRECT_OUTPUT_CAR_BYTES: u64 = 64 * 1024;
 const DIRECT_OUTPUT_DRIVE_BYTES: u64 = 2 * 1024;

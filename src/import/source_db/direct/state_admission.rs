@@ -6,6 +6,9 @@
 /// The optional changed-row payload can dominate a tiny update. If the
 /// full allowance is unavailable, bind both enforced spool limits to what
 /// fits after the fixed rows, output estimate, pack scratch and free floor.
+/// The payload never gets less than it would without any page overhead up
+/// to the 256 MiB every successor is offered, so the larger file ceiling
+/// refuses no update that a ceiling without overhead would admit.
 /// An update that outgrows this budget still fails before publication.
 fn admit_direct_spool(
     writer: &ProjectionPackWriter,
@@ -37,11 +40,14 @@ fn admit_direct_spool(
             },
         ) = &error
         && let Some(shortfall) = required.checked_sub(*available)
-        && shortfall < limits.max_changed_payload_bytes
-        && shortfall < limits.max_state_bytes
+        && let Some(file_bytes) = limits.max_state_bytes.checked_sub(shortfall)
+        && let Some(room) = direct_state_row_bytes(limits.max_rows, mode)
+            .and_then(|rows| file_bytes.checked_sub(rows))
+        && room > 0
     {
-        limits.max_state_bytes -= shortfall;
-        limits.max_changed_payload_bytes -= shortfall;
+        limits.max_state_bytes = file_bytes;
+        limits.max_changed_payload_bytes =
+            successor_payload_bytes(room, limits.max_changed_payload_bytes);
         check(Some(limits))?;
         return Ok(Some(limits));
     }
@@ -66,41 +72,40 @@ fn direct_projection_state_limits(
         .and_then(|value| value.checked_add(counts.states))
         .and_then(|value| value.checked_add(counts.updates))
         .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?;
-    let bytes_per_row = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } => DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW,
-        DirectCaptureMode::PublishPacks
-        | DirectCaptureMode::WindowRebind
-        | DirectCaptureMode::LegacyBridgeCapture => DIRECT_INITIAL_STATE_BYTES_PER_ROW,
-    };
-    let row_bytes = state_rows
-        .checked_mul(bytes_per_row)
-        .and_then(|value| value.checked_add(DIRECT_STATE_FIXED_BYTES))
+    let base_state_bytes = direct_state_row_bytes(state_rows, capture_mode)
         .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?;
-    let minimum_state_bytes = 64 * 1024;
-    let base_state_bytes = row_bytes.max(minimum_state_bytes);
     if base_state_bytes > read_limits.maximum_stage_bytes {
         return Err(SourceDbDirectError::ProjectionStateCapacityExceeded {
             required: base_state_bytes,
             maximum: read_limits.maximum_stage_bytes,
         });
     }
-    // A rebind retains the source rows in or near the Hub's own windows, as a
-    // successor does, so it has the same room for payloads.
-    let changed_payload_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } | DirectCaptureMode::WindowRebind => read_limits
-            .maximum_stage_bytes
-            .saturating_sub(base_state_bytes)
-            .clamp(1, DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES),
-        DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => 1,
-    };
-    let max_state_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff { .. } | DirectCaptureMode::WindowRebind => base_state_bytes
-            .checked_add(changed_payload_bytes)
-            .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?,
-        DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => {
-            base_state_bytes
+    // A rebind retains the source rows in or near the Hub's own windows, so
+    // it has a fixed room for payloads. A successor retains every new or
+    // changed row, so its room grows with the source, and its file also holds
+    // the pages those payloads leave part empty.
+    let room = read_limits.maximum_stage_bytes.saturating_sub(base_state_bytes);
+    let (changed_payload_bytes, payload_file_bytes) = match capture_mode {
+        DirectCaptureMode::SuccessorDiff { .. } => {
+            let wanted = state_rows
+                .saturating_mul(DIRECT_SUCCESSOR_CHANGED_BYTES_PER_ROW)
+                .max(DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+            let payload = successor_payload_bytes(room, wanted).max(1);
+            let file = payload
+                .saturating_mul(DIRECT_SUCCESSOR_PAGE_FACTOR)
+                .min(room)
+                .max(payload);
+            (payload, file)
         }
+        DirectCaptureMode::WindowRebind => {
+            let payload = room.clamp(1, DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+            (payload, payload)
+        }
+        DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => (1, 0),
     };
+    let max_state_bytes = base_state_bytes
+        .checked_add(payload_file_bytes)
+        .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?;
     if max_state_bytes > read_limits.maximum_stage_bytes {
         return Err(SourceDbDirectError::ProjectionStateCapacityExceeded {
             required: max_state_bytes,
@@ -113,6 +118,29 @@ fn direct_projection_state_limits(
         max_changed_payload_bytes: changed_payload_bytes,
         minimum_free_bytes: read_limits.minimum_free_bytes,
     })
+}
+
+/// The spool bytes of the rows themselves, without changed payloads.
+fn direct_state_row_bytes(state_rows: u64, capture_mode: DirectCaptureMode) -> Option<u64> {
+    let bytes_per_row = match capture_mode {
+        DirectCaptureMode::SuccessorDiff { .. } => DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW,
+        DirectCaptureMode::PublishPacks
+        | DirectCaptureMode::WindowRebind
+        | DirectCaptureMode::LegacyBridgeCapture => DIRECT_INITIAL_STATE_BYTES_PER_ROW,
+    };
+    state_rows
+        .checked_mul(bytes_per_row)
+        .and_then(|value| value.checked_add(DIRECT_STATE_FIXED_BYTES))
+        .map(|value| value.max(64 * 1024))
+}
+
+/// A successor's payload allowance inside `room` file bytes: what it wants,
+/// leaving room for page overhead. A tight room still offers as much of the
+/// first 256 MiB as fits, and then the file limit is the one that can trip.
+fn successor_payload_bytes(room: u64, wanted: u64) -> u64 {
+    wanted
+        .min(room / DIRECT_SUCCESSOR_PAGE_FACTOR)
+        .max(room.min(DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES))
 }
 
 /// The scratch room one capture admits for its state: the spool and, for a

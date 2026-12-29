@@ -1147,6 +1147,13 @@ const LEDGER: &[Pin] = &[
             "A fold or a resumed publication that lacks space now reports that reason. Three log lines lost a path or a raw error. Successful imports, projected rows, archive contents and packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "2b356b0d923c21c724bd9ede74cee3122f10af3d7bc98a2a215710401f3b7c9a",
+        decision: Decision::NoOutputChange(
+            "A repeat import may hold more changed rows, in proportion to the source, and names its own working file limit. The rows, their order, the digests and the packs made from them are unchanged; only imports that failed before now finish.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1295,6 +1302,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "3f706402ad3b6946ccc6ff5d3db76024106aa66d65a23b1ae822eb2acad8a559",
     "9fbb63594b1c6d67e57e5abaf7bd49c96d8ac19a9aceafc6373621a6998fb241",
     "a5e44b1b01516fa7c9602116d364223b3ffb45c25ade48760e0f9b7e3c3b50f3",
+    "1e5ca3d07c8705fa1b0ac4f95d27930dcef43780a0e2a4648c1e073e7bc7a7ea",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

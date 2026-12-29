@@ -1310,3 +1310,44 @@ async fn an_interrupted_ordinary_import_drops_a_corrected_route_only_with_its_co
             .await;
     }
 }
+
+/// #534: a repeat import of 400,000 new positions outgrew the working file and
+/// failed as a full disk, on every retry.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_repeat_import_takes_in_400000_new_positions() {
+    const NEWEST: i64 = 9040;
+    let mut fixture = view_fixture("large-catch-up").await;
+    fixture
+        .change(
+            "400,000 new positions",
+            "INSERT INTO public.drives (id, car_id, start_date, end_date, start_km, end_km, distance, duration_min)
+             SELECT 9000 + n, 101, timestamp '2026-12-02' + n * interval '6 hours',
+                    timestamp '2026-12-02' + n * interval '6 hours' + interval '9999 seconds',
+                    1000 + n * 100, 1000 + n * 100 + 99, 99, 167
+               FROM generate_series(1, 40) AS n;
+             INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+             SELECT 1000000 + n * 10000 + point, 101, 9000 + n,
+                    timestamp '2026-12-02' + n * interval '6 hours' + point * interval '1 second',
+                    -38.012 + point * 0.000001, -15.003 - point * 0.000001, 1000 + n * 100 + point * 0.0099
+               FROM generate_series(1, 40) AS n, generate_series(0, 9999) AS point",
+        )
+        .await;
+    let limits = SourceDbReadLimits { maximum_stage_bytes: 16 * 1024 * 1024 * 1024, ..view_import_limits() };
+    let import = || {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+            limits, Default::default(),
+        )
+    };
+    let second = Box::pin(import()).await.expect("large repeat import");
+    assert!(!second.import.skipped);
+    let repeat = Box::pin(import()).await.expect("repeat of the large import");
+    assert!(repeat.import.skipped);
+
+    fixture.restart_and_resume().await;
+    let drives = view_ids(&view_read_model(&fixture.store, fixture.vehicle), "drives");
+    assert!(drives.contains(&NEWEST), "the reopened store holds the new drive");
+    fixture.backfill_all().await;
+    assert_eq!(fixture.served_route(NEWEST).len(), 10_000);
+}

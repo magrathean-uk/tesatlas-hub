@@ -378,6 +378,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   with ready-made sign-in material works as before. On Linux, set the
   `[collector]` interval first: the sign-in does not change it, and
   `setup complete` reports `collection_interval_unavailable` while it is 0.
+- A repeat import now takes in a very large number of new or changed rows,
+  such as several hundred thousand positions, when the disk has room. It used to
+  fail every time with "database or disk is full". The room for changes now
+  grows with the history, within `maximum_stage_bytes` and the free space. If
+  the changes still do not fit, the Hub says that the import's working file
+  reached its limit, and a background rebuild records `working_file_limit`.
 - An import that cannot fit on the disk is now refused before it creates a store or
   key, with `insufficient_free_space`, the bytes needed, the bytes free and the folder.
   A Hub that collects asks as much as a rebuild; a history-only Hub asks for less, and

@@ -557,6 +557,37 @@ fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportEr
     )
 }
 
+/// The changed rows outgrew the import's working file, on whichever layer
+/// wrote it.
+#[cfg(unix)]
+fn import_over_working_file_limit(error: &tesatlas_hub::source_db_import::SourceDbImportError) -> bool {
+    use tesatlas_hub::{
+        db::StoreError,
+        import_projection_state::SourceDbProjectionStateError,
+        physical_publication::SourceDbPhysicalPublicationError,
+        source_db_direct::SourceDbDirectError,
+        source_db_fragments::SourceDbFragmentError,
+        source_db_import::SourceDbImportError,
+    };
+    let state = match error {
+        SourceDbImportError::ProjectionState(state)
+        | SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(state))
+        | SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(state))
+        | SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state)))
+        | SourceDbImportError::Store(StoreError::SourceDbProjectionState(state))
+        | SourceDbImportError::Direct(SourceDbDirectError::Store(StoreError::SourceDbProjectionState(state)))
+        | SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Store(
+            StoreError::SourceDbProjectionState(state),
+        )) => state,
+        _ => return false,
+    };
+    matches!(
+        state,
+        SourceDbProjectionStateError::StateFileLimitExceeded { .. }
+            | SourceDbProjectionStateError::ChangedPayloadLimitExceeded { .. }
+    )
+}
+
 #[cfg(unix)]
 fn history_refresh_refusal(
     error: &tesatlas_hub::source_db_import::SourceDbImportError,
@@ -574,6 +605,9 @@ fn history_refresh_refusal(
     // writes; a short volume is named, whichever path ran.
     if import_short_of_room(error) {
         return attention(HistoryRefreshReason::InsufficientFreeSpace);
+    }
+    if import_over_working_file_limit(error) {
+        return attention(HistoryRefreshReason::WorkingFileLimit);
     }
     let reader = match error {
         // UpdatesDeliveryError exposes only a message. The pack converter
@@ -798,6 +832,32 @@ mod history_refresh_source_error_tests {
         ] {
             assert!(!super::import_short_of_room(&error), "{error}");
             assert_eq!(history_refresh_refusal(&error).1, HistoryRefreshReason::ImportFailed, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_working_file_limit_is_told_apart_from_a_full_disk() {
+        use tesatlas_hub::{
+            db::StoreError,
+            import_projection_state::SourceDbProjectionStateError,
+            runtime::history_refresh::HistoryRefreshReason,
+            source_db_direct::SourceDbDirectError,
+        };
+        for state in [
+            || SourceDbProjectionStateError::StateFileLimitExceeded { maximum: 1 },
+            || SourceDbProjectionStateError::ChangedPayloadLimitExceeded { maximum: 1 },
+        ] {
+            for error in [
+                SourceDbImportError::ProjectionState(state()),
+                SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(state())),
+                SourceDbImportError::Direct(SourceDbDirectError::Store(StoreError::SourceDbProjectionState(state()))),
+            ] {
+                assert_eq!(
+                    history_refresh_refusal(&error),
+                    (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::WorkingFileLimit),
+                    "{error}"
+                );
+            }
         }
     }
 
