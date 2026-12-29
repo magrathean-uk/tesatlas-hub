@@ -551,6 +551,9 @@ With the direct owner sign-in and always-on recording on Linux:
 
 - The Mac app no longer builds hidden buttons and labels each time it creates
   a vehicle card. The card still shows the same information and selector.
+- When a toolbar section has focus, the left and right arrow keys move between
+  sections. The app tells VoiceOver which tab is selected. Tooltips and spoken
+  help keep their translated wording after a refresh.
 - Appearance offers System, Light and Dark. Logs open at the newest service entries and
   can be searched, the Activity and Settings pages scroll, and diagnostics counts only
   real checks.

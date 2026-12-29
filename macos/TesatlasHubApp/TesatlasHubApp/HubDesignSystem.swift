@@ -286,7 +286,7 @@ enum HubButtonStyle: Equatable {
     case navigationSelected
 }
 
-final class HubActionButton: NSButton {
+class HubActionButton: NSButton {
     private var hoverTrackingArea: NSTrackingArea?
     private var hovered = false
     private let feedbackLayer = CALayer()
