@@ -1406,10 +1406,9 @@ impl WindowController {
                 self.restore_seal_failed.store(true, Ordering::SeqCst);
                 false
             }
-            Err(error) => {
+            Err(_) => {
                 if !self.restore_seal_failed.swap(true, Ordering::SeqCst) {
                     tracing::warn!(
-                        %error,
                         "a window a restored store left open could not be sealed; no window opens \
                          and the seal is retried until it is"
                     );
@@ -1501,9 +1500,8 @@ impl WindowController {
             Some(connection) => seal_restored_open_windows(&connection, None),
             None => Ok(0),
         });
-        if let Err(error) = sealed {
+        if sealed.is_err() {
             tracing::warn!(
-                %error,
                 "always-on collection: a window a restored store left open could not be sealed; \
                  the next start retries it"
             );

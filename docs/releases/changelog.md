@@ -16,10 +16,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
   with the official `pytest-homeassistant` plugin, and its Compose example pins
   that version. The minimum version is still 2026.8.3 and is still tested.
-- The source manifest test now compares different file modes even when new
-  files are private by default.
   The local checks use separate environments so the two versions load their
   own pytest plugins.
+- The source manifest test now compares different file modes even when new
+  files are private by default.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
@@ -386,6 +386,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   is refused before it unpacks its archive if that cannot fit, and before it builds a
   new history if that cannot, and a rebuild that runs short keeps the reason
   `insufficient_free_space` instead of `import_failed`.
+- When a full sync history cannot be folded for lack of space, or an interrupted
+  import cannot finish for that reason after a restart, the Hub now says so with
+  `insufficient_free_space`. The import stays pending until there is room.
 - A stop no longer cuts off a token exchange with Tesla, which could cost the
   sign-in: the Hub waits until the answer is stored, at most 65 seconds. A refresh
   that was cut off on one sign-in no longer blocks the other one after a restart.

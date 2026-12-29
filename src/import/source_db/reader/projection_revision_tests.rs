@@ -1140,6 +1140,13 @@ const LEDGER: &[Pin] = &[
             "A drive route backfill now also stands aside when a refresh or an import invalidated routes of the same car after its snapshot. The new per-car marker is local metadata. Source projection, archive contents, sync packs and the checkpoint are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "34d7e1dc0b79f1fa7600c367a20720f332d9125e4eeb64ae6eb44c815c63bdd9",
+        decision: Decision::NoOutputChange(
+            "A fold or a resumed publication that lacks space now reports that reason. Three log lines lost a path or a raw error. Successful imports, projected rows, archive contents and packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1287,6 +1294,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "8032343bae20a45a63d6f561d802b9bc438619cdff22107589c2bde741f2fd7c",
     "3f706402ad3b6946ccc6ff5d3db76024106aa66d65a23b1ae822eb2acad8a559",
     "9fbb63594b1c6d67e57e5abaf7bd49c96d8ac19a9aceafc6373621a6998fb241",
+    "a5e44b1b01516fa7c9602116d364223b3ffb45c25ade48760e0f9b7e3c3b50f3",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

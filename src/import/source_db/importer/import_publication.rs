@@ -703,8 +703,67 @@ pub(crate) enum ImportPublicationOutcome {
     Finished(Option<crate::physical_publication::PhysicalV3PublicationKind>),
     /// The capture cannot finish the publication: the physical head stays
     /// refused until the next import of the vehicle. The reason names what
-    /// failed.
-    Refused(String),
+    /// failed. A lack of room leaves the capture pending for a later attempt.
+    Refused(ImportRefusal),
+}
+
+/// Why a capture did not finish its publication: the text that names what
+/// failed, marked when it was for lack of room. Logs never carry the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportRefusal {
+    text: String,
+    pub(crate) short_of_room: bool,
+}
+
+impl std::ops::Deref for ImportRefusal {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for ImportRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl From<String> for ImportRefusal {
+    fn from(text: String) -> Self {
+        Self { text, short_of_room: false }
+    }
+}
+
+impl From<&str> for ImportRefusal {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl From<KeptOpenError> for ImportRefusal {
+    fn from(error: KeptOpenError) -> Self {
+        Self { short_of_room: error.short_of_room.is_some(), text: error.text }
+    }
+}
+
+/// A refused schema-2.2 publication. Its error carries only a message, whose
+/// first field the pack converter reserves for a machine-readable reason.
+fn schema_22_refusal(error: &crate::updates_delivery::UpdatesDeliveryError) -> ImportRefusal {
+    ImportRefusal {
+        text: format!("the schema-2.2 publication: {error}"),
+        short_of_room: error
+            .message
+            .split_once(": ")
+            .is_some_and(|(code, _)| code == "insufficient_free_space"),
+    }
+}
+
+fn warn_import_publication_short_of_room() {
+    tracing::warn!(
+        reason = "insufficient_free_space",
+        "an interrupted import's publication was not finished; its capture stays pending until there is free room"
+    );
 }
 
 /// Finishes, under the publication gate the caller holds, every import
@@ -730,6 +789,9 @@ pub(crate) fn resume_import_publications(
             ))?,
         };
         match &outcome {
+            ImportPublicationOutcome::Refused(refusal) if refusal.short_of_room => {
+                warn_import_publication_short_of_room()
+            }
             ImportPublicationOutcome::Refused(_) => tracing::warn!(
                 "an interrupted import's publication cannot be finished from its capture; the \
                  1.4 head stays refused until the next import"
@@ -786,7 +848,7 @@ fn resume_import_publication(
         store.clear_import_publication_intent(publication_gate, vehicle_id, Some(intent.run_id))?;
         return Ok(ImportPublicationOutcome::Abandoned);
     }
-    let refused = |reason: String| Ok(ImportPublicationOutcome::Refused(reason));
+    let refused = |reason: String| Ok(ImportPublicationOutcome::Refused(reason.into()));
     let (updates, source) = match read_import_publication_capture(store, &intent) {
         Ok(capture) => capture,
         Err(reason) => return refused(reason),
@@ -811,7 +873,7 @@ fn resume_import_publication(
         &expected,
         Some((base_snapshot_id, head_sequence)),
     ) {
-        return refused(format!("the schema-2.2 publication: {error}"));
+        return Ok(ImportPublicationOutcome::Refused(schema_22_refusal(&error)));
     }
     import_publication_crash_point("schema_22");
 
@@ -845,7 +907,7 @@ fn resume_import_publication(
     };
     let (working, _) = match open_kept_working(store, vehicle_id, &intent.kept, &intent.binding) {
         Ok(opened) => opened,
-        Err(reason) => return refused(reason),
+        Err(error) => return Ok(ImportPublicationOutcome::Refused(error.into())),
     };
     match publish_import_physical(
         store,
@@ -862,7 +924,10 @@ fn resume_import_publication(
         )),
         Err(SourceDbImportError::PhysicalPublication(
             crate::physical_publication::SourceDbPhysicalPublicationError::Stage(error),
-        )) => refused(format!("the captured stage: {error}")),
+        )) => Ok(ImportPublicationOutcome::Refused(ImportRefusal {
+            text: format!("the captured stage: {error}"),
+            short_of_room: matches!(error, crate::source_db_stage::SourceDbStageError::InsufficientFreeSpace { .. }),
+        })),
         Err(error) => Err(error),
     }
 }
@@ -1119,12 +1184,13 @@ fn resume_import_publications_in_handback(
         if clock.stopped() {
             break;
         }
-        outcomes.push((
-            vehicle,
-            checked_resume_outcome(resume_import_publication_in_handback(
-                store, cursor_key, run, clock, vehicle,
-            ))?,
-        ));
+        let outcome = checked_resume_outcome(resume_import_publication_in_handback(
+            store, cursor_key, run, clock, vehicle,
+        ))?;
+        if matches!(&outcome, ImportPublicationOutcome::Refused(refusal) if refusal.short_of_room) {
+            warn_import_publication_short_of_room();
+        }
+        outcomes.push((vehicle, outcome));
     }
     Ok(outcomes)
 }
@@ -1195,7 +1261,7 @@ fn resume_import_publication_in_handback(
             };
             let updates_head = match production_updates_head(store, vehicle) {
                 Ok(head) => head,
-                Err(error) => return Ok(Refused(format!("the schema-2.2 head: {error}"))),
+                Err(error) => return Ok(Refused(format!("the schema-2.2 head: {error}").into())),
             };
             let next_sequence = store.next_full_snapshot_sequence_preview(vehicle)?;
             store.record_handback_candidate(
@@ -1220,7 +1286,7 @@ fn resume_import_publication_in_handback(
         };
 
         let mut built = clock.build(|| {
-            scratch.create().and_then(|()| {
+            scratch.create().map_err(ImportRefusal::from).and_then(|()| {
                 build_resumed_import(store, cursor_key, &intent, &basis, &scratch.path, now)
             })
         });
@@ -1250,7 +1316,7 @@ fn resume_import_publication_in_handback(
             match production_updates_head(store, vehicle) {
                 Ok(current) if current == basis.updates_head => {}
                 Ok(_) => return Ok(None),
-                Err(error) => return Ok(Some(Refused(format!("the schema-2.2 head: {error}")))),
+                Err(error) => return Ok(Some(Refused(format!("the schema-2.2 head: {error}").into()))),
             }
             let build = match &mut built {
                 Ok(build) => build,
@@ -1323,7 +1389,7 @@ fn build_resumed_import(
     basis: &ResumeImportBasis,
     scratch: &Path,
     now: i64,
-) -> Result<ResumeImportBuild, String> {
+) -> Result<ResumeImportBuild, ImportRefusal> {
     let vehicle = intent.binding.vehicle_id;
     let (updates, source) = read_import_publication_capture(store, intent)?;
     let sequence = u64::try_from(basis.legacy.1).map_err(|error| error.to_string())?;
@@ -1337,7 +1403,7 @@ fn build_resumed_import(
         scratch,
         basis.next_sequence,
     )
-    .map_err(|error| format!("the schema-2.2 publication: {error}"))?;
+    .map_err(|error| schema_22_refusal(&error))?;
 
     let seam = match store.dry_run_handback_with_rows(
         vehicle,
@@ -1427,7 +1493,10 @@ fn build_resumed_import_physical(
         };
         open_archived_working_in_scratch(
             &directory, &intent.kept, archive, &intent.binding, scratch,
-        ).map_err(Refused)?
+        ).map_err(|error| match error.short_of_room {
+            Some(space) => ShortOfRoom(Box::new(space.into())),
+            None => Refused(error.text),
+        })?
     };
     let planned = plan_handback_stage(
         store,
@@ -1937,32 +2006,33 @@ fn finish_resumed_import(
         return Err(StoreError::ImportGenerationConflict.into());
     }
     if let Err(error) = updates.publish_interrupted_import(store, gate) {
-        return Ok(Some(ImportPublicationOutcome::Refused(format!(
-            "the schema-2.2 publication: {error}"
-        ))));
+        return Ok(Some(ImportPublicationOutcome::Refused(schema_22_refusal(&error))));
     }
     import_publication_crash_point("schema_22");
     // Ordinary resume finishes schema 2.2 even when the seam refuses the
     // physical publication. A restatement leaves the capture and intent pending.
     let seam = match &mut build.seam {
         Ok(seam) => seam,
-        Err(reason) => return Ok(Some(ImportPublicationOutcome::Refused(reason.clone()))),
+        Err(reason) => return Ok(Some(ImportPublicationOutcome::Refused(reason.as_str().into()))),
     };
     let adopted = match adopt_import_publication_capture(store, gate, intent) {
         Ok(adopted) => adopted,
         Err(reason) => {
-            return Ok(Some(ImportPublicationOutcome::Refused(format!(
-                "the capture was not adopted: {reason}"
-            ))));
+            return Ok(Some(ImportPublicationOutcome::Refused(
+                format!("the capture was not adopted: {reason}").into(),
+            )));
         }
     };
     let physical = match &mut seam.physical {
         Ok(physical) => physical,
         Err(ResumeImportPhysicalError::Refused(reason)) => {
-            return Ok(Some(ImportPublicationOutcome::Refused(reason.clone())));
+            return Ok(Some(ImportPublicationOutcome::Refused(reason.as_str().into())));
         }
         Err(ResumeImportPhysicalError::ShortOfRoom(error)) => {
-            return Ok(Some(ImportPublicationOutcome::Refused(error.to_string())));
+            return Ok(Some(ImportPublicationOutcome::Refused(ImportRefusal {
+                text: error.to_string(),
+                short_of_room: true,
+            })));
         }
         Err(ResumeImportPhysicalError::Unplannable(_reason)) => {
             tracing::warn!("the recovered import's physical 1.4 head is unplannable");

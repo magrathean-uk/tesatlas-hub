@@ -188,6 +188,57 @@ fn a_full_imports_capacity_refusal_folds_once_and_runs_the_pass_again() {
     assert!(!folded);
 }
 
+/// A fold with no room to write the fresh base changes nothing and does not
+/// stop an import by itself. An import that needs the fold names the space,
+/// not the full history, and folds once there is room.
+#[test]
+fn a_fold_short_of_room_names_the_space() {
+    let fixture = fixture();
+    let vehicle_id = fixture.binding.vehicle_id;
+    collect(&fixture);
+    let used = packs_in_use(&fixture);
+    let before = fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage");
+    let head = fixture.store.v2_head(vehicle_id).expect("head").expect("served head").2;
+    let mut folded = false;
+
+    crate::hub_pack::TEST_PACK_SPACE.set(Some(|_| 0));
+    let before_import = fold_full_lineage_before_import(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        vehicle_id,
+        used,
+        crate::db::V2LineageRebaseLimits::default(),
+    );
+    let refused = fold_once_after_capacity_refusal(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        vehicle_id,
+        used,
+        used + 1,
+        &mut folded,
+    );
+    crate::hub_pack::TEST_PACK_SPACE.set(None);
+
+    assert!(
+        matches!(before_import, Ok(LineageFoldBeforeImport::ShortOfRoom { .. })),
+        "{before_import:?}"
+    );
+    let refused = refused.expect_err("the import cannot go on without the fold");
+    assert!(
+        matches!(
+            refused,
+            SourceDbImportError::Pack(crate::hub_pack::ProjectionPackError::InsufficientFreeSpace { .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(!folded);
+    assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage"), before);
+    assert!(!fixture.store.v2_lineage_rebase_refused(vehicle_id, head).expect("request"));
+    assert!(matches!(fold_after_refusal(&fixture), LineageFoldBeforeImport::Folded { .. }));
+}
+
 /// What [`route_capacity_refusal`] made of a refusal: the original refusal,
 /// `TooManyChanges`, or a full import's request to fold and run again.
 fn capacity_route(fixture: &Fixture, used: usize, limit: usize, bounded_refresh: bool) -> String {
@@ -835,6 +886,8 @@ fn earlier_capture_guard_rejects_duplicate_or_linked_capture_files() {
                 let captured = import_publication_dir(&fixture.store);
                 let kept = physical_kept_dir(&fixture.store);
                 std::fs::create_dir_all(&kept).expect("kept directory");
+                std::fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .expect("private kept directory");
                 if moved {
                     for name in &names {
                         std::fs::rename(captured.join(name), kept.join(name)).expect("move capture");

@@ -1306,10 +1306,8 @@ fn discard_unpublished_production_pack(
     if !built.may_remove_unpublished_file() {
         return;
     }
-    if let Err(error) =
-        store.remove_unretained_pack(publication_gate, built.metadata.sha256, &built.path)
-    {
-        tracing::warn!(path = %built.path.display(), %error, "could not durably remove unpublished schema-2.2 pack");
+    if store.remove_unretained_pack(publication_gate, built.metadata.sha256, &built.path).is_err() {
+        tracing::warn!("could not durably remove unpublished schema-2.2 pack");
     }
 }
 
