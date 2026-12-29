@@ -177,12 +177,11 @@ final class HubLaunchAgentWriter: HubLaunchAgentManaging {
 
     var isInstalled: Bool {
         guard let configuration = try? guardedConfiguration(),
-              let directory = (try? openLaunchAgents(configuration, create: false)) ?? nil else { return false }
+              let directory = try? openLaunchAgents(configuration, create: false) else { return false }
         defer { close(directory) }
-        guard let existing = try? inspectExistingPlist(directory: directory, configuration: configuration,
-                                                       requireLabel: true),
-              existing != nil else { return false }
-        return true
+        let existing = try? inspectExistingPlist(directory: directory, configuration: configuration,
+                                                 requireLabel: true)
+        return existing != nil
     }
 
     /// Any file at the plist's name counts as present, whatever its label or contents; a

@@ -13,12 +13,12 @@
 
 ## Checks
 
-`.github/CONTRIBUTING.md` describes the pinned environment. Run what covers the change, in this folder:
+`.github/CONTRIBUTING.md` describes the pinned environment. Run `tools/gate.sh` in this folder to check both supported versions. For focused checks, keep the pytest plugins in separate environments.
 
 ```sh
-uv run --locked pytest tests/test_config_flow.py tests/test_coordinator.py tests/test_diagnostics.py
-uv run --locked --no-default-groups --group floor pytest
-uv run --locked ruff check .
+uv run --isolated --locked pytest tests/test_config_flow.py tests/test_coordinator.py tests/test_diagnostics.py
+uv run --isolated --locked --no-default-groups --group floor pytest
+uv run --isolated --locked ruff check .
 ```
 
 A change to the client also needs `tests/integration/test_current_hub_client.py`, entities `tests/test_sensor.py`, set-up or migration `tests/test_init.py` and `tests/test_migration.py`, and documentation `tests/test_documentation.py`. Unit tests do not prove an installed integration or a real Hub, so name what was not tried.
