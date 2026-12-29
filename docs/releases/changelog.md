@@ -613,6 +613,8 @@ With the direct owner sign-in and always-on recording on Linux:
 - When a toolbar section has focus, the left and right arrow keys move between
   sections. The app tells VoiceOver which tab is selected. Tooltips and spoken
   help keep their translated wording after a refresh.
+- The Mac app now records a history import that stops for lack of free space
+  as `disk_space` when the Hub reports the reason before the disk is full.
 - Appearance offers System, Light and Dark. Logs open at the newest service entries and
   can be searched, the Activity and Settings pages scroll, and diagnostics counts only
   real checks.
