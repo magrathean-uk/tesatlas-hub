@@ -308,7 +308,7 @@ pub(crate) struct PendingRotation {
     /// When the rotation was first requested; none for a request an earlier
     /// build recorded.
     pub requested_at_ms: Option<i64>,
-    /// The roots that forced it, as logged (may be empty).
+    /// The roots that forced it, as stored (may be empty).
     pub roots: String,
 }
 
@@ -816,10 +816,8 @@ impl LiveStore {
         )?;
         if changed == 1 {
             tracing::info!(
-                %vehicle_id,
                 reason = reason.as_str(),
-                roots = roots.as_str(),
-                replaced = pending.as_ref().map_or("none", |pending| pending.stored.as_str()),
+                replaced = pending.as_ref().map_or("none", |pending| pending.reason.map_or("unknown", |reason| reason.as_str())),
                 pauses_live_service = reason.pauses_live_service(),
                 "live head fold requested"
             );
@@ -1325,6 +1323,15 @@ impl ApplyWork {
             match root {
                 Root::Drive(drive) => {
                     if let Some(row) = exact.get(&("drives", drive.id)) {
+                        // A full capture can keep a stationary endpoint even
+                        // when a drive-scoped read cannot supply it.
+                        for column in ["start_position_id", "end_position_id"] {
+                            if let Some(id) = row.int(column)
+                                && exact.get(&("positions", id)).and_then(|p| p.int("drive_id")) != Some(drive.id)
+                            {
+                                return Ok(Some((RotationReason::OrphanChild, ("drives", drive.id))));
+                            }
+                        }
                         // The recorder's own drive row and every one of its
                         // positions, as a full publication carries them.
                         for position in exact.range(("positions", i64::MIN)..=("positions", i64::MAX)).map(|(_, row)| row) {

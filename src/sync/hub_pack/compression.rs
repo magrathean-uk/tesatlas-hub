@@ -254,7 +254,7 @@ fn publish_immutable(
             if let Err(damage) = verify_file(metadata, final_path, limits) {
                 crate::platform::file_attempts::note(final_path);
                 fs::rename(&temporary_path, final_path).map_err(|_| damage)?;
-                tracing::warn!(pack = %metadata.sha256, "a damaged pack file was replaced with a verified copy");
+                tracing::warn!("a damaged pack file was replaced with a verified copy");
                 replaced = true;
             }
             ProjectionPackOwnership::ReusedExisting
@@ -291,8 +291,8 @@ fn publish_immutable(
         temporary.mark_removed();
         let cleanup_state = match sync_parent_directory(&temporary_path) {
             Ok(_) => ProjectionPackCleanupState::Complete,
-            Err(source) => {
-                tracing::warn!(%source, path = %temporary_path.display(), "pack committed with staging directory sync pending");
+            Err(_) => {
+                tracing::warn!("pack committed with staging directory sync pending");
                 ProjectionPackCleanupState::PendingStartupRepair
             }
         };
@@ -309,35 +309,35 @@ fn publish_immutable(
     // The final immutable hard link and its parent have been synced.  Remove
     // the now-public staging name and sync that namespace too, so a normal
     // completed publication never leaves a 0640 temporary file behind.
-    if let Err(source) = crate::durability_fault::check(
+    if crate::durability_fault::check(
         crate::durability_fault::DurabilityFaultPoint::PackStagingUnlink,
-    ) {
-        tracing::warn!(%source, path = %temporary_path.display(), "pack committed with staging cleanup pending");
+    ).is_err() {
+        tracing::warn!("pack committed with staging cleanup pending");
         return Ok(ImmutablePublication {
             ownership,
             cleanup_state: ProjectionPackCleanupState::PendingStartupRepair,
         });
     }
     crate::platform::file_attempts::note(&temporary_path);
-    if let Err(source) = fs::remove_file(&temporary_path) {
-        tracing::warn!(%source, path = %temporary_path.display(), "pack committed with staging cleanup pending");
+    if fs::remove_file(&temporary_path).is_err() {
+        tracing::warn!("pack committed with staging cleanup pending");
         return Ok(ImmutablePublication {
             ownership,
             cleanup_state: ProjectionPackCleanupState::PendingStartupRepair,
         });
     }
     temporary.mark_removed();
-    if let Err(source) = crate::durability_fault::check(
+    if crate::durability_fault::check(
         crate::durability_fault::DurabilityFaultPoint::PackStagingDirectoryFsync,
-    ) {
-        tracing::warn!(%source, path = %temporary_path.display(), "pack committed with staging directory sync pending");
+    ).is_err() {
+        tracing::warn!("pack committed with staging directory sync pending");
         return Ok(ImmutablePublication {
             ownership,
             cleanup_state: ProjectionPackCleanupState::PendingStartupRepair,
         });
     }
-    if let Err(source) = sync_parent_directory(&temporary_path) {
-        tracing::warn!(%source, path = %temporary_path.display(), "pack committed with staging directory sync pending");
+    if sync_parent_directory(&temporary_path).is_err() {
+        tracing::warn!("pack committed with staging directory sync pending");
         return Ok(ImmutablePublication {
             ownership,
             cleanup_state: ProjectionPackCleanupState::PendingStartupRepair,

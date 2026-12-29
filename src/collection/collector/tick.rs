@@ -1447,11 +1447,10 @@ fn publish_deferred(
                 );
                 return Ok(None);
             }
-            Err(error) => {
+            Err(_) => {
                 tracing::warn!(
                     target: "collector.decision",
                     class = "store",
-                    error = %error,
                     "compatibility publication deferred: the publication gate could not be opened"
                 );
                 return Ok(None);
@@ -1483,7 +1482,7 @@ fn publish_deferred(
                 identities.publication_retry.remove(&car.hub_id);
             }
             Err(error) => {
-                note_vehicle_failure(car.hub_id, "publication_failed", error)?;
+                note_vehicle_failure("publication_failed", error)?;
                 identities
                     .publication_retry
                     .insert(car.hub_id, deadline_after(now, Duration::from_secs(5)));
@@ -1529,11 +1528,10 @@ fn recover_deferred_publications(
         match pending {
             Ok(Some(identity)) => found.push(identity),
             Ok(None) => {}
-            Err(error) => {
+            Err(_) => {
                 tracing::warn!(
                     target: "collector.decision",
                     class = "store",
-                    error = %error,
                     "the look for unpublished collector work failed; it is repeated on the next tick"
                 );
                 return;
@@ -1582,12 +1580,12 @@ impl VehicleScheduler {
 }
 
 /// One log line for a tick that could not be stored (C3 R6, R9): the class is
-/// `store`, and the error text carries no vehicle, token or location.
+/// `store`, and the error is logged by its fixed class only.
 fn log_commit_failure(error: &CollectorError) {
     tracing::warn!(
         target: "collector.decision",
         class = "store",
-        error = %error,
+        error_class = error.class(),
         "collector tick commit failed; the tick's transitions are dropped"
     );
 }
@@ -1722,19 +1720,16 @@ enum TickPayload {
 }
 
 /// What a request's log event needs (C3 R9): the clock the duration is read
-/// through (R2), the car's Hub id (`account` for a list) and the mode, which the
-/// classifier reads.
+/// through (R2) and the mode, which the classifier reads.
 struct RequestLog {
     clock: Arc<dyn CollectorClock>,
-    hub: String,
     mode: crate::config::CollectorMode,
 }
 
 impl RequestLog {
-    fn for_vehicle(scheduler: &VehicleScheduler, id: VehicleId) -> Self {
+    fn for_vehicle(scheduler: &VehicleScheduler) -> Self {
         Self {
             clock: Arc::clone(&scheduler.clock),
-            hub: scheduler.hub_label(id),
             mode: scheduler.mode,
         }
     }
@@ -1742,7 +1737,6 @@ impl RequestLog {
     fn for_account(scheduler: &VehicleScheduler) -> Self {
         Self {
             clock: Arc::clone(&scheduler.clock),
-            hub: "account".to_owned(),
             mode: scheduler.mode,
         }
     }
@@ -1750,7 +1744,7 @@ impl RequestLog {
     /// One DEBUG event per scheduled request, at its completion (C3 R9, R5: every
     /// attempt is in the request log): the operation, the class the classifier
     /// gives the outcome (`ok` for a success), the numeric status, the duration
-    /// in milliseconds on the scheduler's clock and the Hub id. Never the VIN, a
+    /// in milliseconds on the scheduler's clock. Never the VIN, a Hub id, a
     /// Tesla id, a URL or path, a token or a body: the error is reduced to its
     /// class and status before anything is logged. Gate M-T1 reads `duration_ms`.
     fn emit<T>(
@@ -1780,7 +1774,6 @@ impl RequestLog {
         };
         tracing::debug!(
             target: "collector.request",
-            vehicle = %self.hub,
             operation,
             class = %class,
             status,
@@ -2506,11 +2499,10 @@ fn finish_collector_run_from(
             scheduler.commit_succeeded(tick, scheduler.clock.mono_now());
             StopRecord::Recorded
         }
-        Err(error) => {
+        Err(_) => {
             tracing::warn!(
                 target: "collector.decision",
                 class = "store",
-                error = %error,
                 "collector stop could not be recorded"
             );
             StopRecord::Unrecorded

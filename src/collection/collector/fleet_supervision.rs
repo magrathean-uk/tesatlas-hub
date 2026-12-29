@@ -646,7 +646,7 @@ async fn run_fleet_tick(
                 run.scheduler.request_withheld(vehicle_id);
                 continue;
             }
-            let log = RequestLog::for_vehicle(run.scheduler, vehicle_id);
+            let log = RequestLog::for_vehicle(run.scheduler);
             requests.push(fleet_probe_future(
                 log, env, vehicle, vehicle_id, kind, tick_ref,
             ));
@@ -668,7 +668,7 @@ async fn run_fleet_tick(
                 run.scheduler.request_withheld(vehicle_id);
                 continue;
             }
-            let log = RequestLog::for_vehicle(run.scheduler, vehicle_id);
+            let log = RequestLog::for_vehicle(run.scheduler);
             requests.push(fleet_read_future(log, env, vehicle, vehicle_id, tick_ref));
         }
         requests_sent |= !requests.is_empty();

@@ -655,7 +655,7 @@ impl HubStore {
                     if let LayerError::TotalUnrepresentable(field) = error {
                         report.unrepresentable.push((*key, field));
                     }
-                    tracing::info!(%vehicle_id, component = %hex::encode(key), %error,
+                    tracing::info!(%error,
                         "a planned repair cannot be layered; it leaves the plan");
                     supersede_planned_in(&transaction, &vehicle, key, now_ms)?;
                     report.superseded.push(*key);
@@ -668,7 +668,7 @@ impl HubStore {
             if layered.effective.destination.start_date_pg_us != pre.samples[0].date_pg_us
                 || layered.after_image.destination.start_date_ms != planned.effective_start_ms
             {
-                tracing::info!(%vehicle_id, component = %hex::encode(key),
+                tracing::info!(
                     "a planned repair starts outside its verified prefix");
                 supersede_planned_in(&transaction, &vehicle, key, now_ms)?;
                 report.superseded.push(*key);

@@ -1504,7 +1504,7 @@ fn rebase_moves_only_import_heads_and_preserves_both_vehicles_rows() {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .expect("swap transaction");
-        let sequence = swap_v2_lineage_rebase_in_transaction(&tx, &candidate).expect("swap");
+        let sequence = swap_v2_lineage_rebase_in_transaction(&tx, &candidate, None).expect("swap");
         assert_eq!(sequence, candidate.manifest.head_sequence);
         assert_eq!(
             tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {

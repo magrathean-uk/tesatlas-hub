@@ -181,9 +181,9 @@ async fn refresh_from_checkpoint(
     };
     let current = match checkpoint {
         Ok(current) => current,
-        Err(error) => {
+        Err(_) => {
             let _ = lease.finish().await;
-            tracing::warn!(%error, "history refresh could not read the source checkpoint; reading the whole history");
+            tracing::warn!("history refresh could not read the source checkpoint; reading the whole history");
             return Ok(None);
         }
     };
@@ -219,8 +219,8 @@ async fn refresh_from_checkpoint(
                 *route_append = current
                     .verify_route_append(&stored, changes, lease.client(), selected_car_id_i16, limits)
                     .await
-                    .unwrap_or_else(|error| {
-                        tracing::warn!(%error, "could not verify the appended positions; invalidating the whole range");
+                    .unwrap_or_else(|_| {
+                        tracing::warn!("could not verify the appended positions; invalidating the whole range");
                         None
                     });
                 None
@@ -228,8 +228,8 @@ async fn refresh_from_checkpoint(
         }
         _ => None,
     };
-    if let Err(error) = lease.finish().await {
-        tracing::warn!(%error, "history refresh could not close the source snapshot; reading the whole history");
+    if lease.finish().await.is_err() {
+        tracing::warn!("history refresh could not close the source snapshot; reading the whole history");
         return Ok(None);
     }
     let duration_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -272,7 +272,7 @@ async fn refresh_from_checkpoint(
                 if !invalidated.is_empty() {
                     match store.acquire_publication_gate().await {
                         Ok(gate) => discard_changed_routes(store, &gate, vehicle_id, &invalidated),
-                        Err(error) => tracing::warn!(%error, "history refresh could not drop changed drive routes"),
+                        Err(_) => tracing::warn!("history refresh could not drop changed drive routes"),
                     }
                 }
                 return Ok(None);
@@ -365,13 +365,13 @@ async fn record_table_digests(
     match recorded {
         Ok(true) => tracing::info!("history refresh recorded the source's table digests by value"),
         Ok(false) => tracing::info!("history refresh basis moved; its table digests are recorded by the next refresh"),
-        Err(error) => tracing::warn!(%error, "history refresh could not record the source's table digests"),
+        Err(_) => tracing::warn!("history refresh could not record the source's table digests"),
     }
 }
 
 fn discard_changed_routes(store: &HubStore, gate: &PublicationGate, vehicle_id: Uuid, drives: &[i64]) {
-    if let Err(error) = store.discard_drive_routes(gate, vehicle_id, drives) {
-        tracing::warn!(%error, "history refresh could not drop changed drive routes");
+    if store.discard_drive_routes(gate, vehicle_id, drives).is_err() {
+        tracing::warn!("history refresh could not drop changed drive routes");
     }
 }
 
@@ -424,8 +424,8 @@ async fn read_history_view_change(
             tracing::info!(reason, "history refresh cannot change this read model incrementally; reading the whole history");
             return None;
         }
-        Err(error) => {
-            tracing::warn!(%error, "history refresh could not check the read model; reading the whole history");
+        Err(_) => {
+            tracing::warn!("history refresh could not check the read model; reading the whole history");
             return None;
         }
     }
@@ -447,8 +447,8 @@ async fn read_history_view_change(
             tracing::info!("history refresh change affects too many sessions; reading the whole history");
             None
         }
-        Err(error) => {
-            tracing::warn!(%error, "history refresh could not read the changed sessions; reading the whole history");
+        Err(_) => {
+            tracing::warn!("history refresh could not read the changed sessions; reading the whole history");
             None
         }
     }

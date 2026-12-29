@@ -198,7 +198,6 @@ pub(super) fn retire_finished_inherited_sessions_in(connection: &Transaction<'_>
                 _ => "store",
             };
             tracing::warn!(
-                vehicle_id = %vehicle,
                 error_kind = %kind,
                 "always-on start left the vehicle's inherited session as it was"
             );

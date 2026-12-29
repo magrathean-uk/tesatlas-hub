@@ -13,7 +13,7 @@ use super::import_seam_coverage::{
     controller_at, coverage_row, data_dir, home, raw, restore_elsewhere, store_with_vehicles,
 };
 use super::support::*;
-use crate::collection::window::{CloseReason, Phase};
+use crate::collection::window::{CloseReason, Phase, Refusal, WindowController};
 use crate::db::hub_ids::HUB_ID_BASE;
 use crate::db::{HubStore, LifecycleCommit};
 use crate::runtime::operator::admission::admit_import;
@@ -322,4 +322,315 @@ fn seam_repair_handback_retry_waits_for_a_later_window_to_close() {
     assert_eq!(coverage_row(&connection, 1).0, "handback");
     assert_eq!(closed(&connection, &driving, true), drive);
     assert_eq!(closed(&connection, &charging, false), charge);
+}
+
+/// Makes the seal of a restored window fail in the store of `directory`, as a
+/// temporary write failure does.
+fn refuse_restore_seal(directory: &Path) {
+    raw(directory)
+        .execute_batch(
+            "CREATE TRIGGER refuse_restore_seal BEFORE UPDATE ON collection_coverage
+             WHEN NEW.sealed = 'restore'
+             BEGIN SELECT RAISE(ABORT, 'restore seal refused'); END;",
+        )
+        .unwrap();
+}
+
+fn allow_restore_seal(directory: &Path) {
+    raw(directory).execute_batch("DROP TRIGGER refuse_restore_seal;").unwrap();
+}
+
+/// One pass of the supervisor thread over the store's coverage; whether it
+/// asks for a publication.
+fn supervise(hub: &WindowController) -> bool {
+    hub.tick().unwrap();
+    hub.coverage_unreconciled() && hub.reconcile_coverage()
+}
+
+/// #477: the seal of a restored window that fails at the start is retried
+/// while the Hub idles, without a restart, and closes the session once.
+#[test]
+fn seam_repair_handback_failed_restore_seal_is_retried_while_closed() {
+    for drive in [true, false] {
+        let rig = Rig::new();
+        let hub = rig.trusted_hub();
+        let (store, vehicle, _) = store_with_vehicles(&rig);
+        assert_eq!(hub.open(&rig.grant(0, 3000)).unwrap().phase, Phase::Open);
+        let first_ms = (T0 + 60) * SECOND;
+        let last_ms = collect_open_session(&store, &vehicle, drive, first_ms);
+        let restored = restore_elsewhere(&rig, &store, "idle");
+        let connection = raw(&restored);
+        refuse_restore_seal(&restored);
+
+        // While the write keeps failing nothing changes and nothing is
+        // reported as reconciled.
+        let idle = controller_at(&rig, &restored);
+        assert_eq!(idle.status().phase, Phase::Closed);
+        for _ in 0..2 {
+            rig.clock.advance(5);
+            assert!(!supervise(&idle), "drive {drive}: no publication");
+            assert!(idle.coverage_unreconciled(), "drive {drive}: a retry is due");
+            let held = HubStore::open_existing(&restored).unwrap();
+            assert!(held.collection_coverage_unreconciled().unwrap(), "the heads are refused");
+            assert_eq!(coverage_row(&connection, 1).0, "open");
+            assert_eq!(closed(&connection, &vehicle, drive), still_open());
+        }
+
+        // Writes work again: one pass seals it and asks for one publication.
+        allow_restore_seal(&restored);
+        let published = (0..3)
+            .filter(|_| {
+                rig.clock.advance(5);
+                supervise(&idle)
+            })
+            .count();
+        assert_eq!(published, 1, "drive {drive}");
+        assert!(!idle.coverage_unreconciled());
+        assert_eq!(coverage_row(&connection, 1).0, "restore");
+        assert_eq!(closed(&connection, &vehicle, drive), expected(first_ms, last_ms));
+        drop(idle);
+        for _ in 0..2 {
+            let again = controller_at(&rig, &restored);
+            assert!(!again.coverage_unreconciled());
+            assert_eq!(closed(&connection, &vehicle, drive), expected(first_ms, last_ms));
+        }
+    }
+}
+
+/// #477: no window opens over a restored session that is not closed yet. The
+/// refused grant stays unused, and the window it later opens keeps its own
+/// session.
+#[test]
+fn seam_repair_handback_unsealed_restore_refuses_a_new_window() {
+    let rig = Rig::new();
+    let hub = rig.trusted_hub();
+    let (store, vehicle, other) = store_with_vehicles(&rig);
+    assert_eq!(hub.open(&rig.grant(0, 600)).unwrap().phase, Phase::Open);
+    let first_ms = (T0 + 60) * SECOND;
+    let last_ms = collect_open_session(&store, &vehicle, true, first_ms);
+    let restored = restore_elsewhere(&rig, &store, "opening");
+    drop(hub);
+    let connection = raw(&restored);
+    refuse_restore_seal(&restored);
+    let hub = controller_at(&rig, &restored);
+    // Trusting the issuer starts a fresh ledger and forgets no pending seal.
+    hub.trust(&rig.issuer.bump_trust_epoch(&rig.key_path).unwrap()).unwrap();
+    assert!(hub.coverage_unreconciled());
+
+    rig.clock.advance(1800);
+    let grant = rig.grant(0, 600);
+    assert_eq!(hub.open(&grant).unwrap_err(), Refusal::HandbackPending);
+    assert_eq!(hub.status().phase, Phase::Closed);
+    assert_eq!(closed(&connection, &vehicle, true), still_open());
+
+    // The same grant opens once the seal can be written, before any retry.
+    allow_restore_seal(&restored);
+    assert_eq!(hub.open(&grant).unwrap().phase, Phase::Open);
+    assert_eq!(coverage_row(&connection, 1).0, "restore");
+    assert_eq!(coverage_row(&connection, 2).0, "open");
+    assert_eq!(closed(&connection, &vehicle, true), expected(first_ms, last_ms));
+
+    let new_store = HubStore::open_existing(&restored).unwrap();
+    collect_open_session(&new_store, &other, false, (T0 + 1860) * SECOND);
+    rig.clock.advance(120);
+    assert!(!supervise(&hub));
+    assert_eq!(hub.status().phase, Phase::Open);
+    assert_eq!(closed(&connection, &other, false), still_open());
+    assert_eq!(closed(&connection, &vehicle, true), expected(first_ms, last_ms));
+}
+
+/// A store restored in place under this host's Pending grant: another host's
+/// window 40, open, with a drive or a charge in it.
+fn restore_under_pending(
+    rig: &Rig,
+    drive: bool,
+) -> (WindowController, HubStore, String, String, (i64, i64)) {
+    let hub = rig.trusted_hub();
+    let (store, vehicle, other) = store_with_vehicles(rig);
+    assert_eq!(hub.open(&rig.grant(600, 600)).unwrap().phase, Phase::Pending);
+    let connection = store.open().unwrap();
+    crate::db::record_coverage_open(&connection, 40, "another-host", (T0 - 600) * SECOND).unwrap();
+    let first_ms = (T0 - 540) * SECOND;
+    let last_ms = collect_open_session(&store, &vehicle, drive, first_ms);
+    (hub, store, vehicle, other, (first_ms, last_ms))
+}
+
+/// #477: a grant still Pending at the start opens only once the restored
+/// session is closed; one closed before that leaves the seal to the retry.
+#[test]
+fn seam_repair_handback_pending_grant_waits_for_the_restore_seal() {
+    for opens in [true, false] {
+        let rig = Rig::new();
+        let (hub, store, vehicle, other, (first_ms, last_ms)) = restore_under_pending(&rig, true);
+        drop(hub);
+        let connection = store.open().unwrap();
+        refuse_restore_seal(&data_dir(&rig));
+        let (hub, _) = rig.start_hub();
+        assert_eq!(hub.status().phase, Phase::Pending);
+        assert!(!supervise(&hub));
+        assert!(store.collection_coverage_unreconciled().unwrap(), "the heads are refused");
+        rig.clock.advance(605);
+        assert!(!supervise(&hub));
+        assert_eq!(hub.status().phase, Phase::Pending, "the window waits");
+        assert_eq!(
+            hub.next_wakeup_seconds(),
+            crate::collection::window::SUPERVISOR_POLL_SECONDS,
+            "a waiting window retries at the poll, not every second"
+        );
+        assert_eq!(closed(&connection, &vehicle, true), still_open());
+
+        if opens {
+            allow_restore_seal(&data_dir(&rig));
+            rig.clock.advance(5);
+            assert_eq!(hub.tick().unwrap(), Phase::Open);
+            assert_eq!(coverage_row(&connection, 1).0, "open");
+            collect_open_session(&store, &other, false, (T0 + 620) * SECOND);
+            rig.clock.advance(120);
+            assert!(!supervise(&hub));
+            assert_eq!(closed(&connection, &other, false), still_open());
+        } else {
+            hub.close(CloseReason::OperatorClose);
+            hub.finish_close().unwrap().expect("a handback");
+            assert!(!supervise(&hub));
+            allow_restore_seal(&data_dir(&rig));
+            assert!(supervise(&hub));
+        }
+        assert!(!hub.coverage_unreconciled());
+        assert_eq!(coverage_row(&connection, 40).0, "restore");
+        assert_eq!(closed(&connection, &vehicle, true), expected(first_ms, last_ms));
+    }
+}
+
+/// #477: `window open` can close the restored session and still not open a
+/// window, because it is refused later or starts later. The supervisor then
+/// publishes the session; a window that opens leaves that to its close.
+#[test]
+fn seam_repair_handback_session_sealed_by_window_open_is_published() {
+    for (start_in, clock_refuses) in [(0, true), (600, false), (0, false)] {
+        let rig = Rig::new();
+        let hub = rig.trusted_hub();
+        let (store, vehicle, _) = store_with_vehicles(&rig);
+        assert_eq!(hub.open(&rig.grant(0, 600)).unwrap().phase, Phase::Open);
+        let first_ms = (T0 + 60) * SECOND;
+        let last_ms = collect_open_session(&store, &vehicle, true, first_ms);
+        let restored = restore_elsewhere(&rig, &store, "published");
+        drop(hub);
+        refuse_restore_seal(&restored);
+        let hub = controller_at(&rig, &restored);
+        hub.trust(&rig.issuer.bump_trust_epoch(&rig.key_path).unwrap()).unwrap();
+        allow_restore_seal(&restored);
+        rig.clock.advance(1800);
+        let grant = rig.grant(start_in, 600);
+        if clock_refuses {
+            rig.probe.set(Ok(31.0));
+            assert_eq!(hub.open(&grant).unwrap_err(), Refusal::ClockOffset);
+        } else {
+            hub.open(&grant).unwrap();
+        }
+        assert_eq!(closed(&raw(&restored), &vehicle, true), expected(first_ms, last_ms));
+        let opened = hub.status().phase == Phase::Open;
+        assert_eq!(opened, start_in == 0 && !clock_refuses);
+        assert_eq!(hub.take_coverage_sealed(), !opened, "start in {start_in}");
+        assert!(!hub.take_coverage_sealed(), "asked for once");
+    }
+}
+
+/// #477: an unreadable ledger is a fault, not a seal to wait for: the due
+/// window closes, as it did before the seal was retried.
+#[test]
+fn seam_repair_handback_unreadable_ledger_closes_the_due_window() {
+    let rig = Rig::new();
+    let (hub, ..) = restore_under_pending(&rig, true);
+    drop(hub);
+    let (hub, _) = rig.start_hub();
+    std::fs::write(rig.window_dir().join("ledger.jsonl"), b"not a ledger\n").unwrap();
+    rig.clock.advance(605);
+    assert_eq!(hub.tick().unwrap(), Phase::Closing);
+    assert_eq!(hub.status().close_reason, Some(CloseReason::StateUnverifiable));
+}
+
+/// #477: a stop between a window's coverage row and its ledger line leaves
+/// the Pending window's own row open. The restore's seal keeps that row, and
+/// still closes the restored session before the window opens: the window then
+/// takes up only its own, and hands its row back.
+#[test]
+fn seam_repair_handback_restore_seal_keeps_the_pending_windows_own_row() {
+    for drive in [true, false] {
+        let rig = Rig::new();
+        let (hub, store, vehicle, other, (first_ms, last_ms)) = restore_under_pending(&rig, drive);
+        let digest = hub.status().grant_digest.unwrap();
+        drop(hub);
+        rig.clock.advance(600);
+        let connection = store.open().unwrap();
+        crate::db::record_coverage_open(&connection, 1, &digest, (T0 + 600) * SECOND).unwrap();
+        let (hub, _) = rig.start_hub();
+        assert_eq!(hub.status().phase, Phase::Pending);
+        assert_eq!(closed(&connection, &vehicle, drive), still_open());
+
+        rig.clock.advance(5);
+        assert_eq!(hub.tick().unwrap(), Phase::Open);
+        assert_eq!(coverage_row(&connection, 40).0, "restore");
+        assert_eq!(coverage_row(&connection, 1).0, "open");
+        assert_eq!(
+            closed(&connection, &vehicle, drive),
+            expected(first_ms, last_ms),
+            "drive {drive}: closed before the window collects"
+        );
+
+        collect_open_session(&store, &other, !drive, (T0 + 620) * SECOND);
+        rig.clock.advance(120);
+        assert!(!supervise(&hub));
+        assert_eq!(closed(&connection, &other, !drive), still_open());
+        hub.close(CloseReason::OperatorClose);
+        hub.finish_close().unwrap().expect("a handback");
+        assert_eq!(coverage_row(&connection, 1).0, "handback");
+        drop(hub);
+        let (_again, _) = rig.start_hub();
+        assert_eq!(closed(&connection, &vehicle, drive), expected(first_ms, last_ms));
+    }
+}
+
+/// #477: always-on collection may have a session open by the time a retry
+/// runs, so a seal that failed at its start waits for the next start.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn seam_repair_handback_always_on_does_not_retry_the_restore_seal() {
+    use crate::collection::window::{EgressGate, NoHighWater, WindowConfig, WindowDeps};
+
+    let rig = Rig::new();
+    let hub = rig.trusted_hub();
+    let (store, vehicle, _) = store_with_vehicles(&rig);
+    assert_eq!(hub.open(&rig.grant(0, 3000)).unwrap().phase, Phase::Open);
+    let first_ms = (T0 + 60) * SECOND;
+    let last_ms = collect_open_session(&store, &vehicle, true, first_ms);
+    let restored = restore_elsewhere(&rig, &store, "always-on");
+    let connection = raw(&restored);
+    let start = || {
+        WindowController::start_always_on(
+            WindowConfig {
+                dir: restored.join("window"),
+                claim_path: restored.join("claim.lock"),
+                host_id: HOST.to_owned(),
+            },
+            WindowDeps {
+                clock: rig.clock.clone(),
+                anchor: rig.anchor.clone(),
+                probe: rig.probe.clone(),
+                gate: EgressGate::new(rig.clock.clone()),
+                handback: std::sync::Arc::new(NoHighWater),
+            },
+        )
+    };
+    refuse_restore_seal(&restored);
+    let always_on = start();
+    allow_restore_seal(&restored);
+    rig.clock.advance(120);
+    assert!(!supervise(&always_on));
+    assert_eq!(always_on.status().phase, Phase::Open);
+    assert_eq!(coverage_row(&connection, 1).0, "open");
+    assert_eq!(closed(&connection, &vehicle, true), still_open());
+    drop(always_on);
+    let _again = start();
+    assert_eq!(coverage_row(&connection, 1).0, "restore");
+    assert_eq!(closed(&connection, &vehicle, true), expected(first_ms, last_ms));
 }

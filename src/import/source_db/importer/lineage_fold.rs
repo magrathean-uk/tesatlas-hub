@@ -13,6 +13,14 @@
 // follow it through the signed rebase path. The import then decides on the
 // fresh base as before.
 
+fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, ProjectionPackError> {
+    chunks.iter().try_fold(0_u64, |total, chunk| {
+        total
+            .checked_add(chunk.metadata.row_count)
+            .ok_or(ProjectionPackError::ManifestTotalsOverflow)
+    })
+}
+
 /// What one import published.
 enum ImportPass {
     Captured(Box<CapturedSourceDbImport>),
@@ -150,7 +158,8 @@ fn lineage_fold_trigger(max_chunks: usize) -> usize {
 /// projection state) is folded; a first import, a window rebind and the
 /// legacy bridge replace their lineage anyway. A fold that fails, or would
 /// not leave fewer packs, changes nothing served and is not an error: the
-/// import then decides on the lineage as it is.
+/// import then decides on the lineage as it is. A pending publication refuses
+/// the fold, unless its verified capture is from an earlier reviewed source.
 fn fold_full_lineage_before_import(
     store: &HubStore,
     publication_gate: &PublicationGate,
@@ -282,8 +291,8 @@ fn fold_lineage_from(
     }
     let used = match store.v2_lineage_pack_count(vehicle_id) {
         Ok(used) => used,
-        Err(error) => {
-            tracing::warn!(%vehicle_id, %error, "the sync history's packs could not be counted; the import decides without a fold");
+        Err(_) => {
+            tracing::warn!("the sync history's packs could not be counted; the import decides without a fold");
             return Ok(LineageFoldBeforeImport::Kept);
         }
     };
@@ -294,11 +303,19 @@ fn fold_lineage_from(
     if store.v2_lineage_rebase_refused(vehicle_id, head)? {
         return Ok(LineageFoldBeforeImport::Kept);
     }
-    tracing::info!(%vehicle_id, packs = used, "the sync history is full; folding it into a fresh base before the import");
+    // A publication captured under an earlier recorder release stays pending
+    // until an import replaces it, so it must not keep that import out (issue
+    // #501). Any other pending publication still refuses the swap.
+    let stale = pending_capture_from_earlier_source(store, publication_gate, vehicle_id)
+        .unwrap_or_else(|reason| {
+            tracing::warn!(reason, "the pending import capture was not verified; it keeps the sync history from folding");
+            None
+        });
+    tracing::info!(packs = used, "the sync history is full; folding it into a fresh base before the import");
     let candidate = match store.build_v2_lineage_rebase(publication_gate, vehicle_id, cursor_key, limits, &|| false) {
         Ok(candidate) => candidate,
         Err(error) => {
-            tracing::warn!(%vehicle_id, %error, "the full sync history could not be folded; the import decides without a fold");
+            tracing::warn!("the full sync history could not be folded; the import decides without a fold");
             if error.refuses_lineage_rebase() {
                 refuse_lineage_fold(store, vehicle_id, head, "import_fold_refused");
             }
@@ -307,14 +324,15 @@ fn fold_lineage_from(
     };
     let after = candidate.packs.len();
     let committed = if after < used {
-        store.commit_v2_lineage_rebase(publication_gate, &candidate).map(Some)
+        store
+            .commit_v2_lineage_rebase_beside(publication_gate, &candidate, stale.as_ref())
+            .map(Some)
     } else {
         Ok(None)
     };
     match committed {
         Ok(Some(head_sequence)) => {
             tracing::info!(
-                %vehicle_id,
                 before = used,
                 after,
                 head_sequence,
@@ -323,14 +341,14 @@ fn fold_lineage_from(
             Ok(LineageFoldBeforeImport::Folded { before: used, after })
         }
         outcome => {
-            if let Err(error) = &outcome {
-                tracing::warn!(%vehicle_id, %error, "the fresh base was not served; the import decides without a fold");
+            if outcome.is_err() {
+                tracing::warn!("the fresh base was not served; the import decides without a fold");
             } else {
-                tracing::info!(%vehicle_id, before = used, after, "a fresh base would not shrink the sync history; it is kept");
+                tracing::info!(before = used, after, "a fresh base would not shrink the sync history; it is kept");
                 refuse_lineage_fold(store, vehicle_id, head, "import_fold_not_smaller");
             }
-            if let Err(error) = store.discard_v2_lineage_rebase(publication_gate, candidate) {
-                tracing::warn!(%vehicle_id, %error, "fresh base candidate packs left for startup repair");
+            if store.discard_v2_lineage_rebase(publication_gate, candidate).is_err() {
+                tracing::warn!("fresh base candidate packs left for startup repair");
             }
             Ok(LineageFoldBeforeImport::Kept)
         }
@@ -349,7 +367,7 @@ fn refuse_lineage_fold(store: &HubStore, vehicle_id: Uuid, head: Sha256Digest, r
     let recorded = store
         .request_v2_lineage_rebase(vehicle_id, head, reason, now_ms)
         .and_then(|_| store.refuse_v2_lineage_rebase(vehicle_id, head, reason));
-    if let Err(error) = recorded {
-        tracing::warn!(%vehicle_id, %error, "the unfoldable sync history head was not recorded");
+    if recorded.is_err() {
+        tracing::warn!("the unfoldable sync history head was not recorded");
     }
 }

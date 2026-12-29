@@ -7,6 +7,8 @@ struct HubHistoryFreshness: Decodable, Equatable {
         case current
         case sourceUnavailable = "source_unavailable"
         case needsAttention = "needs_attention"
+        /// The service's word for a stored outcome it does not know, written by a later build.
+        case unknown
     }
 
     let outcome: Outcome?
@@ -33,6 +35,9 @@ struct HubHistoryFreshness: Decodable, Equatable {
         if stale {
             return HubL10n.text("hub.historyStatus.stale",
                                 fallback: "History is due for a refresh. Showing the last imported records.")
+        }
+        if outcome == .unknown {
+            return HubL10n.text("hub.overview.statusUnavailable", fallback: "Status unavailable")
         }
         if latestDriveEndMs == nil && latestChargeEndMs == nil {
             return HubL10n.text("hub.historyStatus.empty",

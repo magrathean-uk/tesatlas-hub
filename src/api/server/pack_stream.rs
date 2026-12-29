@@ -147,22 +147,22 @@ pub(super) async fn stream_pack(
     let mut file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::error!(digest = %stored.digest, "published pack file is missing");
+            tracing::error!("published pack file is missing");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         Err(error) => {
-            tracing::error!(%error, digest = %stored.digest, "cannot open pack file");
+            tracing::error!(kind = ?error.kind(), "cannot open pack file");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
     let metadata = match file.metadata().await {
         Ok(metadata) if metadata.is_file() && metadata.len() == stored.compressed_bytes => metadata,
         Ok(_) => {
-            tracing::error!(digest = %stored.digest, "published pack file size mismatch");
+            tracing::error!("published pack file size mismatch");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         Err(error) => {
-            tracing::error!(%error, digest = %stored.digest, "cannot stat pack file");
+            tracing::error!(kind = ?error.kind(), "cannot stat pack file");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -193,7 +193,7 @@ pub(super) async fn stream_pack(
         {
             Ok(bytes) => bytes,
             Err(error) => {
-                tracing::error!(%error, digest = %stored.digest, "cannot verify pack bytes against their digest");
+                tracing::error!(kind = ?error.kind(), "cannot verify pack bytes against their digest");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };

@@ -306,7 +306,7 @@ fn bootstrap_physical_manifest(
     vehicle_id: Uuid,
 ) -> Option<Response> {
     let Some(signing) = state.manifest_signing.as_deref() else {
-        tracing::error!(%vehicle_id, "manifest signing key is unavailable");
+        tracing::error!("manifest signing key is unavailable");
         return Some(unavailable_bootstrap_manifest());
     };
     // A head that moves between selection and the offer write is selected
@@ -350,8 +350,8 @@ fn bootstrap_physical_manifest(
             }
             Ok(Some(_)) => return Some(unavailable_bootstrap_manifest()),
             Ok(None) => return None,
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot load admitted physical bootstrap");
+            Err(_) => {
+                tracing::error!("cannot load admitted physical bootstrap");
                 return Some(StatusCode::SERVICE_UNAVAILABLE.into_response());
             }
         }
@@ -399,7 +399,7 @@ fn verified_stable_manifest(
     layout: StableLayout,
 ) -> Response {
     let Some(signing) = state.manifest_signing.as_deref() else {
-        tracing::error!(%vehicle_id, "manifest signing key is unavailable");
+        tracing::error!("manifest signing key is unavailable");
         return unavailable_bootstrap_manifest();
     };
     let mut reselected = false;
@@ -410,8 +410,8 @@ fn verified_stable_manifest(
         {
             Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
             Ok(_) => return unavailable_bootstrap_manifest(),
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot load admitted physical bootstrap");
+            Err(_) => {
+                tracing::error!("cannot load admitted physical bootstrap");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
@@ -426,8 +426,8 @@ fn verified_stable_manifest(
             {
                 Ok(Some(1)) => {}
                 Ok(_) => return unavailable_bootstrap_manifest(),
-                Err(error) => {
-                    tracing::error!(%error, %vehicle_id, "cannot count the stable chunks of the head");
+                Err(_) => {
+                    tracing::error!("cannot count the stable chunks of the head");
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
             }
@@ -438,8 +438,8 @@ fn verified_stable_manifest(
         {
             Ok(Some(chunks)) => chunks,
             Ok(None) => return unavailable_bootstrap_manifest(),
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot load the stable chunks of the head");
+            Err(_) => {
+                tracing::error!("cannot load the stable chunks of the head");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
@@ -451,8 +451,8 @@ fn verified_stable_manifest(
         ) {
             Ok(true) => {}
             Ok(false) => return unavailable_bootstrap_manifest(),
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot verify stable chunk witness");
+            Err(_) => {
+                tracing::error!("cannot verify stable chunk witness");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         }
@@ -505,14 +505,14 @@ fn verified_stable_manifest(
 /// runtime.
 fn bootstrap_lineage_manifest(state: &AppState, vehicle_id: Uuid) -> Response {
     let Some(signing) = state.manifest_signing.as_deref() else {
-        tracing::error!(%vehicle_id, "manifest signing key is unavailable");
+        tracing::error!("manifest signing key is unavailable");
         return unavailable_bootstrap_manifest();
     };
     let lineage = match state.store.lineage_manifest_for_vehicle(vehicle_id) {
         Ok(Some(lineage)) => lineage,
         Ok(None) => return unavailable_bootstrap_manifest(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load hub-sync bootstrap lineage");
+        Err(_) => {
+            tracing::error!("cannot load hub-sync bootstrap lineage");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -680,8 +680,8 @@ fn control_head(
     match state.control_heads.served(&state.store, vehicle_id) {
         Ok(Some(head)) => Ok(head),
         Ok(None) => Err(schema_range_unsupported()),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load admitted physical checkpoint");
+        Err(_) => {
+            tracing::error!("cannot load admitted physical checkpoint");
             Err(StatusCode::SERVICE_UNAVAILABLE.into_response())
         }
     }
@@ -876,7 +876,7 @@ fn serve_changes_since(
     request: ChangesSinceRequest,
 ) -> Response {
     let Some(signing) = state.manifest_signing.as_deref() else {
-        tracing::error!(%vehicle_id, "manifest signing key is unavailable");
+        tracing::error!("manifest signing key is unavailable");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     if request.base_manifest_schema == "2.2" {
@@ -888,8 +888,8 @@ fn serve_changes_since(
     let lineage = match state.store.lineage_manifest_for_vehicle(vehicle_id) {
         Ok(Some(lineage)) => lineage,
         Ok(None) => return schema_range_unsupported(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load changes-since lineage");
+        Err(_) => {
+            tracing::error!("cannot load changes-since lineage");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -982,8 +982,8 @@ fn serve_changes_since(
             )
         }
         Ok(false) => unknown_base_receipt(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot resolve retained changes-since checkpoint");
+        Err(_) => {
+            tracing::error!("cannot resolve retained changes-since checkpoint");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1017,11 +1017,11 @@ fn retired_21_checkpoint_physical_rebase(
     {
         Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
         Ok(Some(_)) | Ok(None) => {
-            tracing::warn!(%vehicle_id, "retired 2.1 checkpoint waits for a public physical replacement");
+            tracing::warn!("retired 2.1 checkpoint waits for a public physical replacement");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load admitted physical checkpoint");
+        Err(_) => {
+            tracing::error!("cannot load admitted physical checkpoint");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -1029,7 +1029,7 @@ fn retired_21_checkpoint_physical_rebase(
         || admission.account_id != lineage.account_id
         || admission.vehicle_id != lineage.vehicle_id
     {
-        tracing::error!(%vehicle_id, "physical checkpoint does not bind the active lineage");
+        tracing::error!("physical checkpoint does not bind the active lineage");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if let Err(response) = require_head_bound_offers(
@@ -1100,7 +1100,7 @@ fn serve_physical_changes_since(
     let now_ms = match current_epoch_ms() {
         Ok(now_ms) => now_ms,
         Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot read retained physical checkpoint clock");
+            tracing::error!(%error, "cannot read retained physical checkpoint clock");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -1112,8 +1112,8 @@ fn serve_physical_changes_since(
     ) {
         Ok(Some(retained)) if retained.admission.head_sequence == request.from_sequence => retained,
         Ok(Some(_)) | Ok(None) => return unknown_base_receipt(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot resolve retained physical checkpoint");
+        Err(_) => {
+            tracing::error!("cannot resolve retained physical checkpoint");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -1124,7 +1124,7 @@ fn serve_physical_changes_since(
         || retained.admission.manifest.generation != admission.manifest.generation
         || retained.admission.head_sequence >= admission.head_sequence
     {
-        tracing::error!(%vehicle_id, "retained physical checkpoint does not bind active replacement");
+        tracing::error!("retained physical checkpoint does not bind active replacement");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if let Err(response) = require_head_bound_offers(
@@ -1182,8 +1182,8 @@ fn live_bootstrap_manifest(state: &AppState, scope: VehicleScope, vehicle_id: Uu
         let admission = match state.store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
             Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
             Ok(_) => return unavailable_bootstrap_manifest(),
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot load admitted physical bootstrap");
+            Err(_) => {
+                tracing::error!("cannot load admitted physical bootstrap");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
@@ -1246,8 +1246,8 @@ fn serve_live_changes_since(
     }
     let current = match head.live_identity(signing, &state.store) {
         Ok(identity) => identity,
-        Err(error) => {
-            tracing::error!(%error, "cannot derive the live head identity");
+        Err(_) => {
+            tracing::error!("cannot derive the live head identity");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -1261,8 +1261,8 @@ fn serve_live_changes_since(
         current,
     }) {
         Ok(answer) => answer,
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot resolve the live base");
+        Err(_) => {
+            tracing::error!("cannot resolve the live base");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -1295,7 +1295,7 @@ fn serve_live_changes_since(
             // The receipt was signed when the step was published; serve it
             // only while this Hub's key still verifies it.
             if !signing.verifies_control_document(&entry.receipt_json) {
-                tracing::error!(%vehicle_id, "a stored live receipt signature is invalid");
+                tracing::error!("a stored live receipt signature is invalid");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             development_sync_event(
@@ -1409,8 +1409,8 @@ fn serve_physical_changes_since_14(
                 retained.admission
             }
             Ok(_) => return unknown_base_receipt(),
-            Err(error) => {
-                tracing::error!(%error,%vehicle_id,"cannot resolve 1.4 retained checkpoint");
+            Err(_) => {
+                tracing::error!("cannot resolve 1.4 retained checkpoint");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
@@ -1467,11 +1467,11 @@ fn serve_physical_changes_since_14(
                 // Issue #98 review finding 10: lease only for a receipt
                 // whose signature this Hub's key verifies.
                 if !signing.verifies_control_document(&receipt_json) {
-                    tracing::error!(%vehicle_id, "stored physical delta receipt signature is invalid");
+                    tracing::error!("stored physical delta receipt signature is invalid");
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
                 let Some(offers) = delta_offers(&receipt_json) else {
-                    tracing::error!(%vehicle_id, "stored physical delta receipt names no packs");
+                    tracing::error!("stored physical delta receipt names no packs");
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 };
                 if let Err(response) =
@@ -1488,12 +1488,12 @@ fn serve_physical_changes_since_14(
                     .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
             }
             Ok(Some(_)) => {
-                tracing::error!(%vehicle_id,"physical delta signed-manifest identity differs");
+                tracing::error!("physical delta signed-manifest identity differs");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             Ok(None) => {}
-            Err(error) => {
-                tracing::error!(%error,%vehicle_id,"cannot resolve physical delta transition");
+            Err(_) => {
+                tracing::error!("cannot resolve physical delta transition");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         }
@@ -1653,8 +1653,8 @@ pub(super) fn record_pack_offers(
     {
         Ok(crate::db::PackOfferRecord::Recorded) => Ok(true),
         Ok(crate::db::PackOfferRecord::HeadMoved) => Ok(false),
-        Err(error) => {
-            tracing::warn!(%error, %vehicle_id, "cannot lease the offered packs");
+        Err(_) => {
+            tracing::warn!("cannot lease the offered packs");
             Err(StatusCode::SERVICE_UNAVAILABLE.into_response())
         }
     }
@@ -1729,8 +1729,8 @@ pub(super) fn prepared_pack_without_cursor_key(
     match crate::sync::prepared_map::current_pack_candidate_exists(store, digest, scope) {
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Ok(true) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(error) => {
-            tracing::error!(%error, %digest, "cannot check prepared pack catalogue without a cursor key");
+        Err(_) => {
+            tracing::error!("cannot check prepared pack catalogue without a cursor key");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1744,8 +1744,8 @@ pub(super) fn live_overlay_pack(
     scope: VehicleScope,
     digest: Sha256Digest,
 ) -> Result<Option<StoredPack>, Response> {
-    let unavailable = |error: &dyn std::fmt::Display| {
-        tracing::error!(%error, %digest, "cannot load a live overlay pack");
+    let unavailable = |_error: &dyn std::fmt::Display| {
+        tracing::error!("cannot load a live overlay pack");
         StatusCode::SERVICE_UNAVAILABLE.into_response()
     };
     let Some(overlay) = state.live_overlay.get() else { return Ok(None) };
@@ -1781,8 +1781,8 @@ pub(super) async fn offered_pack(
         Some(Ok(found)) => {
             Ok(found.map(|(pack, kind)| (pack, kind == crate::db::PackOfferKind::Delta)))
         }
-        Some(Err(error)) => {
-            tracing::error!(%error, %digest, "cannot load an offered pack lease");
+        Some(Err(_)) => {
+            tracing::error!("cannot load an offered pack lease");
             Err(StatusCode::SERVICE_UNAVAILABLE.into_response())
         }
         None => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
@@ -1812,7 +1812,7 @@ pub(super) fn lease_prepared_receipt(
             Some((digest, head))
         });
     let Some((digest, head_receipt_id)) = named else {
-        tracing::error!(%vehicle_id, "a served prepared receipt names no pack digest or head");
+        tracing::error!("a served prepared receipt names no pack digest or head");
         return Err(unavailable());
     };
     require_pack_offers(

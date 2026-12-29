@@ -494,8 +494,8 @@ impl Shared {
             Ok(()) => {
                 lock(&self.unsaved).remove(&vehicle);
             }
-            Err(error) => {
-                tracing::warn!(%vehicle, %error, "the repair schedule record could not be written; it is kept and written again");
+            Err(_) => {
+                tracing::warn!("the repair schedule record could not be written; it is kept and written again");
                 lock(&self.unsaved).insert(vehicle, record.clone());
             }
         }
@@ -512,8 +512,8 @@ impl Shared {
                 lock(&self.unsaved).remove(&vehicle);
                 true
             }
-            Err(error) => {
-                tracing::warn!(%vehicle, %error, "the repair schedule record still could not be written");
+            Err(_) => {
+                tracing::warn!("the repair schedule record still could not be written");
                 false
             }
         }
@@ -560,8 +560,8 @@ impl Shared {
         let settled = settle_clock(&mut record, now_ms);
         let due = due_at_ms(&record, now_ms);
         let write_settled = |record: &DriveRepairSchedule| {
-            if settled && let Err(error) = self.persist(vehicle, record) {
-                tracing::warn!(%vehicle, %error, "the repair schedule clock could not be written");
+            if settled && self.persist(vehicle, record).is_err() {
+                tracing::warn!("the repair schedule clock could not be written");
             }
         };
         if !forced && now_ms < due {
@@ -603,8 +603,8 @@ impl Shared {
     fn tick(&self, clock: &dyn Fn() -> i64) -> Tick {
         let vehicles = match self.store.drive_repair_indexed_vehicles() {
             Ok(vehicles) => vehicles,
-            Err(error) => {
-                tracing::warn!(%error, "the repair schedule could not list vehicles");
+            Err(_) => {
+                tracing::warn!("the repair schedule could not list vehicles");
                 return Tick { wait_ms: DEFER_RECHECK_MS, steps: Vec::new() };
             }
         };
@@ -616,8 +616,8 @@ impl Shared {
             }
             let step = match self.step(vehicle, false, clock) {
                 Ok(step) => step,
-                Err(error) => {
-                    tracing::warn!(%vehicle, %error, "the repair schedule could not be read");
+                Err(_) => {
+                    tracing::warn!("the repair schedule could not be read");
                     wait_ms = wait_ms.min(DEFER_RECHECK_MS);
                     continue;
                 }
@@ -627,7 +627,14 @@ impl Shared {
                 VehicleStep::NotDue { wait_ms: wait } => wait_ms = wait_ms.min(*wait),
                 VehicleStep::Deferred(_) => wait_ms = wait_ms.min(DEFER_RECHECK_MS),
                 VehicleStep::Ran(outcome) => {
-                    tracing::info!(%vehicle, ?outcome, "scheduled repair pass finished");
+                    let result = match outcome {
+                        PassOutcome::NoChange => "no_change",
+                        PassOutcome::Refused(_) => "refused",
+                        PassOutcome::Repaired { .. } => "repaired",
+                        PassOutcome::Deferred(_) => "deferred",
+                        PassOutcome::Failed(_) => "failed",
+                    };
+                    tracing::info!(result, "scheduled repair pass finished");
                     if let Ok(record) = self.store.drive_repair_schedule(vehicle)
                         && let Some(next) = record.next_run_ms
                     {
@@ -944,16 +951,16 @@ pub(crate) fn publication_inputs(store: &HubStore, data_dir: &std::path::Path) -
     }
     let cursor_key = match crate::legacy_owner_credentials::load_or_create_cursor_key(data_dir) {
         Ok(key) => key,
-        Err(error) => {
-            tracing::warn!(%error, "the repair publication could not load the cursor key");
+        Err(_) => {
+            tracing::warn!("the repair publication could not load the cursor key");
             return PublicationInputs::Failed("cursor_key");
         }
     };
     match store.try_acquire_publication_gate() {
         Ok(gate) => PublicationInputs::Ready(cursor_key, gate),
         Err(StoreError::PublicationGateBusy) => PublicationInputs::Deferred(Deferral::HandBack),
-        Err(error) => {
-            tracing::warn!(%error, "the repair publication could not take the gate");
+        Err(_) => {
+            tracing::warn!("the repair publication could not take the gate");
             PublicationInputs::Failed("store")
         }
     }
@@ -973,8 +980,8 @@ pub(crate) fn republish_head(store: &HubStore, data_dir: &std::path::Path, vehic
         Ok(Some(true)) => "served",
         Ok(Some(false)) => "withheld",
         Ok(None) => "none",
-        Err(error) => {
-            tracing::warn!(%vehicle, %error, "the repaired head could not be published again");
+        Err(_) => {
+            tracing::warn!("the repaired head could not be published again");
             "failed"
         }
     }
@@ -998,8 +1005,8 @@ impl StoreRepairRunner {
 
 impl RepairPassRunner for StoreRepairRunner {
     fn run_pass(&self, vehicle: Uuid, now_ms: i64) -> PassOutcome {
-        let failed = |code: &str, error: &dyn std::fmt::Display| {
-            tracing::warn!(%vehicle, code, %error, "repair pass failed");
+        let failed = |code: &str, _error: &dyn std::fmt::Display| {
+            tracing::warn!(code, "repair pass failed");
             PassOutcome::Failed(code.to_owned())
         };
         match self.store.import_publication_holds() {
