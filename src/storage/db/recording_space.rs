@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::{
+    fs::File,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use rustix::fs::{Mode, OFlags, fstat, openat};
+
+use crate::protocol::ProtocolLimits;
+
+use super::{HubStore, open_directory_path_nofollow};
+
 // The database, WAL and open session rows must still have space to grow if
 // another task fills the volume. Only an admitted, continuous polling run owns
 // this anonymous allocation. The kernel also releases it on abnormal exit.
 #[derive(Debug, Default)]
-struct RecordingSpace {
+pub(super) struct RecordingSpace {
     file: Option<File>,
     // Hold half for a second burst if the first release left room to write.
     half_released: bool,
@@ -156,7 +169,7 @@ impl HubStore {
         store
     }
 
-    fn check_recording_space(&self, may_allocate: bool) {
+    pub(super) fn check_recording_space(&self, may_allocate: bool) {
         if let Some(space) = &self.recording_space
             && let Ok(mut space) = space.try_lock()
         {
@@ -169,6 +182,7 @@ impl HubStore {
 mod recording_space_tests {
     use super::*;
     use crate::data_recovery::space_seam;
+    use std::{collections::HashSet, fs};
 
     /// Answers the free-space question itself, so that a full or a small test
     /// volume does not decide the result.
