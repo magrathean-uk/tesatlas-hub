@@ -32,6 +32,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- The Fleet setup guide now explains when Linux can start polling, how
+  always-on collection works and which details the status command shows.
 - With the legacy sign-in, the running collector now logs
   `legacy car list accepted` at `INFO` for the first car list that it accepts,
   and again for the first one after the stored sign-in changes. The
