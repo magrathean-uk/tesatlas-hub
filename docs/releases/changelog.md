@@ -474,6 +474,9 @@ With the direct owner sign-in and always-on recording on Linux:
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.
 - A repeated import of an unchanged history keeps the packs that phones already hold.
+- When a new import commits while the Hub is reading missing routes for that car,
+  the Hub stops the earlier read. The next pass reads the missing routes from a
+  fresh snapshot so a late result cannot put corrected points back as they were.
 - Packs that a new head displaces, and small expired ones, are removed earlier. A pack
   that a head, a download, a backup or a phone within its retention needs always stays.
 - An impossible reading of the recorder no longer stops an import. The reading is left
