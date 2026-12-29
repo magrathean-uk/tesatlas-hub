@@ -140,12 +140,23 @@ printf 'oci_version=%s\n' "$(encode "$src_oci_version")"
 
     private static func parseVersion(_ rawValue: String?) -> SourceVersionClassification {
         guard var value = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty, value.utf8.count <= 128 else { return .unknown }
+              !value.isEmpty else { return .unknown }
+        let labelIsBounded = value.utf8.count <= 128
         if value.hasPrefix("refs/tags/") { value.removeFirst("refs/tags/".count) }
         if value.hasPrefix("v") { value.removeFirst() }
         let displayedVersion = value
-        let parts = value.split(separator: "+", omittingEmptySubsequences: false)
-        guard (1...2).contains(parts.count) else { return .unknown }
+        let parts = value.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let core = parts.first, core.utf8.count <= 128 else { return .unknown }
+        let components = core.split(separator: ".", omittingEmptySubsequences: false)
+        let patchValue = components.count == 3 ? Int(components[2]) : 0
+        guard (2...3).contains(components.count),
+              components.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let major = Int(components[0]),
+              let minor = Int(components[1]),
+              let patch = patchValue, major >= 0, minor >= 0, patch >= 0 else { return .unknown }
+        let isOld = major < 4 || (major == 4 && minor < 6)
+        let invalidLabel: SourceVersionClassification = isOld ? .tooOld(String(core)) : .unknown
+        guard labelIsBounded else { return invalidLabel }
         if parts.count == 2 {
             let identifiers = parts[1].split(separator: ".", omittingEmptySubsequences: false)
             guard identifiers.allSatisfy({ identifier in
@@ -153,16 +164,9 @@ printf 'oci_version=%s\n' "$(encode "$src_oci_version")"
                     (48...57).contains(byte) || (65...90).contains(byte) ||
                         (97...122).contains(byte) || byte == 45
                 }
-            }) else { return .unknown }
+            }) else { return invalidLabel }
         }
-        let components = parts[0].split(separator: ".", omittingEmptySubsequences: false)
-        let patchValue = components.count == 3 ? Int(components[2]) : 0
-        guard (2...3).contains(components.count),
-              components.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
-              let major = Int(components[0]),
-              let minor = Int(components[1]),
-              let patch = patchValue, major >= 0, minor >= 0, patch >= 0 else { return .unknown }
-        if major > 4 || (major == 4 && minor >= 6) {
+        if !isOld {
             return .supported(displayedVersion)
         }
         return .tooOld(displayedVersion)
