@@ -7,16 +7,22 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Toolchain and dependencies
 
+- The full gate now counts each Rust test once when a test runs itself again
+  in a child process. The checks and their exit codes stay the same.
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
   with the official `pytest-homeassistant` plugin, and its Compose example pins
   that version. The minimum version is still 2026.8.3 and is still tested.
+- The source manifest test now compares different file modes even when new
+  files are private by default.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
+- The repository name check now waits for a match before aligning normalised
+  Unicode text with the original. It still searches both raw and decoded text.
 
 ### Mac app tests
 
@@ -35,6 +41,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- The Fleet setup guide now explains when Linux can start polling, how
+  always-on collection works and which details the status command shows.
 - With the legacy sign-in, the running collector now logs
   `legacy car list accepted` at `INFO` for the first car list that it accepts,
   and again for the first one after the stored sign-in changes. The
