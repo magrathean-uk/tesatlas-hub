@@ -761,7 +761,8 @@ What each interval is for:
   car per check after up to 100 ms of random delay.
   When a read shows a car driving and its first stream has not started, the Hub
   stores what the check has read so far and starts that stream before it reads the
-  next car. The next read waits until the stream delivers, for at most two seconds.
+  next car. The next read waits until the stream delivers. One check waits for at most
+  two seconds in all.
   Normal startup, retries and other cars retain their usual delay.
   There is no sample for motion before the first returned reading.
 - `max_backoff_seconds`: the longest wait after repeated failures (exponential with

@@ -31,8 +31,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - With the legacy sign-in, the first stream of a car just confirmed driving no longer
   waits for another car's reply, so its first positions are not missed behind a slow
   read. The Hub stores the confirming read, starts the stream and only then reads the
-  next car, which can wait up to two seconds. If the read cannot be stored, no stream
-  starts and the other cars are read after the usual storage wait.
+  next car. One check waits for at most two seconds in all. If the read cannot be
+  stored, no stream starts and the other cars are read after the usual storage wait.
 - With the legacy sign-in, the running collector now logs
   `legacy car list accepted` at `INFO` for the first car list that it accepts,
   and again for the first one after the stored sign-in changes. The

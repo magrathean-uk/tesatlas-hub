@@ -827,21 +827,23 @@ impl VehicleScheduler {
         short
     }
 
-    /// The cars whose wake read is planned and has no reply yet.
-    fn pending_wake_reads(&self) -> Vec<VehicleId> {
+    /// Take back the time of each wake read that has no reply yet, before a commit made
+    /// inside the tick: such a read was never sent, so neither a restart nor a failed
+    /// commit may count it towards the limit of R35.
+    fn withhold_unsent_wake_reads(&mut self) -> Vec<(VehicleId, Option<Instant>)> {
         self.vehicles
-            .iter()
+            .iter_mut()
             .filter(|(_, vehicle)| vehicle.in_flight && vehicle.wake_read_pending)
-            .map(|(id, _)| *id)
+            .map(|(id, vehicle)| (*id, vehicle.last_wake_read.take()))
             .collect()
     }
 
-    /// The wake reads of `ids` were never sent, so they do not count towards the limit
-    /// of R35: the car's next wake still asks for its read.
-    fn forget_unsent_wake_reads(&mut self, ids: &[VehicleId]) {
-        for id in ids {
-            if let Some(vehicle) = self.vehicles.get_mut(id) {
-                vehicle.last_wake_read = None;
+    /// The commit succeeded and the tick goes on to send the reads: their replies store
+    /// the times with the tick's last commit.
+    fn restore_wake_reads(&mut self, withheld: Vec<(VehicleId, Option<Instant>)>) {
+        for (id, read) in withheld {
+            if let Some(vehicle) = self.vehicles.get_mut(&id) {
+                vehicle.last_wake_read = read;
             }
         }
     }

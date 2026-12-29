@@ -10,7 +10,7 @@ fn driving_fields() -> Value {
     fields
 }
 
-/// Two cars asleep since `t0` that a list has just named online: both are due.
+/// Cars asleep since `t0` that a list has just named online: all are due.
 struct WakeBed {
     pump: PumpBed,
     auth: CollectionAuth,
@@ -23,6 +23,10 @@ struct WakeBed {
 impl WakeBed {
     /// `healthy`: the injected runs report healthy 300 ms after they start.
     fn new(healthy: bool) -> Self {
+        Self::with_cars(healthy, 2)
+    }
+
+    fn with_cars(healthy: bool, cars: u64) -> Self {
         crate::crypto::install_default_provider();
         let seam = Arc::new(SupervisedCollectorTestSeam::default());
         let commits_at_start = Arc::new(Mutex::new(Vec::new()));
@@ -42,9 +46,9 @@ impl WakeBed {
         let mut pump = PumpBed::new();
         pump.scheduler.continuous_recording = true;
         pump.scheduler.vehicles.clear();
-        let list = |state: &str| [1, 2].map(|id| core_vehicle(id, state)).to_vec();
+        let list = |state: &str| (1..=cars).map(|id| core_vehicle(id, state)).collect::<Vec<_>>();
         pump.scheduler.accept_discovery(list("asleep"), pump.t0);
-        for id in [1, 2] {
+        for id in 1..=cars {
             let registered = pump
                 .identities
                 .resolve(&pump.store, CollectorProvider::Legacy, &core_vehicle(id, "asleep"), CORE_W0)
@@ -54,7 +58,8 @@ impl WakeBed {
         // The tick opens on the sleeping cars, and its list finds them awake.
         pump.scheduler.begin_tick();
         pump.scheduler.accept_discovery(list("online"), pump.t0);
-        assert_eq!(pump.scheduler.due_vehicles(pump.t0), vec![core_id(1), core_id(2)]);
+        let due = (1..=cars).map(core_id).collect::<Vec<_>>();
+        assert_eq!(pump.scheduler.due_vehicles(pump.t0), due);
         let base = url::Url::parse("http://127.0.0.1:9/").unwrap();
         Self {
             pump,
@@ -155,6 +160,9 @@ async fn first_stream_starts_after_its_wake_commits_and_before_the_next_read() {
         (Duration::from_millis(300)..=Duration::from_millis(400)).contains(&delay),
         "the second car waited only for the subscription: {delay:?}"
     );
+    // The second read went out, and its reply stored it.
+    let rows = bed.pump.store.load_collector_state_rows().expect("rows");
+    assert!(rows.vehicles.iter().all(|row| row.phase == "driving"));
     // The second car also woke driving. Its stream starts at the tick's end, without a
     // second short delay.
     let scheduler = &mut bed.pump.scheduler;
@@ -177,6 +185,58 @@ async fn first_stream_that_stays_silent_holds_the_next_read_for_two_seconds() {
     let t0 = Instant::now();
     bed.tick(requests, &mut Vec::new()).await;
     assert_eq!(sent.lock().unwrap()[1], (2, t0 + REPLY + K_FIRST_STREAM_WAIT));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_silent_first_streams_share_the_two_seconds() {
+    let mut bed = WakeBed::with_cars(false, 3);
+    let sent = Arc::default();
+    let requests = (1..=3).map(|id| bed.read(id, driving_fields(), REPLY, &sent)).collect();
+    let t0 = Instant::now();
+    bed.tick(requests, &mut Vec::new()).await;
+    assert_eq!(bed.seam.stream_admissions(), 2, "the third starts at the tick's end");
+    assert_eq!(sent.lock().unwrap()[2], (3, t0 + REPLY * 2 + K_FIRST_STREAM_WAIT));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_second_read_leaves_its_wake_read_for_the_restart() {
+    let mut bed = WakeBed::new(true);
+    let sent = Arc::default();
+    let requests = vec![
+        bed.read(1, driving_fields(), REPLY, &sent),
+        bed.read(2, driving_fields(), REPLY, &sent),
+    ];
+    let mut streams = Vec::new();
+    let hubs = [1, 2].map(|id| bed.pump.scheduler.vehicles[&core_id(id)].hub_id.unwrap());
+    // The supervisor drops the loop while the second reply is pending.
+    tokio::select! {
+        _ = bed.tick(requests, &mut streams) => panic!("the second reply is pending"),
+        () = sleep(REPLY + Duration::from_secs(1)) => {}
+    }
+    assert_eq!(sent.lock().unwrap().len(), 2);
+    let rows = bed.pump.store.load_collector_state_rows().expect("rows");
+    let row = |hub: Uuid| rows.vehicles.iter().find(|row| row.vehicle_id == hub);
+    assert_eq!(row(hubs[0]).unwrap().phase, "driving", "the first wake is stored");
+    assert_eq!(row(hubs[1]).and_then(|row| row.last_wake_read_at_ms), None);
+
+    // Restarted well inside the idle limit, the Hub still asks for the second car's read.
+    let now = Instant::now();
+    let mut scheduler = VehicleScheduler::new_with(
+        core_cadence(),
+        crate::config::CollectorMode::Legacy,
+        core_cadence().fleet_policy(),
+        now,
+        Arc::new(SystemCollectorClock),
+        FixedJitter::constant(0.0),
+    );
+    scheduler.continuous_recording = true;
+    let settings = crate::hub_pack::ProjectionCarSettings::default;
+    let configured = [(hubs[0], 1, settings()), (hubs[1], 2, settings())];
+    let snapshot = CollectorStateSnapshot::from_rows(rows, String::new(), &configured);
+    scheduler.load(&snapshot, now);
+    scheduler.accept_discovery([1, 2].map(|id| core_vehicle(id, "online")).to_vec(), now);
+    assert!(scheduler.due_vehicles(now).contains(&core_id(2)));
+    assert_ne!(scheduler.vehicles[&core_id(2)].reason, "wake_read_limited");
 }
 
 #[tokio::test(start_paused = true)]

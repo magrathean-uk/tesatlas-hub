@@ -43,7 +43,7 @@ impl StreamStarter<'_> {
     }
 }
 
-/// How long a tick holds its unsent requests back for a stream it has just started.
+/// How long one tick holds its unsent requests back, in all, for the streams it starts.
 /// The stream needs the start delay (at most one second) and a connect; a stream that
 /// takes longer waits for the credential like any other.
 const K_FIRST_STREAM_WAIT: Duration = Duration::from_secs(2);
@@ -52,13 +52,14 @@ const K_FIRST_STREAM_WAIT: Duration = Duration::from_secs(2);
 /// the tick sends another car's request (issue #523). Every Owner request holds the
 /// credential until its reply, and a stream needs the same credential to subscribe, so
 /// a stream started behind a slow read would still wait for it. What the tick holds
-/// commits first. Returns `false` when that commit failed: the tick then ends (C3 R6),
+/// commits first. `wait_left` is what the tick may still wait. Returns `false` when that commit failed: the tick then ends (C3 R6),
 /// with no stream started and no further request sent.
 async fn start_first_stream(
     run: &mut TickRun<'_>,
     pump: &mut StreamPump<'_>,
     starter: &StreamStarter<'_>,
     id: VehicleId,
+    wait_left: &mut Duration,
 ) -> Result<bool, CollectorError> {
     // A batch that waits for a busy writer cannot commit yet.
     if run.batch.unstored.is_some()
@@ -68,12 +69,12 @@ async fn start_first_stream(
         return Ok(true);
     }
     run.batch.waiting = pump.waiting_cars(run.scheduler);
-    let unsent = run.scheduler.pending_wake_reads();
+    let unsent = run.scheduler.withhold_unsent_wake_reads();
     let now = run.scheduler.clock.mono_now();
     if matches!(run.commit_now(now).await?, TickOutcome::Failed) {
-        run.scheduler.forget_unsent_wake_reads(&unsent);
         return Ok(false);
     }
+    run.scheduler.restore_wake_reads(unsent);
     // The commit can wait for the publication gate: look at the car again.
     let Some(vehicle) = run
         .scheduler
@@ -94,7 +95,8 @@ async fn start_first_stream(
         short_wake_jitter,
     );
     // Until the stream is subscribed, has failed or has had its time.
-    let until = deadline_after(Instant::now(), K_FIRST_STREAM_WAIT);
+    let began = Instant::now();
+    let until = deadline_after(began, *wait_left);
     while pump.awaits_first_health(run.scheduler, id) && Instant::now() < until {
         tokio::select! {
             () = tokio::time::sleep_until(pump.deadline().min(until)) => {}
@@ -103,6 +105,7 @@ async fn start_first_stream(
         pump.drain(run.scheduler).await?;
         tokio::task::yield_now().await;
     }
+    *wait_left = wait_left.saturating_sub(began.elapsed());
     Ok(true)
 }
 
@@ -154,6 +157,7 @@ where
     use futures_util::StreamExt;
     let mut pending: futures_util::stream::FuturesUnordered<TickFuture<'_>> =
         requests.into_iter().collect();
+    let mut wait_left = K_FIRST_STREAM_WAIT;
     // Keep draining between request results. A ready result gets a turn even
     // if a stream's queue remains backlogged.
     while !pending.is_empty() {
@@ -201,7 +205,7 @@ where
                     if let (Some(pump), Some(starter)) = (pump.as_mut(), starter.as_ref())
                         && let TickKey::Read(id) | TickKey::Probe(id, _) = key
                         && !pending.is_empty()
-                        && !start_first_stream(run, pump, starter, id).await?
+                        && !start_first_stream(run, pump, starter, id, &mut wait_left).await?
                     {
                         drop(pending);
                         run.scheduler.release_in_flight();
