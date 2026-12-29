@@ -911,9 +911,11 @@ impl HubStore {
             packs_dir: destination.join("packs"),
             private_import_spool_dir: private_import_spool_root(destination),
             publication_lock_path: publication_lock_path(destination),
+            journal_prune_cursor: std::sync::Arc::default(),
             immutable_snapshot: None,
             stream_audit_failed_cars: std::sync::Arc::default(),
             refresh_memory: std::sync::Arc::default(),
+            oversized_routes: OversizedRoutes::default(),
             #[cfg(target_os = "linux")]
             recording_space: None,
             #[cfg(test)]

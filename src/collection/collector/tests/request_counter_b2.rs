@@ -332,8 +332,8 @@ async fn r47_cancelling_a_never_polled_fleet_request_releases_its_admission() {
             let queued_polls = Arc::new(AtomicUsize::new(0));
             let read_car = run.scheduler.vehicle_record(core_id(2)).expect("car 2");
             let probe_car = run.scheduler.vehicle_record(core_id(3)).expect("car 3");
-            let read_log = RequestLog::for_vehicle(run.scheduler, core_id(2));
-            let probe_log = RequestLog::for_vehicle(run.scheduler, core_id(3));
+            let read_log = RequestLog::for_vehicle(run.scheduler);
+            let probe_log = RequestLog::for_vehicle(run.scheduler);
             let requests: Vec<TickFuture<'_>> = vec![
                 // A credential stop that is ready before anything is polled.
                 Box::pin(async {

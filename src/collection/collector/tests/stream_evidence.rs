@@ -1099,9 +1099,8 @@ async fn t2_a_gated_read_the_real_gate_does_not_confirm_sends_nothing_and_counts
 }
 
 #[tokio::test]
-async fn r9_the_stream_frame_path_logs_the_hub_id_and_never_a_tesla_id() {
-    // CT56's capture, on the stream path: the ingestion warnings and the rejected
-    // frames name the car by its Hub id, never by the Tesla id (R9).
+async fn r9_the_stream_frame_path_logs_reasons_without_vehicle_identifiers() {
+    // Keep the ingestion warnings and the reasons for rejecting frames.
     let log = DecisionLog::start();
     let mut bed = StreamBed::new();
     let base = StreamBed::now_ms();
@@ -1139,8 +1138,8 @@ async fn r9_the_stream_frame_path_logs_the_hub_id_and_never_a_tesla_id() {
         if let Some(rest) = line.split("vehicle=").nth(1) {
             let id = rest.split_whitespace().next().unwrap_or_default();
             assert!(
-                Uuid::parse_str(id).is_ok() || matches!(id, "unmapped" | "account"),
-                "the Hub id, not a Tesla id: {line}"
+                id == "account",
+                "only the fixed account label is allowed: {line}"
             );
         }
     }
@@ -1355,7 +1354,7 @@ fn outage_events_report_once_per_outage_and_a_healthy_event_reports_the_recovery
         log.contents()
     );
     assert_eq!(bed.core.scheduler.vehicles[&id].reason, "stream_recovered");
-    // No identifier of the car is logged: its Hub id or "unmapped", never its Tesla
+    // No identifier of the car is logged, including its Hub or Tesla
     // id or VIN.
     let text = log.contents();
     assert!(!text.contains("VIN00000000000001"), "{text}");

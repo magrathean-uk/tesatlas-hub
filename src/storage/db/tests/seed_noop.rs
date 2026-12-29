@@ -298,6 +298,120 @@ fn t69_e_a_changed_open_row_is_still_not_a_no_op() {
 }
 
 #[test]
+fn t69_f_empty_snapshot_repeats_without_losing_watermarks_or_rewriting_state() {
+    let (directory, store, source, vehicle) = t69_store("t69-empty");
+    let v = vehicle.vehicle_id;
+    let empty = crate::source_db_projection::SourceDbOpenSession {
+        car_id: 1,
+        ..Default::default()
+    };
+    let r0 = t69_dirty_revision(&store, v);
+    assert!(!t69_seed(&store, &source, &vehicle, &empty, T69_T0).no_op);
+    assert_eq!(t69_dirty_revision(&store, v), r0 + 1);
+    let first = t69_rows(&store, v);
+    assert_eq!(first.len(), 7, "six watermarks and one lifecycle row");
+    assert!(store.load_imported_open_session(source.source_id, v).unwrap().is_none());
+    for time in [T69_T0, T69_T0 + T69_MIN] {
+        assert!(t69_seed(&store, &source, &vehicle, &empty, time).no_op);
+        assert_eq!(t69_rows(&store, v), first);
+        assert_eq!(t69_dirty_revision(&store, v), r0 + 1);
+    }
+
+    drop(store);
+    let store = HubStore::open_existing(directory.path()).expect("reopen store");
+    assert!(t69_seed(&store, &source, &vehicle, &empty, T69_T0 + 2 * T69_MIN).no_op);
+    assert_eq!(t69_rows(&store, v), first);
+    assert_eq!(t69_dirty_revision(&store, v), r0 + 1);
+    assert!(store.load_imported_open_session(source.source_id, v).unwrap().is_none());
+
+    let mut raised = empty.clone();
+    raised.watermarks.charging_processes.max_id = Some(50);
+    raised.watermarks.charging_processes.max_timestamp_ms = Some(T69_T0);
+    assert!(!t69_seed(&store, &source, &vehicle, &raised, T69_T0 + 3 * T69_MIN).no_op);
+    assert_eq!(t69_charge_watermark(&store, v), (Some(50), Some(T69_T0)));
+    assert_eq!(t69_dirty_revision(&store, v), r0 + 2);
+    let after_raise = t69_rows(&store, v);
+    assert_ne!(after_raise, first);
+    for snapshot in [&raised, &empty] {
+        assert!(t69_seed(&store, &source, &vehicle, snapshot, T69_T0 + 4 * T69_MIN).no_op);
+        assert_eq!(t69_rows(&store, v), after_raise);
+        assert_eq!(t69_dirty_revision(&store, v), r0 + 2);
+        assert_eq!(t69_charge_watermark(&store, v), (Some(50), Some(T69_T0)));
+    }
+    assert!(store.load_imported_open_session(source.source_id, v).unwrap().is_none());
+
+    let mut other_car = empty.clone();
+    other_car.car_id = 2;
+    let report = store.seed_imported_open_session(source.source_id, v, 2, &other_car, T69_T0 + 5 * T69_MIN).unwrap();
+    assert!(!report.no_op);
+    assert_ne!(t69_rows(&store, v), after_raise);
+    assert_eq!(t69_dirty_revision(&store, v), r0 + 3);
+    assert_eq!(t69_charge_watermark(&store, v), (Some(50), Some(T69_T0)));
+    assert!(store.load_imported_open_session(source.source_id, v).unwrap().is_none());
+}
+
+#[test]
+fn t69_g_empty_seed_does_not_hide_missing_rows_or_partial_watermarks() {
+    let (_directory, store, source, vehicle) = t69_store("t69-incomplete");
+    let v = vehicle.vehicle_id;
+    let snapshot = t69_s((None, None));
+    t69_seed(&store, &source, &vehicle, &snapshot, T69_T0);
+    store.open().unwrap().execute(
+        "DELETE FROM lifecycle_open_rows WHERE source_id = ?1 AND vehicle_id = ?2",
+        params![source.source_id.to_string(), v.to_string()],
+    ).unwrap();
+    let before = t69_dirty_revision(&store, v);
+    assert!(!t69_seed(&store, &source, &vehicle, &snapshot, T69_T0 + T69_MIN).no_op);
+    assert_eq!(t69_dirty_revision(&store, v), before + 1);
+    assert!(store.load_imported_open_session(source.source_id, v).unwrap().is_some());
+
+    let empty = crate::source_db_projection::SourceDbOpenSession { car_id: 1, ..Default::default() };
+    assert!(!t69_seed(&store, &source, &vehicle, &empty, T69_T0 + 2 * T69_MIN).no_op);
+    store.open().unwrap().execute(
+        "DELETE FROM lifecycle_source_watermarks WHERE source_id = ?1 AND vehicle_id = ?2 AND domain = 'states'",
+        params![source.source_id.to_string(), v.to_string()],
+    ).unwrap();
+    let partial = t69_rows(&store, v);
+    let before = t69_dirty_revision(&store, v);
+    assert!(!t69_seed(&store, &source, &vehicle, &empty, T69_T0 + 3 * T69_MIN).no_op);
+    assert_ne!(t69_rows(&store, v), partial);
+    assert_eq!(t69_dirty_revision(&store, v), before + 1);
+    assert!(store.load_imported_open_session(source.source_id, v).unwrap().is_none());
+
+    let (_other_directory, other_store, other_source, other_vehicle) = t69_store("t69-missing-parent");
+    let other_v = other_vehicle.vehicle_id;
+    t69_seed(&other_store, &other_source, &other_vehicle, &snapshot, T69_T0);
+    other_store.open().unwrap().execute(
+        "DELETE FROM lifecycle_open_rows WHERE source_id = ?1 AND vehicle_id = ?2",
+        params![other_source.source_id.to_string(), other_v.to_string()],
+    ).unwrap();
+    let before = t69_dirty_revision(&other_store, other_v);
+    assert!(!t69_seed(&other_store, &other_source, &other_vehicle, &empty, T69_T0 + T69_MIN).no_op);
+    assert_eq!(t69_dirty_revision(&other_store, other_v), before + 1);
+}
+
+#[test]
+fn t69_h_checked_reseed_rejects_a_changed_expected_record() {
+    for empty in [false, true] {
+        let (_directory, store, source, vehicle) = t69_store("t69-checked");
+        let snapshot = if empty {
+            crate::source_db_projection::SourceDbOpenSession { car_id: 1, ..Default::default() }
+        } else {
+            t69_s((None, None))
+        };
+        t69_seed(&store, &source, &vehicle, &snapshot, T69_T0);
+        let record = store.load_lifecycle_state(vehicle.vehicle_id).unwrap().unwrap();
+        let before = t69_rows(&store, vehicle.vehicle_id);
+        let result = store.seed_imported_open_session_checked(
+            source.source_id, vehicle.vehicle_id, 1, &snapshot, T69_T0 + T69_MIN,
+            Some((record.last_observation_id, record.updated_at_ms - 1)),
+        );
+        assert!(matches!(result, Err(StoreError::ImportGenerationConflict)));
+        assert_eq!(t69_rows(&store, vehicle.vehicle_id), before);
+    }
+}
+
+#[test]
 fn report_counts_only_watermarks_actually_written() {
     for promotion in [false, true] {
         let (_dir, store, source, vehicle) = t69_store("watermark-write-count");
