@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "An in-flight drive route backfill discards a batch when the same car has a newer import. This only prevents a stale JSON route cache write. Source projection, archive contents, sync packs and the checkpoint are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "f00c59b53307246d6afd60cd2ac740ded50981fb4d5200cc7f9a8d7e10361acd",
+        decision: Decision::NoOutputChange(
+            "A drive route backfill now also stands aside when a refresh or an import invalidated routes of the same car after its snapshot. The new per-car marker is local metadata. Source projection, archive contents, sync packs and the checkpoint are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "5dc2b3c825a513571104115d898826d45eede94e568ebc88b86e6325bc93bba6",
+    "2b32a978700422512f5c9df0352ced5b2eea89da665b8b76949d8db739a3a098",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

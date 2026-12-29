@@ -1643,6 +1643,9 @@ pub(crate) mod import_table_names;
 #[path = "db/imported_session_retirement.rs"]
 mod imported_session_retirement;
 use imported_session_retirement::{RefreshedSessions, retire_finished_inherited_sessions_in, settle_inherited_sessions_in};
+#[path = "db/route_invalidation.rs"]
+mod route_invalidation;
+use route_invalidation::mark_drive_routes_invalidated_in;
 #[path = "db/hub_ids.rs"]
 pub mod hub_ids;
 #[path = "db/history_export.rs"]

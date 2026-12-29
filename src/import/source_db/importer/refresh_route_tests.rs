@@ -50,6 +50,24 @@ impl ViewFixture {
         routes
     }
 
+    /// Waits until a backfill pass has copied its route rows and still holds
+    /// the snapshot it read them from.
+    async fn route_copy_held(&self) {
+        loop {
+            let copies: i64 = self.owner.query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = current_database() AND usename = 'fixture_reader'
+                    AND state = 'idle in transaction' AND backend_xmin IS NOT NULL
+                    AND query LIKE 'COPY %'",
+                &[],
+            ).await.expect("fixture readers").get(0);
+            if copies == 1 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// Backfill passes until no drive is left without a route.
     async fn backfill_all(&self) -> u64 {
         let mut written = 0;
@@ -263,26 +281,10 @@ async fn a_route_backfill_cannot_restore_a_point_corrected_under_the_same_import
         )
         .with_subscriber(subscriber);
         tokio::pin!(backfill);
-        // Its COPY has completed inside the transaction that keeps the
-        // snapshot: 1302 was read as it was before the correction.
-        let copied = async {
-            loop {
-                let copies: i64 = fixture.owner.query_one(
-                    "SELECT count(*) FROM pg_stat_activity
-                      WHERE datname = current_database() AND usename = 'fixture_reader'
-                        AND state = 'idle in transaction' AND backend_xmin IS NOT NULL
-                        AND query LIKE 'COPY %'",
-                    &[],
-                ).await.expect("fixture readers").get(0);
-                if copies == 1 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
+        // 1302 is read as it was before the correction.
         tokio::select! {
             written = &mut backfill => panic!("backfill ended before the correction with {written} routes"),
-            ready = tokio::time::timeout(Duration::from_secs(60), copied) => ready.expect("backfill read 1101"),
+            ready = tokio::time::timeout(Duration::from_secs(60), fixture.route_copy_held()) => ready.expect("backfill read 1101"),
         }
         drop(gate);
 
@@ -327,6 +329,59 @@ async fn a_route_backfill_cannot_restore_a_point_corrected_under_the_same_import
     assert_eq!(route.iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
     assert_eq!(route[1].position.latitude, -37.5);
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (3, 400_004));
+}
+
+/// A change that goes to the full import drops the named routes first. Neither
+/// the import run nor the refresh basis has moved then, and the import may yet
+/// be refused, so the drop alone must stop an earlier pass. A refresh that
+/// finds nothing changed must not.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_route_backfill_yields_to_routes_dropped_ahead_of_a_full_import() {
+    use std::time::Duration;
+
+    for (key, corrected) in [("route-backfill-unchanged", false), ("route-backfill-dropped", true)] {
+        let fixture = view_fixture(key).await;
+        fixture.assert_route_pending(1101);
+        let written = {
+            let gate = fixture.store.acquire_publication_gate().await.expect("gate");
+            let stop = tokio_util::sync::CancellationToken::new();
+            let backfill = backfill_drive_routes(
+                &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle,
+                view_refresh_limits(), &stop,
+            );
+            tokio::pin!(backfill);
+            tokio::select! {
+                written = &mut backfill => panic!("backfill ended before the refresh with {written} routes"),
+                ready = tokio::time::timeout(Duration::from_secs(60), fixture.route_copy_held()) => {
+                    ready.expect("backfill read 1101")
+                }
+            }
+            drop(gate);
+            if corrected {
+                fixture.change("correct one point", "UPDATE public.positions SET latitude = -37.5 WHERE id = 1302").await;
+            }
+            let limits = view_refresh_limits();
+            let outcome = refresh_from_checkpoint(
+                &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, limits,
+                limits.maximum_rows, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
+            )
+            .await
+            .expect("refresh");
+            // `None` leaves the change to the full import, which is not run.
+            assert_eq!(outcome.is_none(), corrected);
+            backfill.await
+        };
+        if corrected {
+            assert_eq!(written, 0, "the dropped route may not be filled from the earlier snapshot");
+            fixture.assert_route_pending(1101);
+            assert_eq!(fixture.backfill_all().await, 1);
+            assert_eq!(fixture.served_route(1101)[1].position.latitude, -37.5);
+        } else {
+            assert_eq!(written, 1, "an unchanged source does not stop the pass");
+            assert_eq!(fixture.served_route(1101).len(), 2);
+        }
+    }
 }
 
 /// A drive the tail path adds (a probe-triggered refresh of an appended
