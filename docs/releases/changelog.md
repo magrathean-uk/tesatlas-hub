@@ -409,6 +409,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   again.
 - `scripts/build-deb.sh --output-dir` names a Debian package after its full version, so
   a new build no longer replaces the package kept for a rollback.
+- Users without root access can now read the dependency notices in Debian
+  packages even when the builder used a restrictive umask such as `077`.
 - Docker: the image takes its public CA roots from a current, separately pinned Debian
   image. Rebuild it to get them; they no longer include emSign ECC Root CA - G3.
 
