@@ -21,7 +21,7 @@ impl AppState {
             now_ms,
         )
         .await
-        .inspect_err(|error| tracing::error!(%error, %vehicle_id, "cannot read recorder freshness"))
+        .inspect_err(|_| tracing::error!("cannot read recorder freshness"))
         .ok()
     }
 }
@@ -67,11 +67,10 @@ struct VehicleWatch {
 
 impl VehicleWatch {
     fn observe(&mut self, car: &crate::db::RecorderVehicleProgress, now: std::time::Instant) {
-        let vehicle_id = car.vehicle_id;
         if car.unaccounted_movement != self.movement {
             self.movement = car.unaccounted_movement;
             if let Some(interval) = self.movement {
-                tracing::warn!(target: "recorder.freshness", %vehicle_id,
+                tracing::warn!(target: "recorder.freshness",
                     count = interval.count, previous_at_ms = interval.previous_at_ms,
                     observed_at_ms = interval.observed_at_ms,
                     "parked odometer advanced outside recorded drive distance");
@@ -84,7 +83,7 @@ impl VehicleWatch {
                 if self.alarm != Some(reason) || self.quiet {
                     self.alarm = Some(reason);
                     self.quiet = false;
-                    tracing::warn!(target: "recorder.freshness", %vehicle_id, reason,
+                    tracing::warn!(target: "recorder.freshness", reason,
                         last_observed_at_ms = car.last_observed_at_ms, "recorder needs attention");
                 }
             }
@@ -92,7 +91,7 @@ impl VehicleWatch {
             "current" if self.alarm.is_some() => {
                 self.alarm = None;
                 self.quiet = false;
-                tracing::info!(target: "recorder.freshness", %vehicle_id, state = car.capture_state,
+                tracing::info!(target: "recorder.freshness", state = car.capture_state,
                     "recorder alert cleared");
             }
             _ => {}
@@ -104,8 +103,20 @@ impl VehicleWatch {
             let hold = (car.hold.clone(), car.hold_reason.clone());
             if self.told_hold.as_ref() != Some(&hold) {
                 self.told_hold = Some(hold);
-                tracing::warn!(target: "recorder.freshness", %vehicle_id, hold = %car.hold,
-                    reason = %car.hold_reason, "the car is on hold; the recorder alert stays");
+                let hold = match car.hold.as_str() {
+                    "paused" => "paused", "service" => "service", "removed" => "removed",
+                    "disabled" => "disabled", _ => "unknown",
+                };
+                let reason = match car.hold_reason.as_str() {
+                    "paused_persistent_failure" => "paused_persistent_failure",
+                    "paused_mobile_access_disabled" => "paused_mobile_access_disabled",
+                    "paused_legal_privacy" => "paused_legal_privacy",
+                    "paused_access_refused" => "paused_access_refused",
+                    "service_entered" => "service_entered", "service_probe" => "service_probe",
+                    "vehicle_removed" => "vehicle_removed", "vehicle_disabled" => "vehicle_disabled",
+                    _ => "unknown",
+                };
+                tracing::warn!(target: "recorder.freshness", hold, reason, "the car is on hold; the recorder alert stays");
             }
         }
         self.pending = car
@@ -120,10 +131,10 @@ impl VehicleWatch {
         if blocked != self.blocked {
             self.blocked = blocked;
             if blocked {
-                tracing::warn!(target: "recorder.freshness", %vehicle_id,
+                tracing::warn!(target: "recorder.freshness",
                     oldest_pending_revision = car.oldest_pending_revision, "live publication is stalled");
             } else {
-                tracing::info!(target: "recorder.freshness", %vehicle_id, "live publication advanced");
+                tracing::info!(target: "recorder.freshness", "live publication advanced");
             }
         }
     }
@@ -150,9 +161,9 @@ pub(super) async fn watch_recorder_freshness(store: Arc<HubStore>, config: Watch
                     }
                     monitor.observe(freshness);
                 }
-                Err(error) => {
+                Err(_) => {
                     if !unavailable {
-                        tracing::warn!(target: "recorder.freshness", %error, "cannot read recorder freshness");
+                        tracing::warn!(target: "recorder.freshness", "cannot read recorder freshness");
                         unavailable = true;
                     }
                 }
@@ -299,7 +310,9 @@ mod tests {
         // Level, message, and the hold, reason and state of one captured line.
         fn words(line: &str) -> String {
             let (head, rest) = line.split_once(" recorder.freshness: ").expect("a watch line");
-            let (message, fields) = rest.split_once(" vehicle_id=").expect("a car's line");
+            let split = [" hold=", " reason=", " state="]
+                .iter().filter_map(|field| rest.find(field)).min().unwrap_or(rest.len());
+            let (message, fields) = rest.split_at(split);
             let mut words = vec![head.split_whitespace().last().expect("level"), message];
             for name in ["hold=", "reason=", "state="] {
                 words.extend(fields.split_whitespace().find_map(|field| field.strip_prefix(name)));
@@ -316,7 +329,10 @@ mod tests {
             car.capture_state = state;
             crate::test_log_capture::arm();
             watch.observe(&car, now);
-            crate::test_log_capture::disarm().lines().map(words).collect::<Vec<_>>()
+            let log = crate::test_log_capture::disarm();
+            assert!(!log.contains(&car.vehicle_id.to_string()));
+            assert!(!log.contains("vehicle_id="));
+            log.lines().map(words).collect::<Vec<_>>()
         };
         let attention = |state: &str| [format!("WARN | recorder needs attention | {state}")];
         let kept = |hold: &str, reason: &str| {
@@ -352,6 +368,10 @@ mod tests {
         assert_eq!(see("none", "", "quarantined"), attention("quarantined"));
         assert_eq!(see(paused.0, paused.1, "quarantined"), kept(paused.0, paused.1));
         assert_eq!(see(paused.0, paused.1, "quarantined"), none);
+        assert_eq!(see("none", "", "current"), ["INFO | recorder alert cleared | current"]);
+        // Unknown stored text cannot put identifiers or tokens in the log.
+        assert_eq!(see("none", "", "stalled"), attention("stalled"));
+        assert_eq!(see("synthetic-token", "synthetic-account", "held"), kept("unknown", "unknown"));
         assert_eq!(see("none", "", "current"), ["INFO | recorder alert cleared | current"]);
         // A hold without an alert says nothing here.
         assert_eq!(see(paused.0, paused.1, "held"), none);

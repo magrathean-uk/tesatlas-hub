@@ -145,15 +145,11 @@ fn clear_pending_reads(vehicle: &mut ScheduledVehicle) {
 /// does not change and nothing is stored), so it logs at DEBUG, with the code of
 /// section 7.4.
 fn log_idle_window(vehicle: &ScheduledVehicle, now: Instant) {
-    let hub_id = vehicle
-        .hub_id
-        .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
     let suspend_in_ms = vehicle
         .suspend_at
         .map(|at| u64::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX));
     tracing::debug!(
         target: "collector.decision",
-        vehicle = %hub_id,
         reason = "idle_window_started",
         suspend_in_ms,
         "collector idle window"
@@ -208,12 +204,8 @@ fn begin_suspension(
     vehicle.next_read_due = None;
     vehicle.gated_read = None;
     if !changed {
-        let hub_id = vehicle
-            .hub_id
-            .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
         tracing::debug!(
             target: "collector.decision",
-            vehicle = %hub_id,
             reason,
             "collector suspension period renewed"
         );
@@ -511,12 +503,8 @@ impl VehicleScheduler {
         if vehicle.phase == PollPhase::Suspended && !vehicle.suspension_read {
             vehicle.next_read_due = None;
         }
-        let hub_id = vehicle
-            .hub_id
-            .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
         tracing::debug!(
             target: "collector.decision",
-            vehicle = %hub_id,
             reason = "use_evidence_stream",
             gated = true,
             class = "GateNotConfirmed",
@@ -920,12 +908,8 @@ impl VehicleScheduler {
             .min(K_STREAM_RESTART_MAX);
         vehicle.stream.restart_not_before = Some(deadline_after(now, delay));
         vehicle.reason = "stream_restart_delayed";
-        let hub_id = vehicle
-            .hub_id
-            .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
         tracing::info!(
             target: "collector.decision",
-            vehicle = %hub_id,
             from = vehicle.phase.code(),
             to = vehicle.phase.code(),
             reason = "stream_restart_delayed",
@@ -944,12 +928,10 @@ impl VehicleScheduler {
     ///
     /// The first failure of a car, from false to true, is one WARN decision event, so
     /// the journal says so whether or not any durable row could be written (C3 R28,
-    /// R36, B2 clarification 3). It names only the car's Hub id (`unmapped` before it
-    /// has one), never a Tesla id, a token or an error text. A repeated failure logs
-    /// nothing; a later `Healthy` clears the state and permits the next transition.
+    /// R36, B2 clarification 3). It carries no vehicle identifier, token or error
+    /// text. A repeated failure logs nothing; a later `Healthy` clears the state and permits the next transition.
     /// Returns whether this call was that transition.
     fn stream_audit_failed(&mut self, id: VehicleId) -> bool {
-        let label = self.hub_label(id);
         let Some(vehicle) = self.vehicles.get_mut(&id) else {
             return false;
         };
@@ -957,7 +939,6 @@ impl VehicleScheduler {
         if transition {
             tracing::warn!(
                 target: "collector.decision",
-                vehicle = %label,
                 from = vehicle.phase.code(),
                 to = vehicle.phase.code(),
                 reason = "stream_audit_failed",
@@ -1007,15 +988,6 @@ impl VehicleScheduler {
             .map(|due| {
                 u64::try_from(due.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
             })
-    }
-
-    /// The decision-log label of a car: its Hub id, or `unmapped` before it has one
-    /// (C3 R9: the log never carries a Tesla id).
-    fn hub_label(&self, id: VehicleId) -> String {
-        self.vehicles
-            .get(&id)
-            .and_then(|vehicle| vehicle.hub_id)
-            .map_or_else(|| "unmapped".to_owned(), |hub| hub.to_string())
     }
 }
 

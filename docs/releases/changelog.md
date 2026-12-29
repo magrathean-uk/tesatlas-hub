@@ -28,6 +28,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- The service now reports recording decisions, route requests, repairs and sync
+  failures without including the car’s identifier or the address of the request.
+  Timings, counts and the reasons for refusals remain available.
 - With the legacy sign-in, the running collector now logs
   `legacy car list accepted` at `INFO` for the first car list that it accepts,
   and again for the first one after the stored sign-in changes. The

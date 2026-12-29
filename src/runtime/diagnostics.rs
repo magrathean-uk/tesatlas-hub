@@ -328,6 +328,8 @@ impl HubDoctorReport {
         for check in &self.checks {
             if check.passed {
                 tracing::info!(check = %check.name, detail = %check.detail, "doctor check passed");
+            } else if matches!(check.name.as_str(), "catalogueIntegrity" | "importSource") {
+                tracing::warn!(check = %check.name, "doctor check failed");
             } else {
                 tracing::warn!(check = %check.name, detail = %check.detail, "doctor check failed");
             }
@@ -779,7 +781,7 @@ pub fn log_runtime_inventory(store: &HubStore, config: &HubConfig) {
             journal_mode = %catalogue.journal_mode,
             "Hub runtime inventory"
         ),
-        Err(error) => tracing::warn!(%error, "Hub runtime inventory unavailable"),
+        Err(_) => tracing::warn!("Hub runtime inventory unavailable"),
     }
     let legacy=store.credential_pair_presence(crate::auth::credential_envelope::CredentialSlot::OwnerApi).ok().flatten().is_some();
     let fleet=store.credential_pair_presence(crate::auth::credential_envelope::CredentialSlot::FleetApi).ok().flatten().is_some();

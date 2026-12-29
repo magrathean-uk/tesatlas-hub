@@ -1914,10 +1914,7 @@ impl HubStore {
                 .map_err(StoreError::LifecycleWrite)?;
         }
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
-        // R59: the vehicle id, the charge id and the outcome only (R7).
         tracing::info!(
-            vehicle_id = %vehicle_id,
-            charge_id,
             changed,
             "manual charge cost stored"
         );

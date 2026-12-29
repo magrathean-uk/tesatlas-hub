@@ -1240,9 +1240,11 @@ fn t44_close_fill_and_manual_entry_log_no_name_coordinate_or_vin() {
     const NAME: &str = "Secret Place";
     const VIN: &str = "5YJSYNTHETIC00002";
     arm_fill_log_capture();
+    let vehicle_id;
     {
         let mut harness = CostHarness::new();
         let v = harness.vehicle.vehicle_id;
+        vehicle_id = v;
         harness
             .store
             .upsert_geofences(
@@ -1291,6 +1293,11 @@ fn t44_close_fill_and_manual_entry_log_no_name_coordinate_or_vin() {
         "the fill must log its outcome: {captured}"
     );
     assert!(captured.contains("manual charge cost stored"), "{captured}");
+    for line in captured.lines().filter(|line| line.contains("missing charge costs filled") || line.contains("manual charge cost stored")) {
+        assert!(!line.contains(&vehicle_id.to_string()), "{line}");
+        assert!(!line.contains("vehicle_id"), "{line}");
+        assert!(!line.contains("charge_id"), "{line}");
+    }
     for forbidden in [NAME, "10.000123", "20.000456", "10.0001", "20.0004", VIN] {
         assert!(
             !captured.contains(forbidden),

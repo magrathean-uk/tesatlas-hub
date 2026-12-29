@@ -237,11 +237,11 @@ impl HubStore {
             .iter()
             .map(|digest| content.join(format!("{digest}.sqlite.zst")))
             .collect::<Vec<_>>();
-        if let Err(error) = self.remove_unretained_packs(
+        if self.remove_unretained_packs(
             gate,
             displaced.into_iter().zip(paths.iter().map(PathBuf::as_path)),
-        ) {
-            tracing::warn!(%error, "displaced delivery pack cleanup deferred to gated reclaim");
+        ).is_err() {
+            tracing::warn!("displaced delivery pack cleanup deferred to gated reclaim");
         }
     }
 

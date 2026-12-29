@@ -407,7 +407,6 @@ fn close_open_sessions_at_handback(
                 HandbackCloseError::Store(operation, _) => operation.to_owned(),
             };
             tracing::warn!(
-                %vehicle_id,
                 error_kind = %kind,
                 "always-on hand-back deferred the vehicle's open session and seal"
             );

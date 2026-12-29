@@ -1159,7 +1159,7 @@ fn publish_window_after_handback_until(
         return Some(true);
     }
     let mut completed: Option<bool> = None;
-    if let Err(error) = run_handback_requests(data_dir, stop, |run| {
+    if run_handback_requests(data_dir, stop, |run| {
         #[cfg(test)]
         window_build_tests::observe_pass();
         let mut refusals = None;
@@ -1168,8 +1168,8 @@ fn publish_window_after_handback_until(
         if !stop.load(Ordering::Relaxed) {
             mark_delivery_after_pass(data_dir, refusals.as_deref(), done);
         }
-    }) {
-        tracing::warn!(%error, "handback publication: the run lock or rerun request failed");
+    }).is_err() {
+        tracing::warn!("handback publication: the run lock or rerun request failed");
         completed = Some(false);
     }
     if stop.load(Ordering::Relaxed) {
@@ -1245,8 +1245,8 @@ fn publish_handback_once(
     let key_present = present(crate::legacy_owner_credentials::cursor_key_path(data_dir));
     let store = match crate::db::HubStore::open_existing(data_dir) {
         Ok(store) => store,
-        Err(error) => {
-            tracing::warn!(%error, "handback publication: the store did not open");
+        Err(_) => {
+            tracing::warn!("handback publication: the store did not open");
             return false;
         }
     };
@@ -1254,8 +1254,8 @@ fn publish_handback_once(
     let cursor_key = if key_present {
         match crate::legacy_owner_credentials::load_or_create_cursor_key(data_dir) {
             Ok(key) => Some(key),
-            Err(error) => {
-                tracing::warn!(%error, "handback publication: the cursor key did not load");
+            Err(_) => {
+                tracing::warn!("handback publication: the cursor key did not load");
                 defer_lineage_rebases(&store);
                 completed = false;
                 None
@@ -1271,8 +1271,8 @@ fn publish_handback_once(
         match store.has_handback_candidates() {
             Ok(false) => return completed,
             Ok(true) => {}
-            Err(error) => {
-                tracing::warn!(%error, "handback publication: candidate markers could not be read");
+            Err(_) => {
+                tracing::warn!("handback publication: candidate markers could not be read");
                 return false;
             }
         }
@@ -1289,14 +1289,14 @@ fn publish_handback_once(
             }
             return false;
         }
-        Err(error) => {
-            tracing::warn!(%error, "handback publication: could not acquire the publication gate");
+        Err(_) => {
+            tracing::warn!("handback publication: could not acquire the publication gate");
             defer_lineage_rebases(&store);
             return false;
         }
     };
-    if let Err(error) = &sweep {
-        tracing::warn!(%error, "handback publication: stale candidates could not be swept");
+    if sweep.is_err() {
+        tracing::warn!("handback publication: stale candidates could not be swept");
         completed = false;
     }
     if let Some(cursor_key) = cursor_key {
@@ -1311,8 +1311,15 @@ fn publish_handback_once(
                 Ok(outcomes) => {
                     let refused = refusals.insert(Vec::new());
                     for (vehicle_id, outcome) in outcomes {
-                        tracing::info!(%vehicle_id, ?outcome, "handback publication of the 1.4 head");
                         use crate::import::source_db::importer::HandbackPhysicalOutcome as Outcome;
+                        let result = match &outcome {
+                            Outcome::Current => "current",
+                            Outcome::Published(_) => "published",
+                            Outcome::Restates => "restates",
+                            Outcome::Withheld(_) => "withheld",
+                            Outcome::Pruned => "pruned",
+                        };
+                        tracing::info!(result, "handback publication of the 1.4 head");
                         match outcome {
                             Outcome::Restates => refused.push((vehicle_id, "plan_restates_import")),
                             Outcome::Withheld(_) => refused.push((vehicle_id, "head_not_planned")),
@@ -1326,8 +1333,8 @@ fn publish_handback_once(
                         }
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "handback publication failed");
+                Err(_) => {
+                    tracing::warn!("handback publication failed");
                     completed = false;
                 }
             }
@@ -1342,20 +1349,29 @@ fn publish_handback_once(
                     &|| stop.load(Ordering::Relaxed),
                 ) {
                     Ok(outcomes) => {
-                        for (vehicle_id, outcome) in outcomes {
-                            tracing::info!(%vehicle_id, ?outcome, "fresh compatibility base attempt");
+                        for (_, outcome) in outcomes {
+                            use crate::db::V2LineageRebaseOutcome as Outcome;
+                            let result = match outcome {
+                                Outcome::Rebased { .. } => "rebased",
+                                Outcome::Withheld => "withheld",
+                                Outcome::Refused(_) => "refused",
+                                Outcome::Deferred(_) => "deferred",
+                                Outcome::Superseded => "superseded",
+                                Outcome::Dropped => "dropped",
+                            };
+                            tracing::info!(result, "fresh compatibility base attempt");
                         }
                     }
-                    Err(error) => {
-                        tracing::warn!(%error, "fresh compatibility base attempts failed");
+                    Err(_) => {
+                        tracing::warn!("fresh compatibility base attempts failed");
                         defer_lineage_rebases(&store);
                     }
                 }
             }
             Ok(None) if !clock.stopped() => defer_lineage_rebases(&store),
             Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%error, "fresh compatibility base: could not acquire the publication gate");
+            Err(_) => {
+                tracing::warn!("fresh compatibility base: could not acquire the publication gate");
                 defer_lineage_rebases(&store);
             }
         }
@@ -1369,8 +1385,8 @@ fn publish_handback_once(
 /// one that this run could not attempt does not start the publication thread
 /// at every supervisor step.
 fn defer_lineage_rebases(store: &crate::db::HubStore) {
-    if let Err(error) = store.defer_due_v2_lineage_rebases(wall_clock_ms()) {
-        tracing::warn!(%error, "handback publication: a lineage rebase request was not deferred");
+    if store.defer_due_v2_lineage_rebases(wall_clock_ms()).is_err() {
+        tracing::warn!("handback publication: a lineage rebase request was not deferred");
     }
 }
 
@@ -1719,7 +1735,7 @@ fn spawn_handback_publication(
             // H2 residual of the third always-on review: the seal (or
             // handback) that asked for this run is already taken, so a
             // thread that never started is a failed pass, retried later.
-            tracing::warn!(%error, "handback publication did not start; it runs again later");
+            tracing::warn!(kind = ?error.kind(), "handback publication did not start; it runs again later");
             *outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(false);
         }
     }
@@ -2231,8 +2247,8 @@ fn repair_refusal(code: &str, message: &str) -> OperatorRefusal {
     OperatorRefusal::new(code, message)
 }
 
-fn repair_store_refusal(error: &crate::db::StoreError) -> OperatorRefusal {
-    tracing::warn!(%error, "repair control store error");
+fn repair_store_refusal(_error: &crate::db::StoreError) -> OperatorRefusal {
+    tracing::warn!("repair control store error");
     repair_refusal(REPAIR_STORE, "the Hub's history store refused the request")
 }
 
@@ -2610,8 +2626,8 @@ impl RepairControl {
             })),
             Ok(DriveRepairApplyOutcome::Refused(_)) => Err(REPAIR_IMPORT_PENDING.to_owned()),
             Ok(_) => Err("undo".to_owned()),
-            Err(error) => {
-                tracing::warn!(%vehicle, %error, "repair undo failed");
+            Err(_) => {
+                tracing::warn!("repair undo failed");
                 Err("undo".to_owned())
             }
         }

@@ -506,11 +506,11 @@ impl RecorderProbe for TailWatcher {
                 }
                 ProbeStep::Verdict(verdict)
             }
-            Err(error) => {
+            Err(_) => {
                 if self.unreadable.failed(std::time::Instant::now()) {
-                    tracing::info!(%error, "history tail probe could not read the source");
+                    tracing::info!("history tail probe could not read the source");
                 } else {
-                    tracing::debug!(%error, "history tail probe could not read the source");
+                    tracing::debug!("history tail probe could not read the source");
                 }
                 // The next step starts from a fresh baseline: nothing can be
                 // said about the time in between.
@@ -621,8 +621,8 @@ impl HistoryRefresh {
         match tokio::time::timeout(budget.remaining_for_work(), &mut self.task).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) if error.is_cancelled() => Ok(()),
-            Ok(Err(error)) => {
-                tracing::error!(%error, "history refresh task stopped unexpectedly");
+            Ok(Err(_)) => {
+                tracing::error!("history refresh task stopped unexpectedly");
                 Ok(())
             }
             Err(_) => Err(budget.timed_out("history refresh")),

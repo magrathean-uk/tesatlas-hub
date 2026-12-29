@@ -659,12 +659,8 @@ impl VehicleScheduler {
             _ => Some(deadline_after(now, K_PAUSE_PROBE)),
         };
         if !already {
-            let hub_id = vehicle
-                .hub_id
-                .map_or_else(|| "unmapped".to_owned(), |hub| hub.to_string());
             tracing::info!(
                 target: "collector.decision",
-                vehicle = %hub_id,
                 from,
                 to = vehicle.hold.code(),
                 reason = vehicle.reason,
@@ -729,12 +725,8 @@ impl VehicleScheduler {
         vehicle.phase_since = (now, wall_ms);
         vehicle.restored_phase = None;
         vehicle.reason = reason;
-        let hub_id = vehicle
-            .hub_id
-            .map_or_else(|| "unmapped".to_owned(), |hub| hub.to_string());
         tracing::info!(
             target: "collector.decision",
-            vehicle = %hub_id,
             from,
             to = PollPhase::Unknown.code(),
             reason,
@@ -766,11 +758,9 @@ impl VehicleScheduler {
             vehicle.next_check_due =
                 Some(deadline_after(now, timing.state_interval(vehicle.phase)));
         }
-        let hub_id = self.hub_label(id);
         self.account.list_wanted = Some(now);
         tracing::debug!(
             target: "collector.decision",
-            vehicle = %hub_id,
             reason = "vehicle_missing_from_list",
             class = ?ErrorClass::NotFound,
             "a read found no such car; the list is due now"
@@ -854,10 +844,8 @@ impl VehicleScheduler {
             vehicle.missing_last = Some(now);
             if vehicle.missing_lists < K_REMOVE_LISTS {
                 let absences = vehicle.missing_lists;
-                let hub_id = self.hub_label(id);
                 tracing::debug!(
                     target: "collector.decision",
-                    vehicle = %hub_id,
                     reason = "vehicle_missing_from_list",
                     absences,
                     "the list does not name the car"
@@ -912,12 +900,8 @@ impl VehicleScheduler {
         vehicle.consecutive_failures = 0;
         vehicle.first_failure = None;
         vehicle.last_error = Some(ErrorClass::InService);
-        let hub_id = vehicle
-            .hub_id
-            .map_or_else(|| "unmapped".to_owned(), |hub| hub.to_string());
         tracing::info!(
             target: "collector.decision",
-            vehicle = %hub_id,
             from,
             to = VehicleHold::Service.code(),
             reason = "service_entered",
@@ -1000,10 +984,8 @@ impl VehicleScheduler {
                     && vehicle.hold == VehicleHold::Service
                 {
                     vehicle.next_probe_due = Some(deadline_after(now, K_SERVICE_PROBE));
-                    let hub_id = self.hub_label(id);
                     tracing::debug!(
                         target: "collector.decision",
-                        vehicle = %hub_id,
                         reason = "service_probe",
                         "the car is still in service"
                     );

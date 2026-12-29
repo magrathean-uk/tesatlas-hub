@@ -509,7 +509,8 @@ fn always_on_handback_defers_only_the_vehicle_with_an_unappliable_observation() 
     });
     let warnings = fs::read_to_string(log).unwrap();
     assert_eq!(warnings.matches("WARN").count(), 1, "{warnings}");
-    assert!(warnings.contains(&blocked.vehicle_id.to_string()), "{warnings}");
+    assert!(!warnings.contains(&blocked.vehicle_id.to_string()), "{warnings}");
+    assert!(!warnings.contains(&healthy.vehicle_id.to_string()), "{warnings}");
     assert!(warnings.contains("IdentifierExhausted"), "{warnings}");
 
     assert_eq!(report.sealed.len(), 1);

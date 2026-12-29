@@ -95,6 +95,74 @@ mod route_docs;
 
 include!("tests/server_limits.rs");
 
+#[tokio::test(flavor = "current_thread")]
+async fn trace_router_keeps_requests_and_failures_private() {
+    use std::io::{self, Write};
+
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&output);
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || Writer(Arc::clone(&writer)))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    for (status, body_fails) in [
+        (StatusCode::OK, false),
+        (StatusCode::INTERNAL_SERVER_ERROR, false),
+        (StatusCode::OK, true),
+    ] {
+        output.lock().unwrap().clear();
+        let router = Router::new().route(
+            "/{*path}",
+            get(move || async move {
+                let body = if body_fails {
+                    Body::from_stream(stream::once(async {
+                        Err::<Bytes, _>(io::Error::other("private-stream-error-canary"))
+                    }))
+                } else {
+                    Body::empty()
+                };
+                Response::builder().status(status).body(body).unwrap()
+            }),
+        );
+        let router: Router = trace_router(router);
+        let request = Request::builder()
+            .uri("/private-path-canary?secret=private-query-canary")
+            .header(header::AUTHORIZATION, "Bearer private-bearer-canary")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.into_body().collect().await.is_err(), body_fails);
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let response_event = logs.lines().find(|line| line.contains("finished processing request"))
+            .expect("response event");
+        assert!(response_event.contains("GET"), "{logs}");
+        assert!(response_event.contains("status") || response_event.contains("latency"), "{logs}");
+        if status.is_server_error() {
+            assert!(logs.contains("response failed"), "{logs}");
+        }
+        for canary in ["private-path-canary", "private-query-canary", "private-bearer-canary", "private-stream-error-canary"] {
+            assert!(!logs.contains(canary), "leaked {canary}: {logs}");
+        }
+    }
+}
+
 fn private_test_directory(path: &std::path::Path) {
     fs::create_dir(path).expect("create private test directory");
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))

@@ -1041,14 +1041,12 @@ fn discard_failed_publication_pack(
     {
         return;
     }
-    if let Err(refusal) = check_optional_write(guard, "publication-pack-removal") {
-        tracing::warn!(path = %built.path.display(), %refusal, "kept the pack of a failed publication: the run may no longer write");
+    if check_optional_write(guard, "publication-pack-removal").is_err() {
+        tracing::warn!("kept the pack of a failed publication: the run may no longer write");
         return;
     }
-    if let Err(removal) =
-        store.remove_unretained_pack(publication_gate, built.metadata.sha256, &built.path)
-    {
-        tracing::warn!(path = %built.path.display(), %removal, "could not remove the pack of a failed publication");
+    if store.remove_unretained_pack(publication_gate, built.metadata.sha256, &built.path).is_err() {
+        tracing::warn!("could not remove the pack of a failed publication");
     }
 }
 
@@ -1064,10 +1062,10 @@ fn discard_installed_pack_of_failed_write(
     guard: Option<&RunWriteGuard>,
 ) -> CollectorError {
     if let Some((sha256, path)) = error.installed_object() {
-        if let Err(refusal) = check_optional_write(guard, "publication-pack-removal") {
-            tracing::warn!(path = %path.display(), %refusal, "kept the pack of a failed write: the run may no longer write");
-        } else if let Err(removal) = store.remove_unretained_pack(publication_gate, sha256, path) {
-            tracing::warn!(path = %path.display(), %removal, "could not remove the pack of a failed write");
+        if check_optional_write(guard, "publication-pack-removal").is_err() {
+            tracing::warn!("kept the pack of a failed write: the run may no longer write");
+        } else if store.remove_unretained_pack(publication_gate, sha256, path).is_err() {
+            tracing::warn!("could not remove the pack of a failed write");
         }
     }
     error.into()
