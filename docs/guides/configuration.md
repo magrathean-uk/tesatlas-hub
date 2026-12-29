@@ -406,8 +406,11 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
 - **Failure.** A rebuild that stops before it commits leaves the previous
   history in place. If a space check stops publication after history commits,
   the phone can still be waiting for the update. The service records the reason
-  (including `insufficient_free_space`, `source_refused` or `import_failed`)
-  and waits for the next interval. If the source is unreachable, the usual
+  (including `insufficient_free_space`, `working_file_limit`, `source_refused`
+  or `import_failed`) and waits for the next interval. `working_file_limit`
+  means that the changes since the last import did not fit the import's working
+  file, although the volume was not full. That file's limit follows
+  `maximum_stage_bytes` and the free space when the import started. If the source is unreachable, the usual
   one-minute offline retry still waits until that interval has passed.
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
   scheduled backup or broken-drive repair waits for it to finish. The one that

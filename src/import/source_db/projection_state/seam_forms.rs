@@ -139,7 +139,8 @@ impl SourceDbProjectionState {
             .and_then(|mut statement| {
                 statement.execute(params![i64::from(entity.ordinal()), id, car_id, payload])
             })
-            .map_err(SourceDbProjectionStateError::Sqlite)?;
+            .map_err(SourceDbProjectionStateError::Sqlite)
+            .map_err(|error| self.name_page_limit(error))?;
         Ok(())
     }
 
@@ -182,6 +183,7 @@ impl SourceDbProjectionState {
         } else {
             self.drop_seam_retained(retained).map(|()| SeamFormsApplied::default())
         };
+        let result = result.map_err(|error| self.name_page_limit(error));
         if !nested {
             let finish = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
             self.connection

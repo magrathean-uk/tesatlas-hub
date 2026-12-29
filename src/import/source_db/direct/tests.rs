@@ -969,7 +969,8 @@ fn successor_space_preserves_the_floor_base_output_and_initial_admission() {
     let output = 64 * MIB;
     let limits = SourceDbProjectionStateLimits {
         max_rows: 24,
-        max_state_bytes: 257 * MIB,
+        // 64 KiB of rows, then twice the payload for its pages.
+        max_state_bytes: 512 * MIB + 64 * 1024,
         max_changed_payload_bytes: 256 * MIB,
         minimum_free_bytes: floor,
     };
@@ -988,18 +989,18 @@ fn successor_space_preserves_the_floor_base_output_and_initial_admission() {
     for successor_mode in [SuccessorCaptureMode::Bounded, SuccessorCaptureMode::Disposable, SuccessorCaptureMode::Full] {
         let successor = DirectCaptureMode::SuccessorDiff { mode: successor_mode };
         assert_eq!(admit(successor).unwrap(), Some(limits));
-        FREE.set(needed - 240 * MIB);
+        FREE.set(needed - 496 * MIB);
         let fit = admit(successor).unwrap().unwrap();
-        assert_eq!(fit.max_state_bytes, 17 * MIB);
+        assert_eq!(fit.max_state_bytes, 16 * MIB + 64 * 1024);
         assert_eq!(fit.max_changed_payload_bytes, 16 * MIB);
         assert_eq!(fit.minimum_free_bytes, floor);
         assert_eq!(fit.max_rows, limits.max_rows);
         FREE.set(needed);
     }
     assert_eq!(admit(mode).unwrap(), Some(limits));
-    FREE.set(needed - 240 * MIB);
+    FREE.set(needed - 496 * MIB);
     let fit = admit(mode).unwrap().unwrap();
-    assert_eq!(fit.max_state_bytes, 17 * MIB);
+    assert_eq!(fit.max_state_bytes, 16 * MIB + 64 * 1024);
     assert_eq!(fit.max_changed_payload_bytes, 16 * MIB);
     assert_eq!(fit.minimum_free_bytes, floor);
     assert_eq!(fit.max_rows, limits.max_rows);
@@ -1020,7 +1021,14 @@ fn successor_space_preserves_the_floor_base_output_and_initial_admission() {
             ))
         ));
     }
-    FREE.set(needed - limits.max_changed_payload_bytes);
+    // A shortfall first costs page room: the payload keeps its 256 MiB.
+    for (short, payload) in [(128 * MIB, 256 * MIB), (256 * MIB, 256 * MIB), (384 * MIB, 128 * MIB)] {
+        FREE.set(needed - short);
+        let fit = admit(mode).unwrap().unwrap();
+        assert_eq!(fit.max_state_bytes, limits.max_state_bytes - short);
+        assert_eq!(fit.max_changed_payload_bytes, payload);
+    }
+    FREE.set(needed - 512 * MIB);
     assert!(matches!(
         admit(mode),
         Err(SourceDbDirectError::Pack(
@@ -1072,12 +1080,21 @@ fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
     assert_eq!(successor.max_rows, initial.max_rows);
     assert!(initial.max_state_bytes < 2 * 1024 * 1024 * 1024);
     assert_eq!(initial.max_changed_payload_bytes, 1);
-    assert!(successor.max_state_bytes < 3 * 1024 * 1024 * 1024);
-    assert_eq!(
-        successor.max_changed_payload_bytes,
-        DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES
-    );
-    assert_eq!(successor.max_changed_payload_bytes, 256 * 1024 * 1024);
+    // This source wants more than the stage limit leaves: the payload takes
+    // half of the room, and its pages the rest.
+    let rows = successor.max_rows * DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW + DIRECT_STATE_FIXED_BYTES;
+    assert_eq!(successor.max_state_bytes, limits.maximum_stage_bytes);
+    assert_eq!(successor.max_changed_payload_bytes, (limits.maximum_stage_bytes - rows) / 2);
+    assert!(successor.max_changed_payload_bytes > DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+    // A small source keeps 256 MiB, with as much again for its pages.
+    let small = direct_projection_state_limits(
+        SourceDbCounts { drives: 1, positions: 100, charging_processes: 0, charges: 0, updates: 0, ..counts },
+        limits,
+        DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Full },
+    )
+    .expect("small successor spool");
+    assert_eq!(small.max_changed_payload_bytes, 256 * 1024 * 1024);
+    assert_eq!(small.max_state_bytes, 64 * 1024 + 512 * 1024 * 1024);
     assert!(successor.max_state_bytes > initial.max_state_bytes);
     let projected_output =
         direct_projected_output_estimate(counts).expect("selected-car output estimate");
@@ -1127,6 +1144,81 @@ fn a_rebind_has_room_for_the_rows_inside_the_hubs_windows() {
         limits.max_state_bytes + ROWS as u64 * FROZEN_PRIOR_BYTES_PER_ROW,
         "the frozen copy of the digests is admitted too"
     );
+}
+
+/// More changed rows than 256 MiB of JSON holds, all of them new.
+#[test]
+fn a_successor_has_room_for_every_row_changing_at_once() {
+    const ROWS: i64 = 420_000;
+    let counts = SourceDbCounts {
+        cars: 0,
+        drives: 0,
+        positions: ROWS as u64,
+        charging_processes: 0,
+        charges: 0,
+        states: 0,
+        addresses: 0,
+        geofences: 0,
+        updates: 0,
+    };
+    let read_limits = SourceDbReadLimits { minimum_free_bytes: 0, ..SourceDbReadLimits::default() };
+    let limits = direct_projection_state_limits(
+        counts,
+        read_limits,
+        DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Full },
+    )
+    .expect("limits");
+    let temporary = crate::private_tempdir().expect("state directory");
+    let mut state = SourceDbProjectionState::create(temporary.path(), limits).expect("state");
+    let note = "x".repeat(660);
+    for id in 1..=ROWS {
+        state
+            .record_changed(
+                SourceDbProjectionStateEntity::Position,
+                id,
+                1,
+                &serde_json::json!({ "id": id, "note": note }),
+            )
+            .expect("changed row");
+    }
+    let stats = state.seal().expect("seal");
+    assert_eq!(stats.changed_row_count, ROWS as u64);
+    assert!(stats.changed_payload_bytes > DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+}
+
+#[test]
+fn a_full_working_file_is_told_apart_from_a_full_disk() {
+    let temporary = crate::private_tempdir().expect("state directory");
+    let limits = SourceDbProjectionStateLimits {
+        max_rows: 100_000,
+        max_state_bytes: 64 * 1024,
+        max_changed_payload_bytes: 64 * 1024,
+        minimum_free_bytes: 0,
+    };
+    let mut state = SourceDbProjectionState::create(temporary.path(), limits).expect("state");
+    let error = (1..=10_000)
+        .find_map(|id| {
+            state
+                .record(SourceDbProjectionStateEntity::Position, id, 1, &serde_json::json!({ "id": id }))
+                .err()
+        })
+        .expect("the page limit trips");
+    assert!(
+        matches!(error, SourceDbProjectionStateError::StateFileLimitExceeded { maximum: 65_536 }),
+        "{error:?}"
+    );
+
+    // SQLite's same code far below the ceiling is the volume's, and stays.
+    let roomy = SourceDbProjectionState::create(
+        temporary.path(),
+        SourceDbProjectionStateLimits { max_state_bytes: 1024 * 1024 * 1024, ..limits },
+    )
+    .expect("roomy state");
+    let full = SourceDbProjectionStateError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+        None,
+    ));
+    assert!(matches!(roomy.name_page_limit(full), SourceDbProjectionStateError::Sqlite(_)));
 }
 
 #[test]

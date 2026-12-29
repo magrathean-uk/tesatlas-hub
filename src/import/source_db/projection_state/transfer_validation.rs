@@ -627,6 +627,10 @@ pub enum SourceDbProjectionStateError {
     )]
     ChangedPayloadLimitExceeded { maximum: u64 },
     #[error(
+        "the import's working file reached its limit of {maximum} bytes; this is not a full disk (the limit follows the stage size limit and the free space at the start)"
+    )]
+    StateFileLimitExceeded { maximum: u64 },
+    #[error(
         "projection-state changed payload row is too large ({payload_bytes} bytes; maximum {maximum})"
     )]
     ChangedPayloadRowLimitExceeded { maximum: u64, payload_bytes: u64 },
@@ -746,6 +750,7 @@ mod import_source_db_projection_state_transfer_validation_display_tests {
                 SourceDbProjectionStateError::ConcurrentChangedWrite { .. } => (),
                 SourceDbProjectionStateError::RowLimitExceeded { .. } => (),
                 SourceDbProjectionStateError::ChangedPayloadLimitExceeded { .. } => (),
+                SourceDbProjectionStateError::StateFileLimitExceeded { .. } => (),
                 SourceDbProjectionStateError::ChangedPayloadRowLimitExceeded { .. } => (),
                 SourceDbProjectionStateError::InvalidChangedPagePayloadLimit { .. } => (),
                 SourceDbProjectionStateError::ChangedPagePayloadLimitExceeded { .. } => (),
@@ -923,6 +928,9 @@ mod import_source_db_projection_state_transfer_validation_display_tests {
         });
         check_source_db_projection_state_error(
             SourceDbProjectionStateError::ChangedPayloadLimitExceeded { maximum: example() },
+        );
+        check_source_db_projection_state_error(
+            SourceDbProjectionStateError::StateFileLimitExceeded { maximum: example() },
         );
         check_source_db_projection_state_error(
             SourceDbProjectionStateError::ChangedPayloadRowLimitExceeded {

@@ -778,6 +778,44 @@ impl SourceDbProjectionState {
         Ok(())
     }
 
+    /// SQLite reports its page limit and a full disk alike. Name the limit
+    /// when the volume still has room and the file is within one write batch
+    /// of its ceiling (a rolled-back batch has already left the page count);
+    /// every other error stays as it is. Call it before rolling back a
+    /// larger transaction.
+    pub(crate) fn name_page_limit(
+        &self,
+        error: SourceDbProjectionStateError,
+    ) -> SourceDbProjectionStateError {
+        let SourceDbProjectionStateError::Sqlite(source) = &error else {
+            return error;
+        };
+        if source.sqlite_error_code() != Some(ErrorCode::DiskFull) {
+            return error;
+        }
+        let near_limit = self
+            .connection
+            .query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))
+            .ok()
+            .and_then(|pages| u64::try_from(pages).ok())
+            .is_some_and(|pages| {
+                pages
+                    .saturating_mul(4096)
+                    .saturating_add(WRITE_BATCH_HEADROOM_BYTES)
+                    >= self.limits.max_state_bytes
+            });
+        let volume_has_room = self.path.parent().is_some_and(|parent| {
+            available_bytes(parent).is_ok_and(|free| free >= WRITE_BATCH_HEADROOM_BYTES)
+        });
+        if near_limit && volume_has_room {
+            SourceDbProjectionStateError::StateFileLimitExceeded {
+                maximum: self.limits.max_state_bytes,
+            }
+        } else {
+            error
+        }
+    }
+
     fn insert_current(
         &mut self,
         entity: SourceDbProjectionStateEntity,
@@ -833,8 +871,9 @@ impl SourceDbProjectionState {
                 Err(SourceDbProjectionStateError::InvalidStoredAccounting)
             }
             Err(error) => {
+                let error = self.name_page_limit(SourceDbProjectionStateError::Sqlite(error));
                 self.close_empty_pending_write_transaction();
-                Err(SourceDbProjectionStateError::Sqlite(error))
+                Err(error)
             }
         }
     }
@@ -956,6 +995,7 @@ impl SourceDbProjectionState {
                 return Ok(());
             }
             Err(error) => {
+                let error = self.name_page_limit(error);
                 self.rollback_pending_row_savepoint();
                 self.close_empty_pending_write_transaction();
                 return Err(error);
@@ -1052,9 +1092,10 @@ impl SourceDbProjectionState {
             return self.fail_pending_write_accounting();
         };
         if let Err(error) = self.connection.execute_batch("COMMIT") {
+            let error = self.name_page_limit(SourceDbProjectionStateError::Sqlite(error));
             self.abort_pending_write_transaction();
             self.write_failed = true;
-            return Err(SourceDbProjectionStateError::Sqlite(error));
+            return Err(error);
         }
         self.row_count = committed_rows;
         self.changed_row_count = committed_changed_rows;
