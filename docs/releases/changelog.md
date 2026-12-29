@@ -516,6 +516,8 @@ With the direct owner sign-in and always-on recording on Linux:
   The Hub can still verify history it published from earlier supported releases.
   The new battery capacity setting participates in refresh checks and stays
   out of the existing schema 2.2 packs.
+- When a recorder check needs confirmation, the command line now asks for
+  consent to use the schema as evidence. The recorder release stays unknown.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.
