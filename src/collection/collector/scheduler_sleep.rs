@@ -366,6 +366,70 @@ impl ScheduledVehicle {
 }
 
 impl VehicleScheduler {
+    /// Isolate a wake before ordinary selection consumes checks or probe slots.
+    fn due_owner_batch(
+        &mut self,
+        now: Instant,
+        streams: &mut [VehicleStreamRuntime],
+    ) -> (Vec<VehicleId>, Vec<(VehicleId, ProbeKind)>, Vec<VehicleId>) {
+        if let Some(id) = self.owner_isolated_in_flight.take()
+            && self.vehicles.get(&id).is_some_and(|car| car.in_flight)
+        {
+            self.owner_isolated_in_flight = Some(id);
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        // A wake with its own targeted check stays in the normal batch, even
+        // when the check is not due until later. Other wakes can still run alone.
+        let mut prepared = None;
+        let mut ordinary = None;
+        if self.mode.is_owner_wire() && self.vehicles.len() > 1
+            && self.vehicles.values().any(|car| {
+                car.can_isolate_pending_wake() && car.hold == VehicleHold::None && !car.in_flight
+                    && car.read_due_at(self.continuous_recording).is_some_and(|due| due <= now)
+            })
+        {
+            if self.vehicles.values().any(|car| car.in_flight) {
+                return (Vec::new(), Vec::new(), Vec::new());
+            }
+            let Some(blocked) = self.prepare_due_reads(now, streams) else {
+                return (Vec::new(), Vec::new(), Vec::new());
+            };
+            if self.owner_normal_batch_next {
+                let checks = self.due_offline_state_vehicles(now);
+                let probes = self.due_probe_vehicles(now);
+                let reads = self.select_prepared_reads(now, &blocked, ReadSelection::Ordinary);
+                if !checks.is_empty() || !probes.is_empty() || !reads.is_empty() {
+                    self.owner_normal_batch_next = false;
+                    return (checks, probes, reads);
+                }
+                ordinary = Some((checks, probes));
+            }
+            let wake = self.select_prepared_reads(now, &blocked, ReadSelection::IsolatedWake);
+            if let Some(&id) = wake.first() {
+                self.owner_isolated_in_flight = Some(id);
+                self.owner_normal_batch_next = self.vehicles.iter().any(|(&other, car)| {
+                    other != id && ((!car.is_inactive() && car.next_check_due.is_some_and(|at| at <= now))
+                        || car.probe_due_at(true).is_some_and(|at| at <= now)
+                        || (car.hold == VehicleHold::None && !car.in_flight
+                            && car.read_due_at(self.continuous_recording).is_some_and(|at| at <= now)))
+                });
+                return (Vec::new(), Vec::new(), wake);
+            }
+            prepared = Some(blocked);
+        }
+        let (checks, probes) = ordinary.unwrap_or_else(|| {
+            (self.due_offline_state_vehicles(now), self.due_probe_vehicles(now))
+        });
+        let reads = match prepared {
+            Some(blocked) => self.select_prepared_reads(now, &blocked, ReadSelection::All),
+            None => self.due_vehicles_with_streams(now, streams),
+        };
+        if !checks.is_empty() || !probes.is_empty() || !reads.is_empty() {
+            self.owner_normal_batch_next = false;
+        }
+        (checks, probes, reads)
+    }
+
     // ---- Timers (C3 R31, R33, R41) ---------------------------------------------
 
     /// Run the timers that change a car's phase without a request. Called at every

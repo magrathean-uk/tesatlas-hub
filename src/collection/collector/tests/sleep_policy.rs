@@ -2124,3 +2124,335 @@ fn a_suspended_car_left_without_a_timer_starts_a_new_suspension() {
     assert_eq!(record.phase, PollPhase::Suspended);
     assert_eq!(record.suspended_until, Some(now + record.settings.suspend));
 }
+
+// The Owner dispatcher must leave work it does not select untouched.
+fn owner_wake_with_two_online_cars() -> Core {
+    let mut core = Core::owner();
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "asleep"), core_vehicle(2, "online"), core_vehicle(3, "online")],
+        core.t0,
+    );
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online"), core_vehicle(3, "online")],
+        core.t0,
+    );
+    core
+}
+
+
+#[test]
+fn owner_wake_withdrawn_by_sleep_or_offline_does_not_defer_due_reads() {
+    for state in ["asleep", "offline"] {
+        let mut core = owner_wake_with_two_online_cars();
+        let one = core_id(1);
+        core.scheduler.accept_discovery(
+            vec![core_vehicle(1, state), core_vehicle(2, "online"), core_vehicle(3, "online")],
+            core.t0,
+        );
+        let counts = core.scheduler.ledger.view().requests;
+        let (checks, probes, reads) = core.scheduler.due_owner_batch(core.t0, &mut []);
+        assert!(checks.is_empty() && probes.is_empty(), "{state}");
+        assert_eq!(reads, [core_id(2), core_id(3)], "{state}");
+        assert_eq!(core.scheduler.vehicles[&one].next_read_due, None, "{state}");
+        assert!(!core.scheduler.vehicles[&one].in_flight, "{state}");
+        assert!(!core.scheduler.vehicles[&one].wake_read_pending, "{state}");
+        assert_eq!(core.scheduler.ledger.view().requests, counts, "{state}");
+    }
+}
+
+#[test]
+fn owner_wake_expired_by_timer_falls_back_to_due_reads() {
+    let mut core = owner_wake_with_two_online_cars();
+    let car = core.scheduler.vehicles.get_mut(&core_id(1)).unwrap();
+    car.phase = PollPhase::Online;
+    car.suspend_at = Some(core.t0);
+    let (checks, probes, reads) = core.scheduler.due_owner_batch(core.t0, &mut []);
+    assert!(checks.is_empty() && probes.is_empty());
+    assert_eq!(reads, [core_id(2), core_id(3)]);
+    assert_eq!(core.scheduler.vehicles[&core_id(1)].phase, PollPhase::Suspended);
+    assert!(!core.scheduler.vehicles[&core_id(1)].in_flight);
+}
+
+#[test]
+fn owner_wake_failure_and_account_stops_preserve_the_deferred_read() {
+    for credential_stop in [false, true] {
+        let mut core = owner_wake_with_two_online_cars();
+        let (one, two) = (core_id(1), core_id(2));
+        let due_two = core.scheduler.vehicles[&two].next_read_due;
+        let counts = core.scheduler.ledger.view().requests;
+        assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [one]);
+        if credential_stop {
+            core.scheduler.vehicle_failed_for_error(
+                one, &CollectorError::OwnerApiAuth(OwnerApiAuthError::NotSignedIn), core.t0,
+            );
+        } else {
+            core.scheduler.vehicle_failed_for_error(one, &ep_rate_limited(120), core.t0);
+        }
+        assert!(!core.scheduler.vehicles[&one].in_flight);
+        assert_eq!(core.scheduler.vehicles[&two].next_read_due, due_two);
+        assert!(!core.scheduler.vehicles[&two].in_flight);
+        assert!(core.scheduler.due_owner_batch(core.t0, &mut []).2.is_empty());
+        assert_eq!(core.scheduler.vehicles[&two].next_read_due, due_two);
+        assert_eq!(core.scheduler.ledger.view().requests, counts);
+        let resume = core.at(120);
+        clock_to(&core, resume);
+        if credential_stop {
+            core.scheduler.clear_credential_stop(resume);
+        }
+        let (_, _, reads) = core.scheduler.due_owner_batch(resume, &mut []);
+        assert!(reads.contains(&two), "deferred car after stop: {credential_stop}");
+        assert_eq!(core.scheduler.ledger.view().requests, counts);
+    }
+}
+
+#[test]
+fn owner_wake_defers_a_due_service_probe_without_consuming_its_timer() {
+    let mut core = Core::owner();
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "asleep"), core_vehicle(2, "online"), core_vehicle(3, "online")],
+        core.t0,
+    );
+    assert!(core.scheduler.enter_service_mode(core_id(3), core.t0));
+    let probe_due = core.scheduler.vehicles[&core_id(3)].next_probe_due.unwrap();
+    clock_to(&core, probe_due);
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online"), core_vehicle(3, "online")],
+        probe_due,
+    );
+    let counts = core.scheduler.ledger.view().requests;
+    let (checks, probes, reads) = core.scheduler.due_owner_batch(probe_due, &mut []);
+    assert!(checks.is_empty() && probes.is_empty());
+    assert_eq!(reads, [core_id(1)]);
+    assert_eq!(core.scheduler.vehicles[&core_id(3)].next_probe_due, Some(probe_due));
+    assert!(!core.scheduler.vehicles[&core_id(3)].in_flight);
+    assert_eq!(core.scheduler.ledger.view().requests, counts);
+    core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, probe_due);
+    let (_, probes, reads) = core.scheduler.due_owner_batch(probe_due, &mut []);
+    assert_eq!(probes, [(core_id(3), ProbeKind::ServiceRecord)]);
+    assert!(reads.contains(&core_id(2)));
+    assert!(core.scheduler.vehicles[&core_id(3)].in_flight);
+    assert_eq!(core.scheduler.ledger.view().requests, counts);
+}
+
+#[test]
+fn owner_wakes_share_fair_turns_with_checks_probes_and_reads() {
+    let mut core = Core::owner();
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "asleep"), core_vehicle(2, "asleep"),
+            core_vehicle(3, "online"), core_vehicle(4, "online"), core_vehicle(5, "online")],
+        core.t0,
+    );
+    assert!(core.scheduler.enter_service_mode(core_id(5), core.t0));
+    let now = core.scheduler.vehicles[&core_id(5)].next_probe_due.unwrap();
+    clock_to(&core, now);
+    core.scheduler.accept_discovery((1..=5).map(|id| core_vehicle(id, "online")).collect(), now);
+    core.scheduler.schedule_offline_state_fetch(core_id(4), now);
+    let counts = core.scheduler.ledger.view().requests;
+    assert_eq!(core.scheduler.due_owner_batch(now, &mut []).2, [core_id(1)]);
+    assert_eq!(core.scheduler.vehicles[&core_id(5)].next_probe_due, Some(now));
+    assert_eq!(core.scheduler.vehicles[&core_id(4)].next_check_due, Some(now));
+    core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, now);
+    let (checks, probes, reads) = core.scheduler.due_owner_batch(now, &mut []);
+    assert_eq!(checks, [core_id(4)]);
+    assert_eq!(probes, [(core_id(5), ProbeKind::ServiceRecord)]);
+    assert_eq!(reads, [core_id(3), core_id(4)]);
+    assert!(!core.scheduler.vehicles[&core_id(2)].in_flight);
+    assert_eq!(core.scheduler.ledger.view().requests, counts);
+    assert!(core.scheduler.due_owner_batch(now, &mut []).2.is_empty());
+    core.scheduler.accept_vehicle_state(core_id(4), "online".to_owned(), now);
+    core.scheduler.probe_finished(core_id(5), ProbeOutcome::InService(true), now);
+    for id in [core_id(3), core_id(4)] {
+        core.scheduler.vehicle_succeeded(id, PollPhase::Online, true, now);
+    }
+    let (checks, probes, reads) = core.scheduler.due_owner_batch(now, &mut []);
+    assert!(checks.is_empty() && probes.is_empty());
+    assert_eq!(reads, [core_id(2)]);
+    assert_eq!(core.scheduler.ledger.view().requests, counts);
+}
+
+#[test]
+fn owner_wake_then_normal_batch_obeys_due_times_and_capacity() {
+    let mut core = Core::owner();
+    let initial = vec![core_vehicle(1, "asleep"), core_vehicle(2, "online"),
+        core_vehicle(3, "online"), core_vehicle(4, "online"), core_vehicle(5, "online"),
+        core_vehicle(6, "online")];
+    core.scheduler.accept_discovery(initial, core.t0);
+    // Car 6 has just been read, so its next timer is in the future.
+    let first = core.scheduler.due_vehicles(core.t0);
+    assert_eq!(first.len(), K_MAX_IN_FLIGHT);
+    for id in first {
+        core.scheduler.vehicle_succeeded(id, PollPhase::Online, true, core.t0);
+    }
+    assert_eq!(core.scheduler.due_vehicles(core.t0), [core_id(6)]);
+    core.scheduler.vehicle_succeeded(core_id(6), PollPhase::Online, true, core.t0);
+    let wake_at = core.at(60);
+    clock_to(&core, wake_at);
+    core.scheduler.accept_discovery(
+        (1..=6).map(|id| core_vehicle(id, "online")).collect(), wake_at,
+    );
+    let counts = core.scheduler.ledger.view().requests;
+    assert_eq!(core.scheduler.due_owner_batch(wake_at, &mut []).2, [core_id(1)]);
+    core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, wake_at);
+    let (_, _, batch) = core.scheduler.due_owner_batch(wake_at, &mut []);
+    assert_eq!(batch, [core_id(2), core_id(3), core_id(4), core_id(5)]);
+    let remaining = core.scheduler.vehicles[&core_id(6)].next_read_due;
+    assert!(remaining.is_some_and(|due| due <= wake_at));
+    assert!(!core.scheduler.vehicles[&core_id(6)].in_flight);
+    assert!(core.scheduler.due_owner_batch(wake_at, &mut []).2.is_empty());
+    core.scheduler.vehicle_succeeded(core_id(2), PollPhase::Online, true, wake_at);
+    assert_eq!(core.scheduler.due_owner_batch(wake_at, &mut []).2, [core_id(6)]);
+    assert_eq!(core.scheduler.ledger.view().requests, counts);
+}
+
+#[test]
+fn owner_wake_does_not_pull_a_future_read_forward() {
+    let mut core = Core::owner();
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "asleep"), core_vehicle(2, "online")], core.t0,
+    );
+    assert_eq!(core.scheduler.due_vehicles(core.t0), [core_id(2)]);
+    core.scheduler.vehicle_succeeded(core_id(2), PollPhase::Online, true, core.t0);
+    let next = core.scheduler.vehicles[&core_id(2)].next_read_due.unwrap();
+    let wake_at = next - Duration::from_secs(1);
+    clock_to(&core, wake_at);
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")], wake_at,
+    );
+    let rows = core.scheduler.ledger.rows();
+    assert_eq!(core.scheduler.due_owner_batch(wake_at, &mut []).2, [core_id(1)]);
+    assert_eq!(core.scheduler.vehicles[&core_id(2)].next_read_due, Some(next));
+    core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, wake_at);
+    assert!(core.scheduler.due_owner_batch(wake_at, &mut []).2.is_empty());
+    assert!(!core.scheduler.vehicles[&core_id(2)].in_flight);
+    assert_eq!(core.scheduler.ledger.rows(), rows);
+    clock_to(&core, next);
+    assert_eq!(core.scheduler.due_owner_batch(next, &mut []).2, [core_id(2)]);
+    assert_eq!(core.scheduler.ledger.rows(), rows);
+}
+
+#[test]
+fn owner_wake_defers_an_unrelated_check_until_the_read_finishes() {
+    let mut core = owner_wake_with_two_online_cars();
+    let (wake, checked) = (core_id(1), core_id(3));
+    core.scheduler.schedule_offline_state_fetch(checked, core.t0);
+    let due = core.scheduler.vehicles[&checked].next_check_due;
+    let counts = core.scheduler.ledger.view().requests;
+    assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [wake]);
+    let (checks, probes, reads) = core.scheduler.due_owner_batch(core.t0, &mut []);
+    assert!(checks.is_empty() && probes.is_empty() && reads.is_empty());
+    assert_eq!(core.scheduler.vehicles[&checked].next_check_due, due);
+    assert_eq!(core.scheduler.ledger.view().requests, counts);
+    core.scheduler.vehicle_succeeded(wake, PollPhase::Online, true, core.t0);
+    assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).0, [checked]);
+}
+
+#[test]
+fn owner_wake_with_own_targeted_check_keeps_ordinary_collision_order() {
+    for future in [false, true] {
+        let mut core = owner_wake_with_two_online_cars();
+        let wake = core_id(1);
+        let due = if future { core.at(20) } else { core.t0 };
+        core.scheduler.schedule_offline_state_fetch(wake, due);
+        let (checks, _, reads) = core.scheduler.due_owner_batch(core.t0, &mut []);
+        assert_eq!(checks.contains(&wake), !future);
+        assert_eq!(reads, [wake, core_id(2), core_id(3)]);
+        assert_eq!(core.scheduler.vehicles[&wake].next_check_due, Some(due));
+        assert!(!core.scheduler.owner_normal_batch_next);
+    }
+}
+
+#[test]
+fn owner_wakes_with_a_pending_408_keep_collision_order() {
+    for future_check in [false, true] {
+        let mut core = Core::owner();
+        core.scheduler.accept_discovery(
+            vec![core_vehicle(1, "asleep"), core_vehicle(2, "online")], core.t0,
+        );
+        assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [core_id(2)]);
+        core.scheduler.vehicle_failed_for_error(
+            core_id(2), &CollectorError::OwnerApi(OwnerApiError::HttpStatus(408)), core.t0,
+        );
+        let asleep = core.at(1);
+        clock_to(&core, asleep);
+        core.scheduler.accept_discovery(
+            vec![core_vehicle(1, "asleep"), core_vehicle(2, "asleep")], asleep,
+        );
+        assert_eq!(core.scheduler.due_owner_batch(asleep, &mut []).0, [core_id(2)]);
+        core.scheduler.offline_state_failed_for_error(
+            core_id(2), &CollectorError::OwnerApi(OwnerApiError::HttpStatus(503)), asleep,
+        );
+        let check_due = core.scheduler.vehicles[&core_id(2)].next_check_due.unwrap();
+        let wake = if future_check { core.at(2) } else { check_due };
+        assert_eq!(check_due > wake, future_check);
+        clock_to(&core, wake);
+        core.scheduler.accept_discovery(
+            vec![core_vehicle(1, "online"), core_vehicle(2, "online")], wake,
+        );
+        let (checks, probes, reads) = core.scheduler.due_owner_batch(wake, &mut []);
+        assert!(checks.is_empty() && probes.is_empty());
+        assert_eq!(reads, [core_id(1)]);
+        assert_eq!(core.scheduler.vehicles[&core_id(2)].next_check_due, Some(check_due));
+        core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, wake);
+        let (checks, probes, reads) = core.scheduler.due_owner_batch(wake, &mut []);
+        assert_eq!(checks.contains(&core_id(2)), !future_check);
+        assert!(probes.is_empty());
+        assert_eq!(reads, [core_id(2)]);
+        assert_eq!(core.scheduler.vehicles[&core_id(2)].next_check_due, Some(check_due));
+        if !future_check {
+            core.scheduler.accept_vehicle_state(core_id(2), "asleep".to_owned(), wake);
+            core.scheduler.release_in_flight();
+            assert!(core.scheduler.due_owner_batch(wake, &mut []).2.is_empty());
+            assert!(core.scheduler.vehicles[&core_id(2)].next_check_due.is_none());
+        }
+    }
+}
+
+#[test]
+fn owner_wake_without_deferred_work_leaves_no_priority_debt() {
+    let mut core = Core::owner();
+    core.scheduler.accept_discovery(vec![core_vehicle(1, "asleep")], core.t0);
+    core.scheduler.accept_discovery(vec![core_vehicle(1, "online")], core.t0);
+    assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [core_id(1)]);
+    assert!(!core.scheduler.owner_normal_batch_next);
+}
+
+#[test]
+fn owner_wake_selection_orders_deadlines_before_ids() {
+    let mut core = Core::owner();
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "asleep"), core_vehicle(2, "asleep")], core.t0,
+    );
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")], core.t0,
+    );
+    let later = core.at(1);
+    core.scheduler.vehicles.get_mut(&core_id(1)).unwrap().next_read_due = Some(later);
+    assert_eq!(core.scheduler.due_owner_batch(later, &mut []).2, [core_id(2)]);
+}
+
+#[test]
+fn owner_wake_after_408_keeps_the_due_state_check() {
+    let mut core = Core::owner();
+    let id = core_id(1);
+    core.scheduler.accept_discovery(vec![core_vehicle(1, "online")], core.t0);
+    assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [id]);
+    core.scheduler.vehicle_failed_for_error(
+        id, &CollectorError::OwnerApi(OwnerApiError::HttpStatus(408)), core.t0,
+    );
+    let check = core.at(1);
+    clock_to(&core, check);
+    core.scheduler.accept_discovery(vec![core_vehicle(1, "asleep")], check);
+    assert_eq!(core.scheduler.due_owner_batch(check, &mut []).0, [id]);
+    core.scheduler.offline_state_failed_for_error(
+        id, &CollectorError::OwnerApi(OwnerApiError::HttpStatus(503)), check,
+    );
+    let retry = core.scheduler.vehicles[&id].next_check_due.unwrap();
+    clock_to(&core, retry);
+    core.scheduler.accept_discovery(vec![core_vehicle(1, "online")], retry);
+    let (checks, _, reads) = core.scheduler.due_owner_batch(retry, &mut []);
+    assert_eq!(checks, [id]);
+    assert_eq!(reads, [id]);
+    assert_eq!(core.scheduler.vehicles[&id].next_check_due, Some(retry));
+    core.scheduler.accept_vehicle_state(id, "online".to_owned(), retry);
+    assert!(core.scheduler.vehicles[&id].next_check_due.is_none());
+}

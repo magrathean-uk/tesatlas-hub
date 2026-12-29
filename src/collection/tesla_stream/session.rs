@@ -1145,11 +1145,22 @@ impl TeslaStreamSupervisor {
     }
 
     /// The run with a quiet stop (#86): see `Shutdown`.
+    #[cfg(test)]
     pub(crate) async fn run_with_quiet_stop(
         self,
         shutdown: oneshot::Receiver<()>,
         quiet: Option<oneshot::Receiver<()>>,
         short_wake_jitter: bool,
+    ) -> Result<(), StreamSupervisorError> {
+        self.run_with_first_attempt_signal(shutdown, quiet, short_wake_jitter, None).await
+    }
+
+    pub(crate) async fn run_with_first_attempt_signal(
+        self,
+        shutdown: oneshot::Receiver<()>,
+        quiet: Option<oneshot::Receiver<()>>,
+        short_wake_jitter: bool,
+        mut ready: Option<oneshot::Sender<()>>,
     ) -> Result<(), StreamSupervisorError> {
         // R50: revoked at run start and whenever the run ends, even by an abort.
         let _gate = GateGuard::new(self.power_gate.clone());
@@ -1195,7 +1206,12 @@ impl TeslaStreamSupervisor {
                     return Ok(());
                 }
             }
-            match self.attempt(&mut shutdown, &audit, &mut run).await {
+            let outcome = self.attempt(&mut shutdown, &audit, &mut run, &mut ready).await;
+            // An unsuccessful first attempt must release the waiting collector too.
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
+            match outcome {
                 Outcome::Stop(result) => return result,
                 Outcome::TerminalCredential => {
                     moving_reset_since = None;
@@ -1560,6 +1576,7 @@ impl TeslaStreamSupervisor {
         shutdown: &mut Shutdown,
         audit: &RunAudit,
         run: &mut RunState,
+        ready: &mut Option<oneshot::Sender<()>>,
     ) -> Outcome {
         // M02-T09: the window's egress gate is asked first, before the credential
         // check (which may exchange a token) and before any audit row. A refusal
@@ -1816,6 +1833,11 @@ impl TeslaStreamSupervisor {
                 );
             }
             Some(Ok(Ok(()))) => {}
+        }
+
+        // The subscribe frame is flushed; no vehicle sample is needed to proceed.
+        if let Some(ready) = ready.take() {
+            let _ = ready.send(());
         }
 
         // Step 7: the read loop, then step 8, the close.
