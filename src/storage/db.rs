@@ -1615,7 +1615,9 @@ include!("db/stable_chunks.rs");
 include!("db/frozen_physical_base.rs");
 include!("db/live_sync.rs");
 #[cfg(target_os = "linux")]
-include!("db/recording_space.rs");
+mod recording_space;
+#[cfg(target_os = "linux")]
+use recording_space::RecordingSpace;
 include!("db/import_finalization.rs");
 include!("db/lineage_verification.rs");
 include!("db/lineage_digest_cache.rs");
