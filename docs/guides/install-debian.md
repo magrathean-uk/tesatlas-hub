@@ -279,13 +279,19 @@ where a dropped terminal cannot stop it, such as `tmux`, or as a transient unit
 that logs to the journal:
 
 ```sh
-systemd-run --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
+systemd-run --collect --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
   /usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml migrate \
   --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --postgres-password-file /etc/tesatlas-hub/source-password \
   --online-snapshot --history-only --accept-schema-evidence
 journalctl -u tesatlas-first-import -f
 ```
+
+The `--collect` option frees the unit name when the import finishes, even if
+it fails. If an earlier attempt ran without `--collect` and the name is still
+in use, check `systemctl status tesatlas-first-import.service`. Wait for a
+running import to finish. Only if the unit has failed, read its journal and
+run `systemctl reset-failed tesatlas-first-import.service` before retrying.
 
 On success the output ends with `"status":"imported"`. On failure, read the
 error before retrying. If it says the legacy import committed, the Hub has
