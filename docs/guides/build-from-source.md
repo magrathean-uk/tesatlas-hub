@@ -30,6 +30,28 @@ user namespaces. A test that misses one of them fails and names it. Set
 so in the report. A few tests also refuse a folder below a shared `/tmp`: set
 `TMPDIR` to a short path that only your account can write to.
 
+### Check out the product files only
+
+About half of the tracked files are programme records in `workspace/`. No build,
+package or test needs them. To clone without them:
+
+```sh
+git clone --filter=blob:none --no-checkout https://github.com/magrathean-uk/tesatlas-hub.git
+cd tesatlas-hub
+git sparse-checkout set --no-cone '/*' '!/workspace/'
+git checkout
+```
+
+The filter leaves out file contents until they are needed, so commands that read
+older versions, such as `git blame`, fetch them from GitHub. In a clone you
+already have, run only the `git sparse-checkout set` line. It removes unchanged
+records from the folder and leaves the history alone.
+`git sparse-checkout disable` brings the records back.
+
+The commands below do not need the records, and neither does a dry run of the
+gate. Only a real gate run does: it loads its build lock and settings from
+`workspace/scripts/dev/`.
+
 ### Repository checks
 
 `scripts/gate.sh --dry-run full` prints every check with its command and says
@@ -249,7 +271,8 @@ scripts/build-deb.sh \
 The package file is named after the full Debian version,
 `tesatlas-hub_<Debian version>_<architecture>.deb`, so it can stand beside the
 package of an earlier build that you keep for a rollback. `--output PATH` sets
-the file name yourself instead.
+the file name yourself instead. An interrupted build exits with an error and
+leaves no new package; an earlier package of that name stays as it was.
 
 The Debian version carries the build identity
 (`<version>-1+build<N>.<commit as letters>`), where `N` is the number of commits

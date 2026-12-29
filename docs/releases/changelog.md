@@ -7,16 +7,28 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Toolchain and dependencies
 
+- The full gate now counts each Rust test once when a test runs itself again
+  in a child process. The checks and their exit codes stay the same.
+- Release builds call the sign-in storage check directly. This clears a
+  Clippy warning and keeps the same clean-up after a failed write.
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
   with the official `pytest-homeassistant` plugin, and its Compose example pins
   that version. The minimum version is still 2026.8.3 and is still tested.
+- The source manifest test now compares different file modes even when new
+  files are private by default.
+  The local checks use separate environments so the two versions load their
+  own pytest plugins.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
+- The Linux recording reserve now builds as its own module. Its size and the
+  rules for releasing disk space are unchanged.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
+- The repository name check now waits for a match before aligning normalised
+  Unicode text with the original. It still searches both raw and decoded text.
 
 ### Mac app tests
 
@@ -26,8 +38,17 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The tests now build in Swift language mode 6, as the app does, so the compiler
   checks them for data races too.
 
+### Packaging
+
+- `scripts/build-deb.sh` now stops when it is interrupted. Before, a signal at
+  the wrong moment could still give a package that had the service unit but no
+  Hub program. A package already at the output path now stays as it was until
+  the new one is complete.
+
 ### Data, sign-in and service
 
+- The Fleet setup guide now explains when Linux can start polling, how
+  always-on collection works and which details the status command shows.
 - With the legacy sign-in, the running collector now logs
   `legacy car list accepted` at `INFO` for the first car list that it accepts,
   and again for the first one after the stored sign-in changes. The
@@ -409,6 +430,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   again.
 - `scripts/build-deb.sh --output-dir` names a Debian package after its full version, so
   a new build no longer replaces the package kept for a rollback.
+- Users without root access can now read the dependency notices in Debian
+  packages even when the builder used a restrictive umask such as `077`.
 - Docker: the image takes its public CA roots from a current, separately pinned Debian
   image. Rebuild it to get them; they no longer include emSign ECC Root CA - G3.
 
@@ -517,6 +540,8 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Mac app
 
+- The Mac app no longer builds hidden buttons and labels each time it creates
+  a vehicle card. The card still shows the same information and selector.
 - Appearance offers System, Light and Dark. Logs open at the newest service entries and
   can be searched, the Activity and Settings pages scroll, and diagnostics counts only
   real checks.
@@ -528,6 +553,7 @@ With the direct owner sign-in and always-on recording on Linux:
   language and formats the number for the current region.
 - The app no longer contains the Fleet command proxy and the telemetry receiver, which
   the Hub could not start. Building it no longer needs a Go toolchain.
+- The Mac app builds without the warning about a redundant service file check.
 - In British English, the app now announces that the Hub has started, stopped or
   restarted, not that it is about to. In British, Australian and Indian English, the
   privacy notes say that only known credentials, identifiers and sensitive values are

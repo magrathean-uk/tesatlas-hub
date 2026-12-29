@@ -543,6 +543,8 @@ final class HubLaunchAgentTests: XCTestCase {
         // An absent LaunchAgents folder is also a success.
         try FileManager.default.removeItem(at: neighbour)
         try FileManager.default.removeItem(at: launchAgents)
+        XCTAssertFalse(subject.isInstalled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: launchAgents.path))
         try subject.removeInstalled()
         try subject.validateRemovable()
     }
