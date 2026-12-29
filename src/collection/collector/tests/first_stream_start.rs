@@ -386,12 +386,11 @@ fn first_stream_positions(store: &HubStore, from_ms: i64) -> Vec<i64> {
               WHERE source_table = 'positions' AND at_ms >= ?1 ORDER BY at_ms",
         )
         .expect("positions");
-    let times = statement
+    statement
         .query_map([from_ms], |row| row.get(0))
         .expect("positions")
         .collect::<Result<_, _>>()
-        .expect("positions");
-    times
+        .expect("positions")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
