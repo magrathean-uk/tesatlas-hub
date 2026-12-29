@@ -189,9 +189,29 @@ while read -r kind path <&3; do
     else
         failed="$failed $path"
         if [ "$kind" = bounded ]; then
-            grep -Fx -e 'the server is still producing rows after the read went over its budget' \
-                -e 'the series cannot end inside a ten row budget' \
-                -e "the refused read's backend did not exit" "$work/test.log" || true
+            # Panic lines can include paths and arbitrary values. Match only, then print fixed text.
+            if grep -Fq 'the live test passed its 60s limit' "$work/test.log"; then
+                echo 'The bounded read test exceeded its 60 second limit. Investigate a stalled read or database connection.'
+            fi
+            if grep -Fq 'connecting to the throwaway PostgreSQL server timed out' "$work/test.log"; then
+                echo 'The connection to the throwaway PostgreSQL server timed out. Check the fixture server.'
+            fi
+            if grep -Fq 'connect to the throwaway PostgreSQL server' "$work/test.log"; then
+                echo 'The connection to the throwaway PostgreSQL server failed. Check the fixture server and reader access.'
+            fi
+            if grep -Fq 'the server is still producing rows after the read went over its budget' "$work/test.log"; then
+                echo 'The server was still producing rows after the read exceeded its budget. Check cancellation.'
+            fi
+            if grep -Fq 'the series cannot end inside a ten row budget' "$work/test.log"; then
+                echo 'The series ended within the ten row budget. Check budget enforcement and the fixture.'
+            fi
+            if grep -Fq "the refused read's backend did not exit" "$work/test.log"; then
+                echo 'The refused read backend did not exit. Check connection cleanup.'
+            fi
+            if ! grep -qx 'running 1 test' "$work/test.log"; then
+                echo 'The command did not report running one test. Check compilation and test discovery.'
+            fi
+            echo "The bounded test command exited with status $status. Check the fixture and test assertions if no specific cause is reported."
             echo "Test output withheld because it may contain the private fixture URL."
         else
             cat "$work/test.log"
