@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Η εντολή «%1$@» έγινε αποδεκτή για το όχημα %2$@";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Πίσω";
-"hub.HubVehicleViews.102.1640" = "Εκκινήστε ή διακόψτε τον κλιματισμό της καμπίνας.";
-"hub.HubVehicleViews.103.1642" = "Κλειδώστε ή ξεκλειδώστε το όχημά σας.";
-"hub.HubVehicleViews.104.1643" = "Αφυπνίστε το όχημα, αναβοσβήστε τα φώτα ή χρησιμοποιήστε την κόρνα.";
-"hub.HubVehicleViews.106.1645" = "Άλλες εντολές";
-"hub.HubVehicleViews.128.1647" = "Χειριστήρια οχήματος";
 "hub.HubVehicleViews.205.1653" = "Άγνωστο";
 "hub.HubVehicleViews.28.1622" = "Αν τα αποθηκευμένα δεδομένα τηλεμετρίας είναι τρέχοντα, αποθηκευμένα στην κρυφή μνήμη ή άγνωστα";
-"hub.HubVehicleViews.31.1623" = "Οι εντολές οχήματος είναι διαθέσιμες όταν το Hub συνδέεται μέσω Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Δεν έχουν ρυθμιστεί οχήματα";
 "hub.HubVehicleViews.469.1683" = "Τα οχήματα που έχετε ρυθμίσει.";
 "hub.HubVehicleViews.500.1685" = "Συνδέστε έναν λογαριασμό Tesla και ξεκινήστε το Hub για να δείτε εδώ τα οχήματα.";
-"hub.HubVehicleViews.access_group" = "Πρόσβαση";
 "hub.HubVehicleViews.battery_label" = "Μπαταρία";
-"hub.HubVehicleViews.climate_group" = "Κλιματισμός";
 "hub.HubVehicleViews.location_label" = "Τοποθεσία";
 "hub.HubVehicleViews.state_label" = "Κατάσταση";
 "hub.HubVehicleViews.telemetry_label" = "Τηλεμετρία";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Αυτή η σύνδεση δεν μπορεί πλέον να συνεχιστεί. Συνδεθείτε ξανά στην Tesla.";
 
-"hub.signIn.discovery.configured" = "Αυτοκίνητα που ρυθμίστηκαν: %d";
+"hub.signIn.discovery.configured" = "Αυτοκίνητα που ρυθμίστηκαν: %1$@";
 
 "hub.signIn.reportInvalid" = "Το Hub δεν μπόρεσε να επιβεβαιώσει τη σύνδεση. Συνδεθείτε ξανά στην Tesla.";
 

@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "차량 %2$@에 대한 %1$@ 명령이 접수되었습니다";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "뒤로";
-"hub.HubVehicleViews.102.1640" = "실내 온도 조절을 시작하거나 중지합니다.";
-"hub.HubVehicleViews.103.1642" = "차량 문을 잠그거나 잠금 해제합니다.";
-"hub.HubVehicleViews.104.1643" = "차량을 깨우거나 전조등을 깜박이고 경적을 울립니다.";
-"hub.HubVehicleViews.106.1645" = "기타 명령";
-"hub.HubVehicleViews.128.1647" = "차량 제어";
 "hub.HubVehicleViews.205.1653" = "알 수 없음";
 "hub.HubVehicleViews.28.1622" = "저장된 텔레메트리가 최신인지, 캐시된 값인지 또는 알 수 없는 상태인지 표시합니다.";
-"hub.HubVehicleViews.31.1623" = "Hub가 Fleet Telemetry를 통해 연결되면 차량 명령을 사용할 수 있습니다.";
 "hub.HubVehicleViews.376.1673" = "설정된 차량이 없습니다";
 "hub.HubVehicleViews.469.1683" = "설정된 차량입니다.";
 "hub.HubVehicleViews.500.1685" = "여기에서 차량을 보려면 Tesla 계정을 연결하고 Hub를 시작하세요.";
-"hub.HubVehicleViews.access_group" = "출입";
 "hub.HubVehicleViews.battery_label" = "배터리";
-"hub.HubVehicleViews.climate_group" = "공조";
 "hub.HubVehicleViews.location_label" = "위치";
 "hub.HubVehicleViews.state_label" = "상태";
 "hub.HubVehicleViews.telemetry_label" = "텔레메트리";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "이 로그인은 더 이상 재개할 수 없습니다. Tesla로 다시 로그인하세요.";
 
-"hub.signIn.discovery.configured" = "구성된 차량: %d";
+"hub.signIn.discovery.configured" = "구성된 차량: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub에서 로그인을 확인할 수 없습니다. Tesla로 다시 로그인하세요.";
 

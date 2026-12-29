@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Ukaz »%1$@« za vozilo »%2$@« je bil sprejet.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Nazaj";
-"hub.HubVehicleViews.102.1640" = "Zaženite ali ustavite klimatsko napravo v kabini.";
-"hub.HubVehicleViews.103.1642" = "Zaklenite ali odklenite vozilo.";
-"hub.HubVehicleViews.104.1643" = "Zbudite vozilo, utripnite z lučmi ali uporabite hupo.";
-"hub.HubVehicleViews.106.1645" = "Drugi ukazi";
-"hub.HubVehicleViews.128.1647" = "Upravljanje vozila";
 "hub.HubVehicleViews.205.1653" = "Neznano";
 "hub.HubVehicleViews.28.1622" = "Ali so shranjeni telemetrijski podatki aktualni, predpomnjeni ali neznani";
-"hub.HubVehicleViews.31.1623" = "Ukazi za vozilo so na voljo, kadar se Hub poveže prek Tesla Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Vozila niso konfigurirana";
 "hub.HubVehicleViews.469.1683" = "Vaša konfigurirana vozila.";
 "hub.HubVehicleViews.500.1685" = "Povežite račun Tesla in zaženite Hub, da se vozila prikažejo tukaj.";
-"hub.HubVehicleViews.access_group" = "Dostop";
 "hub.HubVehicleViews.battery_label" = "Baterija";
-"hub.HubVehicleViews.climate_group" = "Klimatska naprava";
 "hub.HubVehicleViews.location_label" = "Lokacija";
 "hub.HubVehicleViews.state_label" = "Stanje";
 "hub.HubVehicleViews.telemetry_label" = "Telemetrija";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Te prijave ni mogoče več nadaljevati. Znova se prijavite s Teslo.";
 
-"hub.signIn.discovery.configured" = "Konfigurirani avtomobili: %d";
+"hub.signIn.discovery.configured" = "Konfigurirani avtomobili: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub ni mogel potrditi prijave. Znova se prijavite s Teslo.";
 

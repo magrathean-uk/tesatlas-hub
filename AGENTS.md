@@ -33,7 +33,7 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 | Mac app | `scripts/test-macos-appkit-focused.sh TestClass[/testMethod]`, which builds the app and runs the named tests |
 | Protocol | `tools/check` in `protocol/` |
 | TypeScript | `npm run typecheck`, `npm run protocol:check` and `npm test` in `sdk-typescript/` |
-| Home Assistant | `uv run --locked pytest` and `uv run --locked ruff check .` in `home-assistant/` |
+| Home Assistant | `home-assistant/tools/gate.sh` runs both supported versions in separate environments and checks Ruff and the profile hash. |
 | Debian scripts | `scripts/test-linux-packaging.sh` |
 | Repository rules | `python3 scripts/verify-repository-layout.py`, `python3 scripts/verify-provenance.py`, `python3 scripts/verify-name-policy.py --strict --branch-base origin/main`, `python3 scripts/verify-own-code.py` |
 

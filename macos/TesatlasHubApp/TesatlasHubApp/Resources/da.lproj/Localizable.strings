@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Kommandoen %1$@ blev accepteret for %2$@.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Tilbage";
-"hub.HubVehicleViews.102.1640" = "Start eller stop kabineklimaet.";
-"hub.HubVehicleViews.103.1642" = "Lås eller lås køretøjet op.";
-"hub.HubVehicleViews.104.1643" = "Væk køretøjet, blink med lygterne, eller dyt med hornet.";
-"hub.HubVehicleViews.106.1645" = "Andre kommandoer";
-"hub.HubVehicleViews.128.1647" = "Køretøjsstyring";
 "hub.HubVehicleViews.205.1653" = "Ukendt";
 "hub.HubVehicleViews.28.1622" = "Om gemt telemetri er aktuel, cachelagret eller ukendt";
-"hub.HubVehicleViews.31.1623" = "Køretøjskommandoer er tilgængelige, når Hub opretter forbindelse via Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Ingen konfigurerede køretøjer";
 "hub.HubVehicleViews.469.1683" = "Dine konfigurerede køretøjer.";
 "hub.HubVehicleViews.500.1685" = "Opret forbindelse til en Tesla-konto, og start Hub for at se køretøjer her.";
-"hub.HubVehicleViews.access_group" = "Adgang";
 "hub.HubVehicleViews.battery_label" = "Batteri";
-"hub.HubVehicleViews.climate_group" = "Klima";
 "hub.HubVehicleViews.location_label" = "Placering";
 "hub.HubVehicleViews.state_label" = "Tilstand";
 "hub.HubVehicleViews.telemetry_label" = "Telemetri";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Dette login kan ikke længere genoptages. Log ind med Tesla igen.";
 
-"hub.signIn.discovery.configured" = "Konfigurerede biler: %d";
+"hub.signIn.discovery.configured" = "Konfigurerede biler: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub kunne ikke bekræfte login. Log ind med Tesla igen.";
 

@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "تم قبول %1$@ للمركبة %2$@.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "رجوع";
-"hub.HubVehicleViews.102.1640" = "تشغيل نظام المناخ في المقصورة أو إيقافه.";
-"hub.HubVehicleViews.103.1642" = "قفل مركبتك أو إلغاء قفلها.";
-"hub.HubVehicleViews.104.1643" = "إيقاظ المركبة أو وميض المصابيح أو إطلاق البوق.";
-"hub.HubVehicleViews.106.1645" = "أوامر أخرى";
-"hub.HubVehicleViews.128.1647" = "عناصر التحكم في المركبة";
 "hub.HubVehicleViews.205.1653" = "غير معروف";
 "hub.HubVehicleViews.28.1622" = "ما إذا كانت بيانات القياس عن بُعد المخزّنة حديثة أو مخزّنة مؤقتًا أو غير معروفة.";
-"hub.HubVehicleViews.31.1623" = "تتوفر أوامر المركبة عند اتصال Hub عبر Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "لا توجد مركبات مُعدّة.";
 "hub.HubVehicleViews.469.1683" = "مركباتك المُعدّة.";
 "hub.HubVehicleViews.500.1685" = "اربط حساب Tesla وشغّل Hub لعرض المركبات هنا.";
-"hub.HubVehicleViews.access_group" = "الوصول";
 "hub.HubVehicleViews.battery_label" = "البطارية";
-"hub.HubVehicleViews.climate_group" = "نظام المناخ";
 "hub.HubVehicleViews.location_label" = "الموقع";
 "hub.HubVehicleViews.state_label" = "الحالة";
 "hub.HubVehicleViews.telemetry_label" = "القياس عن بُعد";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "لا يمكن استئناف تسجيل الدخول هذا بعد الآن. سجّل الدخول باستخدام Tesla مرة أخرى.";
 
-"hub.signIn.discovery.configured" = "السيارات المُعدّة: %d";
+"hub.signIn.discovery.configured" = "السيارات المُعدّة: %1$@";
 
 "hub.signIn.reportInvalid" = "تعذّر على Hub تأكيد تسجيل الدخول. سجّل الدخول باستخدام Tesla مرة أخرى.";
 
