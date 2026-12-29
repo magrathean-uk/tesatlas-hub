@@ -13,6 +13,158 @@ const GRACE: i64 = RETIRED_LINEAGE_PACK_DELETE_GRACE_MS;
 const RETENTION: i64 = RETIRED_LINEAGE_PACK_RETENTION_MS;
 
 #[test]
+fn journal_prune_finishes_a_full_protected_range_without_repeating_it() {
+    let (_temporary, store) = try_test_store().expect("store");
+    let mut db = store.open().expect("catalogue");
+    let vehicle = Uuid::from_u128(41).to_string();
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)", [],
+    ).expect("source");
+    db.execute(
+        "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+         VALUES (?1, 'synthetic-source', ?1, 0, 0)", [&vehicle],
+    ).expect("vehicle");
+    db.execute(
+        "WITH RECURSIVE revisions(n) AS (
+             SELECT 1 UNION ALL SELECT n + 1 FROM revisions WHERE n < ?2
+         )
+         INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         SELECT ?1, n, CASE WHEN n % 2 = 0 THEN 'drive' ELSE 'charge' END,
+                n, 1, 'upsert', '{}', 1 FROM revisions",
+        params![vehicle, SYNC_JOURNAL_PRUNE_ROWS],
+    ).expect("protected journal");
+
+    let mut cursor = JournalPruneCursor::default();
+    let first_calls = std::cell::Cell::new(0);
+    let first_cancelled = || { first_calls.set(first_calls.get() + 1); false };
+    assert_eq!(prune_published_sync_mutations_from(
+        &mut db, SYNC_JOURNAL_PRUNE_BATCH, &first_cancelled, &mut cursor,
+    ).expect("full pass"), 0);
+    assert_eq!(first_calls.get(), 50, "the real budget contains fifty batches");
+
+    // Count the complete pass, including any unnecessary requeued batches.
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || { calls.set(calls.get() + 1); false };
+    assert_eq!(prune_published_sync_mutations_from(
+        &mut db, SYNC_JOURNAL_PRUNE_BATCH, &cancelled, &mut cursor,
+    ).expect("end of saved range"), 0);
+    assert_eq!(calls.get(), 1, "one empty range must not requeue");
+    let protected: i64 = db.query_row(
+        "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1", [&vehicle], |row| row.get(0),
+    ).expect("protected count");
+    assert_eq!(protected, SYNC_JOURNAL_PRUNE_ROWS);
+
+    // A later mutation, even unpublished, makes the old charge eligible.
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, ?2, 'charge', 1, 1, 'upsert', '{}', 0)",
+        params![vehicle, SYNC_JOURNAL_PRUNE_ROWS + 1],
+    ).expect("newer mutation");
+    for _ in 0..3 {
+        prune_published_sync_mutations_from(
+            &mut db, SYNC_JOURNAL_PRUNE_BATCH, &|| false, &mut cursor,
+        ).expect("revisit eligible row");
+        let old: i64 = db.query_row(
+            "SELECT count(*) FROM sync_mutations WHERE vehicle_id = ?1 AND revision = 1",
+            [&vehicle], |row| row.get(0),
+        ).expect("old charge count");
+        if old == 0 { break; }
+    }
+    let counts: (i64, i64) = db.query_row(
+        "SELECT count(*) FILTER (WHERE revision = 1), count(*) FILTER (WHERE revision = ?2)
+           FROM sync_mutations WHERE vehicle_id = ?1",
+        params![vehicle, SYNC_JOURNAL_PRUNE_ROWS + 1], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).expect("charge counts");
+    assert_eq!(counts, (0, 1), "revisit the old charge and keep its unpublished replacement");
+}
+
+#[test]
+fn journal_prune_revisits_a_published_drive_superseded_by_rebind() {
+    let (_temporary, store) = try_test_store().expect("store");
+    let mut db = store.open().expect("catalogue");
+    let vehicle = Uuid::from_u128(43).to_string();
+    let drive = crate::db::hub_ids::HUB_ID_BASE;
+    db.execute(
+        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
+         VALUES ('synthetic-source', 'synthetic', 1, 0)", [],
+    ).expect("source");
+    db.execute(
+        "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
+         VALUES (?1, 'synthetic-source', ?1, 0, 0)", [&vehicle],
+    ).expect("vehicle");
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'drive', ?2, 1, 'upsert', '{}', 1),
+                (?1, 2, 'position', 2, 1, 'upsert', '{}', 0)",
+        params![vehicle, drive],
+    ).expect("original journal");
+    let mut cursor = JournalPruneCursor::default();
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || { let n = calls.get(); calls.set(n + 1); n > 0 };
+    assert_eq!(prune_published_sync_mutations_from(&mut db, 1, &cancelled, &mut cursor)
+        .expect("pass protected drive"), 0);
+    assert_eq!(calls.get(), 2);
+
+    // Rebind publishes the old pending rows and journals the retained Hub
+    // drive with its new car id, initially unpublished, at the next revision.
+    db.execute(
+        "UPDATE sync_mutations SET published = 1, claimed_until_ms = 0
+          WHERE vehicle_id = ?1 AND published = 0", [&vehicle],
+    ).expect("supersede pending rows");
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 3, 'drive', ?2, 2, 'upsert', '{}', 0)",
+        params![vehicle, drive],
+    ).expect("rebound drive");
+    for _ in 0..2 {
+        prune_published_sync_mutations_from(&mut db, 2, &|| false, &mut cursor)
+            .expect("revisit rebound drive");
+    }
+    let revisions: Vec<i64> = db.prepare(
+        "SELECT revision FROM sync_mutations WHERE vehicle_id = ?1 ORDER BY revision",
+    ).expect("revision query").query_map([&vehicle], |row| row.get(0))
+        .expect("revisions").collect::<Result<_, _>>().expect("revision rows");
+    assert_eq!(revisions, vec![3], "reclaim the old published drive and retain its replacement");
+
+    // Visit the pending revision in the second batch, then advance past it.
+    db.execute("DELETE FROM sync_mutations WHERE vehicle_id = ?1", [&vehicle]).expect("clear journal");
+    db.execute(
+        "INSERT INTO sync_mutations
+             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 1),
+                (?1, 2, 'position', 2, 1, 'upsert', '{}', 0),
+                (?1, 3, 'position', 3, 1, 'upsert', '{}', 1),
+                (?1, 4, 'position', 4, 1, 'upsert', '{}', 1)", [&vehicle],
+    ).expect("later pending marker");
+    let mut cursor = JournalPruneCursor::default();
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || { let n = calls.get(); calls.set(n + 1); n >= 3 };
+    assert_eq!(prune_published_sync_mutations_from(&mut db, 1, &cancelled, &mut cursor)
+        .expect("visit three batches"), 2);
+    assert_eq!(calls.get(), 4, "cancel after the batch following the pending marker");
+
+    let mut still_pending = cursor.clone();
+    let calls = std::cell::Cell::new(0);
+    let count_calls = || { calls.set(calls.get() + 1); false };
+    assert_eq!(prune_published_sync_mutations_from(&mut db, 1, &count_calls, &mut still_pending)
+        .expect("finish with marker pending"), 1);
+    assert_eq!(calls.get(), 2, "finish the last batch and empty range without requeue");
+
+    db.execute("UPDATE sync_mutations SET published = 1 WHERE vehicle_id = ?1 AND revision = 2", [&vehicle])
+        .expect("publish visited marker");
+    let calls = std::cell::Cell::new(0);
+    let count_calls = || { calls.set(calls.get() + 1); false };
+    assert_eq!(prune_published_sync_mutations_from(&mut db, 1, &count_calls, &mut cursor)
+        .expect("restart after publication"), 1, "reclaim the visited marker in the same sweep");
+    assert_eq!(calls.get(), 3, "finish the saved range, revisit the marker, then finish");
+}
+
+#[test]
 fn service_reclaim_advances_past_protected_journal_rows_and_wraps() {
     let (temporary, store) = try_test_store().expect("store");
     let first = Uuid::from_u128(1).to_string();

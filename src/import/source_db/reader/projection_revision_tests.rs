@@ -1028,6 +1028,13 @@ const LEDGER: &[Pin] = &[
             "Journal cleanup can revisit published rows after resuming a saved range. It leaves projections, packs and live spans unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "1a6f5e1b829037725b50cab81d2ba6220ac03b8623ceb84083bbb1eee3fa90e1",
+        decision: Decision::NoOutputChange(
+            "Reclaim uses the first pending journal revision to decide whether to revisit an exhausted scan. It still checks every deletion in its transaction and changes no rows sent to a client.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1159,6 +1166,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4ea7c9c6fde9979fdb211b5524440e49bac95faf6adeb63dee11347a3e701893",
     "84408ce59cdf0c819355dbde97f0437c91f6c029046465716e3e97220a2e313c",
     "15e4524216596b6e5967e58e9888098b5fa6bdf4113f051483febda784e4953a",
+    "eb5674b3564e471811610fd06da306f9e7dd1525ecdc34471850c4e6afd2256f",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
