@@ -9,6 +9,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 - The full gate now counts each Rust test once when a test runs itself again
   in a child process. The checks and their exit codes stay the same.
+- Release builds call the sign-in storage check directly. This clears a
+  Clippy warning and keeps the same clean-up after a failed write.
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
