@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Comanda „%1$@” a fost acceptată pentru vehiculul %2$@.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Înapoi";
-"hub.HubVehicleViews.102.1640" = "Pornește sau oprește climatizarea habitaclului.";
-"hub.HubVehicleViews.103.1642" = "Încuie sau descuie vehiculul.";
-"hub.HubVehicleViews.104.1643" = "Trezește vehiculul, aprinde luminile intermitent sau claxonează.";
-"hub.HubVehicleViews.106.1645" = "Alte comenzi";
-"hub.HubVehicleViews.128.1647" = "Comenzi pentru vehicul";
 "hub.HubVehicleViews.205.1653" = "Necunoscut";
 "hub.HubVehicleViews.28.1622" = "Indică dacă telemetria stocată este actuală, memorată în cache sau necunoscută.";
-"hub.HubVehicleViews.31.1623" = "Comenzile pentru vehicul sunt disponibile când Hub se conectează prin Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Niciun vehicul configurat";
 "hub.HubVehicleViews.469.1683" = "Vehiculele pe care le-ai configurat.";
 "hub.HubVehicleViews.500.1685" = "Conectează un cont Tesla și pornește Hub pentru a vedea vehiculele aici.";
-"hub.HubVehicleViews.access_group" = "Acces";
 "hub.HubVehicleViews.battery_label" = "Baterie";
-"hub.HubVehicleViews.climate_group" = "Climatizare";
 "hub.HubVehicleViews.location_label" = "Locație";
 "hub.HubVehicleViews.state_label" = "Stare";
 "hub.HubVehicleViews.telemetry_label" = "Telemetrie";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Această autentificare nu mai poate fi reluată. Autentifică-te din nou cu Tesla.";
 
-"hub.signIn.discovery.configured" = "Mașini configurate: %d";
+"hub.signIn.discovery.configured" = "Mașini configurate: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub nu a putut confirma autentificarea. Autentifică-te din nou cu Tesla.";
 

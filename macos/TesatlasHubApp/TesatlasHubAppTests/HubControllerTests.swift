@@ -1773,7 +1773,9 @@ final class HubControllerTests: XCTestCase {
         selector.sendAction(selector.action, to: selector.target)
         XCTAssertTrue(runner.hasPendingControl)
 
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { NSApp.abortModal() }
+        let presenter = RecordingAlertPresenter()
+        let previousPresenter = HubUIPresentation.replaceAlertPresenterForTesting(presenter)
+        defer { HubUIPresentation.replaceAlertPresenterForTesting(previousPresenter) }
         runner.completeControl(.success(""))
         let rendered = expectation(description: "accepted activity rendered")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -1785,6 +1787,7 @@ final class HubControllerTests: XCTestCase {
             }
             XCTAssertTrue(text.contains(accepted(for: "One")))
             XCTAssertFalse(text.contains(accepted(for: "Two")))
+            XCTAssertEqual(presenter.informations.count, 1)
             rendered.fulfill()
         }
         wait(for: [rendered], timeout: 1)
