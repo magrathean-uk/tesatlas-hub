@@ -82,7 +82,9 @@ const fn preserved(
 
 /// Exact field/value-domain denominator requested by the 2026-08-08 parity
 /// review, updated for the schema-2.2 physical import. This is not a
-/// denominator for every column in source database.
+/// denominator for every column in the source database. In particular,
+/// car_settings.usable_kwh_new is part of the refresh checkpoint only.
+/// The schema 2.2 settings payload has no capacity field.
 pub const SOURCE_DB_PARITY_ENTRIES: [SourceDbParityEntry; 17] = [
     preserved("cars", "display_priority", "exact schema-2.2 source value"),
     preserved("cars", "inserted_at", "exact schema-2.2 source timestamp"),
@@ -126,7 +128,7 @@ pub const SOURCE_DB_PARITY_ENTRIES: [SourceDbParityEntry; 17] = [
     preserved(
         "states",
         "state enum (online/offline/asleep)",
-        "exact reviewed source database v4.5-compatible enum domain",
+        "exact reviewed source database v4.6-compatible enum domain",
     ),
 ];
 

@@ -7,11 +7,11 @@
 use super::*;
 use crate::physical_publication::capture_handback_timing;
 
-fn phases(lines: &[(String, String, u64)]) -> Vec<&str> {
-    lines.iter().map(|(_, phase, _)| phase.as_str()).collect()
+fn phases(lines: &[(String, u64, Option<u32>)]) -> Vec<&str> {
+    lines.iter().map(|(phase, _, _)| phase.as_str()).collect()
 }
 
-fn assert_once_each(lines: &[(String, String, u64)], expected: &[&str]) {
+fn assert_once_each(lines: &[(String, u64, Option<u32>)], expected: &[&str]) {
     let mut seen = phases(lines);
     seen.sort_unstable();
     let mut wanted = expected.to_vec();
@@ -56,11 +56,7 @@ fn pg1_full_handback_logs_each_phase_once() {
         expected.push("conversion");
     }
     assert_once_each(&lines, &expected);
-    let vehicle = fixture.binding.vehicle_id.to_string();
-    assert!(
-        lines.iter().all(|(id, phase, _)| *id == vehicle || (id.is_empty() && phase == "resume")),
-        "{lines:?}"
-    );
+    assert!(lines.iter().all(|(_, _, passes)| *passes == Some(1)), "{lines:?}");
 
     // A second handback has nothing to publish: only the phases it ran log.
     let (outcome, lines) = capture_handback_timing(|| handback(&fixture));
@@ -89,7 +85,7 @@ fn pg1_window_handback_logs_the_gate_held_total_once() {
     let fixture = fixture();
     let root = crate::private_tempdir().expect("stage root");
     publish_kept(&fixture, root.path(), "base", &base_history(), None);
-    let Fixture { _temporary, store, binding, car: _, gate, cursor_key: _ } = fixture;
+    let Fixture { _temporary, store, binding: _, car: _, gate, cursor_key: _ } = fixture;
     drop(gate);
     let data_dir = _temporary.path().to_path_buf();
     // The key the run loads; the vehicle's head is current, so nothing it
@@ -99,10 +95,11 @@ fn pg1_window_handback_logs_the_gate_held_total_once() {
         crate::runtime::operator::authority::publish_window_after_handback(&data_dir)
     });
     drop(store);
-    let totals: Vec<_> = lines.iter().filter(|(_, phase, _)| phase == "gate_held").collect();
+    let totals: Vec<_> = lines.iter().filter(|(phase, _, _)| phase == "gate_held").collect();
     assert_eq!(totals.len(), 1, "{lines:?}");
-    assert_eq!(lines.last().map(|(_, phase, _)| phase.as_str()), Some("gate_held"));
-    assert!(lines.iter().any(|(id, phase, _)| *id == binding.vehicle_id.to_string() && phase == "checks"));
+    assert_eq!(lines.last().map(|(phase, _, _)| phase.as_str()), Some("gate_held"));
+    assert_eq!(totals[0].2, None);
+    assert_eq!(lines.iter().filter(|(phase, _, passes)| phase == "checks" && *passes == Some(1)).count(), 1, "{lines:?}");
 }
 
 /// Review finding 1: the total is logged after the gate is released, so the
@@ -152,8 +149,8 @@ fn pg1_finding1_gate_held_total_is_logged_after_the_gate_is_released() {
     assert_eq!(*probe.gate_free_at_total.lock().expect("probe"), vec![true]);
 }
 
-fn resume_lines(lines: &[(String, String, u64)]) -> usize {
-    lines.iter().filter(|(vehicle, phase, _)| vehicle.is_empty() && phase == "resume").count()
+fn resume_lines(lines: &[(String, u64, Option<u32>)]) -> usize {
+    lines.iter().filter(|(phase, _, passes)| phase == "resume" && *passes == Some(1)).count()
 }
 
 /// Review finding 2: the sweep runs with no intent left, so it is timed.

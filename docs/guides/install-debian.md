@@ -204,10 +204,15 @@ hub source-check --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --postgres-password-file /etc/tesatlas-hub/source-password --accept-schema-evidence
 ```
 
-It reports whether the schema is a recognised one and lists the cars it found.
-`--accept-schema-evidence` acknowledges that the schema cannot prove which
-release of the recorder is running; see the
-[supported schemas](../releases/source-schema-compatibility.md).
+The JSON report describes the car you chose with `CAR_ID`. Check its name,
+model and history counts. It also shows whether a VIN is present, how many
+sessions are open for that car and totals across all cars. Keep the report
+private. It includes car and connection details.
+
+If you see `confirmation_required`, check the recorder's running release
+against the [supported schemas](../releases/source-schema-compatibility.md)
+before retrying with `--accept-schema-evidence`. That option acknowledges
+that the schema alone cannot prove which release is running.
 
 ## Import the first history
 

@@ -49,8 +49,8 @@ fn start_history_service_refresh(
             live_overlay::install(overlay.clone());
             Some(overlay)
         }
-        Err(error) => {
-            tracing::warn!(%error, "the live overlay is unavailable; App packs follow the rebuild schedule");
+        Err(_) => {
+            tracing::warn!("the live overlay is unavailable; App packs follow the rebuild schedule");
             None
         }
     };
@@ -83,7 +83,7 @@ fn start_history_service_refresh(
         let overlay = overlay.clone();
         async move {
             let result = async {
-                let attention = |reason| (HistoryRefreshOutcome::NeedsAttention, reason, None);
+                let attention = |reason| (HistoryRefreshOutcome::NeedsAttention, reason);
                 admission
                     .assert_sensitive_access()
                     .map_err(|_| attention(HistoryRefreshReason::AccessRefused))?;
@@ -126,7 +126,7 @@ fn start_history_service_refresh(
                 })
                 .map_err(|error| {
                     let (outcome, reason) = history_refresh_refusal(&error);
-                    (outcome, reason, Some(error.to_string()))
+                    (outcome, reason)
                 })
             }
             .await;
@@ -254,17 +254,15 @@ fn start_history_service_refresh(
                     }
                     (outcome, None)
                 }
-                Err((outcome, reason, error)) => {
-                    let error = error.as_deref().unwrap_or("none");
+                Err((outcome, reason)) => {
                     if outcome == HistoryRefreshOutcome::NeedsAttention {
                         tracing::warn!(
                             reason = reason.as_str(),
-                            %error,
                             retry_in_s = ATTENTION_RETRY.as_secs(),
                             "history refresh needs attention; the published history is unchanged"
                         );
                     } else {
-                        tracing::info!(%error, "history refresh could not reach the source");
+                        tracing::info!(reason = reason.as_str(), "history refresh could not reach the source; it will retry");
                     }
                     if outcome == HistoryRefreshOutcome::NeedsAttention && reason.routes_to_full_rebuild() {
                         // The history is behind its source from here until the
@@ -353,8 +351,8 @@ async fn overlay_catch_up(
     let now_ms = current_epoch_ms().unwrap_or(0);
     match overlay.catch_up(store, &cursor_key, saved.vehicle_id, &routes, now_ms).await {
         Ok(caught_up) => (caught_up.overlay_state(), caught_up.published_steps()),
-        Err(error) => {
-            tracing::warn!(%error, "live overlay catch-up failed");
+        Err(_) => {
+            tracing::warn!("live overlay catch-up failed; the next refresh can retry");
             (OverlayState::Unavailable, false)
         }
     }
@@ -479,6 +477,9 @@ async fn run_selected_history_pipeline(
                 cutover_unsettled = selected.import.cutover_unsettled,
                 "history rebuild published a new history"
             );
+            if selected.import.cutover_unsettled {
+                tracing::warn!("history changed during rebuild; a later refresh can catch up");
+            }
             tesatlas_hub::runtime::history_refresh::record_rows_left_out(&counted, &selected.import);
             RebuildRun::Succeeded
         }

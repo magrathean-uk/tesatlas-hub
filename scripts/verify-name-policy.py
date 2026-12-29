@@ -113,7 +113,7 @@ def decode_copy(text):
     return text, offsets
 
 
-def normalize(text, offsets):
+def source_offsets(text, offsets, whole):
     # First retain source positions through compatibility expansions, then align
     # canonical compositions to the exact whole-string NFKC result.
     characters, mapping = [], []
@@ -122,7 +122,6 @@ def normalize(text, offsets):
         characters.extend(normalized)
         mapping.extend([offset] * len(normalized))
     intermediate = ''.join(characters)
-    whole = unicodedata.normalize('NFKC', text)
     if intermediate != whole:
         remapped = []
         for operation, a, b, c, d in difflib.SequenceMatcher(None, intermediate, whole, autojunk=False).get_opcodes():
@@ -131,14 +130,7 @@ def normalize(text, offsets):
             else:
                 remapped.extend([mapping[min(a, len(mapping) - 1)]] * (d - c))
         mapping = remapped
-    output, positions = [], []
-    for character, offset in zip(whole, mapping):
-        if unicodedata.category(character) == 'Cf' or character == '\u00ad':
-            continue
-        for folded in character.casefold():
-            output.append(LOOKALIKES.get(folded, folded))
-            positions.append(offset)
-    return ''.join(output), positions
+    return mapping
 
 
 def find_matches(text, extra=()):
@@ -146,13 +138,30 @@ def find_matches(text, extra=()):
     found = {}
     copies = [(text, list(range(len(text)))), decode_copy(text)]
     for copy, offsets in copies:
-        normalized, mapped = normalize(copy, offsets)
+        whole = unicodedata.normalize('NFKC', copy)
+        if whole.isascii():
+            normalized = whole.casefold()
+            indices = range(len(whole))
+        else:
+            output, indices = [], []
+            for index, character in enumerate(whole):
+                if unicodedata.category(character) == 'Cf' or character == '\u00ad':
+                    continue
+                for folded in character.casefold():
+                    output.append(LOOKALIKES.get(folded, folded))
+                    indices.append(index)
+            normalized = ''.join(output)
+        # ASCII already has one source offset per character. For other inputs,
+        # only a match needs the alignment of the normalised text to its source.
+        mapped = offsets if copy.isascii() else None
         for pattern in patterns:
             for match in pattern.finditer(normalized):
                 if match.start() == match.end():
                     raise PolicyError('empty extra-pattern match')
-                start = mapped[match.start()]
-                end = mapped[match.end() - 1] + 1
+                if mapped is None:
+                    mapped = source_offsets(copy, offsets, whole)
+                start = mapped[indices[match.start()]]
+                end = mapped[indices[match.end() - 1]] + 1
                 # One source occurrence may be found raw and after decoding.
                 found[start] = dict(offset=start, end=max(end, found.get(start, {}).get('end', 0)),
                                     line=text.count('\n', 0, start) + 1)
