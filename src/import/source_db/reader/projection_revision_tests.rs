@@ -1028,6 +1028,13 @@ const LEDGER: &[Pin] = &[
             "Pack replacement and cleanup warnings now omit the digest, staging path and raw error. The operations, receipts, projected data and published pack bytes are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "bfb358f289abc5d0eea8676bd40a6ccb4bef20e72797b1e0851b09428030f392",
+        decision: Decision::NoOutputChange(
+            "The eligibility probe cannot install a new base. It still verifies each fragment and retains the transport row total for unchanged history. A changed probe aborts before publication, as before.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1159,6 +1166,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "fa869996660fbf1ef66363302626e40303b2a6f82df5152321b111ce470bec00",
     "90bf254e659c2b9332bb80f5f0d101714c05fb669cd34b950809eb7e6165a310",
     "2325d61b80bc0c35a48d2cb9ed2511015dfcf2bd74aef38f3f7726cb2ba71159",
+    "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

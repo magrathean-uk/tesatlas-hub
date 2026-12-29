@@ -527,6 +527,13 @@ With the direct owner sign-in and always-on recording on Linux:
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.
 - A repeated import of an unchanged history keeps the packs that phones already hold.
+- During a bounded refresh, the Hub now discards each temporary full history
+  pack after checking it. It still verifies every fragment and counts the
+  same rows. A full history import can also discard these temporary packs
+  when a published update from the Hub means the original base must be kept.
+  It does the same while checking whether nearly full sync history needs
+  to be folded. It still builds the complete candidate when a replacement
+  base is possible.
 - Packs that a new head displaces, and small expired ones, are removed earlier. A pack
   that a head, a download, a backup or a phone within its retention needs always stays.
 - An impossible reading of the recorder no longer stops an import. The reading is left

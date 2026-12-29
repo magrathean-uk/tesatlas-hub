@@ -1388,10 +1388,11 @@ async fn capture_direct_import_snapshot(
     source_id: Uuid,
     vehicle_id: Uuid,
     successor: bool,
+    fold_probe: bool,
     window_rebind: bool,
     legacy_bridge: bool,
     capture_physical: bool,
-    require_checkpoint: bool,
+    cutover_policy: CaptureCutoverPolicy<'_>,
     progress: SourceDbMigrationProgressReporter,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let writer = ProjectionPackWriter::new(store.packs_dir())
@@ -1447,9 +1448,24 @@ async fn capture_direct_import_snapshot(
             Ok(capture)
         };
     if successor {
+        let mode = match cutover_policy {
+            CaptureCutoverPolicy::HistoryRefresh { .. } => SuccessorCaptureMode::Bounded,
+            CaptureCutoverPolicy::HistorySnapshot | CaptureCutoverPolicy::HistoryRebuild { .. } => {
+                // A fold probe cannot publish its capture: unchanged history
+                // promotes the existing head, and changed history aborts before
+                // publication. The gate keeps the positive fold proof valid.
+                // Otherwise, retain the full candidate if the fence cannot be read.
+                if fold_probe || store.v2_live_delta_history(publication_gate, vehicle_id).unwrap_or(false) {
+                    SuccessorCaptureMode::Disposable
+                } else {
+                    SuccessorCaptureMode::Full
+                }
+            }
+            _ => SuccessorCaptureMode::Full,
+        };
         let position_reuse = if capture_physical && source.verifies_history_role() {
             prepare_history_position_reuse(
-                store, &binding, require_checkpoint.then_some(limits.maximum_stage_bytes),
+                store, &binding, (mode == SuccessorCaptureMode::Bounded).then_some(limits.maximum_stage_bytes),
             )
         } else {
             None
@@ -1465,7 +1481,7 @@ async fn capture_direct_import_snapshot(
             capture_range,
             stage_capture,
             position_reuse,
-            require_checkpoint,
+            mode,
             progress,
             capture_factory,
         )
