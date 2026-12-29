@@ -244,7 +244,7 @@ fn commit_import_publication_revision_in(
             .map_err(|_| StoreError::ImportGenerationConflict)?;
         superseded = physical_v3_import_revision_in(connection, vehicle_id)?
             .map(|previous| (vehicle_id, previous.run_id));
-        invalidate_retained_drive_routes_in(connection, vehicle_id, None, None)?;
+        drop_unproved_routes_in(connection, vehicle_id, None)?;
         put_physical_v3_import_revision_in(
             connection,
             vehicle_id,
@@ -281,7 +281,7 @@ fn commit_import_publication_revision_in(
         intent.committed = true;
         intent.superseding = None;
         let unproved = std::mem::take(&mut intent.unproved_routes);
-        delete_drive_routes_in(connection, &vehicle_id.to_string(), &unproved)?;
+        drop_unproved_routes_in(connection, vehicle_id, Some(&unproved))?;
         let value = serde_json::to_string(&intent).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(connection, &import_publication_intent_key(vehicle_id), &value)?;
         put_physical_v3_import_revision_in(

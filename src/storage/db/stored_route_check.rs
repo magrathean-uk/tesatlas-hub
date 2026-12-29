@@ -105,9 +105,36 @@ impl HubStore {
         if captured.is_empty() {
             return Ok(None);
         }
-        // Coverage that does not read back excuses no difference.
-        let coverage = HubCoverage::for_store(&connection, &vehicle_key)
-            .unwrap_or_else(|_| HubCoverage::from_intervals([]));
+        // A route leaves out the windows that had closed when it was stored, so
+        // one still open does not count. Coverage that does not read back
+        // excuses no difference.
+        let coverage = coverage_intervals_in(&connection, &vehicle_key, true).unwrap_or_default();
+        let coverage = HubCoverage::from_intervals(coverage);
         Ok(Some(StoredRouteCheck { vehicle_id, coverage, captured }))
     }
+}
+
+/// In the commit of an import that recorded no checkpoint: drops the routes of
+/// `unproved`, or every route of the vehicle when it kept no capture (`None`).
+pub(super) fn drop_unproved_routes_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    unproved: Option<&[i64]>,
+) -> Result<(), StoreError> {
+    let dropped = match unproved {
+        Some(drives) => delete_drive_routes_in(connection, &vehicle_id.to_string(), drives)?,
+        None => invalidate_retained_drive_routes_in(connection, vehicle_id, None, None)?,
+    };
+    if dropped > 0 {
+        // The page reader takes a drive without a route for one without
+        // positions unless the vehicle has a checkpoint record. An empty
+        // record says the routes are pending; no refresh takes it for a basis.
+        connection
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES(?1, '{}') ON CONFLICT(key) DO NOTHING",
+                params![history_position_checkpoint_key(vehicle_id)],
+            )
+            .map_err(StoreError::Query)?;
+    }
+    Ok(())
 }

@@ -32,6 +32,8 @@ fn a_stored_route_is_proved_only_by_the_positions_an_import_captured() {
         .execute("UPDATE drive_route_positions SET position_count = 2 WHERE drive_id = 8", [])
         .unwrap();
     seam_window(&store, 1, 72_000, Some(73_000));
+    // A window that is still open leaves the earlier one's coverage standing.
+    seam_window(&store, 2, 95_000, None);
 
     let gate = store.try_acquire_publication_gate().unwrap();
     let mut check = store.stored_route_check(&gate, vehicle).unwrap().expect("the vehicle has routes");
@@ -71,4 +73,27 @@ fn the_import_commit_drops_the_routes_it_could_not_prove() {
     marker(&vehicle.to_string());
     commit_import_publication_revision_in(&connection, run, true).unwrap();
     assert!(stored(&connection).is_empty());
+}
+
+/// A dropped route is pending, never an empty page, on a store that recorded
+/// no checkpoint either. No refresh takes the record left for a basis.
+#[test]
+fn a_dropped_route_is_pending_without_a_checkpoint_record() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2]);
+    let routes = [(1, vec![route_position(1, 1, 1_000)]), (2, vec![route_position(2, 2, 2_000)])];
+    route_put(&store, vehicle, &routes, true);
+    let connection = store.open().unwrap();
+    let recorded = || metadata_value_in(&connection, &history_position_checkpoint_key(vehicle)).unwrap();
+    drop_unproved_routes_in(&connection, vehicle, Some(&[])).unwrap();
+    assert_eq!(recorded(), None, "nothing dropped, nothing recorded");
+    drop_unproved_routes_in(&connection, vehicle, Some(&[1])).unwrap();
+    let page = |drive| store.public_drive_positions_page(vehicle, drive, 0, i64::MAX, None, 10);
+    assert!(matches!(page(1), Err(StoreError::DriveRoutePending)));
+    assert_eq!(page(2).unwrap().len(), 1);
+    assert!(store.history_refresh_checkpoint(vehicle).unwrap().is_none());
+    // A record that is there stays.
+    put_metadata_in(&connection, &history_position_checkpoint_key(vehicle), "kept").unwrap();
+    drop_unproved_routes_in(&connection, vehicle, None).unwrap();
+    assert!(matches!(page(2), Err(StoreError::DriveRoutePending)));
+    assert_eq!(recorded().as_deref(), Some("kept"));
 }
