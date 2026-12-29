@@ -1057,6 +1057,30 @@ fn owner_normal_batch_and_account_wait_keep_their_rules() {
 }
 
 #[test]
+fn owner_turn_kept_for_withdrawn_work_is_cleared_by_an_empty_batch() {
+    for state in ["asleep", "offline"] {
+        let mut core = Core::owner();
+        let list = |one, two, three| {
+            vec![core_vehicle(1, one), core_vehicle(2, two), core_vehicle(3, three)]
+        };
+        core.scheduler.accept_discovery(list("asleep", "online", "asleep"), core.t0);
+        core.scheduler.accept_discovery(list("online", "online", "asleep"), core.t0);
+        assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [core_id(1)]);
+        assert!(core.scheduler.owner_normal_batch_next, "{state}");
+        core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, core.t0);
+        // The other car's read is withdrawn before its turn.
+        core.scheduler.accept_discovery(list("online", state, "asleep"), core.t0);
+        assert!(core.scheduler.due_owner_batch(core.t0, &mut []).2.is_empty(), "{state}");
+        assert!(!core.scheduler.owner_normal_batch_next, "{state}");
+        // A later wake goes ahead of an ordinary read that is due with it.
+        let mut cars = list("online", state, "online");
+        cars.push(core_vehicle(4, "online"));
+        core.scheduler.accept_discovery(cars, core.t0);
+        assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, [core_id(3)], "{state}");
+    }
+}
+
+#[test]
 fn owner_wake_and_following_batch_respect_account_wait() {
     let mut core = Core::owner();
     core.scheduler.accept_discovery(

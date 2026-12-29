@@ -525,7 +525,7 @@ fn ensure_vehicle_stream_with_signal(
     // Under test a run may be started by the test's own factory, after the checks
     // above: the loop's drains, stops and restarts then act on it as on any run.
     #[cfg(test)]
-    let stop = match supervised_test_stream_run(vehicle_id, &events, stop) {
+    let (stop, ready) = match supervised_test_stream_run(vehicle_id, &events, stop, ready) {
         Ok(task) => {
             streams.push(VehicleStreamRuntime {
                 vehicle_id,
@@ -539,7 +539,7 @@ fn ensure_vehicle_stream_with_signal(
             });
             return true;
         }
-        Err(stop) => stop,
+        Err(unused) => unused,
     };
     let endpoint = stream_endpoint
         .unwrap_or_else(|| streaming_endpoint(*region))

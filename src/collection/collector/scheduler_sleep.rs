@@ -366,6 +366,17 @@ impl ScheduledVehicle {
 }
 
 impl VehicleScheduler {
+    /// Whether a car other than `except` has a request due now.
+    fn owner_work_due(&self, except: Option<VehicleId>, now: Instant) -> bool {
+        self.vehicles.iter().any(|(&id, car)| {
+            Some(id) != except
+                && ((!car.is_inactive() && car.next_check_due.is_some_and(|at| at <= now))
+                    || car.probe_due_at(true).is_some_and(|at| at <= now)
+                    || (car.hold == VehicleHold::None && !car.in_flight
+                        && car.read_due_at(self.continuous_recording).is_some_and(|at| at <= now)))
+        })
+    }
+
     /// Isolate a wake before ordinary selection consumes checks or probe slots.
     fn due_owner_batch(
         &mut self,
@@ -407,12 +418,7 @@ impl VehicleScheduler {
             let wake = self.select_prepared_reads(now, &blocked, ReadSelection::IsolatedWake);
             if let Some(&id) = wake.first() {
                 self.owner_isolated_in_flight = Some(id);
-                self.owner_normal_batch_next = self.vehicles.iter().any(|(&other, car)| {
-                    other != id && ((!car.is_inactive() && car.next_check_due.is_some_and(|at| at <= now))
-                        || car.probe_due_at(true).is_some_and(|at| at <= now)
-                        || (car.hold == VehicleHold::None && !car.in_flight
-                            && car.read_due_at(self.continuous_recording).is_some_and(|at| at <= now)))
-                });
+                self.owner_normal_batch_next = self.owner_work_due(Some(id), now);
                 return (Vec::new(), Vec::new(), wake);
             }
             prepared = Some(blocked);
@@ -424,7 +430,11 @@ impl VehicleScheduler {
             Some(blocked) => self.select_prepared_reads(now, &blocked, ReadSelection::All),
             None => self.due_vehicles_with_streams(now, streams),
         };
-        if !checks.is_empty() || !probes.is_empty() || !reads.is_empty() {
+        // An empty batch ends the turn too, as the work it was kept for is gone.
+        // An account wait withdraws nothing, so the turn stays.
+        if !checks.is_empty() || !probes.is_empty() || !reads.is_empty()
+            || self.requests_allowed(now)
+        {
             self.owner_normal_batch_next = false;
         }
         (checks, probes, reads)

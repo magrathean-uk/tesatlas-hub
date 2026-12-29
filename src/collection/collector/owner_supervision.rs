@@ -286,8 +286,9 @@ where
             startup_result?;
             let mut vehicle_reader =
                 store.configured_vehicle_reader(scheduler.is_direct_recorder());
-            // One shared allowance for consecutive isolated wakes in a due batch.
-            let mut wake_batch_deadline: Option<Instant> = None;
+            // What consecutive isolated wakes in a due batch may still wait, together.
+            const WAKE_BATCH_WAIT: Duration = Duration::from_secs(2);
+            let mut wake_wait_left = WAKE_BATCH_WAIT;
             'collection: loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -465,14 +466,8 @@ where
                 // One tick (C3 R5): the list, the targeted checks and the reads of
                 // this iteration, committed in one transaction.
                 let tick_now = clock.mono_now();
-                if !scheduler.vehicles.values().any(|car| {
-                    (!car.is_inactive() && car.next_check_due.is_some_and(|at| at <= tick_now))
-                        || car.probe_due_at(true).is_some_and(|at| at <= tick_now)
-                        || (car.hold == VehicleHold::None && !car.in_flight
-                            && car.read_due_at(scheduler.continuous_recording)
-                                .is_some_and(|at| at <= tick_now))
-                }) {
-                    wake_batch_deadline = None;
+                if !scheduler.owner_work_due(None, tick_now) {
+                    wake_wait_left = WAKE_BATCH_WAIT;
                 }
                 scheduler.begin_tick();
                 // C3 R65: the owner's actions apply inside the tick, so the
@@ -625,7 +620,7 @@ where
                             .scheduler
                             .due_owner_batch(work_now, &mut streams);
                         isolated_wake = run.scheduler.owner_isolated_in_flight
-                            .filter(|id| due.contains(id) && run.scheduler.owner_normal_batch_next);
+                            .filter(|id| due.contains(id));
                         requests_sent |=
                             !checks.is_empty() || !probes.is_empty() || !due.is_empty();
                         let client_ref = &client;
@@ -950,6 +945,12 @@ where
                 // cars it found asleep; the gates the tick asked to revoke are
                 // revoked.
                 apply_gate_revocations(&mut scheduler, &streams);
+                // Other work may have become due while the wake's read was pending.
+                if let Some(wake) = isolated_wake
+                    && scheduler.owner_work_due(Some(wake), clock.mono_now())
+                {
+                    scheduler.owner_normal_batch_next = true;
+                }
                 let WakeReady(first_wake) = reconcile_streams(
                     store,
                     &mut scheduler,
@@ -968,8 +969,6 @@ where
                     && scheduler.vehicles.get(&wake)
                         .is_some_and(|car| car.phase == PollPhase::Driving)
                 {
-                    let deadline = *wake_batch_deadline
-                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
                     StreamPump {
                         store,
                         streams: &mut streams,
@@ -978,7 +977,9 @@ where
                         budget: &mut drain_budget,
                     }
                     .while_waiting(&mut scheduler, async {
-                        let _ = tokio::time::timeout_at(deadline, ready).await;
+                        let started = Instant::now();
+                        let _ = timeout(wake_wait_left, ready).await;
+                        wake_wait_left = wake_wait_left.saturating_sub(started.elapsed());
                     })
                     .await?;
                 }
