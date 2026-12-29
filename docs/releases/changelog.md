@@ -340,7 +340,7 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   `status` says when an upgrade is unfinished.
 - A missing or damaged pack of a car's current history no longer stops later imports
   and hand-backs. The next one restores the file or publishes the history again, and
-  the log names the file.
+  the log reports the damage and the repair action without naming the pack.
 - Encrypted backups carry only the packs that the catalogue references. A leftover
   file in the pack folder no longer enters a backup or stops one: the report counts
   it in `unreferencedPacks`, and `repair` removes it.
