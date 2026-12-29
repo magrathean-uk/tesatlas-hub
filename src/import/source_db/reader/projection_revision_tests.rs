@@ -1035,6 +1035,13 @@ const LEDGER: &[Pin] = &[
             "The eligibility probe cannot install a new base. It still verifies each fragment and retains the transport row total for unchanged history. A changed probe aborts before publication, as before.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "ac622c6f7d8d01e3c6feee08e54d98bc4158251ccf851d44e67ed029b33dc7e2",
+        decision: Decision::NoOutputChange(
+            "The public position page also asks the import inventory, on its own read snapshot, before it answers an empty page. The read writes nothing: imported rows, stored routes, checkpoints and packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1167,6 +1174,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "90bf254e659c2b9332bb80f5f0d101714c05fb669cd34b950809eb7e6165a310",
     "2325d61b80bc0c35a48d2cb9ed2511015dfcf2bd74aef38f3f7726cb2ba71159",
     "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
+    "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

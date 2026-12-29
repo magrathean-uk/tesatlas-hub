@@ -580,3 +580,50 @@ async fn a_rebuild_after_a_tail_refresh_preserves_the_unchanged_neighbour_of_an_
     publish().await;
     fixture.assert_route_pending(1101);
 }
+
+/// An ordinary migration does not ask for the history role, so it finishes
+/// without a refresh checkpoint, in either capture mode. Its drives have
+/// positions in the source and none here: never an empty page.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_drive_without_a_checkpoint_cannot_have_an_empty_route() {
+    let (history_source, password) = view_fixture_source();
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source");
+    assert!(history_source.verifies_history_role() && !source.verifies_history_role());
+    let cursor_key = CursorKey::from_bytes([135; 32]);
+    for snapshot in [false, true] {
+        let request = view_request(if snapshot { "no-checkpoint-snapshot" } else { "no-checkpoint-settled" });
+        let root = crate::private_tempdir().expect("fixture data root");
+        let store = HubStore::initialize(root.path().join("hub")).expect("fresh store");
+        let imported = if snapshot {
+            import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+                &store, &source, &password, &cursor_key, &request, view_import_limits(), Default::default(),
+            )
+            .await
+        } else {
+            import_selected_from_postgres_with_schema_22_and_progress(
+                &store, &source, &password, &cursor_key, &request, view_import_limits(), Default::default(),
+            )
+            .await
+        };
+        let vehicle = imported.expect("ordinary import").import.vehicle_id;
+        assert!(store.history_refresh_basis(vehicle).unwrap().is_none(), "no checkpoint was saved");
+        assert_eq!(store.drive_route_totals(vehicle).unwrap(), (0, 0));
+        let page = || {
+            store
+                .public_drive_positions_page(vehicle, 1101, 0, i64::MAX, None, 2_049)
+                .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
+        };
+        assert!(matches!(page(), Err(crate::db::StoreError::DriveRoutePending)), "snapshot {snapshot}");
+        let written = backfill_drive_routes(
+            &store, &source, &password, &request, vehicle, view_refresh_limits(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert!(written >= 1);
+        assert_eq!(page().unwrap(), [1301, 1302], "the next read has the route");
+    }
+}

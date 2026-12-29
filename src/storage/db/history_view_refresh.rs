@@ -1396,7 +1396,8 @@ impl HubStore {
     /// `drive_positions_window_page`. A drive with a stored route is served
     /// from it. A collected drive uses its own positions. An imported
     /// drive awaiting its first route is unavailable until the backfill
-    /// records the result, including a genuinely empty route. That holds for
+    /// records the result, including a genuinely empty route, whether or not
+    /// its import saved a refresh checkpoint. That holds for
     /// one no backfill can serve too: its positions exist, so an empty page
     /// would be false. [`Self::drive_route_wait`] tells the cases apart. The
     /// caller looks the parent drive up first.
@@ -1442,14 +1443,17 @@ impl HubStore {
             )?;
             // Decide on the same snapshot as both reads. A filtered empty
             // page is valid if the collector has positions outside the window.
+            // An ordinary migration saves no checkpoint: its inventory names
+            // the drives it copied.
             if page.is_empty()
                 && !hub_ids::is_hub_id(drive_id)
-                && transaction.query_row(
+                && !drive_has_positions_in(&transaction, vehicle_id, drive_id)?
+                && (transaction.query_row(
                     "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)",
                     params![history_position_checkpoint_key(vehicle_id)],
                     |row| row.get::<_, bool>(0),
                 ).map_err(StoreError::Query)?
-                && !drive_has_positions_in(&transaction, vehicle_id, drive_id)?
+                    || import_inventory_contains_closed_drive(&transaction, &vehicle_id.to_string(), drive_id)?)
             {
                 return Err(StoreError::DriveRoutePending);
             }
