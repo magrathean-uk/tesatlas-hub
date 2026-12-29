@@ -1004,7 +1004,7 @@ const LEDGER: &[Pin] = &[
         revision: 9,
         sources: "3d27a30017ab13b9f4e09b0df605dbe3306405cc1d5493abcc39327fc90f8872",
         decision: Decision::NoOutputChange(
-            "An import without a source checkpoint compares the stored drive routes with the positions it captured and drops those that differ in its own commit. The routes serve only the public position pages. The rows read from the recorder and their packs are unchanged.",
+            "An import without a source checkpoint compares the stored drive routes with the positions it captured and drops those that differ in its own commit. The routes serve the public position pages and the track exports, so a dropped one leaves that track partly held or not held. The rows read from the recorder and their packs are unchanged.",
         ),
     },
 ];
@@ -1134,7 +1134,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
-    "5ce2185ade238d527b4c5d46c15c723a653a8aa480666ca30c84b390c2b458b9",
+    "c40e9a9f884f4b4bfede05f0028675e272394f2e7146488dfcb13bc29816dfeb",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
