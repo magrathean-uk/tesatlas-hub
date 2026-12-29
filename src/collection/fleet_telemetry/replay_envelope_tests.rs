@@ -459,7 +459,7 @@ fn count_signal_lines_reports_a_failed_read_and_shows_nothing_private() {
     // Before any line, after a complete one and within one.
     for before in [&b""[..], &valid, &valid[..20]] {
         let error = count_signal_lines(std::io::Read::chain(before, Broken)).unwrap_err();
-        assert!(matches!(error, SignalInputError::Read { .. }), "{error:?}");
+        assert!(matches!(error, SignalInputError::Read), "{error:?}");
         assert_hides_private(&error);
     }
     valid.extend_from_slice(b"synthetic-private\n");

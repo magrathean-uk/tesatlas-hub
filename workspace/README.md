@@ -1,6 +1,6 @@
 # Tesatlas programme workspace
 
-This folder holds the programme's plans, decisions and shared documents for the Tesatlas Hub, its packages and the App. It is not product documentation and is not part of any build, package or release.
+This folder holds the programme's plans, decisions and shared documents for the Tesatlas Hub, its packages and the App. It is not product documentation and is not part of any build, package or release. To work without it, see [Check out the product files only](../docs/guides/build-from-source.md#check-out-the-product-files-only).
 
 It was moved here in December 2026 from a separate private repository. Its older Git history is not included. Private values were replaced with placeholders such as `<build-host>`, so some links, paths and scripts no longer work as written.
 

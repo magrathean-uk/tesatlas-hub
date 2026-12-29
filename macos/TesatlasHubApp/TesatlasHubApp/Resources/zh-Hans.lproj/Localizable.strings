@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "已受理针对 %2$@ 的“%1$@”命令";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "返回";
-"hub.HubVehicleViews.102.1640" = "启动或停止座舱空调。";
-"hub.HubVehicleViews.103.1642" = "锁定或解锁车辆。";
-"hub.HubVehicleViews.104.1643" = "唤醒车辆、闪灯或鸣喇叭。";
-"hub.HubVehicleViews.106.1645" = "其他命令";
-"hub.HubVehicleViews.128.1647" = "车辆控制";
 "hub.HubVehicleViews.205.1653" = "未知";
 "hub.HubVehicleViews.28.1622" = "查看已存储的遥测数据是最新数据、缓存数据还是未知状态";
-"hub.HubVehicleViews.31.1623" = "只有在 Hub 通过 Fleet Telemetry 连接时，才能使用车辆命令。";
 "hub.HubVehicleViews.376.1673" = "未配置车辆";
 "hub.HubVehicleViews.469.1683" = "您配置的车辆。";
 "hub.HubVehicleViews.500.1685" = "连接 Tesla 账号并启动 Hub 后，即可在此查看车辆。";
-"hub.HubVehicleViews.access_group" = "车门锁";
 "hub.HubVehicleViews.battery_label" = "电池";
-"hub.HubVehicleViews.climate_group" = "空调";
 "hub.HubVehicleViews.location_label" = "位置";
 "hub.HubVehicleViews.state_label" = "状态";
 "hub.HubVehicleViews.telemetry_label" = "遥测";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "此次登录已无法继续。请再次使用 Tesla 登录。";
 
-"hub.signIn.discovery.configured" = "已配置的车辆：%d";
+"hub.signIn.discovery.configured" = "已配置的车辆：%1$@";
 
 "hub.signIn.reportInvalid" = "Hub 无法确认此次登录。请再次使用 Tesla 登录。";
 

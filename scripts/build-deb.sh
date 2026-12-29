@@ -272,8 +272,20 @@ validate_elf_binary() {
 validate_elf_binary "$binary" 'binary'
 binary_is_dynamic=$validated_binary_is_dynamic
 
+stage=
+output_stage=
+cleanup() {
+    trap '' HUP INT TERM
+    [ -z "$stage" ] || find "$stage" -depth -delete
+    [ -z "$output_stage" ] || find "$output_stage" -depth -delete
+}
+# A signal must end the build. A handler that only cleans up returns to the
+# script, which would then package whatever it stages after the signal.
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 stage=$(mktemp -d "${TMPDIR:-/tmp}/tesatlas-hub-deb.XXXXXX")
-trap 'find "$stage" -depth -delete' EXIT HUP INT TERM
 package_root="$stage/debian/tesatlas-hub"
 
 # Ship the binary stripped: the release build keeps its symbols, which is most
@@ -376,6 +388,7 @@ install -D -m 0644 "$root/docs/releases/verification.md" \
     "$package_root/usr/share/doc/tesatlas-hub/RELEASE_VERIFICATION.md"
 dependency_legal="$package_root/usr/share/doc/tesatlas-hub/dependency-legal"
 mkdir -p "$dependency_legal"
+chmod 0755 "$dependency_legal"
 for legal_component in RUST_THIRD_PARTY_NOTICES.generated.md \
     rust-dependency-inventory.json rust-sbom.spdx.json legal-bundle-manifest.json; do
     install -m 0644 "$legal_bundle/$legal_component" "$dependency_legal/$legal_component"
@@ -401,5 +414,18 @@ sed \
     "$root/packaging/linux/control.in" > "$package_root/DEBIAN/control"
 printf '%s\n' '/etc/tesatlas-hub/config.toml' > "$package_root/DEBIAN/conffiles"
 
-mkdir -p "$(dirname -- "$output")"
-dpkg-deb --root-owner-group --build "$package_root" "$output"
+# dpkg-deb empties its output file before it writes, so an interrupted build
+# would destroy an earlier package of that name. Build beside the output, on the
+# same filesystem, and move the finished file into place.
+[ ! -d "$output" ] || output="$output/tesatlas-hub_${debian_version}_${architecture}.deb"
+# Moving into place would replace a device or a pipe with the package.
+if [ -e "$output" ] && [ ! -f "$output" ]; then
+    echo "output exists and is not a regular file: $output" >&2
+    exit 65
+fi
+output_parent=$(dirname -- "$output")
+mkdir -p "$output_parent"
+output_stage=$(mktemp -d "$output_parent/.tesatlas-hub-deb.XXXXXX")
+dpkg-deb --root-owner-group --build "$package_root" "$output_stage/package.deb"
+mv -f "$output_stage/package.deb" "$output"
+echo "built $output"

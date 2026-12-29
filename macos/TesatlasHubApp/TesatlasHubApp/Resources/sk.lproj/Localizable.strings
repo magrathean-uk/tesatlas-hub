@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Príkaz „%1$@“ bol prijatý pre %2$@.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Späť";
-"hub.HubVehicleViews.102.1640" = "Zapnúť alebo vypnúť klimatizáciu v kabíne.";
-"hub.HubVehicleViews.103.1642" = "Zamknite alebo odomknite vozidlo.";
-"hub.HubVehicleViews.104.1643" = "Prebudiť vozidlo, zabliknúť svetlami alebo zatrúbiť.";
-"hub.HubVehicleViews.106.1645" = "Ďalšie príkazy";
-"hub.HubVehicleViews.128.1647" = "Ovládanie vozidla";
 "hub.HubVehicleViews.205.1653" = "Neznámy";
 "hub.HubVehicleViews.28.1622" = "Určuje, či sú uložené telemetrické údaje aktuálne, z medzipamäte alebo neznáme.";
-"hub.HubVehicleViews.31.1623" = "Príkazy pre vozidlo sú dostupné, keď sa Hub pripája cez Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Nie sú nakonfigurované žiadne vozidlá.";
 "hub.HubVehicleViews.469.1683" = "Vaše nakonfigurované vozidlá.";
 "hub.HubVehicleViews.500.1685" = "Ak chcete zobraziť vozidlá, pripojte účet Tesla a spustite Hub.";
-"hub.HubVehicleViews.access_group" = "Prístup";
 "hub.HubVehicleViews.battery_label" = "Batéria";
-"hub.HubVehicleViews.climate_group" = "Klimatizácia";
 "hub.HubVehicleViews.location_label" = "Poloha";
 "hub.HubVehicleViews.state_label" = "Stav";
 "hub.HubVehicleViews.telemetry_label" = "Telemetria";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Toto prihlásenie už nemožno obnoviť. Znova sa prihláste cez Teslu.";
 
-"hub.signIn.discovery.configured" = "Nakonfigurované autá: %d";
+"hub.signIn.discovery.configured" = "Nakonfigurované autá: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub nemohol potvrdiť prihlásenie. Znova sa prihláste cez Teslu.";
 
