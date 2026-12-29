@@ -1138,7 +1138,7 @@ impl Drop for CountedStart<'_> {
 // ---------------------------------------------------------------------------
 
 /// The worked example of C3 R17 for the owner's intervals and the pricing in
-/// force (C3 R26, consent screen): shown before any data is polled.
+/// force (C3 R26).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ConsentExample {
     /// `vehicle_data` reads in the example day.
@@ -1161,7 +1161,7 @@ struct ConsentExample {
 /// they are inside that bound). With the defaults that is 216 reads and 2,880
 /// unbilled lists a day, 64,800 U (43.2 cents), $13.40 gross over 31 days, and a
 /// stop on day 24 for a cap of 1,000 cents.
-// Consumer: the consent screen of the Mac GUI (G2-8, C3 R26) and the control CLI; tested here.
+// No command prints it yet; its tests hold the documented cost figures.
 #[allow(dead_code)]
 fn consent_example(
     fleet: &crate::config::FleetPolicy,

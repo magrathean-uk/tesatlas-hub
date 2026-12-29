@@ -179,8 +179,8 @@ impl SignInSettings {
         Self::fleet_from(&client_id, &region, &redirect_uri, Some(client_secret))
     }
 
-    /// The public owner client at the global issuer, as the Mac app's sign-in
-    /// window uses it ([`super::owner_client`]).
+    /// The public owner client at the global issuer
+    /// ([`super::owner_client`]).
     pub(super) fn owner() -> Result<Self, CredentialCommandError> {
         Ok(Self { slot: CredentialSlot::OwnerApi, authorization: endpoint(OWNER_AUTHORIZATION_ENDPOINT, false)?, token: endpoint(OWNER_TOKEN_ENDPOINT, false)?,
             client_id: OWNER_CLIENT_ID.to_owned(), redirect_uri: OWNER_REDIRECT_URI.to_owned(), scope: OWNER_SCOPE.to_owned(),

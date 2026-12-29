@@ -75,8 +75,7 @@ impl FileLock {
 /// of the earlier name (an old binary started by hand) claims only the earlier
 /// path, so it is refused while this claim lives, and this claim is refused
 /// while it collects. Because the current lock is taken only after the earlier
-/// one, a held current lock shows that its holder also holds the earlier one
-/// (see `name_migration::folders::held_under_current`).
+/// one, a held current lock shows that its holder also holds the earlier one.
 #[derive(Debug)]
 pub struct HostClaim {
     _locks: Vec<FileLock>,

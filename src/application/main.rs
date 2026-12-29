@@ -11,8 +11,6 @@ use std::{
 
 #[cfg(unix)]
 use std::future::Future;
-#[cfg(target_os = "macos")]
-use std::process::Stdio;
 
 use rustix::fs::{FileType, Mode, OFlags, fcntl_getfl, fcntl_setfl, fstat, open};
 use rustix::process::getuid;
@@ -74,7 +72,7 @@ const IMMUTABLE_DIAGNOSTIC_OPEN_DELAY: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const IMMUTABLE_DIAGNOSTIC_OPEN_DELAY: Duration = Duration::ZERO;
 
-include!("main/macos_service.rs");
+include!("main/serve_supervisor.rs");
 include!("main/backup.rs");
 include!("main/cli.rs");
 include!("main/healthcheck.rs");

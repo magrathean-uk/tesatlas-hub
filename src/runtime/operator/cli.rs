@@ -45,33 +45,6 @@ pub enum ServiceCommand {
     Restart,
 }
 
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub enum DevelopmentServeModeArgument {
-    Fixture,
-    Standalone,
-    PrivateLan,
-}
-
-#[cfg(target_os = "macos")]
-impl DevelopmentServeModeArgument {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Fixture => "fixture",
-            Self::Standalone => "standalone",
-            Self::PrivateLan => "private-lan",
-        }
-    }
-
-    pub fn serve_mode(self) -> crate::macos_launch_agent::DevelopmentServeMode {
-        match self {
-            Self::Fixture => crate::macos_launch_agent::DevelopmentServeMode::Fixture,
-            Self::Standalone => crate::macos_launch_agent::DevelopmentServeMode::Standalone,
-            Self::PrivateLan => crate::macos_launch_agent::DevelopmentServeMode::PrivateLan,
-        }
-    }
-}
-
 /// What `set-charge-cost --cost` means (C2 R53). The three names reuse the
 /// `--billing-type` vocabulary (`per_kwh`, `per_minute`) plus `total`, because
 /// the commonest manual case is copying a total from a receipt, so a unit
@@ -206,13 +179,13 @@ pub enum ControlCommand {
     /// Resume Owner API and streaming collection for the selected car.
     Resume,
     /// Stop the service and remove the persisted Tesla account credentials. On macOS
-    /// the service stays stopped across logins until Start Hub in the app. On Linux,
-    /// stop the service first and run this as the service's own account.
+    /// stop a running Hub first. On Linux, stop the service first and run this as
+    /// the service's own account.
     #[command(name = "sign-out")]
     SignOut,
-    /// Rotate the credential key. On macOS a running service is stopped for the
-    /// rotation and started again. On Linux, stop the service first, run this as the
-    /// service's own account, then start the service.
+    /// Rotate the credential key. On macOS stop a running Hub first, then start it
+    /// again. On Linux, stop the service first, run this as the service's own
+    /// account, then start the service.
     #[command(name = "rotate-credential-key")]
     RotateCredentialKey,
     // Preserve these retired spellings for an explicit runtime refusal.
@@ -472,7 +445,7 @@ pub enum Command {
     ConfigureFleetTelemetry,
     /// Full read-only check of the Hub database, stored Tesla credentials, TLS, and collector readiness.
     Doctor,
-    /// Print the local status, which the native control app reads. It names the car and the database path.
+    /// Print the local status. It names the car and the database path.
     Status,
     /// Say whether continuous recording is working, as one JSON line without identifiers. Exit status 0 means it is; 1 means it is not, or that this cannot be told. Reads only, without the network.
     #[cfg(unix)]
@@ -515,16 +488,6 @@ pub enum Command {
     #[cfg(unix)]
     Preflight {
         /// Validate signed published history with collection disabled, without inspecting Tesla credentials.
-        #[arg(long)]
-        history_only: bool,
-    },
-    /// Validate one explicit local source-run Serve mode without starting a listener.
-    #[cfg(target_os = "macos")]
-    #[command(name = "serve-preflight", hide = true)]
-    ServePreflight {
-        #[arg(long, value_enum)]
-        mode: DevelopmentServeModeArgument,
-        /// Require collection and Legacy authentication to remain disabled for a history-only Hub.
         #[arg(long)]
         history_only: bool,
     },
@@ -651,15 +614,6 @@ pub enum Command {
         /// configuration folder the Hub user cannot write, such as the Debian package.
         #[arg(long)]
         identity_only: bool,
-    },
-    /// Confirm that the installed Hub service's process serves the configuration on
-    /// disk on its listener (process, lifetime lock, configuration digest), waiting up
-    /// to --wait-seconds. Valid between collection windows; never contacts Tesla.
-    #[command(name = "serving-check", hide = true)]
-    ServingCheck {
-        /// How long to wait for the service to serve, 1 to 300 seconds.
-        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
-        wait_seconds: u64,
     },
     /// Print one short-lived, single-use device pairing link to paste in the App (on a terminal, with a QR to scan).
     #[command(alias = "create-pairing")]
@@ -803,16 +757,12 @@ pub enum Command {
     /// what blocks backups.
     #[command(name = "backup-status")]
     BackupStatus,
-    /// Check a proposed schedule edit without opening or changing the Hub's configuration.
-    #[command(hide = true)]
-    BackupConfigCheck,
     /// Print one new random recovery password for encrypted backups (160 bits).
     /// The Hub saves it nowhere: keep it in a password manager, outside this
     /// computer. Needs no configuration.
     #[command(name = "generate-backup-password")]
     GenerateBackupPassword,
-    /// Keep the unattended backup password in the Mac Keychain (the app runs
-    /// this). `store` reads the password as one line of standard input, saves
+    /// Keep the unattended backup password in the Mac Keychain. `store` reads the password as one line of standard input, saves
     /// it in place under this binary's own access and reads it back; `create`
     /// does the same only for an unused account; `compare`
     /// reads a password the same way and says whether the item holds it;

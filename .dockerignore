@@ -30,5 +30,3 @@ upstream/
 repository-roots/
 fixtures/*-postgres/
 TesatlasCore.xcframework/
-macos/
-workspace/

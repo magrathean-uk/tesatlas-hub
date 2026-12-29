@@ -425,7 +425,7 @@ async fn assert_native_history_binary(history_only: bool) {
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("private config");
     #[cfg(target_os = "macos")]
     {
-        let production_rejection = tesatlas_hub::macos_launch_agent::preflight_hub_for_config(
+        let production_rejection = tesatlas_hub::mac_serve_admission::preflight_hub_for_config(
             &tesatlas_hub::config::HubConfig::load(&config).expect("smoke config loads"),
         )
         .expect_err("collector-disabled smoke config is not admitted for production Serve");

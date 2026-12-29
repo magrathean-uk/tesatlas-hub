@@ -43,7 +43,7 @@ pub use platform::hub_user_process;
 #[cfg(target_os = "linux")]
 pub use platform::linux_systemd;
 #[cfg(target_os = "macos")]
-pub use platform::macos_launch_agent;
+pub use platform::mac_serve_admission;
 pub use runtime::{config, diagnostics, lifecycle};
 pub use storage::{data_recovery, db};
 pub use sync::{

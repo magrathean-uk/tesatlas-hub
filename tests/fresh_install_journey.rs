@@ -3,7 +3,7 @@
 //! M02-T21 round 3 (DEC-116): the fresh-install journey on the real service
 //! binary and a fresh data folder.
 //!
-//! The binary starts idle with the configuration the Mac app writes, a window
+//! The binary starts idle with the configuration of a fresh Mac, a window
 //! is trusted and opened through its operator channel, the owner signs in
 //! through `setup`, the setup itself sets the collection interval and reloads
 //! the collector, one collection completes (the collector lease and a stored
@@ -366,7 +366,7 @@ impl Hub {
         serde_json::from_slice(&output.stdout).expect("JSON answer")
     }
 
-    /// `serve` exactly as the LaunchAgent runs it: production admission.
+    /// `serve` with production admission, no development opt-in.
     fn spawn_serve(&self, label: &str) -> ServeChild {
         let log = |name: &str| fs::File::create(self.path(&format!("{label}.{name}"))).expect("log");
         let child = self.command(&["serve"])
@@ -554,7 +554,7 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// What the Mac app forwards after the Tesla page.
+/// The sign-in material of a finished Tesla page.
 fn sign_in_material() -> Vec<u8> {
     format!(
         r#"{{"code":"journey-code-0001","codeVerifier":"{}","redirectUri":"tesla://auth/callback"}}"#,

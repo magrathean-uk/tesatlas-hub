@@ -2,8 +2,8 @@
 
 Tesatlas Hub can be built locally from this repository and run as a non-root
 Compose service. This is a source-build workflow; the project does not publish
-an image registry or prebuilt image. Native macOS and Debian service installs
-remain separate workflows. Two roles share one Compose file and never share a
+an image registry or prebuilt image. The native Debian service install is a
+separate workflow. Two roles share one Compose file and never share a
 data volume:
 
 - **core Hub** (the default service `hub`): the Hub that collects for itself;

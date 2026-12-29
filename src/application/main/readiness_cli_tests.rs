@@ -577,7 +577,7 @@ fn status_reads_stored_rows_written_by_a_later_build() {
         r#"{"outcome":"some_future_outcome","lastSuccessMs":7}"#,
     );
     let report = status(temporary.path(), &config, NOW_MS);
-    // The Mac app reads this exact word: HubHistoryFreshness.Outcome.
+    // Readers of the report match this exact word.
     assert_eq!(report["historyFreshness"]["outcome"], "unknown");
     assert_eq!(report["historyFreshness"]["lastSuccessMs"], 7);
     assert_eq!(report["historyFreshness"]["stale"], true);
@@ -1151,7 +1151,7 @@ async fn cadence_serve_wait_hands_over_cursor_before_server_start() {
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let collector_store = store.clone();
     let collector_config = config.clone();
-    let supervisor = tokio::spawn(crate::run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(crate::run_serve_supervisor(
         true,
         move |ready, shutdown| async move {
             tesatlas_hub::collector::run_supervised_for_admitted_user(
@@ -1175,7 +1175,7 @@ async fn cadence_serve_wait_hands_over_cursor_before_server_start() {
         },
         async move {
             let _ = stop_rx.await;
-            crate::MacServeControl::Shutdown
+            crate::ServeControl::Shutdown
         },
     ));
     let handed = tokio::time::timeout(Duration::from_secs(20), cursor_rx)
@@ -1348,7 +1348,7 @@ async fn cadence_observe_refuses_before_handoff_and_cannot_finish_as_a_wait() {
             admission,
             async {
                 tokio::time::sleep(Duration::from_secs(600)).await;
-                crate::MacServeControl::Shutdown
+                crate::ServeControl::Shutdown
             },
         ),
     )

@@ -43,8 +43,7 @@ pub const TEARDOWN_RESERVE: Duration = Duration::from_secs(10);
 pub const TOKEN_EXCHANGE_STOP_WAIT: Duration = Duration::from_secs(65);
 
 /// The least time a service manager must leave between its stop signal and its
-/// kill. `compose.yaml`, the systemd unit and the launchd job each set theirs to
-/// at least this.
+/// kill. `compose.yaml` and the systemd unit each set theirs to at least this.
 pub const SERVICE_STOP_ALLOWANCE: Duration = Duration::from_secs(90);
 
 const _: () = assert!(

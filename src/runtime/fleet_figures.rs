@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! `setup-fleet figures` (M09-T21, DEC-225): the Fleet figures in effect, as the
-//! service states them, for the Mac app's consent page.
+//! service states them, for the owner to read before consenting.
 //!
 //! The configuration is read through the service's own loader, so every valid
 //! spelling of a setting gives the figure the running service uses, and the
@@ -14,8 +14,8 @@
 //! is set up (M09-T21 repair, R2), so its two streams carry exactly the
 //! contract's lines: on success one JSON line on standard output and nothing on
 //! standard error; on a refusal only the bare `<code>: <text>` line on standard
-//! error, which is the form the contract (interface section 12) and the Mac
-//! app's refusal reader use.
+//! error, which is the form the contract (interface section 12)
+//! uses.
 
 use std::io::Write;
 use std::path::Path;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Start's `preflight`: would the service start, and would it collect. The
+//! `preflight`: would the service start, and would it collect. The
 //! check reads the data folder and the catalogue only, so it is compiled on
 //! every Unix platform; the parts that are the macOS serve admission's own
 //! rules stay behind `cfg(target_os = "macos")` (M08-T25-LINUX).
@@ -319,10 +319,7 @@ pub fn history_lan_certificate_names(
         .map_err(|_| refused())
 }
 
-/// The command-line `preflight` (not `--history-only`), whole: the check the Mac
-/// app's Start runs before it starts the service, with a 30-second limit; the
-/// app's diagnostics report shows it, and the imported-history sign-in requires
-/// its `awaiting_sign_in` answer. The answer is the JSON line `preflight` prints;
+/// The command-line `preflight` (not `--history-only`), whole. The answer is the JSON line `preflight` prints;
 /// a refusal is the error it reports.
 ///
 /// It answers one question: would the service start, and would it collect
@@ -337,12 +334,12 @@ pub fn history_lan_certificate_names(
 /// rows, decided as the `doctor` decides
 /// ([`crate::diagnostics::selected_credential_decision`]). No `PRAGMA
 /// quick_check` runs and no pack is opened. Damage that only those find is the
-/// `doctor`'s, the app's diagnostics report's (it runs `doctor`), backup's,
+/// `doctor`'s, backup's,
 /// restore's and repair's to report.
 ///
 /// Platforms. Everything above is the same reads on every Unix platform. The
 /// idle answer and the `awaiting_sign_in` answer are the macOS production serve
-/// admission's two rules (`preflight_hub_for_serve` in the LaunchAgent module);
+/// admission's two rules (`preflight_hub_for_serve` in `mac_serve_admission`);
 /// a serve on another platform applies neither, so there `preflight` leaves
 /// both out, never answers `idle` or `awaiting_sign_in`, and checks every Hub
 /// as a configured one, as the verb did before M08-T25. The unfinished Fleet
@@ -386,7 +383,7 @@ fn start_checks(config: &crate::config::HubConfig) -> Result<serde_json::Value, 
     // store is neither opened nor created here, and the serve admission
     // applies the same rule. Anything else is checked below.
     #[cfg(target_os = "macos")]
-    if super::macos_launch_agent::hub_is_never_configured(config)? {
+    if super::mac_serve_admission::hub_is_never_configured(config)? {
         return Ok(serde_json::json!({
             "status": "ready",
             "state": "idle",
@@ -399,7 +396,7 @@ fn start_checks(config: &crate::config::HubConfig) -> Result<serde_json::Value, 
     // sign-in, the serve admission's same rule (M09-T16, B2). The clock is read
     // where the whole-store check read it, with the same refusal.
     #[cfg(target_os = "macos")]
-    if super::macos_launch_agent::awaits_owner_sign_in(config, || preflight_clock_ms().map(drop))? {
+    if super::mac_serve_admission::awaits_owner_sign_in(config, || preflight_clock_ms().map(drop))? {
         start_folders_usable(&config.data_dir)?;
         return Ok(serde_json::json!({
             "status": "ready",
@@ -414,9 +411,9 @@ fn start_checks(config: &crate::config::HubConfig) -> Result<serde_json::Value, 
     // M08-T22). The clock is read once that state is found, with the full
     // check's refusal; a Fleet Hub that is not waiting reads it below.
     #[cfg(target_os = "macos")]
-    if let Some(pending) = super::macos_launch_agent::awaits_fleet_setup(
+    if let Some(pending) = super::mac_serve_admission::awaits_fleet_setup(
         config,
-        super::macos_launch_agent::AdmissionStoreCheck::Bounded,
+        super::mac_serve_admission::AdmissionStoreCheck::Bounded,
     )? {
         preflight_clock_ms()?;
         start_folders_usable(&config.data_dir)?;

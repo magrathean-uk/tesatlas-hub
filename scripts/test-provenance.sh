@@ -189,11 +189,8 @@ if python3 "$VERIFY" --repo "$TMP/undocumented" >"$TMP/undocumented.out" 2>&1; t
 fi
 grep -Fq 'must document exactly:' "$TMP/undocumented.out"
 
-for source_root in \
-    "$ROOT/src" "$ROOT/tests" \
-    "$ROOT/macos/TesatlasHubApp/TesatlasHubApp" \
-    "$ROOT/macos/TesatlasHubApp/TesatlasHubAppTests"; do
-    find "$source_root" -type f \( -name '*.rs' -o -name '*.swift' \) -print |
+for source_root in "$ROOT/src" "$ROOT/tests"; do
+    find "$source_root" -type f -name '*.rs' -print |
         while IFS= read -r source_file; do
             grep -Eq '^// SPDX-License-Identifier: (AGPL-3.0-only|MIT)$' "$source_file" || {
                 echo "provenance test: missing or invalid source SPDX identifier: $source_file" >&2

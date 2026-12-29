@@ -9,13 +9,10 @@ pub mod hub_user_process;
 #[cfg(target_os = "linux")]
 pub mod linux_systemd;
 #[cfg(target_os = "macos")]
-pub mod macos_launch_agent;
+pub mod mac_serve_admission;
 pub mod name_migration;
 #[cfg(unix)]
 pub(crate) mod private_directory;
-pub mod service_coordination;
-#[cfg(unix)]
-pub mod installed_service;
 #[cfg(unix)]
 pub mod start_preflight;
 #[cfg(unix)]

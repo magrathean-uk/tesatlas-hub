@@ -83,7 +83,7 @@ fn migration_stop_confirmed(answer: &str) -> bool {
 fn macos_migration_start_request() -> serde_json::Value {
     serde_json::json!({
         "serviceStartRequested": true,
-        "next": "open Tesatlas Hub.app and choose Start Hub",
+        "next": "run tesatlas-hub serve with the same configuration",
     })
 }
 

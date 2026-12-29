@@ -1503,7 +1503,7 @@ fn measure_space_needs(
 }
 
 /// The three space needs a backup with `request` would have now (M06-T21),
-/// for the command line and the app to show before a run starts. It admits
+/// for the command line to show before a run starts. It admits
 /// the destination and the scratch folder as a run does, and writes nothing.
 pub fn encrypted_backup_space_needs(
     store: &HubStore,

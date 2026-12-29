@@ -248,8 +248,7 @@ pub enum OperatorRequest {
     BackupResult {
         request_id: uuid::Uuid,
     },
-    /// Reads the backup schedule's state (M06-T04): read-only, for the Mac
-    /// app's Backups section. It names no path and no password.
+    /// Reads the backup schedule's state (M06-T04): read-only. It names no path and no password.
     BackupStatus,
     /// Check now (M03-T28b): one broken-drive repair pass for the vehicle,
     /// as a job. The vehicle is a UUID; no value or coordinate travels.
@@ -491,7 +490,7 @@ fn process_executable(pid: i32) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// The same file, or a copy with the same bytes (the app may carry its own).
+/// The same file, or a copy with the same bytes.
 fn same_executable(left: &Path, right: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::metadata(left), std::fs::metadata(right)) else {
         return false;

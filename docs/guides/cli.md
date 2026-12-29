@@ -15,8 +15,8 @@ package adds the binary to `PATH`. Use the installed platform form:
 | Platform | Data/config commands | Service commands |
 |---|---|---|
 | Debian package | `runuser -u tesatlas -- /usr/bin/tesatlas-hub` | `sudo /usr/bin/tesatlas-hub` |
-| macOS app | `"/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"` as the signed-in user; use `~/Applications` if installed there | Start, Stop and Restart in the app |
-| Source checkout | `./target/release/tesatlas-hub` | Depends on the operator's supervisor |
+| Docker Compose | `docker compose exec hub tesatlas-hub --config /etc/tesatlas-hub/config.toml` while the service runs, `docker compose run --rm hub --config /etc/tesatlas-hub/config.toml` while it is stopped. For the history-only Hub add `--profile history` after `docker compose` and name the service `hub-history` | `docker compose` |
+| Source checkout, also on a Mac | `./target/release/tesatlas-hub` | Depends on the operator's supervisor |
 
 Pass `--config ABSOLUTE_PATH` before or after the command. Commands that need
 credentials accept private files or bounded standard input; secrets must never
@@ -31,7 +31,7 @@ appear in process arguments.
 | `setup` | Forward a Legacy authorisation code, PKCE verifier and redirect URI to the running service as bounded JSON on standard input. Token files are refused. `setup begin` and `setup complete` do the Legacy sign-in without that material, on a server without a screen. |
 | `setup-fleet` | Set up Fleet polling with your own application. See `setup-fleet --help` for registration, sign-in, discovery and activation. |
 | `configure-fleet-telemetry` | Always refused. This release supports Fleet polling only. |
-| `lan-tls` | Make the TLS identity that phones pair with. `--host NAME.local` is for a Mac Hub set up with the owner sign-in and refuses a history-only Hub. `--listen-ip IPV4` is for a history-only Hub and, on Linux, also for a Hub that records; see [Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub). The Mac app runs the right one for you. |
+| `lan-tls` | Make the TLS identity that phones pair with. `--host NAME.local` is for a Mac Hub set up with the owner sign-in and refuses a history-only Hub. `--listen-ip IPV4` is for a history-only Hub and, on Linux, also for a Hub that records; see [Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub). |
 | `serve` | Run the HTTP service in the foreground. |
 | `service status\|start\|stop\|restart` | Control the installed Linux service; Linux only. |
 
@@ -48,17 +48,16 @@ and `--all-vehicles` as `setup` does and prints the same report, with
 collection window in the default mode. See
 [Sign in again on a server without a screen](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen).
 
-On macOS, `control sign-out` disables the per-user agent, stops Hub and removes
-the persisted Tesla account credentials. It stays stopped across logins until
-**Start Hub** in the app enables it again. After a take-over its answer also
-says whether the source application's copy of the login may be spent; see
+`control sign-out` removes the persisted Tesla account credentials. After a
+take-over its answer also says whether the source application's copy of the
+login may be spent; see
 [Going back to a history-only Hub](../releases/migration.md#going-back-to-a-history-only-hub).
 
-On macOS, `control rotate-credential-key` stops a running Hub, rotates the key and
-starts the Hub again, also when the rotation fails; its answer names the service
-`started` or `stopped`. On Linux, stop the service first, then run
+On Linux, stop the service first, then run
 `control sign-out` or `control rotate-credential-key` as the service's own account.
-Any other account, root included, is refused before anything is stopped.
+Any other account, root included, is refused before anything is stopped. On
+macOS there is no service for these commands to stop: stop a running Hub first,
+because its lock on the data folder refuses them.
 
 ## Health and maintenance
 
@@ -393,9 +392,7 @@ one use `--no-qr` and paste the link. Piped or redirected output, and `--json`,
 stay exactly as before unless you add `--qr`. `--qr` conflicts with `--no-qr`
 and with `--json`. Like the link, the QR is a secret: it grants one pairing
 until it is used or expires, so do not screenshot, record or share the terminal
-while it is showing. The Mac Hub app shows the same QR beside the link in
-Service details and removes it when the invitation is claimed, expires, or the
-panel is closed.
+while it is showing.
 
 Use `control pair --vehicle` to scope an invitation. The pairing command
 refuses the control-level `--vehicle-id` flag. The terminal output names the scope (names

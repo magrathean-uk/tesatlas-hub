@@ -5,6 +5,15 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ## Unreleased
 
+### Retired parts
+
+- The native macOS app, the Home Assistant package and the programme documents
+  are retired. Commit `ab14455d` is the last one that contains them. A Mac runs
+  the Hub in Docker. The hidden commands that only the app used are gone:
+  `serve-preflight`, `backup-config-check`, `serving-check` and `migrate-names`.
+  The HTTP API, the protocol profiles and the TypeScript client are unchanged.
+  See [The native Mac app is retired](../guides/install-macos.md).
+
 ### Toolchain and dependencies
 
 - The full gate now counts each Rust test once when a test runs itself again
@@ -13,11 +22,6 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   Clippy warning and keeps the same clean-up after a failed write.
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
-- The Home Assistant integration is now tested against Home Assistant 2026.12.3
-  with the official `pytest-homeassistant` plugin, and its Compose example pins
-  that version. The minimum version is still 2026.8.3 and is still tested.
-  The local checks use separate environments so the two versions load their
-  own pytest plugins.
 - The source manifest test now compares different file modes even when new
   files are private by default.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
@@ -30,31 +34,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The repository name check now waits for a match before aligning normalised
   Unicode text with the original. It still searches both raw and decoded text.
 
-### Mac app tests
-
-- The full Mac app test script now runs the tests in US English, as the focused
-  script does. Twelve tests also read the wording they expect from the app's
-  strings, so they pass on a Mac set to British English. The app is unchanged.
-- The tests now build in Swift language mode 6, as the app does, so the compiler
-  checks them for data races too.
-- The Mac app now passes the selected view to accessibility announcements and
-  decodes system buffers up to the first zero byte. A test captures the alert
-  instead of closing a modal window from a background thread.
-
 ### Packaging
 
 - `scripts/build-deb.sh` now stops when it is interrupted. Before, a signal at
   the wrong moment could still give a package that had the service unit but no
   Hub program. A package already at the output path now stays as it was until
   the new one is complete.
-
-### Mac app text
-
-- In Bengali, Catalan, Croatian and Hindi, 314 of the app's texts no longer start
-  with a row number and a bar, such as `77|` on the history heading at first run.
-  The translations themselves are unchanged.
-- The Mac tests check that every language shows the required recorder
-  version in all eight setup messages.
 
 ### Data, sign-in and service
 
@@ -417,10 +402,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - A fault in the address lookup, a taken command-socket path or another job that holds
   the publication gate no longer stops or delays recording. A frame met by a busy
   database while its stream stops is kept in always-on recording.
-- On macOS, `control rotate-credential-key` no longer leaves the Hub switched off: it
-  starts the Hub again, also when the rotation fails. On Linux, it and
-  `control sign-out` refuse a wrong account before anything is stopped. The answer has
-  `scrubPending` when data sealed under the old key is still in the write-ahead log.
+- On Linux, `control rotate-credential-key` and `control sign-out` refuse a wrong
+  account before anything is stopped. The answer of a rotation has `scrubPending`
+  when data sealed under the old key is still in the write-ahead log.
 - Setting the clock back no longer blocks collection, hides later drives or revives an
   expired pairing invitation.
 - A collection-window or issuer ledger whose last line a full disk or a power loss cut
@@ -428,8 +412,6 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - An interrupted first start no longer leaves an empty local API token that blocks
   every later start. A signing key that is missing beside an unreadable catalogue
   waits for recovery instead of being replaced by a new one.
-- On a Mac, a Hub that an update, full diagnostics or a change of address lookup
-  stopped is started again after a crash of the app or a failed restart.
 - A Hub that starts right after another one stopped is no longer refused as already
   running while a helper process of the first one is just starting.
 - Signing in again works when the credential key file is damaged: the Hub keeps the
@@ -446,18 +428,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   and not sent.
 - `setup-fleet activate` on Linux checks the sign-in and the car. When the service may
   not change its configuration file, it names the line to add.
-- A history-only Hub on a Mac can pair a phone. **Pair a phone…** picks a private IPv4
-  address of the Mac and runs `lan-tls --listen-ip`, so give the Mac a fixed address.
-  `lan-tls --host` stays for a Hub set up with the owner sign-in.
+- A history-only Hub can pair a phone: `lan-tls --listen-ip` serves one private IPv4
+  address, so give the host a fixed address. `lan-tls --host` stays for a Hub set up
+  with the owner sign-in.
 - The first history refresh after the upgrade rebuilds the whole imported history
   once, because the import rules changed. Allow space for it; the earlier history
   stays readable meanwhile.
-- Home Assistant: there is a **Last telemetry** time now. The **Telemetry age** sensor
-  stays where you had it and is off in a new installation, because it writes a new
-  state at every poll. Disable it once no automation or dashboard uses it.
-- Home Assistant: removing the integration or pairing it again now revokes the device
-  that is no longer used. If the Hub cannot confirm it, the log says so; use
-  `control revoke-device` on the Hub.
 - The Hub no longer keeps the private half of its Fleet key. It removes one that an
   earlier version kept when you next save the public key, register or sign out; an
   earlier Hub then reports `fleet_partner_key_invalid`.
@@ -503,7 +479,6 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   a read of the car can bring this forward.
 - The cap does not apply to the list: under a cap of 0, lists go on until a charged read
   is refused.
-- The Mac app's Fleet pages, switched off in this release, state the new figures.
 
 - The log has one line when a charge starts and one when it ends, with the rule that
   did it, the car's charging state, the kind of reading, the power and the seconds since
@@ -552,9 +527,7 @@ With the direct owner sign-in and always-on recording on Linux:
 - When a drive ends at a position shared with a charge, the Hub rebuilds
   the history if the live update cannot include that position. The open
   charge stays out of the published history.
-- Mac setup recognises a stable recorder version with a hyphen in the build
-  label, such as `4.6.0+build-12`. The database checks still apply.
-- History import and Mac setup now require the [recorder 4.6.0
+- History import now requires the [recorder 4.6.0
   schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
   The Hub can still verify history it published from earlier supported releases.
   The new battery capacity setting participates in refresh checks and stays
@@ -644,40 +617,6 @@ With the direct owner sign-in and always-on recording on Linux:
 - A failed or cancelled `backup` names the unfinished files that stay. Removing an old
   backup no longer reads every kept one again.
 
-### Mac app
-
-- The Mac app no longer builds hidden buttons and labels each time it creates
-  a vehicle card. The card still shows the same information and selector.
-- When a toolbar section has focus, the left and right arrow keys move between
-  sections. The app tells VoiceOver which tab is selected. Tooltips and spoken
-  help keep their translated wording after a refresh.
-- The Mac app now records a history import that stops for lack of free space
-  as `disk_space` when the Hub reports the reason before the disk is full.
-- Appearance offers System, Light and Dark. Logs open at the newest service entries and
-  can be searched, the Activity and Settings pages scroll, and diagnostics counts only
-  real checks.
-- The version warning asks the running service, and the Hub checks a changed
-  configuration before the app saves it. The app and its service are signed with the
-  hardened runtime, which keeps other programs' code out of the service that reads the
-  backup password.
-- After sign-in, the app shows the number of configured cars in the selected
-  language and formats the number for the current region.
-- The app no longer contains the Fleet command proxy and the telemetry receiver, which
-  the Hub could not start. Building it no longer needs a Go toolchain.
-- The Mac app builds without the warning about a redundant service file check.
-- If a later version stored a history refresh result that this Hub does not know,
-  Overview keeps the four history dates and shows a warning. It hid the dates before
-  and could show that all was well.
-- In British English, the app now announces that the Hub has started, stopped or
-  restarted, not that it is about to. In British, Australian and Indian English, the
-  privacy notes say that only known credentials, identifiers and sensitive values are
-  redacted, and the vehicle controls message names the Tesla Fleet API, as the English
-  text does.
-- When the app moves a Hub from its earlier name and the running service takes more than
-  five minutes to stop, Try Again now starts the Hub under its new name. Before, a stop
-  that finished after the wait could leave the Hub off with no message. A service that you
-  stopped with Stop Hub in the meantime stays stopped.
-
 ### API, clients and Docker
 
 - `POST /v1/internal/fleet-telemetry` is gone. The Hub refuses a telemetry receiver in
@@ -699,25 +638,22 @@ With the direct owner sign-in and always-on recording on Linux:
 - Migration takes over the source application's Tesla login after importing
   history, which sets up the selected car. With no car, `take-over-source-token`
   refuses with `history_import_required` and asks for the import first.
-  The app discovers already stopped deployments. Stop the application containers,
-  disconnect dashboards and other database clients, disable automatic restart
-  and keep the source stopped; leave PostgreSQL running. Paste the encryption
-  key once; Hub discards it and stores the validated pair encrypted as
-  `source_token`, with Hub as its only refresher.
+  Stop the application containers, disconnect dashboards and other database
+  clients, disable automatic restart and keep the source stopped; leave
+  PostgreSQL running. Hub does not keep the encryption key and stores the
+  validated pair encrypted as `source_token`, with Hub as its only refresher.
   Take-over is read-only and sends nothing to Tesla. Repeating it for the same
   login reports `already_taken_over` and writes nothing; a different login in
-  the slot is refused. First refresh waits for a collection window. The app
+  the slot is refused. First refresh waits for a collection window. The Hub
   distinguishes an untouched login (`none_sent`), a refresh in progress
   (`attempt_recorded`, keep the source stopped until the outcome is known), a
   completed refresh (`completed`, Hub holds the login and the source copy no
   longer works) and a required new sign-in (`sign_in_required`). Only the first
   state permits returning to the source's stored login after signing out in
-  Hub; the others need a new source sign-in. After an app restart or a dropped
-  connection, take-over resumes without re-importing; reconnect repeats the
-  stop check and asks for a server sign-in password again without keeping it.
-  If take-over fails or is declined, **Sign in with Tesla Instead** starts Hub
+  Hub; the others need a new source sign-in. After an interrupted take-over, run
+  it again without importing again. If take-over fails or is declined, Hub runs
   with collection off, awaiting ordinary sign-in, then collects inside an open
-  window without a restart. The [migration guide](migration.md) covers recovery
+  window. The [migration guide](migration.md) covers recovery
   and returning to the source application. History-only imports remain
   credential-free.
 
@@ -754,7 +690,7 @@ With the direct owner sign-in and always-on recording on Linux:
   eligible collector publishes it when it starts serving and keeps checking while it
   serves, one bounded step at a time.
 - Separated service readiness from collection attention. `/readyz` keeps its published
-  bodies and six reasons; status, doctor and the Mac app show the one condition you can
+  bodies and six reasons; status and doctor show the one condition you can
   fix, including a usable sign-in that must be renewed, an unknown Fleet token refresh and
   a broken collector cadence.
 - Loading a configuration no longer refuses a collector cadence that breaks a rule. An
@@ -794,8 +730,7 @@ With the direct owner sign-in and always-on recording on Linux:
 - Removed the `write-back charge-cost` command. Hub never writes to the source
   database; migration stays read-only.
 - Address lookup is off in every build until you turn it on, and there is no default
-  provider: `enabled = true` in `[geocoder]` without an `endpoint` is refused. The Mac
-  app offers the public OpenStreetMap Nominatim service. Requests start at most once every 15 seconds to the public host and at most once a
+  provider: `enabled = true` in `[geocoder]` without an `endpoint` is refused. Requests start at most once every 15 seconds to the public host and at most once a
   second to any other endpoint, also across restarts. After a 403 or 429 the Hub
   pauses lookups to that endpoint for 1 minute, doubling per refusal up to 24 hours
   (longer when `Retry-After` asks, at most 24 hours), keeps the pause across restarts,

@@ -24,31 +24,6 @@ pub fn install_default_provider() {
     });
 }
 
-/// A client configuration for the Hub's own readiness probes that trusts exactly
-/// one certificate: the first (end-entity) certificate of the configured listener
-/// PEM, compared byte for byte, valid for the requested host name, with the
-/// handshake signature checked by the Hub's provider. No other certificate is
-/// trusted, so a listener that presents anything else is refused. Unlike a
-/// root-store client it also admits the configured certificate when an older
-/// `lan-tls` made it as a CA-style self-signed certificate (basicConstraints
-/// CA:TRUE), which the WebPKI path refuses as `CaUsedAsEndEntity`.
-pub fn pinned_listener_client_config(
-    certificate_pem: &[u8],
-) -> std::io::Result<rustls::ClientConfig> {
-    let pinned = first_pem_certificate(certificate_pem)?;
-    let provider = std::sync::Arc::new(provider());
-    let verifier = PinnedCertificateVerifier {
-        pinned,
-        algorithms: provider.signature_verification_algorithms,
-    };
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(std::io::Error::other)?
-        .dangerous()
-        .with_custom_certificate_verifier(std::sync::Arc::new(verifier))
-        .with_no_client_auth())
-}
-
 /// True when the first certificate of `certificate_pem` carries basicConstraints
 /// with `cA` set: a LAN certificate an older `lan-tls` made. False for a leaf, an
 /// unreadable PEM or a certificate without the extension.
@@ -63,28 +38,6 @@ pub fn listener_certificate_validity(certificate_pem: &[u8]) -> Option<(i64, i64
     der_certificate_validity(der.as_ref())
 }
 
-/// True when `error` (or an error it wraps, including inside nested `io::Error`
-/// values, whose `source` skips the wrapped error itself) is a TLS certificate
-/// refusal.
-pub fn is_certificate_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
-    let mut current = Some(error);
-    while let Some(error) = current {
-        if matches!(
-            error.downcast_ref::<rustls::Error>(),
-            Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented)
-        ) {
-            return true;
-        }
-        current = match error.downcast_ref::<std::io::Error>() {
-            Some(io) => io
-                .get_ref()
-                .map(|inner| inner as &(dyn std::error::Error + 'static)),
-            None => error.source(),
-        };
-    }
-    false
-}
-
 fn first_pem_certificate(
     certificate_pem: &[u8],
 ) -> std::io::Result<rustls::pki_types::CertificateDer<'static>> {
@@ -93,64 +46,6 @@ fn first_pem_certificate(
         .next()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no certificate"))?
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-}
-
-#[derive(Debug)]
-struct PinnedCertificateVerifier {
-    pinned: rustls::pki_types::CertificateDer<'static>,
-    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
-}
-
-impl rustls::client::danger::ServerCertVerifier for PinnedCertificateVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if end_entity.as_ref() != self.pinned.as_ref() {
-            return Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::UnknownIssuer,
-            ));
-        }
-        let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
-        rustls::client::verify_server_name(&parsed, server_name)?;
-        // Pinning replaces chain building, not the validity period.
-        let (not_before, not_after) = der_certificate_validity(end_entity.as_ref())
-            .ok_or(rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
-        let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
-        if now < not_before {
-            return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidYet));
-        }
-        if now > not_after {
-            return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::Expired));
-        }
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.algorithms.supported_schemes()
-    }
 }
 
 /// One DER element: its tag, its contents and what follows it.
@@ -291,48 +186,25 @@ mod tests {
         assert!(!listener_certificate_is_ca(b"not a certificate"));
     }
 
-    fn verify_at(
-        params: rcgen::CertificateParams,
-        now: rustls::pki_types::UnixTime,
-    ) -> Result<(), rustls::Error> {
-        use rustls::client::danger::ServerCertVerifier as _;
-        let key = rcgen::KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        let verifier = super::PinnedCertificateVerifier {
-            pinned: der.clone(),
-            algorithms: super::provider().signature_verification_algorithms,
-        };
-        let name = rustls::pki_types::ServerName::try_from("hub.test.local").unwrap();
-        verifier.verify_server_cert(&der, &[], &name, &[], now).map(|_| ())
-    }
-
     #[test]
-    fn the_pinned_certificate_must_be_inside_its_validity_period() {
+    fn the_listener_certificate_validity_is_read_from_both_time_forms() {
         let now = rustls::pki_types::UnixTime::now();
         let seconds = i64::try_from(now.as_secs()).unwrap();
-        let at = |offset: i64| time::OffsetDateTime::from_unix_timestamp(seconds + offset).unwrap();
-        let window = |not_before, not_after, is_ca| {
+        let read = |not_before: i64, not_after: i64| {
+            let at = |time| time::OffsetDateTime::from_unix_timestamp(time).unwrap();
+            let key = rcgen::KeyPair::generate().unwrap();
             let mut params =
                 rcgen::CertificateParams::new(vec!["hub.test.local".to_owned()]).unwrap();
-            params.not_before = not_before;
-            params.not_after = not_after;
-            params.is_ca = is_ca;
-            params
+            params.not_before = at(not_before);
+            params.not_after = at(not_after);
+            let pem = params.self_signed(&key).unwrap().pem();
+            super::listener_certificate_validity(pem.as_bytes())
         };
-        let ca = || rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        assert!(verify_at(window(at(-3_600), at(3_600), rcgen::IsCa::NoCa), now).is_ok());
-        assert!(verify_at(window(at(-3_600), at(3_600), ca()), now).is_ok());
-        assert_eq!(
-            verify_at(window(at(-7_200), at(-3_600), rcgen::IsCa::NoCa), now),
-            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::Expired))
-        );
-        assert_eq!(
-            verify_at(window(at(3_600), at(7_200), ca()), now),
-            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidYet))
-        );
+        let (start, end) = (seconds - 3_600, seconds + 3_600);
+        assert_eq!(read(start, end), Some((start, end)));
         // GeneralizedTime (2050 and later) and UTCTime both decode.
-        let far = time::OffsetDateTime::from_unix_timestamp(2_556_143_999).unwrap();
-        assert!(verify_at(window(at(-3_600), far, rcgen::IsCa::NoCa), now).is_ok());
+        assert_eq!(read(start, 2_556_143_999), Some((start, 2_556_143_999)));
+        assert_eq!(super::listener_certificate_validity(b"not a certificate"), None);
         assert_eq!(
             super::der_time(0x17, b"491231235959Z"),
             Some(2_524_607_999)

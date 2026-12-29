@@ -1,25 +1,24 @@
 # Tesatlas Hub documentation
 
-Tesatlas Hub gives an Apple-silicon Mac a read-only history copy for one
-car. The existing recorder keeps collecting while the Mac is offline.
+Tesatlas Hub keeps a read-only history copy for one car, on Debian or in Docker.
+The existing recorder keeps collecting while the Hub is stopped.
 
 Created by György Bolyki. Published and maintained by MAGRATHEAN UK LTD.
 
 ## First installation
 
-1. [Prepare the reader and install the Mac app](guides/getting-started.md).
-   The guide lists the supported source schema and the Mac requirements.
-2. [Check an encrypted recovery copy](operations/backup-and-recovery.md#mac-history-recovery).
-3. [Keep the previous bundle, configuration and backup when upgrading](releases/upgrade.md#mac-history-only-bundle).
+1. [Prepare the reader and choose an install route](guides/getting-started.md).
+   The guide lists the supported source schema.
+2. [Make and check an encrypted recovery copy](operations/backup-and-recovery.md#create-and-verify-a-data-backup).
+3. [Keep the previous package or image, configuration and backup when upgrading](releases/upgrade.md).
 
 ## Developer builds and earlier installations
 
 Use [Build from source](guides/build-from-source.md) for local builds.
-The Mac app builder uses the maintained workspace.
 
 | Task | Guide |
 |---|---|
-| Install and use a source-built Mac app | [Mac setup and everyday use](guides/install-macos.md) |
+| Move on from the retired Mac app | [The native Mac app is retired](guides/install-macos.md) |
 | Install the Debian package | [Install on Debian](guides/install-debian.md) |
 | Run a source-built Docker service | [Docker installation](guides/install-docker.md) |
 | Configure collection, TLS, geocoding, or terrain | [Configuration](guides/configuration.md) |

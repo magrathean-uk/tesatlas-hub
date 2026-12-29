@@ -6,14 +6,6 @@
       "sha256": "a78bccd494b968cb26950969b7d760eab5a8dbc90c84a56a6c84560d8a395e90"
     },
     {
-      "path": "docs/assets/hub-dashboard.png",
-      "sha256": "cb7b2208edea15f1ef6eecb4de4eb6b1863d9cbfca6828e3154035823f37c850"
-    },
-    {
-      "path": "docs/assets/hub-migration.png",
-      "sha256": "d2596355d35e9765012191524a4fd201ef5962cdf2fab0d1d93a8a3938121622"
-    },
-    {
       "path": "docs/assets/tesatlas-hub-icon.png",
       "sha256": "899bd02bc616b636a1e728b362eb26e5af6e13ec55bcf07c07f39d3c32de55a2"
     },
@@ -58,50 +50,6 @@
     {
       "path": "fixtures/g2-4/m1/store-f.sqlite.zst",
       "sha256": "20f5caed077775716b4a3e61d4f4359c1bd6eda132d65413d286eb672008f86f"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_128x128.png",
-      "sha256": "739e885b0dc03b034b10082819498314a4bc093ad7181fee4e6227a67772f2d1"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_128x128@2x.png",
-      "sha256": "e176b28ae6d99d3716965131baa923625abf7259933b01b40c4494e88b2723fc"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_16x16.png",
-      "sha256": "36e46265ccfc5ad35492b6d5e7138ba0727cf774c4d9725ebe4859769e186c6b"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_16x16@2x.png",
-      "sha256": "54d7817a22f748905d18c483a60b946657a45ce39388d5feffda3e6aada2faf8"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_256x256.png",
-      "sha256": "e176b28ae6d99d3716965131baa923625abf7259933b01b40c4494e88b2723fc"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_256x256@2x.png",
-      "sha256": "c91b1c9d47791be8835b2fea2dc256c2836372fd0f7c2d73b3e46c9f3fb76225"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_32x32.png",
-      "sha256": "865087d971b007ed8b2b06b9501d4469b96f7d71a3f1569eea035693e0fb0413"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_32x32@2x.png",
-      "sha256": "8cc264a60c3e2481d3e57350fb8cd7861eac65ebc2b7fa35ce7df6093ee3857a"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_512x512.png",
-      "sha256": "c91b1c9d47791be8835b2fea2dc256c2836372fd0f7c2d73b3e46c9f3fb76225"
-    },
-    {
-      "path": "macos/TesatlasHubApp/Artwork/AppIcon.iconset/icon_512x512@2x.png",
-      "sha256": "86cd25d8b8f87839aade7f3acbdabc416272634dbfd58f5f7b7cd26b31d72d5d"
-    },
-    {
-      "path": "macos/TesatlasHubApp/TesatlasHubApp/Resources/AppIcon.icns",
-      "sha256": "fda5f0d9a7fd2d81ef0afd1ef5a2d757e19237ac3ad37b6089f81479bf6ebe6a"
     },
     {
       "path": "protocol/profiles/hub-http-v1/1.2.0/SHA256SUMS",

@@ -1,6 +1,6 @@
 # Error reporting (opt-in)
 
-The Hub sends nothing to anyone by default. A stock build, the Debian package, the container image and the Mac app contain no reporting client.
+The Hub sends nothing to anyone by default. A stock build, the Debian package and the container image contain no reporting client.
 
 For your own diagnostics you can build the Hub with the `sentry` cargo feature and point it at a Sentry project you own:
 
@@ -18,7 +18,7 @@ A build with the feature says once at the start of `serve` whether reporting wor
 - Errors and panics (all of them, no sampling). No traces, spans or performance data.
 - Cron Monitor check-ins: `history-refresh` (each full comparison, expected every `integrity_sweep_minutes`, 6 hours by default) and `hub-heartbeat` (every 5 minutes while the Hub is serving). A missed `hub-heartbeat` is the signal an uptime monitor can alert on.
 
-The TypeScript SDK and the Home Assistant integration contain no reporting code and send nothing.
+The TypeScript SDK contains no reporting code and sends nothing.
 
 ## What is removed first
 

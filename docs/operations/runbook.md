@@ -15,7 +15,7 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 `status` is a bounded summary for you, not for publication. It leaves out place
 labels, credentials and Tesla's ID of the car, but it shows the name you gave the
 car (`displayName`), its `vehicleId` and `sourceCarId`, and the path of the
-database, which on a Mac contains your account name. The `doctor` report shows
+database, which can contain your account name. The `doctor` report shows
 these too, with Tesla's ID (`teslaEid`) and any configured host name. Before you
 share either output, remove those fields, every path, every host name and the
 address in `tlsCertificateWarning`.
@@ -176,10 +176,6 @@ Also inspect the Debian supervisor:
 sudo systemctl status tesatlas-hub.service --no-pager
 sudo journalctl -u tesatlas-hub -n 200 --no-pager
 ```
-
-On macOS, press **Command-L** for the bounded combined log and diagnostics view.
-CLI use must run as the signed-in user with the absolute app-embedded binary path;
-see [CLI reference](../guides/cli.md#platform-invocation).
 
 ### Accepted car lists with the legacy sign-in
 
@@ -441,11 +437,6 @@ sudo /usr/bin/tesatlas-hub service stop
 sudo /usr/bin/tesatlas-hub service restart
 ```
 
-On macOS, use **Start Hub**, **Stop Hub** and **Restart Hub** in the app. Stop
-persists across logins until Start Hub enables the agent again. Data commands
-use the app-embedded binary as the signed-in user; see
-[CLI reference](../guides/cli.md#platform-invocation).
-
 An intentional stop is a stable stopped state. It stops new collection, closes
 Tesla streaming, stops the HTTP listener, and waits only for the bounded
 shutdown grace period. If a token exchange with Tesla is running, the stop waits
@@ -454,12 +445,9 @@ The service definitions allow at least 90 seconds; do not end the process by han
 before that.
 It does not delete history.
 
-`control sign-out` stops the service and leaves it stopped.
-`control rotate-credential-key` needs it stopped only for a moment: on macOS the
-command stops a running Hub, rotates the key and starts it again, also when the
-rotation fails. Its answer names the service `started`, or `stopped` when it was
-not running before. When the start fails, the error says that the Hub is not
-running: use **Start Hub**.
+`control sign-out` and `control rotate-credential-key` need the Hub stopped.
+`control sign-out` leaves it stopped; a rotation needs it stopped only for a
+moment.
 
 On Debian, stop the service as an administrator, run either command as the service
 account and start the service again:
@@ -528,16 +516,6 @@ without waiting:
   from the car.
 
 ## Upgrade
-
-On macOS, close the collection window and wait for `window status` to report
-`closed`, then export recovery credentials through the running Hub. Use
-**Stop Hub** in the app, create and verify an offline data backup, then quit
-the app. Retain both recovery artefacts privately; see
-[Backup and recovery](backup-and-recovery.md). Replace
-**Tesatlas Hub.app** in `/Applications` or `~/Applications` and open the new
-copy. Run diagnostics before choosing **Start Hub**. The app replaces an older
-per-user agent after preflight; see [Upgrade and rollback](../releases/upgrade.md)
-for installer-era administrator cleanup.
 
 For a Debian package installation:
 

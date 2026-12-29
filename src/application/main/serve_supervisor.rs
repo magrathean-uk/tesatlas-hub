@@ -1,0 +1,763 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+fn retryable_immutable_diagnostic_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<StoreError>().is_some_and(|error| {
+        matches!(
+            error,
+            StoreError::PendingCatalogueWal | StoreError::CatalogueChangedDuringImmutableCheck
+        )
+    })
+}
+
+fn run_immutable_diagnostic<T>(
+    data_dir: &Path,
+    operation: impl FnMut(&HubStore) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    run_immutable_diagnostic_with(data_dir, operation, || {
+        std::thread::sleep(IMMUTABLE_DIAGNOSTIC_OPEN_DELAY);
+    })
+}
+
+fn run_immutable_diagnostic_with<T>(
+    data_dir: &Path,
+    mut operation: impl FnMut(&HubStore) -> Result<T, Box<dyn std::error::Error>>,
+    mut wait: impl FnMut(),
+) -> Result<T, Box<dyn std::error::Error>> {
+    for diagnostic_attempt in 0..IMMUTABLE_DIAGNOSTIC_ATTEMPTS {
+        let mut open_result = None;
+        for open_attempt in 0..IMMUTABLE_DIAGNOSTIC_OPEN_ATTEMPTS {
+            match HubStore::open_immutable_read_only(data_dir) {
+                Err(StoreError::PendingCatalogueWal)
+                    if open_attempt + 1 < IMMUTABLE_DIAGNOSTIC_OPEN_ATTEMPTS =>
+                {
+                    wait();
+                }
+                result => {
+                    open_result = Some(result);
+                    break;
+                }
+            }
+        }
+        let store = match open_result.expect("bounded immutable catalogue open loop completes") {
+            Ok(store) => store,
+            Err(error)
+                if matches!(
+                    error,
+                    StoreError::PendingCatalogueWal
+                        | StoreError::CatalogueChangedDuringImmutableCheck
+                ) && diagnostic_attempt + 1 < IMMUTABLE_DIAGNOSTIC_ATTEMPTS =>
+            {
+                wait();
+                continue;
+            }
+            Err(error) => return Err(Box::new(error)),
+        };
+        let result = operation(&store).and_then(|output| {
+            store.verify_immutable_snapshot_unchanged()?;
+            Ok(output)
+        });
+        match result {
+            Err(error)
+                if retryable_immutable_diagnostic_error(error.as_ref())
+                    && diagnostic_attempt + 1 < IMMUTABLE_DIAGNOSTIC_ATTEMPTS =>
+            {
+                wait();
+            }
+            result => return result,
+        }
+    }
+    unreachable!("bounded immutable diagnostic loop always returns")
+}
+
+/// A worker owned by the Unix Serve supervisor. Normal exits request
+/// shutdown and await the task; cancellation of the supervisor aborts the
+/// owned task rather than silently detaching it.
+#[cfg(unix)]
+struct ServeWorker {
+    label: &'static str,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+#[cfg(unix)]
+use tesatlas_hub::runtime::shutdown::ShutdownBudget;
+
+// The service stop shares the process's one shutdown budget (issue #38).
+// Unit tests use a short budget so a non-cooperative fake worker can prove
+// the abort path without a real wait.
+#[cfg(all(unix, not(test)))]
+fn serve_default_budget() -> std::sync::Arc<ShutdownBudget> {
+    ShutdownBudget::process()
+}
+#[cfg(all(unix, test))]
+fn serve_default_budget() -> std::sync::Arc<ShutdownBudget> {
+    std::sync::Arc::new(ShutdownBudget::new(
+        std::sync::Arc::new(tesatlas_hub::runtime::shutdown::SystemMonotonic::default()),
+        Duration::from_millis(60),
+        Duration::from_millis(10),
+    ))
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct ServeWorkerStopTimeout {
+    label: &'static str,
+    budget_ms: u128,
+}
+
+#[cfg(unix)]
+impl std::fmt::Display for ServeWorkerStopTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Hub {} worker did not stop within the {} millisecond shutdown budget",
+            self.label, self.budget_ms
+        )
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for ServeWorkerStopTimeout {}
+
+#[cfg(unix)]
+impl ServeWorker {
+    fn start<F>(label: &'static str, shutdown: tokio::sync::oneshot::Sender<()>, future: F) -> Self
+    where
+        F: Future<Output = std::io::Result<()>> + Send + 'static,
+    {
+        Self {
+            label,
+            shutdown: Some(shutdown),
+            task: tokio::spawn(future),
+        }
+    }
+
+    fn request_stop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+
+    async fn wait(&mut self) -> std::io::Result<()> {
+        let result = (&mut self.task).await;
+        self.join_result(result)
+    }
+
+    /// Requests the stop and waits only for what is left of the shared
+    /// shutdown budget; the first stop starts it.
+    async fn stop_and_wait(&mut self, budget: &ShutdownBudget) -> std::io::Result<()> {
+        self.request_stop();
+        let left = budget.remaining_for_work();
+        match tokio::time::timeout(left, &mut self.task).await {
+            Ok(result) => self.join_result(result),
+            Err(_) => {
+                self.task.abort();
+                let _ = (&mut self.task).await;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    ServeWorkerStopTimeout {
+                        label: self.label,
+                        budget_ms: budget.work_budget().as_millis(),
+                    },
+                ))
+            }
+        }
+    }
+
+    fn join_result(
+        &self,
+        result: Result<std::io::Result<()>, tokio::task::JoinError>,
+    ) -> std::io::Result<()> {
+        result.map_err(|error| {
+            std::io::Error::other(format!("Hub {} worker task failed: {error}", self.label))
+        })?
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ServeWorker {
+    fn drop(&mut self) {
+        self.request_stop();
+        self.task.abort();
+    }
+}
+
+#[cfg(unix)]
+enum ServeControl {
+    Shutdown,
+    AdmissionInvalidated(std::io::Error),
+}
+
+#[cfg(unix)]
+enum ServeActiveOutcome {
+    Server(std::io::Result<()>),
+    Collector(std::io::Result<()>),
+    Control(ServeControl),
+}
+
+#[cfg(unix)]
+fn is_serve_stop_timeout(result: &std::io::Result<()>) -> bool {
+    matches!(
+        result,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::TimedOut
+                && error
+                    .get_ref()
+                    .is_some_and(|source| source.is::<ServeWorkerStopTimeout>())
+    )
+}
+
+#[cfg(unix)]
+fn preserve_active_result_after_stop(
+    primary: std::io::Result<()>,
+    stop_result: std::io::Result<()>,
+) -> std::io::Result<()> {
+    if is_serve_stop_timeout(&stop_result) {
+        stop_result
+    } else {
+        primary.and(stop_result)
+    }
+}
+
+/// Own the Unix process's collector and listener as one cancellation-safe
+/// lifecycle.  The collector is constructed only for a positive cadence; the
+/// listener is constructed only after the collector hands over its exact
+/// cursor key. This accepts factories so ordering and exit can be tested
+/// without real network work.
+#[cfg(unix)]
+async fn run_serve_supervisor<C, S, CF, SF, Control>(
+    collector_enabled: bool,
+    collector_start: CF,
+    server_start: SF,
+    control: Control,
+) -> std::io::Result<()>
+where
+    C: Future<Output = std::io::Result<()>> + Send + 'static,
+    S: Future<Output = std::io::Result<()>> + Send + 'static,
+    CF: FnOnce(tokio::sync::oneshot::Sender<CursorKey>, tokio::sync::oneshot::Receiver<()>) -> C,
+    SF: FnOnce(Option<CursorKey>, tokio::sync::oneshot::Receiver<()>) -> S,
+    Control: Future<Output = ServeControl>,
+{
+    run_serve_supervisor_within(
+        serve_default_budget(),
+        collector_enabled,
+        collector_start,
+        server_start,
+        control,
+    )
+    .await
+}
+
+/// [`run_serve_supervisor`] on an explicit shutdown budget. Every stop
+/// below waits only for what is left of it, and both workers are stopped
+/// together, not one budget after the other.
+#[cfg(unix)]
+async fn run_serve_supervisor_within<C, S, CF, SF, Control>(
+    budget: std::sync::Arc<ShutdownBudget>,
+    collector_enabled: bool,
+    collector_start: CF,
+    server_start: SF,
+    control: Control,
+) -> std::io::Result<()>
+where
+    C: Future<Output = std::io::Result<()>> + Send + 'static,
+    S: Future<Output = std::io::Result<()>> + Send + 'static,
+    CF: FnOnce(tokio::sync::oneshot::Sender<CursorKey>, tokio::sync::oneshot::Receiver<()>) -> C,
+    SF: FnOnce(Option<CursorKey>, tokio::sync::oneshot::Receiver<()>) -> S,
+    Control: Future<Output = ServeControl>,
+{
+    let budget = budget.as_ref();
+    tokio::pin!(control);
+
+    // A collector-disabled runtime has no legacy Owner collector or Tesla
+    // client construction path. The server may still use its configured TLS
+    // cursor credential.
+    if !collector_enabled {
+        let (server_shutdown_tx, server_shutdown_rx) = tokio::sync::oneshot::channel();
+        let mut server = ServeWorker::start(
+            "server",
+            server_shutdown_tx,
+            server_start(None, server_shutdown_rx),
+        );
+        return tokio::select! {
+            result = server.wait() => result,
+            control = &mut control => {
+                let server_result = server.stop_and_wait(budget).await;
+                match control {
+                    ServeControl::Shutdown => server_result,
+                    ServeControl::AdmissionInvalidated(error) => {
+                        if is_serve_stop_timeout(&server_result) {
+                            server_result
+                        } else {
+                            Err(error)
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    let (collector_shutdown_tx, collector_shutdown_rx) = tokio::sync::oneshot::channel();
+    let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel();
+    let mut collector = ServeWorker::start(
+        "collector",
+        collector_shutdown_tx,
+        collector_start(ready_tx, collector_shutdown_rx),
+    );
+
+    // The listener stays unconstructed until the collector completes its
+    // startup custody and hands back the very cursor key it will use.
+    let cursor_key = tokio::select! {
+        received = &mut ready_rx => match received {
+            Ok(cursor_key) => cursor_key,
+            Err(_) => match collector.stop_and_wait(budget).await {
+                Ok(()) => return Err(std::io::Error::other("macOS collector exited before readiness")),
+                Err(error) => return Err(error),
+            },
+        },
+        result = collector.wait() => match result {
+            Ok(()) => return Err(std::io::Error::other("macOS collector exited before readiness")),
+            Err(error) => return Err(error),
+        },
+        control = &mut control => {
+            let stop_result = collector.stop_and_wait(budget).await;
+            return match control {
+                ServeControl::Shutdown => stop_result,
+                ServeControl::AdmissionInvalidated(error) => {
+                    if is_serve_stop_timeout(&stop_result) {
+                        stop_result
+                    } else {
+                        Err(error)
+                    }
+                }
+            };
+        }
+    };
+
+    let (server_shutdown_tx, server_shutdown_rx) = tokio::sync::oneshot::channel();
+    let mut server = ServeWorker::start(
+        "server",
+        server_shutdown_tx,
+        server_start(Some(cursor_key), server_shutdown_rx),
+    );
+
+    let outcome = tokio::select! {
+        result = server.wait() => ServeActiveOutcome::Server(result),
+        result = collector.wait() => ServeActiveOutcome::Collector(result),
+        control = &mut control => ServeActiveOutcome::Control(control),
+    };
+
+    match outcome {
+        ServeActiveOutcome::Server(result) => {
+            server.request_stop();
+            let collector_stop_result = collector.stop_and_wait(budget).await;
+            preserve_active_result_after_stop(result, collector_stop_result)
+        }
+        ServeActiveOutcome::Collector(result) => {
+            collector.request_stop();
+            let server_stop_result = server.stop_and_wait(budget).await;
+            let collector_result = match result {
+                Ok(()) => Err(std::io::Error::other(
+                    "macOS collector exited while Serve was active",
+                )),
+                Err(error) => Err(error),
+            };
+            preserve_active_result_after_stop(collector_result, server_stop_result)
+        }
+        ServeActiveOutcome::Control(control) => {
+            server.request_stop();
+            collector.request_stop();
+            let (server_result, collector_result) = tokio::join!(
+                server.stop_and_wait(budget),
+                collector.stop_and_wait(budget)
+            );
+            if is_serve_stop_timeout(&server_result) {
+                return server_result;
+            }
+            if is_serve_stop_timeout(&collector_result) {
+                return collector_result;
+            }
+            match control {
+                ServeControl::AdmissionInvalidated(error) => Err(error),
+                ServeControl::Shutdown => match collector_result {
+                    Ok(()) => server_result,
+                    Err(error) => Err(error),
+                },
+            }
+        }
+    }
+}
+
+/// The service's collector slot for the window supervisor (design 2.8): the
+/// collector runs as one task only inside an Open window and holds the
+/// collector lease while it runs; the supervisor stops it at the deadline, at
+/// a close or when the service stops. Its exit or failure never stops the
+/// service, which keeps serving the API. Clones share one slot.
+#[cfg(unix)]
+#[derive(Clone)]
+struct ServiceCollectorSlot {
+    inner: std::sync::Arc<std::sync::Mutex<ServiceCollectorSlotInner>>,
+}
+
+#[cfg(unix)]
+struct ServiceCollectorSlotInner {
+    runtime: tokio::runtime::Handle,
+    store: HubStore,
+    config: HubConfig,
+    admission: std::sync::Arc<AdmittedUserHub>,
+    recovery: std::sync::Arc<tesatlas_hub::runtime::operator::authority::RecoveryGate>,
+    /// Serve reads the collector's credential status once its listener is
+    /// bound; until then the collector is held (M08-T32).
+    status_pending: bool,
+    running: Option<ServiceCollectorRun>,
+    /// Kept after releasing the lease so the supervisor can read the final report.
+    progress: std::sync::Arc<collector::LoopProgress>,
+}
+
+#[cfg(unix)]
+struct ServiceCollectorRun {
+    task: tokio::task::JoinHandle<()>,
+    address_lookup_enabled: bool,
+    /// The collector's stop, with the supervisor's deadline when it gave one.
+    stop: ServiceCollectorStop,
+    /// Kept so the collector's startup handoff succeeds; the listener has its
+    /// own cursor key.
+    _ready: tokio::sync::oneshot::Receiver<CursorKey>,
+}
+
+/// The running collector's stop (STREAM-STOP-ALLOWANCE): the signal, sent once, and
+/// the grant the collector follows from the signal on. A deadline given after a first
+/// stop without one, as when the window's close is followed by the service's stop,
+/// still reaches the collector's stop (review REV-CX-SSA, finding 1).
+#[cfg(unix)]
+struct ServiceCollectorStop {
+    signal: Option<tokio::sync::oneshot::Sender<()>>,
+    grant: collector::StopGrant,
+}
+
+#[cfg(unix)]
+impl ServiceCollectorStop {
+    /// The stop, and the shutdown signal the collector runs with.
+    fn channel() -> (
+        Self,
+        impl std::future::Future<Output = collector::StopGrant> + Send + 'static,
+    ) {
+        let (signal, receiver) = tokio::sync::oneshot::channel::<()>();
+        let grant = collector::StopGrant::default();
+        let collector_grant = grant.clone();
+        let shutdown = async move {
+            let _ = receiver.await;
+            collector_grant
+        };
+        (
+            Self {
+                signal: Some(signal),
+                grant,
+            },
+            shutdown,
+        )
+    }
+
+    /// Signals the stop, bounded by `deadline` when one is given; the deadline is set
+    /// before the signal, and a later one still bounds a stop already signalled.
+    fn send(&mut self, deadline: Option<std::time::Instant>) {
+        if let Some(deadline) = deadline {
+            self.grant.limit(deadline);
+        }
+        if let Some(signal) = self.signal.take() {
+            let _ = signal.send(());
+        }
+    }
+}
+
+#[cfg(unix)]
+impl ServiceCollectorSlot {
+    fn new(
+        runtime: tokio::runtime::Handle,
+        store: HubStore,
+        config: HubConfig,
+        admission: std::sync::Arc<AdmittedUserHub>,
+        recovery: std::sync::Arc<tesatlas_hub::runtime::operator::authority::RecoveryGate>,
+    ) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(ServiceCollectorSlotInner {
+                runtime,
+                store,
+                config,
+                admission,
+                recovery,
+                status_pending: false,
+                running: None,
+                progress: std::sync::Arc::default(),
+            })),
+        }
+    }
+
+    /// Hold the collector until [`Self::status_known`] (M08-T32).
+    fn held_until_status_known(self) -> Self {
+        self.lock().status_pending = true;
+        self
+    }
+
+    /// The credential status Serve reads after its bind is known: a start
+    /// inside an open window is no longer held.
+    fn status_known(&self) {
+        self.lock().status_pending = false;
+    }
+
+    /// Replaces the configuration the next collector start reads: the
+    /// fresh-install setup's collection interval (M02-T21, DEC-116). A
+    /// collector already running keeps the configuration it started with.
+    fn reload(&self, config: HubConfig) {
+        self.lock().config = config;
+    }
+
+    fn address_lookup_enabled(&self) -> bool {
+        let inner = self.lock();
+        inner.running.as_ref()
+            .filter(|run| !run.task.is_finished())
+            .map_or(inner.config.geocoder.enabled, |run| run.address_lookup_enabled)
+    }
+
+    /// Signals the running collector to stop, with `deadline` if given: the signal is
+    /// sent once, and a deadline given later still bounds its stop.
+    fn send_stop(&self, deadline: Option<std::time::Instant>) {
+        if let Some(run) = self.lock().running.as_mut() {
+            run.stop.send(deadline);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ServiceCollectorSlotInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(unix)]
+impl ServiceCollectorSlotInner {
+    fn running(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|run| !run.task.is_finished())
+    }
+}
+
+#[cfg(unix)]
+impl tesatlas_hub::collection::window::CollectorSlot for ServiceCollectorSlot {
+    fn start(&mut self, deadline_wall: i64) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.running() {
+            return Ok(());
+        }
+        // Nothing that could create or use a key starts before the
+        // credential recovery the service waits for (review finding 2).
+        if inner.recovery.pending() {
+            return Err(tesatlas_hub::runtime::operator::authority::CREDENTIAL_RECOVERY_PENDING.to_owned());
+        }
+        if inner.status_pending {
+            return Err("collector_status_pending".to_owned());
+        }
+        // Collection starts only with an admitted own login, a configured car
+        // and a positive cadence; inside the window the supervisor retries.
+        match collector_can_start(&inner.store, &inner.config) {
+            Ok(true) => {}
+            Ok(false) => return Err("collector_not_ready".to_owned()),
+            Err(error) => return Err(error.to_string()),
+        }
+        let (ready, ready_receiver) = tokio::sync::oneshot::channel();
+        // The stop carries the supervisor's deadline, when it gives one, so the
+        // collector's stop sizes its writes to it (STREAM-STOP-ALLOWANCE).
+        let (stop, shutdown) = ServiceCollectorStop::channel();
+        let store = inner.store.clone();
+        let config = inner.config.clone();
+        let address_lookup_enabled = config.geocoder.enabled;
+        let admission = std::sync::Arc::clone(&inner.admission);
+        let progress = std::sync::Arc::<collector::LoopProgress>::default();
+        inner.progress = progress.clone();
+        let task = inner.runtime.spawn(async move {
+            tracing::info!(deadline_wall, "collector starting inside the collection window");
+            let result = progress
+                .track(collector::run_supervised_for_admitted_user(
+                    &store, &config, admission, ready, shutdown,
+                ))
+                .await;
+            match result {
+                Ok(()) => tracing::info!("collector stopped"),
+                Err(error) => tracing::warn!(%error, "collector stopped with an error"),
+            }
+        });
+        inner.running = Some(ServiceCollectorRun {
+            task,
+            address_lookup_enabled,
+            stop,
+            _ready: ready_receiver,
+        });
+        Ok(())
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.lock().running()
+    }
+
+    fn take_session_closed(&self) -> bool {
+        self.lock().progress.take_session_closed()
+    }
+
+    fn stalls(&self) -> tesatlas_hub::collection::window::supervisor::StallReport {
+        self.lock().progress.stalls()
+    }
+
+    fn stop(&mut self) {
+        self.send_stop(None);
+    }
+
+    fn stop_within(&mut self, deadline: std::time::Instant) {
+        self.send_stop(Some(deadline));
+    }
+
+    /// The collector releases its lease as it exits, so the lease is free
+    /// once the task has finished.
+    fn release_lease(&mut self) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.running() {
+            return Err("collector_stopping".to_owned());
+        }
+        inner.running = None;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod shutdown_error_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn observation_reports_collector_cleanup_failure_before_readiness() {
+        let result = run_serve_supervisor(
+            true,
+            |ready, shutdown| async move {
+                let _ready = ready;
+                let _ = shutdown.await;
+                Err(std::io::Error::other("synthetic collector cleanup failure"))
+            },
+            |_, _| async { panic!("listener must not start before readiness") },
+            async { ServeControl::Shutdown },
+        )
+        .await;
+        let error = result.expect_err("failed collector cleanup must fail the command");
+        assert!(error.to_string().contains("synthetic collector cleanup failure"));
+    }
+
+    #[tokio::test]
+    async fn observation_reports_collector_cleanup_failure_after_listener_exit() {
+        let result = run_serve_supervisor(
+            true,
+            |ready, shutdown| async move {
+                let _ = ready.send(CursorKey::from_bytes([17; 32]));
+                let _ = shutdown.await;
+                Err(std::io::Error::other("synthetic collector cleanup failure"))
+            },
+            |_, _| async { Ok(()) },
+            std::future::pending(),
+        )
+        .await;
+        let error = result.expect_err("failed collector cleanup must fail the command");
+        assert!(error.to_string().contains("synthetic collector cleanup failure"));
+    }
+
+    /// REV-CX-SSA finding 1: the window's close stops the collector without a deadline,
+    /// and the service's stop that follows gives one; the collector's stop still takes
+    /// it, and an earlier deadline is not lengthened by a later one.
+    #[tokio::test]
+    async fn stream_stop_allowance_rev_cx_ssa_1_a_deadline_after_a_plain_stop_reaches_the_collector() {
+        let (mut stop, shutdown) = ServiceCollectorStop::channel();
+        stop.send(None);
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        stop.send(Some(deadline));
+        stop.send(Some(deadline + Duration::from_secs(10)));
+        let grant = tokio::time::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("the collector's stop was signalled");
+        assert_eq!(grant.deadline(), Some(deadline));
+    }
+
+    /// A clock the test moves by hand.
+    #[derive(Default)]
+    struct HandClock(std::sync::atomic::AtomicU64);
+
+    impl tesatlas_hub::runtime::shutdown::MonotonicClock for HandClock {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+
+    /// Issue #38: two workers that ignore the stop are stopped together
+    /// within one budget, not one fixed wait after the other.
+    #[tokio::test]
+    async fn design_later_38_two_stuck_workers_share_one_budget() {
+        let budget = std::sync::Arc::new(ShutdownBudget::new(
+            std::sync::Arc::new(tesatlas_hub::runtime::shutdown::SystemMonotonic::default()),
+            Duration::from_millis(1100),
+            Duration::from_millis(100),
+        ));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let began = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let control_began = std::sync::Arc::clone(&began);
+        let result = run_serve_supervisor_within(
+            std::sync::Arc::clone(&budget),
+            true,
+            |ready, _shutdown| async move {
+                let _ = ready.send(CursorKey::from_bytes([17; 32]));
+                std::future::pending::<std::io::Result<()>>().await
+            },
+            |_, _shutdown| async move {
+                let _ = started_tx.send(());
+                std::future::pending::<std::io::Result<()>>().await
+            },
+            async move {
+                let _ = started_rx.await;
+                *control_began.lock().unwrap() = Some(std::time::Instant::now());
+                ServeControl::Shutdown
+            },
+        )
+        .await;
+        let took = began.lock().unwrap().expect("control fired").elapsed();
+        let error = result.expect_err("both workers outlive the budget");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("shutdown budget"), "{error}");
+        assert!(took >= Duration::from_millis(900), "the budget was used: {took:?}");
+        assert!(took < Duration::from_millis(1800), "one budget, not two: {took:?}");
+        assert!(budget.work_exhausted());
+    }
+
+    /// Issue #38: a stop accepted late gets only what is left of the budget
+    /// that started earlier (for example during the recovery wait).
+    #[tokio::test]
+    async fn design_later_38_a_late_stop_gets_only_the_remaining_budget() {
+        let clock = std::sync::Arc::new(HandClock::default());
+        let budget = std::sync::Arc::new(ShutdownBudget::new(
+            std::sync::Arc::clone(&clock) as std::sync::Arc<dyn tesatlas_hub::runtime::shutdown::MonotonicClock>,
+            Duration::from_secs(50),
+            Duration::from_secs(10),
+        ));
+        budget.begin();
+        clock.0.store(39_950, std::sync::atomic::Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let result = run_serve_supervisor_within(
+            std::sync::Arc::clone(&budget),
+            false,
+            |_ready, _shutdown| async { Ok(()) },
+            |_, shutdown| async move {
+                let _ = shutdown.await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(())
+            },
+            async { ServeControl::Shutdown },
+        )
+        .await;
+        let error = result.expect_err("the slow server outlives the remainder");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    }
+}

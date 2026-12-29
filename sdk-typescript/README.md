@@ -50,7 +50,7 @@ Credentials remain caller-owned. Do not put authorization values or invitations 
 
 Use the Node `26.15.1` and npm `12.2.3` toolchain named by `package.json`. The manifest declares no broader runtime floor because the current evidence policy does not accept one. The accepted runtime evidence still names Node `26.7.0` and npm `11.19.0`; it covers the new versions only after a focused run records them.
 
-Follow `.github/CONTRIBUTING.md` in the [source repository](https://github.com/magrathean-uk/tesatlas-sdk-typescript) and applicable workspace instructions before running package commands. A build replaces the checkout's `dist/` directory. With the pinned toolchain, the local verification sequence is:
+Follow `.github/CONTRIBUTING.md` in the [source repository](https://github.com/magrathean-uk/tesatlas-sdk-typescript) before running package commands. A build replaces the checkout's `dist/` directory. With the pinned toolchain, the local verification sequence is:
 
 ```bash
 npm ci

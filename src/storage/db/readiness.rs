@@ -20,7 +20,7 @@
 // credential manager, sends no request and writes no row.
 
 /// The one condition that needs the owner, shown beside a healthy service
-/// (B2 clarification 3). The words are fixed; the Mac app labels them.
+/// (B2 clarification 3). The words are fixed; clients label them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionAttentionCode {

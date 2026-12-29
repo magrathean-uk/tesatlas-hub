@@ -231,7 +231,7 @@ fn setup_history_lan_tls_observed(
     };
     let admitted = read_admitted_config(config_path)?;
     let (config, _) = HubConfig::from_exact_bytes(&admitted.bytes)?;
-    // The Mac Hub that records keeps `--host`, which its app runs.
+    // A Mac Hub that records keeps `--host`.
     if mac_hub && !config.is_history_only() {
         return Err(
             "on a Mac, lan-tls --listen-ip is for a history-only Hub ([import_source] mode = \"history-only\"); a Mac Hub that records uses --host"

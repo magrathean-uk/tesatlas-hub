@@ -10,7 +10,7 @@
 //! times (see [`state`]), so a restart repeats nothing that is not due and
 //! skips nothing that is overdue. The recovery password is read at each run
 //! from the one source `backup.password_source` names (M06-T13): the Keychain
-//! item the app wrote on the Mac ([`keychain`], M06-T12), or the owned file
+//! item `backup-password` wrote on the Mac ([`keychain`], M06-T12), or the owned file
 //! the configuration names ([`password`]); neither falls back to the other. A
 //! manual run may name a file of its own. It is never stored by the service,
 //! sent over the channel or logged. A run while refused credentials
@@ -161,7 +161,7 @@ pub enum PasswordSource {
     /// An owned mode-0600 file: the `file` source, and a manual run's
     /// `--password-file` everywhere.
     File(PathBuf),
-    /// The Mac Keychain item the app wrote for this configuration (the
+    /// The Mac Keychain item `backup-password` wrote for this configuration (the
     /// `keychain` source); its account is the configured
     /// `backup.password_file` path, which holds no file, or
     /// [`keychain::DEFAULT_ACCOUNT`] when none is configured.
@@ -703,7 +703,7 @@ impl BackupScheduler {
             .ok_or_else(|| {
                 OperatorRefusal::new(
                     BACKUP_NOT_CONFIGURED,
-                    "no backup password source: save the recovery password in Tesatlas Hub (Service details, Backups), set backup.password_source (\"keychain\" on the Mac, or \"file\" with backup.password_file), or pass --password-file",
+                    "no backup password source: set backup.password_source (\"keychain\" on the Mac, saved with tesatlas-hub backup-password store --account unattended-backup, or \"file\" with backup.password_file), or pass --password-file",
                 )
             })?;
         let file_is_relative =

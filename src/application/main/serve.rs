@@ -43,21 +43,21 @@ async fn run_serve(
         store.checkpoint_catalogue_for_immutable_read()?;
         phases.phase("wal_checkpoint");
         let development_mode =
-            tesatlas_hub::macos_launch_agent::development_serve_mode(
+            tesatlas_hub::mac_serve_admission::development_serve_mode(
                 tesatlas_hub::platform::name_migration::env::var_os(
-                    tesatlas_hub::macos_launch_agent::DEVELOPMENT_SERVE_ENV,
+                    tesatlas_hub::mac_serve_admission::DEVELOPMENT_SERVE_ENV,
                 )
                 .as_deref(),
                 tesatlas_hub::platform::name_migration::env::var_os(
-                    tesatlas_hub::macos_launch_agent::DEVELOPMENT_SERVE_MODE_ENV,
+                    tesatlas_hub::mac_serve_admission::DEVELOPMENT_SERVE_MODE_ENV,
                 )
                 .as_deref(),
             )?;
         // M02-T21: whether the production admission starts this
         // Hub idle (never configured).
         let admitted_idle = development_mode.is_none()
-            && tesatlas_hub::macos_launch_agent::hub_is_never_configured(&config)?;
-        tesatlas_hub::macos_launch_agent::preflight_hub_for_serve(
+            && tesatlas_hub::mac_serve_admission::hub_is_never_configured(&config)?;
+        tesatlas_hub::mac_serve_admission::preflight_hub_for_serve(
             &config,
             development_mode,
         )?;
@@ -71,7 +71,7 @@ async fn run_serve(
         }
         // The Fixture mode serves the fixture's own measurement
         // time (C6 R28 (c)); every other mode keeps the system clock.
-        let summary_now_ms = tesatlas_hub::macos_launch_agent::fixture_summary_now_ms(
+        let summary_now_ms = tesatlas_hub::mac_serve_admission::fixture_summary_now_ms(
             development_mode,
             &config.data_dir,
         )?;
@@ -285,7 +285,7 @@ async fn run_serve(
     let serve_result = if let Some(stopped) = recovery_stop {
         stopped
     } else {
-        run_macos_serve_supervisor_within(
+        run_serve_supervisor_within(
             std::sync::Arc::clone(&shutdown_budget),
             false,
             |_ready, _shutdown| async { Ok(()) },
@@ -307,10 +307,10 @@ async fn run_serve(
             async move {
                 let control = tokio::select! {
                     error = control_admission.wait_until_invalid() => {
-                        MacServeControl::AdmissionInvalidated(std::io::Error::other(error))
+                        ServeControl::AdmissionInvalidated(std::io::Error::other(error))
                     }
-                    _ = tokio::signal::ctrl_c() => MacServeControl::Shutdown,
-                    _ = sigterm.recv() => MacServeControl::Shutdown,
+                    _ = tokio::signal::ctrl_c() => ServeControl::Shutdown,
+                    _ = sigterm.recv() => ServeControl::Shutdown,
                 };
                 // Accept the stop: operator admission closes
                 // (the budget is stopping), new backups are

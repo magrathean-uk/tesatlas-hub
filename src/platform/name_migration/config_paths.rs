@@ -20,8 +20,8 @@
 //!
 //! The rewrite runs only once the earlier folder is gone and the current one
 //! exists, and finds nothing to do on a second run, so a crash between the
-//! folder move and this step is finished by the next run (the app's start-up
-//! step, or the service's own start-up through [`prepare_config_path`]).
+//! folder move and this step is finished by the next command that starts with
+//! the configuration (through [`prepare_config_path`]).
 
 use std::{
     fs,
@@ -159,46 +159,6 @@ fn names_root(table: &toml::Table, earlier: &str) -> bool {
         }
     }
     table.values().any(|value| names(value, earlier))
-}
-
-/// Find the part of the configured catalogue that would move with the
-/// earlier installation. An external catalogue stays at its own path.
-pub(super) fn nested_catalogue(root: &Path) -> io::Result<Option<std::path::PathBuf>> {
-    use std::io::Read as _;
-
-    let path = root.join("config.toml");
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other(
-            "the earlier Hub configuration is not a regular file",
-        ));
-    }
-    let mut text = String::new();
-    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(io::Error::other(
-            "the earlier Hub configuration is too large",
-        ));
-    }
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|_| io::Error::other("cannot read data_dir in the earlier Hub configuration"))?;
-    let dir = table
-        .get("data_dir")
-        .and_then(toml::Value::as_str)
-        .map(Path::new)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| io::Error::other("the earlier Hub needs an absolute data_dir"))?;
-    check_catalogue_path(dir, root)?;
-    Ok(dir.strip_prefix(root).ok().map(Path::to_owned))
 }
 
 /// The configuration at `config_path` before anything reads it: when its

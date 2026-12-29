@@ -139,11 +139,8 @@ writes `bind` and `[tls]` into the configuration, which needs a configuration
 folder the Hub user can write; with `--identity-only` it writes only the
 identity and you copy the printed values into the configuration yourself.
 Running it again for the same address answers `existing` and changes nothing.
-Restart the Hub after any change. On a Mac you need none of this by hand:
-**Pair a phone…** in the app picks a private IPv4 address of the Mac, runs the
-command and restarts the Hub, and renews the identity when the Mac no longer has
-that address. The other form, `lan-tls --host`, is for a Mac Hub set up with the
-owner sign-in and refuses a history-only Hub.
+Restart the Hub after any change. The other form, `lan-tls --host`, is for a
+Mac Hub set up with the owner sign-in and refuses a history-only Hub.
 
 On Linux, `lan-tls --listen-ip` also works for a Hub that records, in either
 collector mode, so a Hub that switched from history only to recording can renew
@@ -551,7 +548,7 @@ polling ignores a retained Legacy status and does not read Legacy credential mat
 for it. Only a read that has no configuration at all falls back on the mode the account
 recorded.
 
-What `status`, `doctor` and the Mac app report is in two tiers, and `/readyz` carries
+What `status` and `doctor` report is in two tiers, and `/readyz` carries
 only the first.
 
 - **Service readiness** says whether the Hub is ready. A failure is one of six reasons:
@@ -979,9 +976,8 @@ asking, records the reason and waits for you. Two states also check for themselv
 slowly: a refused Owner API and a suspended billing account. `status` and `doctor` report it as the
 collection attention code (`collector_api_refused`, `collector_provider_refused`,
 `collector_fleet_access_refused`, `collector_billing_suspended`, `collector_cap_reached`,
-`collector_config_error` or `collector_account_locked`), and the Mac app shows it in plain
-words; the Hub stays ready and `/readyz` does not change. History, imports and the read API
-keep working.
+`collector_config_error` or `collector_account_locked`); the Hub stays ready and `/readyz`
+does not change. History, imports and the read API keep working.
 
 | Account state | What caused it | What ends it |
 |---|---|---|
@@ -1028,7 +1024,7 @@ you reconnect the Fleet credentials; the attention is
 `collector_fleet_refresh_outcome_unknown`. It is shown before the cap, billing and Fleet
 access stops, after a cadence fault and an Owner or provider refusal. No collection or
 token request of any kind is sent while it stands, and the retry command does not send the
-fenced refresh token again. Service start, the Mac app's Start and `preflight` accept this
+fenced refresh token again. Service start and `preflight` accept this
 state when the stored pair is otherwise sound: the Hub then runs with its lease, settings
 and owner actions as a stopped Fleet collector, over any cap or billing stop it already
 holds, which it keeps unchanged. `doctor` does not fail for it when the stored Fleet pair, its
@@ -1083,25 +1079,21 @@ and are not undone by a collector retry.
 ### Fleet polling only
 
 Use the `setup-fleet` command for registration, consent and sign-in, as
-[Fleet setup](fleet-setup.md) describes. The Mac app does not offer Fleet.
+[Fleet setup](fleet-setup.md) describes.
 The Hub refuses `[collector.fleet_telemetry]`. Fleet configuration also
 refuses `fleet_command_proxy_url` and `fleet_command_proxy_root_certificate_path`.
 Remove these settings before starting the service. Leave inbound ports closed.
 
 ## Geocoding and terrain
 
-Address lookup (geocoding) is off by default in every build, source builds and the
-Mac app alike, and there is no default provider: with no `[geocoder]` table, or
+Address lookup (geocoding) is off by default in every build, and there is no
+default provider: with no `[geocoder]` table, or
 `enabled = false`, no position leaves the machine for address lookup. Turning it on
 needs both `enabled = true` and an `endpoint`; `enabled = true` without an endpoint
 is refused when the configuration loads.
 
-The Mac app's onboarding offers address lookup on its last step, off unless you
-tick it. It names the provider, OpenStreetMap Nominatim at
-`https://nominatim.openstreetmap.org/`, and says that positions are sent to it.
-Your answer is written to `[geocoder]` (with that endpoint when you turn it on),
-and Settings > Address lookup changes it later and restarts a running Hub. The
-public service's usage policy applies:
+The example below names the public OpenStreetMap Nominatim service, which then
+receives the positions. Its usage policy applies:
 <https://operations.osmfoundation.org/policies/nominatim/>.
 
 ```toml
@@ -1161,7 +1153,7 @@ timeout_seconds = 30
   the ODbL) is stored with each lookup and will be served with provenance when the
   API emits it.
 
-Terrain is disabled by default for source builds and packaged macOS and Debian
+Terrain is disabled by default for source builds and packaged Debian
 installations. Enabling it opts into the provider egress and local cache below;
 free-space and cache limits remain mandatory:
 
@@ -1268,5 +1260,6 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml preflight
 ```
 
-These are Debian package commands. On macOS, use the app or the absolute binary
-path in [CLI reference](cli.md). Restart only after both commands pass.
+These are Debian package commands. For Docker or a source checkout, see the
+[CLI reference](cli.md#platform-invocation). Restart only after both commands
+pass.

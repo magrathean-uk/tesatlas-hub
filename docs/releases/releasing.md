@@ -21,15 +21,15 @@ does not require a GitHub Release.
 
 ## Build and distribute independently
 
-Use the [source build guide](../guides/build-from-source.md) for macOS and
-Debian. Retain the source commit, toolchain versions, package scope,
+Use the [source build guide](../guides/build-from-source.md) for Debian and
+Docker. Retain the source commit, toolchain versions, package scope,
 checksums and signing status for your own builds. A successful build does not
 prove live collection or restored-backup acceptance.
 
 Anyone redistributing binaries remains responsible for the complete
 [corresponding source](../legal/source-availability.md), dependency notices,
 and build/install material required by the licence. Local builds do not
-automatically gain Developer ID signing, notarisation or trusted in-app updates.
+automatically gain publisher signing or trusted updates.
 
 Historical release notes describe their original artifacts, not current
 download availability. Removing GitHub release pages does not remove source

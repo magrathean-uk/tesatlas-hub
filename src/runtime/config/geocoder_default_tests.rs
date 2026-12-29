@@ -42,7 +42,7 @@ fn c7_t64_defaults() {
         HubConfig::from_exact_bytes(explicit.as_bytes()),
         Err(ConfigError::InvalidGeocoderEndpoint)
     ));
-    // What the Mac app's onboarding writes when the owner says yes.
+    // What an owner writes to switch it on.
     let chosen = format!("{base}[geocoder]\nenabled = true\nendpoint = \"{PUBLIC_ENDPOINT}\"\n");
     let (parsed, _) =
         HubConfig::from_exact_bytes(chosen.as_bytes()).expect("the owner's choice parses");

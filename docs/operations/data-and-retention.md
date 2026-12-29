@@ -42,18 +42,14 @@ See the [privacy policy](../legal/privacy.md) for the full deployment-role state
 
 ## Deletion
 
-Stopping Hub does not delete history. On macOS, Remove Background Service
-preserves data; Delete Hub and Data removes the service, Hub folder, logs and
-app-owned settings and caches after confirmation. Backups and exports elsewhere
-remain. It refuses a Hub folder containing a backup, export, link or another
-disk.
+Stopping Hub does not delete history.
 
-Recovery passwords saved for backups also remain, in the owner's login keychain,
-because a backup kept elsewhere cannot be opened without its password. Every
-password typed in Backups has an item of its own, named
-`uk.magrathean.tesatlas.hub.backup`, so earlier ones are there too. When no
-backup needs them any more, open Keychain Access, search for `hub.backup`, which
-also finds items saved under the product's earlier name, and delete them.
+On a Mac, recovery passwords saved with `backup-password` also remain, in the
+owner's login keychain, because a backup kept elsewhere cannot be opened without
+its password. Each account has an item of its own, named
+`uk.magrathean.tesatlas.hub.backup`. When no backup needs them any more, open
+Keychain Access, search for `hub.backup`, which also finds items saved under the
+product's earlier name, and delete them.
 
 The Debian package preserves data by default. Permanent deletion is a
 separate deliberate action after backup-retention obligations are checked.

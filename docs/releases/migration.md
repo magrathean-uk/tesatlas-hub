@@ -1,6 +1,6 @@
 # Import your existing history
 
-For the read-only Mac release, follow [Get started](../guides/getting-started.md)
+For a read-only copy, follow [Get started](../guides/getting-started.md)
 with the existing recorder running. The collector migration sections below
 document earlier installations.
 
@@ -8,7 +8,7 @@ Tesatlas Hub can import vehicle history from another program's PostgreSQL
 database, which this guide calls the source database. Hub does not go by that
 program's name: it reads the database's schema and compares it with the schema
 sets this release recognises. Run the check first
-(`tesatlas-hub source-check`, or Import History in the Mac app). It only reads
+(`tesatlas-hub source-check`). It only reads
 the database, and it tells you whether Hub recognises it before anything is
 imported.
 
@@ -68,62 +68,42 @@ These steps apply to the earlier collector migration.
    is updated. Release 4.5.0 added missing elevation to ended drives and updated
    their ascent and descent, including drives already imported. The next import
    brings those changed values into the Hub.
-3. Prepare your server address, SSH port, user and authentication. The account
-   must be able to access the source application Docker deployment; if it needs sudo,
-   select that option in the Mac form. Do not grant broad permissions simply
-   to bypass a failed check.
-4. For migration, stop the source application and its dashboards and leave
+3. For migration, stop the source application and its dashboards and leave
    it stopped. Keep PostgreSQL running so Hub can read it. Disable any
    automatic restart that would bring the source application back. Stopped means its
    application containers are not running, not merely that its web page is closed
    or collection is paused. Its dashboards and other database clients must also
-   disconnect. Leave the stopped containers in place: the app discovers an
-   already stopped deployment. Hub will take over its
+   disconnect. Hub will take over its
    Tesla login and become its only refresher. For a new installation without
    migration, choose Fleet or Legacy and sign in instead.
 
-## Import using the Mac app
+## Import, then take over the login
 
-These steps apply to the earlier Mac collector migration.
+These steps apply to the earlier collector migration.
 
 1. Stop the source application and its dashboards before importing, and leave it
    stopped throughout and afterwards. The Hub does not stop it for you.
-2. Choose **Import History** during setup, or from **Manage Tesla**. Enter
-   the server, port and SSH user. For **SSH key**, use **Choose Key…** to
-   select the private key, or leave it empty for your SSH agent or default
-   keys. Use **Password** only for password authentication.
-3. Choose **Connect to Server**. Read the compatibility result and
-   acknowledgement. The app checks over SSH and Docker that the source application is
-   stopped, and checks again immediately before import. If it is running,
-   the page asks you to stop it and its dashboards, then choose **Check Again**.
-4. Find the `ENCRYPTION_KEY` value in your TeslaMate deployment configuration,
-   such as its Docker Compose environment settings or the environment file
-   those settings reference. Its public
-   [TeslaMate Environment Variables documentation](https://docs.teslamate.org/docs/configuration/environment_variables)
-   identifies `ENCRYPTION_KEY` as the required key used to encrypt its Tesla
-   API tokens. Paste that value once into the secure **Encryption key** field.
-   Hub clears the field when take-over starts, passes it on standard input
-   and never keeps it in settings, a file or logs. It is not your Tesla
-   password or a token.
-5. Select **Import Data**. History imports first, without reading credentials.
-   The import sets up the selected car on Hub before take-over.
-   The next step shows **Taking over the Tesla login…**. Hub reads and decrypts
-   the source application's stored access and refresh pair, checks it, and stores the pair
-   encrypted in its own credential vault as origin `source_token`, with the
-   Hub as refresh owner. On the first run the owner slot must be empty. This step sends nothing
-   to Tesla and changes nothing in the source application's database.
-6. Complete the Hub checks and finish page. Acknowledge that you will keep
-   the source application stopped, then choose **Start Hub**. Hub now holds the login, but
-   its first refresh waits for a collection window. The imported car is already
-   set up; no new sign-in or later car discovery is needed for take-over. Check
-   the selected car, imported journeys and charges, diagnostics and subsequent
-   collection. Keep the original data until you are satisfied with the result.
+2. Import the history first, with `source-check` and then `migrate` (see the
+   [CLI reference](../guides/cli.md#migration-and-interoperability)). The import
+   sets up the selected car on Hub and reads no credentials.
+3. Take over the login with
+   [`take-over-source-token`](#command-line-take-over). It reads and decrypts
+   the source application's stored access and refresh pair, checks it, and
+   stores the pair encrypted in its own credential vault as origin
+   `source_token`, with the Hub as refresh owner. On the first run the owner slot
+   must be empty. This step sends nothing to Tesla and changes nothing in the
+   source application's database.
+4. Start the Hub. Its first refresh waits for a collection window, or, with
+   always-on collection, goes out when the collector starts. The imported car is
+   already set up; no new sign-in or later car discovery is needed for take-over.
+   Check the selected car, imported journeys and charges, diagnostics and
+   subsequent collection. Keep the original data until you are satisfied with
+   the result.
 
 ### If the take-over cannot finish
 
 A Hub whose data was restored from a backup answers `fresh_sign_in_required`
-and stores nothing. The app shows the same take-over failure; choose **Sign in
-with Tesla Instead**. On a server without a screen, start the service again and
+and stores nothing. Sign in with Tesla instead: start the service again and
 [sign in with any browser](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen).
 This applies even if the Hub never used the source login,
 for example after you moved the imported history to another host with a backup.
@@ -132,43 +112,39 @@ before, by another Hub or an earlier copy of this one. Do not take such a login
 over again; sign in with Tesla.
 
 A wrong encryption key gives `source_token_key_mismatch`: the key does not
-open the stored login. The app shows **History imported; Tesla login not taken
-over**. Check the deployment's key, paste it again and choose **Retry**. The
-field was cleared, so each attempt needs the key again. History stays imported.
-If take-over fails or you decline it, **Sign in with Tesla Instead** leads to
-ordinary Tesla sign-in. With the imported car and no stored login, Hub starts
-with collection off and sends nothing to Tesla while it waits. Sign-in needs
-an open collection window. Once the login is stored, Hub collects inside that
-window without a restart.
+open the stored login. Check the deployment's key and run the command again.
+History stays imported. If take-over fails or you decide against it, sign in
+with Tesla in the Hub instead. With the imported car and no stored login, Hub
+starts with collection off and sends nothing to Tesla while it waits. In
+collection windows, sign-in needs an open one. With `interval_seconds` set, Hub
+then collects without a restart.
 
-A running source application blocks the app's stop check. The Hub also checks database
-sessions before reading the token row: `source_still_running` means another
-client is connected, which can be a dashboard or another database tool even
-if the source application itself is stopped. Stop those clients and retry.
-`source_sessions_hidden` means that other sessions are connected which this
-database role may not look into, so Hub cannot tell whether the source
-application is stopped. Use the source application's own database role, or one
-with `pg_read_all_stats`. Keep PostgreSQL running. `source_token_invalid` means
-the stored login is not a usable Tesla Owner login; sign in with Tesla in the Hub
-instead. Repeating take-over for the same login reports `already_taken_over` and writes nothing, including
-when Hub has already refreshed that login. A different login in the owner
-slot is refused as `slot_occupied`; it is never overwritten. These refusals
-leave the existing login and the source database untouched.
+The Hub checks database sessions before reading the token row:
+`source_still_running` means another client is connected, which can be a
+dashboard or another database tool even if the source application itself is
+stopped. Stop those clients and retry. `source_sessions_hidden` means that other
+sessions are connected which this database role may not look into, so Hub cannot
+tell whether the source application is stopped. Use the source application's own
+database role, or one with `pg_read_all_stats`. Keep PostgreSQL running.
+`source_token_invalid` means the stored login is not a usable Tesla Owner login;
+sign in with Tesla in the Hub instead. Repeating take-over for the same login
+reports `already_taken_over` and writes nothing, including when Hub has already
+refreshed that login. A different login in the owner slot is refused as
+`slot_occupied`; it is never overwritten. These refusals leave the existing
+login and the source database untouched.
 
 ### Resuming after an interruption
 
-After an app restart or a dropped server connection, the take-over step resumes
-without importing the history again. Reconnect to the server and pass the stop
-check again; enter the encryption key again if another take-over attempt is
-needed. If you use a password to sign in to the server, the app asks for it
-again and does not keep it. Hub checks its stored login after an interrupted
-attempt, so losing the completion reply does not mean take-over failed.
+Run `take-over-source-token` again; the history does not need importing again.
+Hub checks its stored login after an interrupted attempt, so losing the
+completion reply does not mean take-over failed.
 
 ### Going back to the source application
 
-The account and finish pages use Hub's stored refresh status, not elapsed time:
+`status` shows Hub's stored refresh status as
+`legacyCredentials.refreshProgress`. It does not depend on elapsed time:
 
-| Status | What the app says and what to do |
+| Status | What it means and what to do |
 | --- | --- |
 | `none_sent` | Taken over; first refresh at the next window. The source login is untouched. To go back now, sign out in Hub before starting the source application; its stored login has not been spent. |
 | `attempt_recorded` | Hub is refreshing the login now. Keep the source application stopped until the outcome is known. A refresh has been recorded but has no settled outcome; do not assume the source copy still works. Returning to it needs a new Tesla sign-in there. |
@@ -204,11 +180,6 @@ is given once, and the Hub's status does not keep it. A login that you replaced
 by signing in to the Hub gets no `sourceLogin`; treat the source copy by what
 `refreshProgress` showed before that sign-in. If sign-out fails after it has
 removed the login, its error carries `sourceLogin` and the next step.
-
-The Mac app does not show this answer. Before you sign out in the app, read the
-refresh status on its account line or on the setup finish page, and follow the
-[table above](#going-back-to-the-source-application). On the command line,
-`status` shows the same fact as `legacyCredentials.refreshProgress`.
 
 #### History-only settings
 
@@ -268,8 +239,15 @@ and tells you to import history first; it writes nothing. Stop the Hub service t
 the window must be Closed with its handback recorded. Standard input takes
 one JSON object with exactly `postgresPassword` and `encryptionKey`. Pass it
 directly through a protected input pipe, never through shell arguments,
-environment variables or a saved JSON file. Do not paste a token. A successful
-run prints only:
+environment variables or a saved JSON file. Do not paste a token.
+
+Find the `ENCRYPTION_KEY` value in your TeslaMate deployment configuration,
+such as its Docker Compose environment settings or the environment file
+those settings reference. Its public
+[TeslaMate Environment Variables documentation](https://docs.teslamate.org/docs/configuration/environment_variables)
+identifies `ENCRYPTION_KEY` as the required key used to encrypt its Tesla
+API tokens. It is not your Tesla password or a token. A successful run prints
+only:
 
 ```json
 {"status":"taken_over","origin":"source_token","firstRefresh":"next_window","refreshProgress":"none_sent","sourceSessionsSeen":0,"sourceNeverMutated":true}

@@ -2,9 +2,9 @@
 
 //! The Hub's own owner code exchange (DEC-088; T01 design sections 1.1 and 4).
 //!
-//! The Mac app's sign-in window obtains an authorisation code in the owner's
-//! browser session and hands the code, its PKCE verifier and the redirect URI
-//! to `setup`; the running service calls [`exchange_owner_code`]. The service
+//! A sign-in page in the owner's browser session gives an authorisation code,
+//! and `setup` receives the code, its PKCE verifier and the redirect URI; the
+//! running service calls [`exchange_owner_code`]. The service
 //! posts the exchange to the owner token endpoint with the standard public
 //! owner client ([`super::owner_client`]) and persists only that in-memory
 //! answer, with origin `hub_login` (the design's `OwnLegacyExchange`). No input
