@@ -1035,6 +1035,13 @@ const LEDGER: &[Pin] = &[
             "Reclaim uses the first pending journal revision to decide whether to revisit an exhausted scan. It still checks every deletion in its transaction and changes no rows sent to a client.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "3d85429b57d806c1786b61b1ff7cd18098e25564c35d41ae0b1350cb2f8d346c",
+        decision: Decision::NoOutputChange(
+            "Checking for later journal revisions changes when a resumed sweep can take another turn. The live span and latest drive and charge checks still protect the same history and only superseded or unreferenced rows can be removed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1167,6 +1174,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "84408ce59cdf0c819355dbde97f0437c91f6c029046465716e3e97220a2e313c",
     "15e4524216596b6e5967e58e9888098b5fa6bdf4113f051483febda784e4953a",
     "eb5674b3564e471811610fd06da306f9e7dd1525ecdc34471850c4e6afd2256f",
+    "46dbf41f7d661646afe0ddcdb0f2da4e8884a0563faa4781941e0dfc5bb96e4b",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
