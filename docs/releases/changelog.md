@@ -25,6 +25,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   strings, so they pass on a Mac set to British English. The app is unchanged.
 - The tests now build in Swift language mode 6, as the app does, so the compiler
   checks them for data races too.
+- The Mac tests check that every language shows the required recorder
+  version in all eight setup messages.
 
 ### Data, sign-in and service
 
