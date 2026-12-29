@@ -366,7 +366,6 @@
         "src/auth/credential_sign_in/owner_session_unsent_tests.rs",
         "src/auth/credential_sign_in/protocol.rs",
         "src/auth/credential_sign_in/scope.rs",
-        "src/auth/credential_sign_in/service.rs",
         "src/auth/credential_sign_in/status.rs",
         "src/auth/credential_sign_in/status_fixtures.rs",
         "src/auth/credential_sign_in/supplied.rs",
