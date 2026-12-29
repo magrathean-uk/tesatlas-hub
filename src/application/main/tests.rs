@@ -34,15 +34,15 @@ use super::{
 };
 #[cfg(target_os = "macos")]
 use super::{
-    DevelopmentServeModeArgument, HubConfig,
+    HubConfig,
     MAX_MIGRATION_ENCRYPTION_KEY_BYTES, MAX_MIGRATION_POSTGRES_PASSWORD_BYTES,
     MAX_MIGRATION_POSTGRES_PASSWORD_FILE_BYTES, MAX_MIGRATION_TOKEN_BYTES,
-    MAX_MIGRATION_TOKEN_FILE_BYTES, MacServeControl,
-    MacServeWorkerStopTimeout, MigrationSecretReadError, clear_provider_credentials,
+    MAX_MIGRATION_TOKEN_FILE_BYTES, ServeControl,
+    ServeWorkerStopTimeout, MigrationSecretReadError, clear_provider_credentials,
     migration_start_requested,
     migration_stop_confirmed,
     read_migration_encryption_key, read_migration_postgres_password, read_migration_secret,
-    read_migration_secret_file_with_hooks, run_macos_serve_supervisor,
+    read_migration_secret_file_with_hooks, run_serve_supervisor,
     should_emit_migration_progress,
     source_check_failure_details, source_db_version_confirmation, validate_history_only_config,
     validate_streaming_setting, write_migration_progress_event,
@@ -472,7 +472,7 @@ fn source_check_reports_an_exceeded_read_budget_plainly() {
         // Not the connection-troubleshooting advice of an unknown error, and
         // no table name or limit value.
         assert!(guidance.contains("more rows or bytes"));
-        // Independence rule (a): a new Hub GUI string names no source project.
+        // Independence rule (a): a user-facing Hub string names no source project.
         assert!(
             !guidance
                 .to_ascii_lowercase()
@@ -929,13 +929,13 @@ fn migration_secret_reader_rejects_a_fifo_without_waiting_for_a_writer() {
 }
 
 #[cfg(target_os = "macos")]
-struct MacServeDropWitness {
+struct ServeDropWitness {
     label: &'static str,
     drops: tokio::sync::mpsc::UnboundedSender<&'static str>,
 }
 
 #[cfg(target_os = "macos")]
-impl Drop for MacServeDropWitness {
+impl Drop for ServeDropWitness {
     fn drop(&mut self) {
         let _ = self.drops.send(self.label);
     }
@@ -1198,7 +1198,7 @@ async fn macos_supervisor_sigterm_child() {
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("install SIGTERM listener in child");
 
-    run_macos_serve_supervisor(
+    run_serve_supervisor(
         true,
         move |ready_tx, shutdown| async move {
             ready_tx
@@ -1234,7 +1234,7 @@ async fn macos_supervisor_sigterm_child() {
         },
         async move {
             let _ = sigterm.recv().await;
-            MacServeControl::Shutdown
+            ServeControl::Shutdown
         },
     )
     .await
@@ -1288,7 +1288,7 @@ async fn macos_supervisor_zero_cadence_never_constructs_collector() {
     let (server_stopped_tx, server_stopped_rx) = tokio::sync::oneshot::channel();
     let (control_tx, control_rx) = tokio::sync::oneshot::channel();
 
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         false,
         move |_ready, _shutdown| {
             collector_calls_for_factory.fetch_add(1, Ordering::SeqCst);
@@ -1309,7 +1309,7 @@ async fn macos_supervisor_zero_cadence_never_constructs_collector() {
 
     server_started_rx.await.expect("server started");
     assert_eq!(collector_calls.load(Ordering::SeqCst), 0);
-    assert!(control_tx.send(MacServeControl::Shutdown).is_ok());
+    assert!(control_tx.send(ServeControl::Shutdown).is_ok());
     supervisor
         .await
         .expect("supervisor task")
@@ -1332,7 +1332,7 @@ async fn macos_supervisor_waits_for_ready_cursor_before_constructing_server() {
     let (server_stopped_tx, server_stopped_rx) = tokio::sync::oneshot::channel();
     let (control_tx, control_rx) = tokio::sync::oneshot::channel();
 
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         true,
         move |ready, shutdown| async move {
             let _ = collector_started_tx.send(());
@@ -1368,7 +1368,7 @@ async fn macos_supervisor_waits_for_ready_cursor_before_constructing_server() {
         "server did not receive the collector's exact cursor key"
     );
 
-    assert!(control_tx.send(MacServeControl::Shutdown).is_ok());
+    assert!(control_tx.send(ServeControl::Shutdown).is_ok());
     supervisor
         .await
         .expect("supervisor task")
@@ -1386,7 +1386,7 @@ async fn macos_supervisor_waits_for_ready_cursor_before_constructing_server() {
 async fn macos_supervisor_server_error_stops_and_awaits_collector() {
     let (collector_stopped_tx, collector_stopped_rx) = tokio::sync::oneshot::channel();
     let (server_finished_tx, server_finished_rx) = tokio::sync::oneshot::channel();
-    let result = run_macos_serve_supervisor(
+    let result = run_serve_supervisor(
         true,
         move |ready, shutdown| async move {
             ready
@@ -1418,7 +1418,7 @@ async fn macos_supervisor_collector_error_stops_and_awaits_server() {
     let (release_collector_tx, release_collector_rx) = tokio::sync::oneshot::channel();
     let (server_started_tx, server_started_rx) = tokio::sync::oneshot::channel();
     let (server_stopped_tx, server_stopped_rx) = tokio::sync::oneshot::channel();
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         true,
         move |ready, _shutdown| async move {
             ready
@@ -1457,7 +1457,7 @@ async fn macos_supervisor_admission_invalidation_stops_and_awaits_workers() {
     let (server_started_tx, server_started_rx) = tokio::sync::oneshot::channel();
     let (server_stopped_tx, server_stopped_rx) = tokio::sync::oneshot::channel();
     let (control_tx, control_rx) = tokio::sync::oneshot::channel();
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         true,
         move |ready, shutdown| async move {
             ready
@@ -1479,7 +1479,7 @@ async fn macos_supervisor_admission_invalidation_stops_and_awaits_workers() {
     server_started_rx.await.expect("server started");
     assert!(
         control_tx
-            .send(MacServeControl::AdmissionInvalidated(
+            .send(ServeControl::AdmissionInvalidated(
                 std::io::Error::other("test admission invalidated",)
             ))
             .is_ok()
@@ -1504,7 +1504,7 @@ async fn macos_supervisor_shutdown_stops_and_awaits_workers() {
     let (server_started_tx, server_started_rx) = tokio::sync::oneshot::channel();
     let (server_stopped_tx, server_stopped_rx) = tokio::sync::oneshot::channel();
     let (control_tx, control_rx) = tokio::sync::oneshot::channel();
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         true,
         move |ready, shutdown| async move {
             ready
@@ -1524,7 +1524,7 @@ async fn macos_supervisor_shutdown_stops_and_awaits_workers() {
     ));
 
     server_started_rx.await.expect("server started");
-    assert!(control_tx.send(MacServeControl::Shutdown).is_ok());
+    assert!(control_tx.send(ServeControl::Shutdown).is_ok());
     supervisor
         .await
         .expect("supervisor task")
@@ -1544,10 +1544,10 @@ async fn macos_supervisor_shutdown_aborts_uncooperative_worker_after_stop_bound(
     let (server_started_tx, server_started_rx) = tokio::sync::oneshot::channel();
     let (server_stopped_tx, server_stopped_rx) = tokio::sync::oneshot::channel();
     let (control_tx, control_rx) = tokio::sync::oneshot::channel();
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         true,
         move |ready, _shutdown| async move {
-            let _drop_witness = MacServeDropWitness {
+            let _drop_witness = ServeDropWitness {
                 label: "collector",
                 drops: drops_tx,
             };
@@ -1567,7 +1567,7 @@ async fn macos_supervisor_shutdown_aborts_uncooperative_worker_after_stop_bound(
     ));
 
     server_started_rx.await.expect("server started");
-    assert!(control_tx.send(MacServeControl::Shutdown).is_ok());
+    assert!(control_tx.send(ServeControl::Shutdown).is_ok());
     let error = supervisor
         .await
         .expect("supervisor task")
@@ -1576,7 +1576,7 @@ async fn macos_supervisor_shutdown_aborts_uncooperative_worker_after_stop_bound(
     assert!(
         error
             .get_ref()
-            .is_some_and(|source| source.is::<MacServeWorkerStopTimeout>()),
+            .is_some_and(|source| source.is::<ServeWorkerStopTimeout>()),
         "stop timeout lost its typed source"
     );
     assert!(error.to_string().contains("collector worker did not stop"));
@@ -1599,10 +1599,10 @@ async fn macos_supervisor_cancellation_aborts_owned_workers_without_detaching() 
     let collector_drops = drops_tx.clone();
     let server_drops = drops_tx.clone();
     let (server_started_tx, server_started_rx) = tokio::sync::oneshot::channel();
-    let supervisor = tokio::spawn(run_macos_serve_supervisor(
+    let supervisor = tokio::spawn(run_serve_supervisor(
         true,
         move |ready, _shutdown| async move {
-            let _drop_witness = MacServeDropWitness {
+            let _drop_witness = ServeDropWitness {
                 label: "collector",
                 drops: collector_drops,
             };
@@ -1613,7 +1613,7 @@ async fn macos_supervisor_cancellation_aborts_owned_workers_without_detaching() 
             Ok(())
         },
         move |_cursor_key, _shutdown| async move {
-            let _drop_witness = MacServeDropWitness {
+            let _drop_witness = ServeDropWitness {
                 label: "server",
                 drops: server_drops,
             };
@@ -2091,75 +2091,10 @@ fn long_lived_and_sensitive_commands_require_the_instance_lock() {
     assert!(!command_requires_user_hub_admission(&Command::Preflight {
         history_only: true
     }));
-    #[cfg(target_os = "macos")]
-    assert!(!command_requires_user_hub_admission(
-        &Command::ServePreflight {
-            mode: DevelopmentServeModeArgument::Standalone,
-            history_only: false,
-        }
-    ));
     assert!(!command_requires_user_hub_admission(&Command::Control {
         vehicle_id: None,
         command: ControlCommand::Pause,
     }));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn source_run_serve_preflight_cli_requires_an_explicit_known_mode() {
-    let cli = Cli::try_parse_from([
-        "tesatlas-hub",
-        "--config",
-        "/private/tmp/source-run.toml",
-        "serve-preflight",
-        "--mode",
-        "standalone",
-    ])
-    .expect("explicit standalone serve preflight");
-    assert!(matches!(
-        cli.command,
-        Command::ServePreflight {
-            mode: DevelopmentServeModeArgument::Standalone,
-            history_only: false,
-        }
-    ));
-    assert!(
-        Cli::try_parse_from(["tesatlas-hub", "serve-preflight", "--mode", "edge"]).is_err(),
-        "the retired Edge mode is refused"
-    );
-    assert!(
-        Cli::try_parse_from(["tesatlas-hub", "serve-preflight"]).is_err(),
-        "mode is mandatory"
-    );
-    assert!(
-        Cli::try_parse_from(["tesatlas-hub", "serve-preflight", "--mode", "production",]).is_err(),
-        "production is not a source-run mode"
-    );
-    let selected =
-        Cli::try_parse_from(["tesatlas-hub", "serve-preflight", "--mode", "private-lan"])
-            .expect("explicit private-LAN preflight mode");
-    assert!(matches!(
-        selected.command,
-        Command::ServePreflight {
-            mode: DevelopmentServeModeArgument::PrivateLan,
-            history_only: false,
-        }
-    ));
-    let history = Cli::try_parse_from([
-        "tesatlas-hub",
-        "serve-preflight",
-        "--mode",
-        "standalone",
-        "--history-only",
-    ])
-    .expect("history-only standalone preflight");
-    assert!(matches!(
-        history.command,
-        Command::ServePreflight {
-            mode: DevelopmentServeModeArgument::Standalone,
-            history_only: true,
-        }
-    ));
 }
 
 fn test_identity(name: &str) -> (String, zeroize::Zeroizing<String>, Vec<u8>) {
@@ -2550,7 +2485,7 @@ fn leaf_certificate_reader_rejects_symlink_mode_size_and_identity_races() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn observe_supervisor_stops_server_after_control_shutdown() {
-    run_macos_serve_supervisor(
+    run_serve_supervisor(
         false,
         |_ready, _shutdown| async { Ok(()) },
         |_cursor_key, shutdown| async move {
@@ -2559,7 +2494,7 @@ async fn observe_supervisor_stops_server_after_control_shutdown() {
         },
         async {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            MacServeControl::Shutdown
+            ServeControl::Shutdown
         },
     )
     .await
@@ -2666,7 +2601,3 @@ mod history_only_handback_tests;
 #[cfg(unix)]
 #[path = "takeover_abort_tests.rs"]
 mod takeover_abort_tests;
-
-#[cfg(target_os = "macos")]
-#[path = "serving_check_tls_tests.rs"]
-mod serving_check_tls;

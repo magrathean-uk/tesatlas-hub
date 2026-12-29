@@ -837,8 +837,7 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
     }
 }
 
-/// A low-frequency local clock sample detects sleep even when the GUI is
-/// closed. Both clocks ignore wall-clock adjustments, and only one includes
+/// A low-frequency local clock sample detects sleep. Both clocks ignore wall-clock adjustments, and only one includes
 /// sleep. The sample makes no network request and never holds off sleep.
 struct MacWake {
     asleep: (i128, i128),

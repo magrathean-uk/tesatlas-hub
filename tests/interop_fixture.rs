@@ -589,7 +589,7 @@ fn standard_fixture_is_admitted_for_fixture_source_run_not_production() {
     use std::ffi::OsStr;
     use tesatlas_hub::{
         config::HubConfig,
-        macos_launch_agent::{self, DevelopmentServeMode},
+        mac_serve_admission::{self, DevelopmentServeMode},
     };
 
     let parent = tempfile::tempdir().unwrap();
@@ -598,27 +598,27 @@ fn standard_fixture_is_admitted_for_fixture_source_run_not_production() {
     let config = HubConfig::load(&prepared.config_path).unwrap();
 
     assert_eq!(
-        macos_launch_agent::development_serve_mode(None, None).unwrap(),
+        mac_serve_admission::development_serve_mode(None, None).unwrap(),
         None
     );
-    assert!(macos_launch_agent::development_serve_mode(Some(OsStr::new("true")), None).is_err());
-    assert!(macos_launch_agent::preflight_hub_for_serve(&config, None).is_err());
-    macos_launch_agent::preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Fixture))
+    assert!(mac_serve_admission::development_serve_mode(Some(OsStr::new("true")), None).is_err());
+    assert!(mac_serve_admission::preflight_hub_for_serve(&config, None).is_err());
+    mac_serve_admission::preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Fixture))
         .expect("standard fixture development Serve");
-    macos_launch_agent::preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Standalone))
+    mac_serve_admission::preflight_hub_for_serve(&config, Some(DevelopmentServeMode::Standalone))
         .expect("collector-disabled fixture is also a valid standalone source-run");
 
     let mut exposed = config.clone();
     exposed.bind = "0.0.0.0:21444".parse().unwrap();
     assert!(
-        macos_launch_agent::preflight_hub_for_serve(&exposed, Some(DevelopmentServeMode::Fixture))
+        mac_serve_admission::preflight_hub_for_serve(&exposed, Some(DevelopmentServeMode::Fixture))
             .is_err()
     );
 
     let mut collecting = config.clone();
     collecting.collector.interval_seconds = 1;
     assert!(
-        macos_launch_agent::preflight_hub_for_serve(
+        mac_serve_admission::preflight_hub_for_serve(
             &collecting,
             Some(DevelopmentServeMode::Fixture)
         )
@@ -628,7 +628,7 @@ fn standard_fixture_is_admitted_for_fixture_source_run_not_production() {
     let mut plaintext = config.clone();
     plaintext.tls = None;
     assert!(
-        macos_launch_agent::preflight_hub_for_serve(
+        mac_serve_admission::preflight_hub_for_serve(
             &plaintext,
             Some(DevelopmentServeMode::Fixture)
         )
@@ -640,17 +640,17 @@ fn standard_fixture_is_admitted_for_fixture_source_run_not_production() {
     let mut empty = config;
     empty.data_dir = empty_data;
     assert!(
-        macos_launch_agent::preflight_hub_for_serve(&empty, Some(DevelopmentServeMode::Fixture))
+        mac_serve_admission::preflight_hub_for_serve(&empty, Some(DevelopmentServeMode::Fixture))
             .is_err()
     );
-    macos_launch_agent::preflight_hub_for_serve(&empty, Some(DevelopmentServeMode::Standalone))
+    mac_serve_admission::preflight_hub_for_serve(&empty, Some(DevelopmentServeMode::Standalone))
         .expect("empty standalone source-run");
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn only_a_fixture_source_run_reads_the_seeded_summary_clock() {
-    use tesatlas_hub::macos_launch_agent::{DevelopmentServeMode, fixture_summary_now_ms};
+    use tesatlas_hub::mac_serve_admission::{DevelopmentServeMode, fixture_summary_now_ms};
 
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("isolated");
@@ -689,8 +689,8 @@ async fn fixture_has_two_vehicles_and_three_exact_drive_pages() {
     // (macOS) serves at it, so this router is pinned exactly as that Serve is.
     // Off macOS there is no source run; the pin is the seed's own constant.
     #[cfg(target_os = "macos")]
-    let pin = tesatlas_hub::macos_launch_agent::fixture_summary_now_ms(
-        Some(tesatlas_hub::macos_launch_agent::DevelopmentServeMode::Fixture),
+    let pin = tesatlas_hub::mac_serve_admission::fixture_summary_now_ms(
+        Some(tesatlas_hub::mac_serve_admission::DevelopmentServeMode::Fixture),
         &root.join("hub"),
     )
     .unwrap()

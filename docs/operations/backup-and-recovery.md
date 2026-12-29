@@ -2,49 +2,6 @@
 
 Hub separates ordinary data backup from credential disaster recovery.
 
-## Mac history recovery
-
-Use the Mac app's backup settings to create and verify an encrypted
-generation. Keep the recovery password and the original generation available.
-A history-only installation has no vehicle account credentials to export.
-Your existing recorder continues while the Hub is stopped.
-
-Restore to a new private directory to check a backup before you rely on it.
-Leave the working Hub data folder in place. Stop the Hub from its Mac app
-before an offline backup or restore. Set `hub` to the executable inside the
-signed bundle that matches the backup, and set `backup_file` to your encrypted
-generation:
-
-```sh
-hub="/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"
-backup_file="/path/to/your-generation.tlbk"
-recovery_dir=$(mktemp -d "$HOME/Tesatlas-Hub-Recovery.XXXXXX") &&
-    "$hub" verify-backup --source "$backup_file" &&
-    "$hub" restore-data --source "$backup_file" --destination "$recovery_dir/data"
-```
-
-Both commands prompt for the recovery password. Confirm that their
-`generation`, `installationId` and `memberCount` values agree. For an offline
-history check, save the following as `config.toml` in the new private recovery
-folder. Set `data_dir` to the absolute path of its restored `data` folder.
-
-```toml
-data_dir = "/absolute/path/to/the/recovery/folder/data"
-bind = "127.0.0.1:8787"
-
-[collector.legacy_auth]
-enabled = false
-
-[import_source]
-mode = "history-only"
-```
-
-Run `"$hub" --config "$recovery_dir/config.toml" status` in the same Terminal
-session. The command opens the restored copy read-only for offline inspection.
-Compare the car in `vehicles` and the completed drive and charge timestamps in
-`historyFreshness` with the records covered by the backup. Keep the original
-generation and the working Hub folder until you have verified the copy.
-
 ## Create and verify a data backup
 
 The following commands are for a Debian package installation. Create a private
@@ -370,77 +327,52 @@ fallback to the other:
 - `"keychain"`: the Mac Keychain item below (macOS only; elsewhere the
   configuration is refused). `backup.password_file` is optional and only names
   the item's account; no file is read. Without it the account is
-  `unattended-backup`. When the owner types a recovery password in the Mac
-  app, the app saves it and only then writes `password_source = "keychain"`
-  (keeping a configured account, otherwise its own path). Saving without a
-  new password leaves a configured `"keychain"` or `"file"` source and its path
-  as they are; a configuration with no `password_source` is read as the
-  Keychain, so that save moves an earlier password file into the item and writes
-  `password_source = "keychain"`, keeping the path.
+  `unattended-backup`.
 - `"file"`: the file `backup.password_file` names, which is then required
-  (Linux and Docker, see below). The Mac app never moves or rewrites a
-  configured file source unless the owner types a new password, which switches
-  it to the Keychain.
+  (Linux and Docker, see below).
 - Not set (a configuration written before this setting): the Keychain on the
   Mac, with `backup.password_file` as the item's account, and the file
   elsewhere; `backup.password_file` stays required while `backup.enabled` is
   true.
-- Any other value is refused by the service; the app shows it and changes
-  nothing.
+- Any other value is refused by the service.
 
 How each source behaves:
 
 - Mac: the item is a generic password in the owner's login keychain, service
   `uk.magrathean.tesatlas.hub.backup`, account the `backup.password_file`
-  path or `unattended-backup` (no file is written there). The bundled service
-  binary creates and owns it: the app runs
-  `tesatlas-hub backup-password store --account <account>` and writes the
+  path or `unattended-backup` (no file is written there). The service
+  binary creates and owns it: run
+  `tesatlas-hub backup-password store --account <account>` and write the
   password on its standard input, never as an argument (one final line end
   is dropped; every other byte is the password's own). The item
-  therefore trusts the service binary only; the LaunchAgent (the same binary)
-  reads it without a prompt, and the app and other programs are refused. A
+  therefore trusts that binary only; the running service (the same binary)
+  reads it without a prompt, and other programs are refused. A
   replacement changes the item's data in place, so the old password stays
-  until the new one is saved, and the service reads it back before the app
-  names the Keychain in the configuration. `backup-password compare` and
+  until the new one is saved, and `store` reads it back before it reports
+  success. `backup-password compare` and
   `backup-password status` answer whether the item holds a given password or
   any usable one; neither prints it.
   The service never shows a prompt: when it cannot read the item (missing,
   keychain locked, a value that is not a usable password, or a service binary
   signed differently from the one that saved it) the run is refused with
-  `backup_password_unavailable`, retried after the retry wait, and the app
-  shows the message as the last failure. Save the recovery password again in
-  Service details, Backups, to recreate the item.
+  `backup_password_unavailable` and retried after the retry wait, and
+  `backup-status` shows the failure. Save the recovery password again with
+  `backup-password store` to recreate the item.
 - Stored and scheduled passwords are ones the recovery commands can take: a
   Keychain password has at least 12 characters and at most 1 KiB of UTF-8; a
   password file holds at most 1 KiB of UTF-8 and is not empty. A password with
   a line end or NUL byte inside is kept exactly and given back to
   `verify-backup` and `restore-data` as a password file after a `#pw-file`
-  line. A password already in use keeps working, also after it moves into the
-  Keychain. A newly typed password is one line.
-- A `backup-password` file left by an earlier version beside `config.toml` is
-  moved when the app opens or saves the Backups section and the configuration
-  names it as the Keychain account. The app holds the file open, applies the
-  service's checks (owner, mode 0600, no access control list entry that allows
-  another account), and asks the service first: when the item already holds
-  the same, usable password the move is finished; when it holds another
-  password the item wins, the file stays and the app says so. Otherwise the
-  service saves and reads back the password, and only then is the same,
-  unchanged file removed: it is renamed aside to
-  `.backup-password.removing-<id>`, checked again (the same file, holding the
-  same bytes) and deleted, or put back. A file that changed or was replaced
-  meanwhile, or one that cannot be removed, stays and the app shows why. If
-  the app stops between the rename and the deletion, the next open finds the
-  aside file and finishes the move with the same checks, or names the file's
-  path. Until the move the service says the password is waiting to move and
-  does not read the file.
-- Signing: a Hub update keeps reading the item without a prompt only when the
-  service binary is signed with the same Apple Development identity (the team
-  and identifier that `macos/TesatlasHubApp/project.yml` names);
-  `scripts/build-macos-app.sh` signs the embedded binary that way, with the
-  hardened runtime: macOS then ignores library-injection variables for this binary,
-  and another program cannot load its code into it to read the item. An unsigned or
-  ad-hoc signed build is refused (`backup_password_unavailable`) until the password
-  is saved again from that build.
+  line. A password already in use keeps working, also after it is saved in the
+  Keychain.
+- A password file that an earlier version left and `backup.password_file` still
+  names is not read while the source is the Keychain. Save its password with
+  `backup-password store`, with that path as the account.
+- Signing: a new build keeps reading the item without a prompt only when it is
+  signed with the same Apple identity as the build that saved the item. An
+  unsigned or ad-hoc signed build, which a plain `cargo build` gives, is
+  refused (`backup_password_unavailable`) until the password is saved again
+  from that build.
 - Linux and Docker (`password_source = "file"`): `backup.password_file` names
   an absolute path to a regular file the service account owns, mode 0600 or
   tighter, at most 1 KiB of UTF-8.
@@ -763,14 +695,6 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 
 Pair devices again and prove a fresh observation before declaring recovery
 complete.
-
-On macOS, keep Hub running with a closed collection window for credential
-export or restore. Choose **Stop Hub** in the app before offline data backup
-or data restore. Run those commands as the signed-in user with the app-embedded
-binary and per-user configuration paths documented in
-[CLI reference](../guides/cli.md#platform-invocation). After an offline operation,
-restart only once the command has completed and the intended data and
-configuration have been checked.
 
 ## Missing or damaged pack of the current PhysicalV3 head
 

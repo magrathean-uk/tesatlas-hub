@@ -34,8 +34,7 @@
 //!
 //! **What runs where.** macOS refuses `mode = "always_on"`, so there the
 //! switched Hub records inside a collection window, and `control sign-out` is
-//! never run: on a Mac it stops the installed LaunchAgent of the account that
-//! runs the test.
+//! never run.
 //!
 //! | Test | macOS | Linux |
 //! | --- | --- | --- |
@@ -695,7 +694,7 @@ fn journey_b_the_switched_hub_records_the_next_drive() {
 }
 
 /// Step B undone before always-on recording started. Not on a Mac, which has no
-/// always-on collection and where sign-out acts on the installed LaunchAgent.
+/// always-on collection.
 #[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs the PostgreSQL server tools and an account other than root"]

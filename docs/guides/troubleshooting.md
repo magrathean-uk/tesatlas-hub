@@ -4,53 +4,12 @@ Start with the message shown by Hub. Preserve your data and configuration;
 uninstalling, deleting a database or repeatedly reconnecting an account is not
 a first diagnostic step. Review logs before sharing them.
 
-## An older Mac app opens after installation
-
-Quit the control app, then open **Tesatlas Hub.app** directly from
-`/Applications` in Finder. Do not open a copy from Downloads, a development
-build folder or an old Dock shortcut. Check **About Tesatlas Hub** for the app
-version and **Service Details** for service information. Opening the intended
-app allows its per-user agent to be reconciled with the embedded Hub.
-
-If the service is older, follow [Upgrade and rollback](../releases/upgrade.md)
-and replace the app in `/Applications` or `~/Applications`. Keep your data
-folder; Start validates the configuration before loading the current agent.
-
-## Quitting the app does not stop collection
-
-This is intentional: the background service is separate from the control app.
-Use **Stop Hub…** to pause collection. Command-Q exits the control app; an
-active protected import/setup operation may require completion first. Read
-the displayed message and allow the operation to finish. Avoid force-quitting
-an import as a routine workaround.
-
-## SSH authentication or key selection fails
-
-Check the server, SSH port and user together. With **SSH key** selected, use
-**Choose Key…** to select the private key, not its `.pub` file. The file must
-be readable by your Mac account. In the native chooser, Command-Shift-G lets
-you enter the key's directory if it is hidden. Leaving the field empty uses
-the SSH agent or default keys; it does not guarantee a usable key is available.
-
-Keep any passphrase or password private. Read the specific error rather than
-changing server permissions indiscriminately. See
-[Mac migration setup](install-macos.md#connect-or-migrate).
-
-## Migration connects but cannot access Docker
-
-SSH authentication succeeded, but the remote account cannot access the
-deployment. If that account normally uses sudo for Docker, select **This user
-needs sudo to read the source database** and retry. The importer requires
-the supported non-interactive access path; an interactive sudo password prompt
-may not satisfy it. Ask the server administrator to verify the account's access
-if the error persists. Do not make the Docker socket world-writable.
-
 ## Setup passes but new data is missing
 
 Confirm that the service is running, the expected vehicle is configured and
 diagnostics are current. Check logs for authentication, connectivity or provider
 errors. An asleep vehicle or a vehicle without connectivity may legitimately
-have no new samples. Do not wake it merely to prove the dashboard works.
+have no new samples. Do not wake it merely to prove that collection works.
 Imported history is not evidence of fresh collection. See
 [Driving data stops](#driving-data-stops) before changing credentials.
 
@@ -67,8 +26,7 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml status
 ```
 
-Those are Debian package commands. On macOS, use the control app or run its
-embedded binary as the signed-in user from `/Applications` or `~/Applications`; see
+Those are Debian package commands. For Docker or a source checkout, see
 [CLI reference](cli.md#platform-invocation).
 
 Check absolute paths, private-file ownership and mode, loopback/TLS binding,
@@ -92,8 +50,8 @@ sudo lsof -nP -iTCP:8080 -sTCP:LISTEN
 sudo /usr/bin/tesatlas-hub service status
 ```
 
-The second command is for Debian. On macOS, check service state in the control
-app and use its embedded binary for data commands as described in the CLI reference.
+The second command is for Debian. With Docker, use `docker compose ps` for the
+service state.
 
 A normal Hub stop closes collection, streaming, active connections
 after the bounded grace period, and the listener.
@@ -107,8 +65,8 @@ Passwords must not appear in the PostgreSQL URL.
 
 ## Diagnostic sharing
 
-Use Command-L on macOS or bounded journald output on Debian. Review redaction
-before sharing. Do not publish tokens, pairing payloads, VINs, coordinates,
+Use bounded journald output on Debian or `docker compose logs --tail 100` with
+Docker. Review them before sharing. Do not publish tokens, pairing payloads, VINs, coordinates,
 private addresses, production databases, or immutable packs.
 
 For reproducible non-security defects, use the GitHub bug template. Report

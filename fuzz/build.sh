@@ -29,10 +29,10 @@ mkdir -p "$FZ"/{repos/hub,build/hub,bin,seeds,dicts,corpus,crashes,tools,logs}
 
 # 1. Source copy, so the checkout may be read-only and stays free of build output.
 #    The fuzz crate path-depends on the Hub crate ("..") and the crate include_str!s from sibling
-#    folders (fixtures, docs, macos fixtures), so the whole repository is copied (about 65 MB).
+#    folders (fixtures, docs), so the whole repository is copied (about 65 MB).
 rsync -a --delete \
   --exclude '/target' --exclude '/fuzz/target' --exclude '/fuzz/corpus' --exclude '/fuzz/artifacts' \
-  --exclude '/.git' --exclude '/workspace' \
+  --exclude '/.git' \
   "$REPO/" "$FZ/repos/hub/"
 
 # 2. Toolchain: pinned nightly with rust-src (cargo-fuzz builds std with the sanitizer).

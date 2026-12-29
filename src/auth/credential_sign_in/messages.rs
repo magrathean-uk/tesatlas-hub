@@ -3,7 +3,7 @@
 use super::super::credential_vault::{CredentialStoreError, SignInError};
 
 /// The one refusal text for every source-credential path (M02-T02).
-pub const SOURCE_CREDENTIAL_DISABLED_TEXT: &str = "Source credentials are disabled: apart from the one-time takeover of the migration source's login, the Hub does not import, store, use or refresh another application's sign-in, its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (in the app, or with the setup command, which reads the sign-in from standard input).";
+pub const SOURCE_CREDENTIAL_DISABLED_TEXT: &str = "Source credentials are disabled: apart from the one-time takeover of the migration source's login, the Hub does not import, store, use or refresh another application's sign-in, its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (with the setup command, which reads the sign-in from standard input).";
 
 /// Fixed owner copy. Inputs that are not recognised codes are never echoed.
 pub fn credential_owner_message(
@@ -43,9 +43,9 @@ pub fn credential_owner_message(
             return Some(format!("Finishing the sign-in format update needs {} GB more free space on the data disk. Backups wait until then.", bytes.div_ceil(1_000_000_000)));
         }
         "source_credential_disabled" => SOURCE_CREDENTIAL_DISABLED_TEXT,
-        "unknown_origin" => "The stored sign-in was not made by the Hub's own login, so the Hub does not use it. Sign in with the Hub's own login (in the app, or with the setup command, which reads the sign-in from standard input).",
+        "unknown_origin" => "The stored sign-in was not made by the Hub's own login, so the Hub does not use it. Sign in with the Hub's own login (with the setup command, which reads the sign-in from standard input).",
         "token_entry_requires_sign_in" => "Some sign-ins this Hub used before its last update or a restore cannot be recognised in every form, so it now stores new sign-ins only from its own login. Tokens entered by hand, provider refresh tokens and token imports are refused; sign in with the Hub's login instead.",
-        "fresh_sign_in_required" => "This Hub cannot confirm that this token was not used before its last update or a restore, so it stores new sign-ins only from its own login. Sign in with the Hub's login: in the app, or, on a server without a screen, start the service again and run setup begin and then setup complete, with a collection window open if the Hub collects in windows. For the Fleet connection use setup-fleet begin and then setup-fleet.",
+        "fresh_sign_in_required" => "This Hub cannot confirm that this token was not used before its last update or a restore, so it stores new sign-ins only from its own login. Sign in with the Hub's login: start the service again and run setup begin and then setup complete, with a collection window open if the Hub collects in windows. For the Fleet connection use setup-fleet begin and then setup-fleet.",
         "empty_access_token" => "The access token was empty, so nothing was stored.",
         "empty_refresh_token" => "The refresh token was empty, so nothing was stored.",
         "token_too_large" => "A token is larger than the Hub accepts, so nothing was stored.",
@@ -71,7 +71,7 @@ pub fn credential_owner_message(
         "fleet_scopes_missing" => "Tesla's Fleet sign-in granted neither the vehicle_device_data scope nor the vehicle_location scope, which collection needs, so the stored login was kept. Allow vehicle information and location on Tesla's consent page and sign in again.",
         "sign_in_settings_invalid" => "The Fleet sign-in settings were missing, incomplete, too large or written with an escape the Hub does not read. Nothing was changed. Check them and start again.",
         "sign_in_cancelled" => "The sign-in was cancelled before Tesla was asked for tokens. Start it again when you are ready.",
-        "sign_in_service_pause_failed" => "The Hub could not pause collection for the sign-in, so the sign-in did not start. If the Hub shows as stopped, choose Start Hub, then try again.",
+        "sign_in_service_pause_failed" => "The Hub could not pause collection for the sign-in, so the sign-in did not start. If the Hub is stopped, start it, then try again.",
         "sign_in_code_reused" => "This sign-in code was already used, so Tesla was not asked again. Start the sign-in again.",
         "sign_in_material_invalid" => "The sign-in answer from the Tesla page could not be used, so Tesla was not asked for tokens. Start the sign-in again.",
         "window_closed" => "Sign-in needs an open collection window, so Tesla was not asked for tokens. Open a window and start the sign-in again.",
@@ -87,7 +87,7 @@ pub fn credential_owner_message(
         "discovery_pair_unavailable" => "The Hub holds no usable sign-in of its own, so the cars were not listed. Sign in again.",
         "discovery_settings_invalid" => "The Hub's Owner API settings could not be used, so the cars were not listed. Check the configuration.",
         "discovery_failed" => "The Hub could not record the chosen cars. The sign-in is stored; run setup again to retry.",
-        "sign_in_service_restart_failed" =>"The sign-in has ended, but the Hub could not confirm that collection restarted. If the Hub shows as stopped, choose Start Hub.",
+        "sign_in_service_restart_failed" =>"The sign-in has ended, but the Hub could not confirm that collection restarted. If the Hub is stopped, start it.",
         "backup_waits_for_credential_cleanup" => {
             let mut text = "The backup will start once the Hub has finished updating its stored sign-ins.".to_owned();
             if matches!(blocked_reason, Some("blocked" | "keyring_missing")) {

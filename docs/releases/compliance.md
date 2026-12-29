@@ -44,7 +44,7 @@ this gate. GitHub Release assets are outside the v1.0.0 publication scope.
 
 ## Local packages
 
-- `scripts/build-macos-app.sh` produces the local macOS app and prints its path.
+- `scripts/build-macos-app.sh` (retired after `ab14455d`) produces the local macOS app and prints its path.
 - The app and embedded Hub CLI versions agree with the app-build authority in
   `Cargo.toml`.
 - Debian packages are built natively for their target architecture and contain

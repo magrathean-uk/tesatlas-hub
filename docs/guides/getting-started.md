@@ -1,19 +1,16 @@
-# Get started with Tesatlas Hub on Mac
+# Get started with Tesatlas Hub
 
 Your existing recorder keeps collecting. Tesatlas Hub stores a read-only
-history copy for one selected car on your Mac. On a Debian 13 machine, follow
-[Install on Debian](install-debian.md) instead: it covers the same recorder
-reader, import and refresh as a service.
+history copy for one selected car. Choose one of these routes:
 
-There is no Mac download yet. Until the signed release is published, build the
-app from a clone with `./scripts/build-macos-app.sh --history-candidate`. It
-needs an Apple-silicon Mac, Rust 1.101.0, Xcode and XcodeGen, and its result is
-unsigned; see
-[History-only release preparation](build-from-source.md#history-only-release-preparation).
-The other Mac build in that guide needs the maintainer's workspace and does not
-work from a clone.
+- [Install on Debian](install-debian.md): a package that you build yourself, for
+  Debian 13 on amd64 or ARM64.
+- [Run Hub with Docker Compose](install-docker.md#history-only-hub-for-a-recorder):
+  an image that you build yourself.
 
-## Before you download
+The native Mac app is retired; a Mac [runs the Hub in Docker](install-macos.md).
+
+## Before you start
 
 - Keep your existing recorder running on its usual host.
 - Update the recorder to release 4.6.0, the release whose
@@ -22,18 +19,16 @@ work from a clone.
   or newer one.
 - Check that page again before every later recorder update. Hub keeps the
   history it has but reads nothing new until it supports the new schema.
-- Use an Apple-silicon Mac. The app targets macOS 13 or later and the
-  unsigned release candidate was tested on macOS 27.2 with PostgreSQL 18.7.
 - [Prepare the PostgreSQL reader](#prepare-the-postgresql-reader). Have the
-  database URL, car ID and protected password file ready before installing.
+  database URL, car ID and reader password ready before installing.
 
 ## Prepare the PostgreSQL reader
 
 For a stock TeslaMate Docker Compose installation, PostgreSQL is reachable
 inside the Compose network but its port is not published to the host. To let a
-Hub Mac on the same home network connect, add this mapping under the existing
-`database:` service before starting Compose. Replace the example address with
-the Docker host's private LAN IPv4 address.
+Hub on another machine on the same home network connect, add this mapping under
+the existing `database:` service before starting Compose. Replace the example
+address with the Docker host's private LAN IPv4 address.
 
 ```yaml
 database:
@@ -77,7 +72,7 @@ or write privileges, including any inherited through `PUBLIC`. Ask the database
 administrator to check those grants if Hub refuses the role. To find the
 numeric car IDs in this database, run
 `SELECT id FROM public.cars ORDER BY id;`. Choose the one for the car whose
-history you want on this Mac.
+history you want on this Hub.
 
 For this Compose setup, use the private LAN address and stock database name,
 for example `postgresql://tesatlas_reader@192.168.1.20:5432/teslamate`. The URL
@@ -89,54 +84,23 @@ home network could fake that refusal, obtain the reader password and read the
 history. If the server has a certificate this machine trusts, add
 `?sslmode=verify-full` to the URL, so that Hub requires verified TLS on a private
 address too. Hub never retries a failed certificate or TLS handshake without TLS.
-For PostgreSQL on the same Mac, use `127.0.0.1` as the host. If your home network
-already resolves the recorder's existing hostname to its private LAN address,
-you can use that hostname instead of the IP; no DNS or certificate changes
-are needed for a TLS-disabled database on that private network.
+For a Debian Hub on the same machine as PostgreSQL, use `127.0.0.1` as the host.
+If your home network already resolves the recorder's existing hostname to its
+private LAN address, you can use that hostname instead of the IP; no DNS or
+certificate changes are needed for a TLS-disabled database on that private
+network.
 
-On the Mac, run the following in Terminal and enter the same reader password
-at the hidden prompt. The command creates a new owner-only file in your home
-folder and refuses to overwrite an existing file.
+The guide you follow says where to store the reader password:
+[Debian](install-debian.md#store-the-reader-password) or
+[Docker](install-docker.md#history-only-hub-for-a-recorder).
 
-```sh
-(
-    printf 'PostgreSQL reader password: '
-    IFS= read -r -s reader_password || exit 1
-    printf '\n'
-    [ -n "$reader_password" ] || exit 1
-    umask 077
-    set -C
-    printf '%s\n' "$reader_password" > "$HOME/.tesatlas-source-password"
-)
-```
+## When the source goes offline
 
-## Install and open the first history
-
-1. Copy the app you built to Applications and open it. Once the Mac release is
-   available, use the signed, notarised download from the Magrathean product
-   site instead and check the version and checksum published with it. The
-   bundle identifier is `eu.tesatlas.hub.app`.
-2. The app opens on **Welcome to Tesatlas Hub**. Click **Get Started**, select
-   **Import History…** and click **Continue**. On **Connect history**, enter
-   the PostgreSQL URL and car ID. Choose the password file. In the file
-   chooser, press Shift-Command-G and enter `~/.tesatlas-source-password` if
-   you used the Terminal command. Allow the schema check and click **Connect**. If the source is unreachable,
-   check its address and reachability, then click **Retry**.
-3. Choose **Import History**. Check the selected car and displayed summary
-   after the import completes. Click **Continue**, then **Start Hub**.
-4. Compare **Latest completed drive** and **Latest completed charge** on the
-   dashboard with records for the same car in your recorder. An open drive or
-   charge stays open until the source records its completion.
-
-## When the Mac or source goes offline
-
-Your recorder continues while the Mac sleeps, shuts down or closes the app
-window.
-The local Hub updates on start, wake and its regular checks (a 15 second probe and a 6 hour full comparison).
-If the source is unavailable, the previous history stays readable. Check the
-last source observation and the last successful import on the dashboard.
-Hub keeps checking at its regular probe and picks the source up again when it returns.
-After restoring source access, you can restart Hub from the app.
+Your recorder continues while the Hub is stopped. The Hub updates on start and at
+its regular checks (a 15 second probe and a 6 hour full comparison). If the
+source is unavailable, the previous history stays readable. `status` shows the
+last refresh under `historyFreshness`. Hub keeps checking at its regular probe
+and picks the source up again when it returns.
 
 ### Large histories
 
@@ -148,15 +112,13 @@ one stays readable. Stop Hub and run
 
 ## Pair your client
 
-Start the Hub, choose **View > Service Details** and press **Pair a phone…** under
-**Paired devices**. The first time, the app gives the Hub a secure address on your
-home network and restarts it. A history-only Hub answers on one private IPv4
-address of this Mac, so give the Mac a fixed address in your router. If the address
-changes, press **Pair a phone…** again and pair every phone again. A Hub set up with
-the owner sign-in answers under the name of this Mac instead; see
-[Pair a phone](../operations/beta-side-by-side.md#6-pair-a-phone).
+Follow the pairing steps of your route:
+[Pair a phone over your network](install-debian.md#pair-a-phone-over-your-network)
+on Debian, or [Phones on your network](install-docker.md#phones-on-your-network)
+with Docker.
 
 ## Keep a recovery copy
 
-Keep an [encrypted recovery copy](../operations/backup-and-recovery.md#mac-history-recovery).
-Before replacing a bundle, read [Upgrade and rollback](../releases/upgrade.md).
+Keep an [encrypted recovery copy](../operations/backup-and-recovery.md#create-and-verify-a-data-backup).
+Before replacing a package or image, read
+[Upgrade and rollback](../releases/upgrade.md).

@@ -66,8 +66,6 @@ FORBIDDEN_TOOL_ROOTS = {
 FORBIDDEN_TOOL_FILES = {"GROK.md"}
 ALLOWED_ROOT_MARKDOWN = {"AGENTS.md"}
 MAX_RUST_SOURCE_LINES = 3_000
-# Programme documents, not part of any release: not checked as repository content.
-EXCLUDED_PREFIX = "workspace/"
 LEGACY_RUST_LINE_LIMITS = {"src/api/server/tests.rs": 3_200}
 # A module counts with the fragments it includes, which share its privacy.
 # Lower the two larger limits as responsibilities leave for modules of their own.
@@ -77,8 +75,6 @@ LEGACY_RUST_MODULE_LIMITS = {
     "src/collection/collector.rs": 30_000,
 }
 RUST_INCLUDE_RE = re.compile(r'^\s*include!\("([^"]+\.rs)"\);', re.MULTILINE)
-MAC_APP_SOURCES = "macos/TesatlasHubApp/TesatlasHubApp/"
-MAX_SWIFT_SOURCE_LINES = 3_000
 DOC_NAME_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$")
 RUST_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.rs$")
 # A name says what the file holds; a task code belongs in its header comment.
@@ -122,7 +118,7 @@ def tracked_paths(repo: Path) -> set[str]:
         paths = {
             item.decode("utf-8")
             for item in result.stdout.split(b"\0")
-            if item and not item.startswith(EXCLUDED_PREFIX.encode())
+            if item
         }
     except UnicodeDecodeError as exc:
         raise LayoutError("tracked paths must be UTF-8") from exc
@@ -310,19 +306,6 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
             errors.append(
                 f"Rust module exceeds {module_limit} lines with its includes: "
                 f"{relative} ({module_count})"
-            )
-    for relative in sorted(
-        path for path in paths if path.startswith(MAC_APP_SOURCES) and path.endswith(".swift")
-    ):
-        try:
-            line_count = len((repo / relative).read_text(encoding="utf-8", errors="strict").splitlines())
-        except (OSError, UnicodeError):
-            errors.append(f"Swift source is missing or not UTF-8: {relative}")
-            continue
-        line_limit = MAX_SWIFT_SOURCE_LINES
-        if line_count > line_limit:
-            errors.append(
-                f"Swift source exceeds {line_limit} lines: {relative} ({line_count})"
             )
     for relative in sorted(
         path for path in paths if path.startswith("docs/") and path.endswith(".md")

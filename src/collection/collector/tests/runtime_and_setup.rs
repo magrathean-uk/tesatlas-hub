@@ -883,7 +883,7 @@ async fn native_setup_discovers_and_publishes_one_vehicle_without_wake() {
         )
         .expect("setup tokens");
         crate::auth::credential_vault::fixtures::replace_legacy_supplied_pair(&store,temporary.path(),tokens.access_token(),tokens.refresh_token(),None).expect("supplied setup tokens");
-        crate::macos_launch_agent::preflight_hub(temporary.path())
+        crate::mac_serve_admission::preflight_hub_for_provider(temporary.path(), crate::config::CollectorProvider::Legacy)
             .expect("native setup is service-ready");
     }
 }

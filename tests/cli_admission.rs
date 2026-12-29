@@ -1315,7 +1315,7 @@ const FIGURES_CADENCE: &str = "collector_cadence_invalid: a polling setting of t
 
 /// A refused `setup-fleet figures`: exit 1, nothing on standard output, and
 /// standard error exactly the one bare `<code>: <text>` line of interface
-/// section 12 (M09-T21 R4: the line the Mac app's refusal reader parses).
+/// section 12 (M09-T21 R4: the line a program's refusal reader parses).
 fn assert_figures_refused(output: &Output, line: &str) {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
     assert!(stdout(output).is_empty(), "{}", stdout(output));
@@ -1472,8 +1472,8 @@ mod fleet_refusal_lines {
     pub const INPUT_INVALID: &str = "setup_input_invalid: setup-fleet input is unreadable or larger than 4 KiB";
     pub const SOURCE_CREDENTIAL_TEXT: &str = "Source credentials are disabled: apart from the one-time takeover of \
         the migration source's login, the Hub does not import, store, use or refresh another application's sign-in, \
-        its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (in the app, \
-        or with the setup command, which reads the sign-in from standard input).";
+        its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (with the \
+        setup command, which reads the sign-in from standard input).";
     pub const SIGN_IN_SETTINGS_TEXT: &str = "The Fleet sign-in settings were missing, incomplete, too large or \
         written with an escape the Hub does not read. Nothing was changed. Check them and start again.";
     pub const PARTNER_SETTINGS_INVALID: &str = "fleet_partner_settings_invalid: setup-fleet register reads one JSON \
@@ -1505,7 +1505,6 @@ mod fleet_refusal_lines {
 /// whole standard error line the contract gives it, with what the binary did.
 #[cfg(target_os = "macos")]
 struct FleetRefusal {
-    verb: &'static str,
     arguments: Vec<String>,
     line: String,
     output: Output,
@@ -1531,7 +1530,7 @@ fn fleet_refusal_at(
     let mut arguments: Vec<String> = verb.split(' ').map(str::to_owned).collect();
     arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
     let output = hub.run_at(config, &arguments.iter().map(String::as_str).collect::<Vec<_>>(), input, &[]);
-    FleetRefusal { verb, arguments, line: line.into(), output }
+    FleetRefusal { arguments, line: line.into(), output }
 }
 
 /// Every `setup-fleet` verb but `figures` (which answers without the
@@ -1605,14 +1604,9 @@ fn while_serving(hub: &Hub, label: &str, work: impl FnOnce()) {
     serve.stop(Duration::from_secs(90));
 }
 
-/// The fixture the Mac app's Fleet refusal test parses: every line below,
-/// exactly as the built binary printed it.
-#[cfg(target_os = "macos")]
-const FLEET_REFUSAL_FIXTURE: &str = "macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/fleet-refusal-lines.json";
-
 /// M09-T24: every `setup-fleet` verb refuses with the contract's bare
 /// `<code>: <text>` line (interface sections 1 and 11), the form `setup-fleet
-/// figures` writes and the Mac app's `HubFleetRefusal.parse` reads: exit 1,
+/// figures` writes: exit 1,
 /// nothing on standard output, and standard error exactly that one line. Each
 /// code is reached as the real service and command give it: a configuration
 /// that cannot be read, is invalid or cannot be prepared by the rename
@@ -1623,10 +1617,6 @@ const FLEET_REFUSAL_FIXTURE: &str = "macos/TesatlasHubApp/TesatlasHubAppTests/Fi
 /// invalid or without its folder. Codes that need Tesla, an Open window or a
 /// stored login are not reached here; `fleet_cli_tests` proves the one report
 /// writes each of them in the same form.
-///
-/// What the binary printed is written to the app's fixture with each case's
-/// contract code, only after every line has passed; the app's Fleet refusal
-/// test parses every entry and must get that code back.
 #[cfg(target_os = "macos")]
 #[test]
 fn setup_fleet_refusals_are_the_contract_lines() {
@@ -1797,27 +1787,6 @@ fn setup_fleet_refusals_are_the_contract_lines() {
     assert_eq!(codes.len(), 20, "every code reached: {codes:?}");
     assert_eq!(hub.endpoint.connections(), 0, "nothing was sent");
 
-    // Only now, with every line proven, is the fixture compared. A drifted
-    // fixture is rewritten so a deliberate update can be committed, and the
-    // run still fails so the drift is never silent.
-    let document = serde_json::to_string_pretty(
-        &printed
-            .iter()
-            .map(|refusal| {
-                serde_json::json!({
-                    "verb": refusal.verb,
-                    "code": refusal.line.split(": ").next().expect("code"),
-                    "stderr": stderr(&refusal.output),
-                })
-            })
-            .collect::<Vec<_>>(),
-    )
-    .expect("fixture") + "\n";
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(FLEET_REFUSAL_FIXTURE);
-    if fs::read_to_string(&fixture).ok().as_deref() != Some(document.as_str()) {
-        fs::write(&fixture, &document).expect("write the fixture");
-        panic!("{FLEET_REFUSAL_FIXTURE} was out of date and has been rewritten; commit the updated fixture");
-    }
 }
 
 #[test]
@@ -1927,7 +1896,7 @@ fn history_only_serve_refuses_a_failed_handback_before_binding() {
     assert_eq!(hub.endpoint.connections(), 0);
 }
 
-/// The Mac app and the owner take the password from standard output, before a
+/// The owner takes the password from standard output, before a
 /// configuration exists: it is the only line there.
 #[test]
 fn generate_backup_password_prints_one_password_without_a_configuration() {
@@ -2050,7 +2019,7 @@ fn source_check_disallowed_host_reports_invalid_source_before_reading_password()
 }
 
 #[test]
-fn non_unicode_cli_paths_reach_the_normal_parser_and_bad_migration_flags_are_usage_errors() {
+fn non_unicode_cli_paths_reach_the_normal_parser() {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::OsStr::from_bytes(b"fixture-\xff.toml");
     let help = Command::new(BIN)
@@ -2065,19 +2034,10 @@ fn non_unicode_cli_paths_reach_the_normal_parser_and_bad_migration_flags_are_usa
             .to_ascii_lowercase()
             .contains("usage:")
     );
-    let invalid = Command::new(BIN)
-        .arg("migrate-names")
-        .arg(path)
-        .output()
-        .unwrap();
-    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
-    let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
-    assert!(report.to_string().contains("usage: migrate-names"));
-    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("panicked"));
 }
 
 /// A crash leaves no memory image on the disk: the program sets its core limit
-/// to zero before it does anything else. `backup-config-check` waits for its
+/// to zero before it does anything else. `fleet-count` waits for its
 /// standard input, which holds the process open while its limits are read.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2085,7 +2045,7 @@ fn the_running_program_has_a_core_limit_of_zero() {
     let home = TempDir::new().unwrap();
     let mut child = ServeChild(
         Command::new(BIN)
-            .arg("backup-config-check")
+            .arg("fleet-count")
             .env("HOME", home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

@@ -830,7 +830,7 @@ fn regular_file(path: &Path) -> bool {
 
 /// The doctor's decision on the selected provider's stored pair: the
 /// `selectedProviderCredentials` admission and the credential reads it rests on.
-/// `inspect_hub` and the command-line `preflight` the Mac app's Start runs both
+/// `inspect_hub` and the command-line `preflight` both
 /// decide by it, so the two cannot drift (M08-T25). It reads the credential rows
 /// only: the effective collector status (Legacy and Provider modes), the Owner
 /// refresh summary and, for a present Fleet pair, its stored inspection.

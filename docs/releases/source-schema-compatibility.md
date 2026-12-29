@@ -49,9 +49,9 @@ record. Its `versionAcknowledged` field records whether the user accepted
 schema evidence. Its `applicationVersionStatus` stays `unknown` because
 the database cannot identify the running application release.
 
-Mac setup also checks that `schemaSetLabel` is `0861c6d541fd`, the first twelve
-hexadecimal digits of the migration set digest. This keeps the setup report
-consistent with the Hub. The reader still checks the full set at import.
+A recognised schema also reports `schemaSetLabel`, `0861c6d541fd` for the
+current set: the first twelve hexadecimal digits of the migration set digest.
+The reader still checks the full set at import.
 
 ## Review the next release
 
@@ -151,11 +151,9 @@ Consequences:
 - At the time of this review, a source still at `20261014120000` (the
   v4.4-compatible set) was refused as an older schema and had to be upgraded
   to v4.5.0 first. The source check reported
-  `older_than_v4_5_compatible_schema` with that guidance, and the Mac app's
-  guided import asked for release 4.5.0 or later before it connected. Imports and
+  `older_than_v4_5_compatible_schema` with that guidance. Imports and
   published packs recorded the v4.5.0 revision and set hash. A successful check
-  reported `v4_5_compatible_schema` with required release `4.5.0`, which was the
-  only report the Mac app accepted for import.
+  reported `v4_5_compatible_schema` with required release `4.5.0`.
 
 ## Review of 20260808090000 to 20261014120000
 
@@ -201,8 +199,7 @@ Consequences:
 - At the time of this review, a source still at `20260808090000` (the
   v4.2-compatible set) was refused as an older schema and had to be upgraded
   to v4.4.0 first. The source check reported
-  `older_than_v4_4_compatible_schema` with that guidance, and the Mac app's
-  guided import asked for release 4.4.0 or later before it connected. Imports
+  `older_than_v4_4_compatible_schema` with that guidance. Imports
   and published packs recorded the v4.4.0 revision and set hash; a successful
   check reported `v4_4_compatible_schema` with required release `4.4.0`.
 - Earlier contracts: v4.2.0 (`e8d24886f97f22469c2675f89be843f6d401c76a`) and

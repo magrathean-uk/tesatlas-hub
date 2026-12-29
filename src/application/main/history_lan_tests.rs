@@ -347,7 +347,7 @@ fn unprivileged_port_threshold_uses_kernel_value_or_fallback() {
     assert_eq!(unprivileged_port_start(Err(std::io::ErrorKind::NotFound.into())), 1024);
 }
 
-/// The configuration the Mac app writes at first run has no `[collector]`
+/// A Mac's first-run configuration has no `[collector]`
 /// interval, and `lan-tls` must admit it.
 #[test]
 fn the_mac_first_run_configuration_gets_a_private_listener() {
@@ -362,7 +362,7 @@ fn the_mac_first_run_configuration_gets_a_private_listener() {
     )
     .expect("first-run configuration");
     let report = setup_history_lan_tls(&config_path, request("192.168.1.20"), SystemTime::now())
-        .expect("the app's own configuration is admitted");
+        .expect("the first-run configuration is admitted");
     assert_eq!(report.status, "created");
     assert_eq!(HubConfig::load(&config_path).expect("loads").bind.to_string(), "192.168.1.20:8443");
 }

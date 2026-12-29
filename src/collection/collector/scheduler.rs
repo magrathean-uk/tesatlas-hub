@@ -531,7 +531,7 @@ enum OwnerActionKind {
 }
 
 /// One unapplied row of `collector_owner_actions` (C3 R4, R65). The car is named
-/// by its Hub id, the only id the control CLI and the GUI know.
+/// by its Hub id, the only id the control CLI knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OwnerActionRow {
     id: ActionId,

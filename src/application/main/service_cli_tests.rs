@@ -18,7 +18,7 @@ fn macos_has_no_install_or_service_verb() {
 }
 
 #[test]
-fn macos_keeps_preflight_for_the_app_start_check() {
+fn macos_keeps_preflight() {
     let cli = Cli::try_parse_from([
         "tesatlas-hub",
         "--config",
@@ -39,12 +39,12 @@ fn macos_keeps_preflight_for_the_app_start_check() {
 }
 
 #[test]
-fn macos_migration_start_points_to_the_app() {
+fn macos_migration_start_points_to_serve() {
     assert_eq!(
         macos_migration_start_request(),
         serde_json::json!({
             "serviceStartRequested": true,
-            "next": "open Tesatlas Hub.app and choose Start Hub",
+            "next": "run tesatlas-hub serve with the same configuration",
         })
     );
 }
@@ -71,7 +71,7 @@ async fn idle_start_collection_begins_only_after_sign_in_inside_the_window() {
         hub_pack::ProjectionCarSettings,
         hub_user_process::AdmittedUserHub,
         legacy_owner_credentials::load_or_create_cursor_key,
-        macos_launch_agent::{hub_is_never_configured, preflight_hub_for_serve},
+        mac_serve_admission::{hub_is_never_configured, preflight_hub_for_serve},
         runtime::operator::authority::RecoveryGate,
         source_db_import::{SourceDbImportRequest, SourceDbImportScope, publish_history},
         source_db_projection::{SourceDbCar, SourceDbHistory},

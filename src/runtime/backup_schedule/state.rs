@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 /// The state file's name inside the Hub data directory.
 pub const STATE_FILE: &str = "backup-schedule.json";
 const STATE_VERSION: u32 = 1;
-// The macOS app reads this outbox even while the service is stopped.
+// Written for a program that alerts the owner, even while the service is stopped.
+// The retired Mac app read it; nothing in this repository does now.
 const ALERTS_DIR: &str = "backup-failure-alerts";
 const PENDING_SUFFIX: &str = ".pending";
 const DELIVERED_SUFFIX: &str = ".delivered";
@@ -46,7 +47,7 @@ pub struct ScheduleState {
     /// Failed scheduled attempts since the last successful backup.
     #[serde(default)]
     pub consecutive_scheduled_failures: u32,
-    /// Stable across retries and service restarts, so the app can alert once.
+    /// Stable across retries and service restarts, so a reader can alert once.
     #[serde(default)]
     pub scheduled_failure_run_id: Option<uuid::Uuid>,
     /// Recovered runs still waiting to enter the alert outbox.
@@ -117,7 +118,7 @@ fn entry_type(outbox: &File, name: &str) -> std::io::Result<Option<FileType>> {
     }
 }
 
-/// One durable pending file per run. The app adds a sibling delivery receipt.
+/// One durable pending file per run. A reader adds a sibling delivery receipt.
 pub(super) fn queue_failure_alert(directory: &Path, run: uuid::Uuid) -> std::io::Result<()> {
     let alerts = directory.join(ALERTS_DIR);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&alerts)
@@ -126,7 +127,7 @@ pub(super) fn queue_failure_alert(directory: &Path, run: uuid::Uuid) -> std::io:
         return Err(error);
     }
     let outbox = open_outbox(&alerts)?;
-    // The app still handles legacy run directories. Keep their delivery state.
+    // An earlier layout used run directories. Keep their delivery state.
     if entry_type(&outbox, &run.to_string())? == Some(FileType::Directory) {
         return Ok(());
     }
@@ -148,7 +149,7 @@ pub(super) fn queue_failure_alert(directory: &Path, run: uuid::Uuid) -> std::io:
 }
 
 /// Keep the active run's receipt across retries. Remove a retired run's
-/// pending file before its receipt so the app never sees it as undelivered.
+/// pending file before its receipt so a reader never sees it as undelivered.
 pub(super) fn prune_delivered_alerts(directory: &Path, active: Option<uuid::Uuid>) -> std::io::Result<()> {
     let outbox = match open_outbox(&directory.join(ALERTS_DIR)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

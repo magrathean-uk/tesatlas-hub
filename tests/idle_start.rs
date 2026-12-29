@@ -2,7 +2,7 @@
 
 //! M02-T21 (DEC-115): the real service binary on a fresh data folder.
 //!
-//! With the configuration the Mac app writes on a fresh Mac, the binary's
+//! With the configuration of a fresh Mac, the binary's
 //! start check and its production serve admission let it start idle. Idle
 //! answers on the operator channel and the loopback listener, opens no
 //! network connection, refuses a sign-in while no window is Open, and starts
@@ -174,8 +174,7 @@ impl Hub {
         child.wait_with_output().expect("binary exits")
     }
 
-    /// `serve` exactly as the LaunchAgent runs it: production admission, no
-    /// development opt-in.
+    /// `serve` with production admission, no development opt-in.
     fn spawn_serve(&self, label: &str) -> ServeChild {
         let log = |name: &str| fs::File::create(self.path(&format!("{label}.{name}"))).expect("log");
         let child = self.command(&["serve"])
@@ -233,12 +232,12 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// The start check the Mac app runs before its Start.
+/// The start check that is run before a start.
 fn start_check(hub: &Hub) -> Output {
     hub.run(&["preflight"], b"")
 }
 
-/// A sign-in the Mac app forwards after the Tesla page; with no Open window
+/// A sign-in forwarded after the Tesla page; with no Open window
 /// the service refuses it before any connection.
 fn sign_in_material() -> Vec<u8> {
     format!(

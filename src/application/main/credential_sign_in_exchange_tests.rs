@@ -89,7 +89,7 @@ fn setup_input(code: &str, redirect: &str) -> Vec<u8> {
 }
 
 /// Round 2, finding 1: the forwarded `setup` command's own input parser
-/// admits exactly the owner redirect the Mac app registers, and refuses every
+/// admits exactly the registered owner redirect, and refuses every
 /// other one before anything is forwarded. What it admits reaches the
 /// exchange, which then refuses only at the (closed) egress gate.
 #[test]

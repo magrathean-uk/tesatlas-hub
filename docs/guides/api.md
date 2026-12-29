@@ -20,7 +20,7 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 - Plaintext HTTP is accepted only on loopback.
 - A non-loopback bind requires TLS.
 - TLS-facing mirror routes require a paired-device bearer.
-- Health (`GET /healthz`), readiness (`GET /readyz`) and the registered discovery route are intentionally unauthenticated on TLS and loopback, including automatic HEAD. Their response fields remain public for the Mac app, serving check and phone. Browser access still follows CORS admission.
+- Health (`GET /healthz`), readiness (`GET /readyz`) and the registered discovery route are intentionally unauthenticated on TLS and loopback, including automatic HEAD. Their response fields remain public for the phone and for health checks. Browser access still follows CORS admission.
 - `POST /v1/pairings/{pairing_id}/claim` is the sole unauthenticated mutation
   and accepts only a live, single-use invitation.
 - The Hub takes no Fleet Telemetry push and has no route for it.
@@ -67,7 +67,7 @@ where `R` is `catalogue_unavailable`, `lifecycle_quarantined`,
 `collector_auth_terminal`. Conditions you can fix while the Hub stays up (a refusal from
 Tesla or a provider, a sign-in that still works but must be renewed, a Fleet refresh whose
 outcome is unknown, a broken collector cadence and the like) are collection attention: they
-appear in `tesatlas-hub status`, `doctor` and the Mac app, never in this body, and never
+appear in `tesatlas-hub status` and `doctor`, never in this body, and never
 change the status code. The body and its headers keep the shape published since `hub-http-v1@1.2.0`, unchanged in 1.3.0; an
 optional detail member and a cadence diagnostic are held for the next protocol
 declaration. See [Configuration](configuration.md#sign-in-status).
@@ -168,8 +168,7 @@ window, style, geometry, and algorithm identity. The authenticated artifact
 route returns `404` when the current head has no such artifact, allowing the
 client to render locally. Its pack uses the same authorized digest download
 route. A published receipt or focused host check is not evidence that the
-physical phone selected the prepared path; that acceptance belongs in the
-workspace master plan.
+physical phone selected the prepared path.
 
 ## Pack bundle
 
@@ -317,7 +316,8 @@ wake follows the change by under a second.
 `GET /.well-known/teslatlas-hub` is not secret-bearing and is never cached
 (`Cache-Control: no-store`). Its `hub_id` is the stable installation UUID.
 `api_versions` currently contains `"1.0"`, `protocol` is `teslatlas-sync` and
-`protocol_major` is `1`, so Home Assistant keeps working unchanged. The
+`protocol_major` is `1`, so a client that checks these values keeps working
+unchanged. The
 `profile` member always names the wire profile the Hub serves,
 `hub-http-v1@1.3.0`; it is the wire profile revision, which the `version` field
 (the Hub product version, `2026.36.2` for the accepted cohort) is not.

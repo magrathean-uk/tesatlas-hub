@@ -31,7 +31,8 @@ flowchart TB
 ## Ownership boundaries
 
 - The resident Hub process exclusively owns provider credentials and refresh.
-- The macOS LaunchAgent or Debian systemd owns Hub process lifecycle.
+- Debian systemd or the Docker restart policy owns Hub process lifecycle; a Hub
+  run from source stays in the foreground.
 - Stopping Hub terminates collection and listeners.
 
 ## Data path

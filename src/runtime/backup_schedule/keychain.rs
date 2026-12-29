@@ -8,13 +8,12 @@
 //! written there), or [`DEFAULT_ACCOUNT`] when `backup.password_source =
 //! "keychain"` names no path (M06-T13).
 //!
-//! The service binary creates and owns the item (DEC-123, option A): the app
-//! hands it the password on standard input (`backup-password store`) and never
-//! stores it itself. Created by this binary, the item trusts this binary only,
-//! and the Keychain's partition is this binary's signing team, so the
-//! LaunchAgent (the same binary) reads it without a prompt, a Hub update signed
-//! with the same identity keeps reading it, and the app and other programs
-//! are refused. A replacement changes the item's data in place, so the old
+//! The service binary creates and owns the item (DEC-123, option A):
+//! `backup-password store` reads the password from standard input. Created by
+//! this binary, the item trusts this binary only, and the Keychain's partition
+//! is this binary's signing team, so the service (the same binary) reads it
+//! without a prompt, a Hub update signed with the same identity keeps reading
+//! it, and other programs are refused. A replacement changes the item's data in place, so the old
 //! password stays until the new one commits, and is read back before it counts.
 //!
 //! The service reads with the Keychain's user interface disallowed: it never
@@ -22,8 +21,8 @@
 //! service binary whose code no longer matches the access list, as after an
 //! unsigned rebuild or an update) or an unreadable value refuses the run with
 //! [`BACKUP_PASSWORD_UNAVAILABLE`] and a message that tells the owner to save
-//! the recovery password again in the app. There is no fallback to a file on
-//! the Mac. The password is never logged, printed or passed on.
+//! the recovery password again with `backup-password store`. There is no
+//! fallback to a file on the Mac. The password is never logged, printed or passed on.
 
 use std::path::Path;
 
@@ -32,11 +31,11 @@ use zeroize::Zeroizing;
 use super::password::PASSWORD_FILE_MAX_BYTES;
 use crate::runtime::operator::admission::OperatorRefusal;
 
-/// The Keychain item's service attribute; the app writes the same string.
+/// The Keychain item's service attribute.
 pub const KEYCHAIN_SERVICE: &str = "uk.magrathean.tesatlas.hub.backup";
 
 /// The item's account when the configuration names the Keychain source and
-/// no `backup.password_file` (the app always names the path it writes).
+/// no `backup.password_file`.
 pub const DEFAULT_ACCOUNT: &str = "unattended-backup";
 
 /// The run is refused because the service cannot read the password item.
@@ -111,7 +110,7 @@ pub fn read_keychain_password(
     Ok(Zeroizing::new(text.to_owned()))
 }
 
-/// What the item holds compared with a password the app offers.
+/// What the item holds compared with a password the caller offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     /// There is no item for this account.
@@ -142,8 +141,8 @@ fn same_bytes(left: &[u8], right: &[u8]) -> bool {
 /// One password from standard input: at most 1 KiB and one final line end
 /// (LF or CR LF), which is dropped, the rule of the scheduled password file.
 /// Every other byte is the password's own, so a password that ends in CR is
-/// sent without a final LF and one that ends in LF is sent with one more (the
-/// app's framing). Nothing else is read and nothing is echoed.
+/// sent without a final LF and one that ends in LF is sent with one more.
+/// Nothing else is read and nothing is echoed.
 pub fn password_from_input(mut reader: impl std::io::Read) -> Result<Zeroizing<Vec<u8>>, OperatorRefusal> {
     use std::io::Read as _;
     let mut bytes = Zeroizing::new(Vec::with_capacity(PASSWORD_FILE_MAX_BYTES + 3));
@@ -164,8 +163,7 @@ pub fn password_from_input(mut reader: impl std::io::Read) -> Result<Zeroizing<V
 }
 
 /// Whether a password may be newly saved (REV2-CX-M06-T17 CR-8): an
-/// acceptable password whose last byte is neither CR nor LF, matching the
-/// app's password entry rule. An item already stored with a final CR or LF
+/// acceptable password whose last byte is neither CR nor LF. An item already stored with a final CR or LF
 /// stays readable ([`read_keychain_password`]).
 pub fn password_storable(password: &[u8]) -> bool {
     password_acceptable(password) && !matches!(password.last(), Some(b'\r' | b'\n'))
@@ -237,10 +235,10 @@ fn save_password(
 }
 
 /// Compares `password` with the item for `account` through this binary's own
-/// access (`backup-password compare`): the app uses it to finish or refuse
-/// moving an old password file. A refused or unreadable item is a refusal,
+/// access (`backup-password compare`): it tells whether moving an old password
+/// file can be finished. A refused or unreadable item is a refusal,
 /// and so is an item that holds the same bytes but is not a password the
-/// service can use (REV-CX-M06-T17 CR-6): the app then keeps the file.
+/// service can use (REV-CX-M06-T17 CR-6): the file is then to be kept.
 pub fn compare_password(
     keychain: &dyn PasswordKeychain,
     account: &str,
@@ -257,8 +255,7 @@ pub fn compare_password(
 }
 
 /// Whether the item for `account` holds a password the service can use
-/// (`backup-password status`): the app's schedule keeps counting a saved
-/// password through ordinary edits. Missing is `Ok(false)`.
+/// (`backup-password status`). Missing is `Ok(false)`.
 pub fn password_status(keychain: &dyn PasswordKeychain, account: &str) -> Result<bool, OperatorRefusal> {
     check_account(account)?;
     match keychain.read(account) {
@@ -269,23 +266,23 @@ pub fn password_status(keychain: &dyn PasswordKeychain, account: &str) -> Result
     }
 }
 
-/// The refusal the owner sees in the app (its last failure). It names no
+/// The refusal the owner sees as the last failure. It names no
 /// password and no Keychain internals beyond what the owner can act on.
 pub fn unavailable(failure: KeychainFailure, account: &str) -> OperatorRefusal {
     let message = match failure {
         KeychainFailure::Missing
             if Path::new(account).is_absolute() && Path::new(account).exists() =>
         {
-            "the backup password is still in a file waiting to move into the Keychain; open Tesatlas Hub to move it, or save the recovery password again in Service details, Backups"
+            "the backup password is not in the Keychain, and the Keychain source does not read the file at the configured path; save the recovery password again with tesatlas-hub backup-password store --account ACCOUNT, where ACCOUNT is the configured backup.password_file path, or unattended-backup without one"
         }
         KeychainFailure::Missing => {
-            "the backup password is not in the Keychain; save the recovery password again in Tesatlas Hub (Service details, Backups)"
+            "the backup password is not in the Keychain; save the recovery password again with tesatlas-hub backup-password store --account ACCOUNT, where ACCOUNT is the configured backup.password_file path, or unattended-backup without one"
         }
         KeychainFailure::Refused => {
-            "the service may not read the backup password in the Keychain (the keychain is locked, or this Hub build is signed differently from the one that saved it); save the recovery password again in Tesatlas Hub (Service details, Backups)"
+            "the service may not read the backup password in the Keychain (the keychain is locked, or this Hub build is signed differently from the one that saved it); save the recovery password again with tesatlas-hub backup-password store --account ACCOUNT, where ACCOUNT is the configured backup.password_file path, or unattended-backup without one"
         }
         KeychainFailure::Unreadable => {
-            "the backup password in the Keychain cannot be read; save the recovery password again in Tesatlas Hub (Service details, Backups)"
+            "the backup password in the Keychain cannot be read; save the recovery password again with tesatlas-hub backup-password store --account ACCOUNT, where ACCOUNT is the configured backup.password_file path, or unattended-backup without one"
         }
     };
     OperatorRefusal::new(BACKUP_PASSWORD_UNAVAILABLE, message)

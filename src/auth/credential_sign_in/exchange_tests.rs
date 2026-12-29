@@ -378,20 +378,14 @@ fn owner_exchange_logs_carry_no_secret() {
     }
 }
 
-/// The owner client is defined once and matches what the Mac app's sign-in
-/// window sends: its client id, redirect, authorisation endpoint and scope.
-/// The refresh path's values are the same constants.
+/// The owner client is defined once: its client id, redirect, authorisation
+/// endpoint and scope. The refresh path's values are the same constants.
 #[test]
-fn owner_exchange_client_matches_the_mac_sign_in_window() {
-    let swift = include_str!("../../../macos/TesatlasHubApp/TesatlasHubApp/TeslaAuthWindowController.swift");
-    for line in [
-        format!("static let clientID = \"{OWNER_CLIENT_ID}\""),
-        format!("static let redirectURI = \"{OWNER_REDIRECT_URI}\""),
-        format!("static let authorizationEndpoint = URL(string: \"{OWNER_AUTHORIZATION_ENDPOINT}\")!"),
-        format!("static let scopes = \"{OWNER_SCOPE}\""),
-    ] {
-        assert!(swift.contains(&line), "the Mac sign-in window must send {line}");
-    }
+fn owner_exchange_client_is_the_public_owner_client() {
+    assert_eq!(OWNER_CLIENT_ID, "ownerapi");
+    assert_eq!(OWNER_REDIRECT_URI, "tesla://auth/callback");
+    assert_eq!(OWNER_AUTHORIZATION_ENDPOINT, "https://auth.tesla.com/oauth2/v3/authorize");
+    assert_eq!(OWNER_SCOPE, "openid email offline_access");
     assert_eq!(OWNER_TOKEN_ENDPOINT.strip_suffix("/token"), OWNER_AUTHORIZATION_ENDPOINT.strip_suffix("/authorize"), "one issuer");
     assert!(stub_endpoint(OWNER_TOKEN_ENDPOINT).is_err(), "the stub path never accepts the real endpoint");
 }

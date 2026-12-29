@@ -1,6 +1,6 @@
 # Tesatlas protocol
 
-The public wire contract between the Hub and its clients. `../AGENTS.md` applies too. The Hub, the App and the Home Assistant integration consume it. It is Apache-2.0, so copy no Hub (AGPL) or App source into it.
+The public wire contract between the Hub and its clients. `../AGENTS.md` applies too. The Hub, the App and the TypeScript client consume it. It is Apache-2.0, so copy no Hub (AGPL) or App source into it.
 
 ## Contract rules
 

@@ -155,8 +155,8 @@ pub fn check_catalogue(data_dir: &Path) -> Result<(), SetupMarkerError> {
 }
 
 /// [`check_catalogue`] for a process that already holds the Hub's lifetime
-/// lock on `data_dir` through `admission` (`serve`, so a start by launchd or
-/// the CLI recovers too). An orphan keyring is moved aside as by
+/// lock on `data_dir` through `admission` (`serve`, so a start by a service
+/// manager or the CLI recovers too). An orphan keyring is moved aside as by
 /// [`check_catalogue`], under the held lock instead of a new one; if the
 /// admission is not for `data_dir` or no longer holds it, nothing is moved
 /// and the refusal stands.
@@ -171,7 +171,7 @@ pub fn check_catalogue_holding_lifetime_lock(
 #[derive(Clone, Copy)]
 enum LifetimeLock<'a> {
     /// Take it for the move. If another process holds it (a `serve` started
-    /// by launchd at the same moment, NOW-FIX P2), wait up to
+    /// by a service manager at the same moment, NOW-FIX P2), wait up to
     /// [`LOCK_WAIT`] for that process to move the keyring itself or to let
     /// the lock go; otherwise nothing is moved.
     Take,
@@ -1274,7 +1274,7 @@ mod tests {
         let data = folder.path().to_path_buf();
         let (admitted, on_admitted) = std::sync::mpsc::channel();
         let (finished, on_finished) = std::sync::mpsc::channel::<()>();
-        // launchd's serve: its admission holds the lifetime lock, then its
+        // A started serve: its admission holds the lifetime lock, then its
         // own check moves the keyring, and it keeps the lock while it runs.
         let serve = std::thread::spawn(move || {
             let admission = crate::hub_user_process::AdmittedUserHub::admit(&data).expect("serve's admission");
@@ -1285,7 +1285,7 @@ mod tests {
             checked
         });
         on_admitted.recv().expect("serve admitted");
-        // The app's Start preflight, while the serve holds the lock.
+        // A preflight, while the serve holds the lock.
         let started = check_catalogue(folder.path());
         finished.send(()).expect("finished");
         assert_eq!(serve.join().expect("serve"), Ok(()));

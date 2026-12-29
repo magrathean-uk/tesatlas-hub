@@ -53,10 +53,6 @@ add() {
 unmet() {
     for need in $1; do
         case $need in
-            apple-silicon)
-                [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] \
-                    || { printf '%s' 'needs an Apple-silicon Mac'; return; }
-                ;;
             gnu-coreutils)
                 [ "$(uname -s)" != Darwin ] || { command -v gstat && command -v gln; } >/dev/null 2>&1 \
                     || { printf '%s' 'needs GNU coreutils (gstat, gln)'; return; }
@@ -118,6 +114,7 @@ if [ "$mode" = full ]; then
     add name-policy-tests . "scripts/test-name-policy.sh"
     add candidate-manifest-tests . "python3 -B scripts/test_candidate_source_manifest.py"
     add gate-tests . "python3 -B scripts/test-gate-scratch.py"
+    add heavy-lock-tests . "scripts/test-with-heavy-build-lock.sh"
     # Packages and release evidence.
     add debian-scripts . "scripts/test-linux-packaging.sh"
     add debian-imports-swap . "scripts/test-linux-imports-swap.sh" "image=debian:13"
@@ -130,10 +127,6 @@ if [ "$mode" = full ]; then
     add legal-bundle-tests . "scripts/test-legal-bundle.sh"
     add release-evidence-tests . "scripts/test-release-evidence-closure.sh"
     add rust-source-evidence-tests . "scripts/test-rust-source-evidence.sh"
-    add mac-ui-compare-tests . "python3 -B scripts/test_compare_macos_ui.py"
-    # The parked integration and the Mac app.
-    add home-assistant home-assistant "tools/gate.sh" "tool=uv"
-    add mac-app . "scripts/test-macos-appkit.sh" "apple-silicon tool=xcodegen"
 fi
 
 if [ "$dry" -eq 1 ]; then
@@ -149,34 +142,16 @@ if [ "$dry" -eq 1 ]; then
     exit 0
 fi
 
-# Workspace that owns the heavy-build lock and the toolchain environment.
-# Beside a worktree there is none, so the main checkout's parent is tried too.
-workspace=
-common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=$root/.git
-main_parent=$(dirname -- "$(dirname -- "$common")")
-for base in "$root/.." "$main_parent" "${TESATLAS_WORKSPACE:-}" "${TESLATLAS_WORKSPACE:-}"; do # rename:keep
-    if [ -n "$base" ] && [ -x "$base/scripts/dev/with-heavy-build-lock.sh" ] && [ -r "$base/scripts/dev/env.sh" ]; then
-        workspace=$(CDPATH='' cd -- "$base" && pwd)
-        break
-    fi
-done
-[ -n "$workspace" ] || {
-    printf '%s\n' "gate: workspace scripts/dev (heavy-build lock, env.sh) not found; set TESATLAS_WORKSPACE, for example to the workspace folder of this checkout" >&2
-    exit 2
-}
-export TESATLAS_WORKSPACE="$workspace"
-
-# Heavy-build lock: re-run this script under the workspace lock so no other
-# gate or workspace build overlaps (non-blocking; exit 75 when held).
+# Heavy-build lock: re-run this script under the lock so no other gate or App
+# build overlaps (non-blocking; exit 75 when held).
 if [ -z "${HUB_GATE_LOCKED:-}" ]; then
-    HUB_GATE_LOCKED=1 exec "$workspace/scripts/dev/with-heavy-build-lock.sh" "$0" "$@"
+    HUB_GATE_LOCKED=1 exec "$root/scripts/with-heavy-build-lock.sh" "$0" "$@"
 fi
 
-# Same environment as scripts/dev/run.sh: pinned Rust toolchain, rustup proxies
-# first on PATH, no incremental builds, internal-mode debug settings. Checks
-# still run in this checkout.
-. "$workspace/scripts/dev/env.sh" || {
-    printf '%s\n' "gate: could not load $workspace/scripts/dev/env.sh" >&2
+# Pinned Rust toolchain, rustup proxies first on PATH, no incremental builds,
+# internal-mode debug settings.
+. "$root/scripts/build-env.sh" || {
+    printf '%s\n' "gate: could not load $root/scripts/build-env.sh" >&2
     exit 2
 }
 

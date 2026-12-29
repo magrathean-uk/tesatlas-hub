@@ -41,10 +41,9 @@ At a year boundary, use the ISO week-year, not the calendar year: 1 January
 
 ## Keep source and packages aligned
 
-`Cargo.toml` is the macOS app-build version authority. Use one product version
-across the Rust CLI, locally built macOS app, Debian amd64 and ARM64 packages, protocol tooling,
-SDKs, Home Assistant integration, release notes, and any later
-authorized source tag. A source tag adds only a `v` prefix. The current
+`Cargo.toml` is the version authority. Use one product version across the Rust
+CLI, Debian amd64 and ARM64 packages, protocol tooling, SDKs, release notes,
+and any later authorized source tag. A source tag adds only a `v` prefix. The current
 source-only policy does not publish the locally verified packages.
 
 Do not rewrite historical release notes or historical fixtures merely because
@@ -52,8 +51,6 @@ they contain an older version.
 
 Platform-specific metadata remains separate:
 
-- macOS internal build numbers identify rebuilds and must increase according
-  to the platform's rules. They do not replace the displayed product version.
 - A Debian packaging suffix such as `2026.36.1-1` is a package revision, not
   an extra component of the Hub product version.
 - Internal rebuilds may retain an unpublished product version while changing
@@ -80,7 +77,7 @@ each release's notes. The date-based number alone guarantees none of these.
 3. Rebuild and verify the actual embedded versions locally; never just rename
    an old package. Record the source commit, build identifiers, hashes, and test
    results. Do not publish those packages under the source-only policy.
-4. Keep platform limitations, signing/notarisation status, and unavailable
+4. Keep platform limitations, signing status, and unavailable
    features explicit. A numbering change does not waive release gates.
 5. If source publication is authorised, tag the verified source commit without
    creating a GitHub Release or uploading packages. Do not overwrite historical

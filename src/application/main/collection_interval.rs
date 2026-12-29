@@ -8,8 +8,8 @@
 #[cfg(unix)]
 const SUPPORTED_COLLECTION_INTERVAL_SECONDS: u64 = 300;
 
-/// Sets `[collector] interval_seconds` line by line, by the same rule as the
-/// Mac app's `settingCollectorInterval`, so every other line stays as written.
+/// Sets `[collector] interval_seconds` line by line, so every other line stays
+/// as written.
 #[cfg(unix)]
 fn setting_collector_interval(content: &str, seconds: u64) -> String {
     fn uncommented(line: &str) -> &str {

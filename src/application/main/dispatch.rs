@@ -51,7 +51,7 @@ fn current_vehicle_status_fields(
 /// condition, `readinessDetail` the healthy-only detail, `collectorRunning` the
 /// lease witness, and `collectorCadenceError` appears only for an active invalid
 /// cadence. The redacted lease timing stays in `collector`. The car's name and
-/// the database path are for the owner and the Mac app; Tesla's own id of the
+/// the database path are for the owner; Tesla's own id of the
 /// car is not reported (`doctor` has it).
 fn build_status_report(
     store: &HubStore,
@@ -229,14 +229,14 @@ async fn run_observe_orchestration<Control>(
     control: Control,
 ) -> std::io::Result<()>
 where
-    Control: Future<Output = MacServeControl>,
+    Control: Future<Output = ServeControl>,
 {
     let collector_store = store.clone();
     let collector_config = config.clone();
     let collector_admission = std::sync::Arc::clone(&admission);
     let server_config = config;
     let server_admission = admission;
-    run_macos_serve_supervisor(
+    run_serve_supervisor(
         true,
         move |ready, shutdown| async move {
             collector::run_observer_for_admitted_user(
@@ -356,7 +356,7 @@ fn parse_setup_material(bytes: &[u8]) -> Result<SetupMaterial, OperatorRefusal> 
     {
         return Err(setup_input_invalid("the PKCE verifier is not 43 to 128 unreserved characters"));
     }
-    // The one owner redirect the Mac app's sign-in window registers
+    // The one registered owner redirect
     // (DEC-088): the exchange sends exactly this value, so no other is
     // forwarded to the service.
     if redirect != tesatlas_hub::auth::credential_sign_in::OWNER_REDIRECT_URI {
@@ -398,7 +398,8 @@ fn fleet_export_protected(config: &HubConfig, config_path: &Path) -> (Vec<PathBu
         files.push(config_path);
     }
     if let Some(home) = home {
-        folders.push(home.join(tesatlas_hub::platform::name_migration::hand_over::LOG_FOLDER));
+        // A Mac's Hub log folder.
+        folders.push(home.join("Library/Logs/Tesatlas Hub"));
     }
     (folders, files)
 }
@@ -1158,8 +1159,8 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         }))
     }
 
-    /// `setup-fleet activate` (M09-T19 ruling 4): the step the Mac app calls
-    /// after its consent page. A Fleet Hub with its own stored login and at
+    /// `setup-fleet activate` (M09-T19 ruling 4): the step after the owner's
+    /// consent. A Fleet Hub with its own stored login and at
     /// least one configured car gets the supported collection interval when
     /// its interval is 0, and its collector is reloaded; the collector then
     /// starts inside the Open window, and only there. Nothing is sent.
@@ -1171,7 +1172,7 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         // own rule says what is missing.
         #[cfg(target_os = "macos")]
         {
-        use tesatlas_hub::macos_launch_agent::{FleetSetupPending, hub_awaits_fleet_setup};
+        use tesatlas_hub::mac_serve_admission::{FleetSetupPending, hub_awaits_fleet_setup};
         let current = HubConfig::load(&self.config_path)
             .map_err(|error| OperatorRefusal::new("fleet_activation_unavailable", format!("the configuration cannot be read: {error}")))?;
         match hub_awaits_fleet_setup(&current)
@@ -1719,15 +1720,12 @@ impl StoreCommand {
             | Command::Preflight { .. }
             | Command::Migrate { .. }
             | Command::TakeOverSourceToken { .. } => return Err(command_needs_no_store()),
-            #[cfg(target_os = "macos")]
-            Command::ServePreflight { .. } => return Err(command_needs_no_store()),
             #[cfg(target_os = "linux")]
             Command::Service { .. } => return Err(command_needs_no_store()),
             Command::Legal
             | Command::Source
             | Command::Healthcheck { .. }
             | Command::LanTls { .. }
-            | Command::ServingCheck { .. }
             | Command::Doctor
             | Command::Status
             | Command::RecordingCheck
@@ -1749,7 +1747,6 @@ impl StoreCommand {
             | Command::VerifyBackup { .. }
             | Command::RestoreData { .. }
             | Command::BackupPassword { .. }
-            | Command::BackupConfigCheck
             | Command::GenerateBackupPassword => return Err(command_needs_no_store()),
         })
     }
@@ -1764,9 +1761,6 @@ fn command_needs_no_store() -> OperatorRefusal {
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let run_started = Instant::now();
-    if matches!(cli.command, Command::BackupConfigCheck) {
-        return run_backup_config_check(std::io::stdin().lock());
-    }
     if matches!(cli.command, Command::GenerateBackupPassword) {
         return run_generate_backup_password();
     }
@@ -1797,7 +1791,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = cli.config.unwrap_or_else(default_config_path);
     // `setup-fleet figures` never reaches here: `main` answers it before the
     // development journal and logging (M09-T21).
-    // Rename hand-over backstop (DEC-160). A `setup-fleet` verb refuses its
+    // Paths under the earlier name (DEC-160). A `setup-fleet` verb refuses its
     // failure with the contract's one line (M09-T24); every other command
     // reports it as before.
     #[cfg(unix)]
@@ -1846,21 +1840,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         {
             let _ = (host, listen_ip, port, renew, identity_only);
             return Err("LAN TLS setup needs a Unix host".into());
-        }
-    }
-
-    if let Command::ServingCheck { wait_seconds } = &cli.command {
-        #[cfg(target_os = "macos")]
-        {
-            let wait = Duration::from_secs((*wait_seconds).min(SERVING_MAX_WAIT_SECONDS));
-            let report = check_serving(&config_path, wait).await?;
-            println!("{}", serde_json::to_string(&report)?);
-            return Ok(());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = wait_seconds;
-            return Err("the serving check needs the macOS Hub service".into());
         }
     }
 
@@ -1922,29 +1901,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if let Command::TakeOverSourceToken { source, allow_plaintext_source, .. } = &cli.command {
         let report = source_takeover::run_take_over(&config_path, source, *allow_plaintext_source).await?;
         println!("{}", serde_json::to_string(&report)?);
-        return Ok(());
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Command::ServePreflight { mode, history_only } = &cli.command {
-        let config = HubConfig::load(&config_path)?;
-        if *history_only {
-            if *mode != DevelopmentServeModeArgument::Standalone {
-                return Err("history-only Serve preflight requires standalone mode".into());
-            }
-            validate_history_only_config(&config)?;
-        }
-        tesatlas_hub::macos_launch_agent::preflight_hub_for_serve(
-            &config,
-            Some(mode.serve_mode()),
-        )?;
-        println!(
-            "{}",
-            serde_json::json!({
-                "status": "ready",
-                "mode": mode.as_str(),
-            })
-        );
         return Ok(());
     }
 
@@ -2186,7 +2142,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }));
                 return Ok(());
             }
-            // The Mac app's Start: the whole check, with its set-up marker
+            // The whole check, with its set-up marker
             // check and its reader, is the library's (M08-T25), compiled on
             // every Unix platform (M08-T25-LINUX).
             if !*history_only {
@@ -2288,7 +2244,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // catalogue. A missing, emptied or replaced one is refused here, before
     // `hub.sqlite` is created or initialised, so it never comes up as new.
     // `serve` holds the lifetime lock already, so it moves an orphan keyring
-    // aside itself (NOW-2) and a start by launchd recovers without the app.
+    // aside itself (NOW-2) and a start by a service manager recovers by itself.
     #[cfg(unix)]
     if let (StoreCommand::Serve, Some(admission)) = (&command, admitted_user_hub.as_ref()) {
         if config.is_history_only() {
@@ -2398,12 +2354,12 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         async move {
                             tokio::select! {
                                 error = control_admission.wait_until_invalid() => {
-                                    MacServeControl::AdmissionInvalidated(std::io::Error::other(error))
+                                    ServeControl::AdmissionInvalidated(std::io::Error::other(error))
                                 }
-                                _ = tokio::signal::ctrl_c() => MacServeControl::Shutdown,
-                                _ = sigterm.recv() => MacServeControl::Shutdown,
-                                _ = tokio::time::sleep(Duration::from_secs(duration_seconds)) => MacServeControl::Shutdown,
-                                _ = window_left => MacServeControl::Shutdown,
+                                _ = tokio::signal::ctrl_c() => ServeControl::Shutdown,
+                                _ = sigterm.recv() => ServeControl::Shutdown,
+                                _ = tokio::time::sleep(Duration::from_secs(duration_seconds)) => ServeControl::Shutdown,
+                                _ = window_left => ServeControl::Shutdown,
                             }
                         },
                     )

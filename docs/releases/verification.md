@@ -139,19 +139,6 @@ test "$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml | head -n 1)" = 1.0.0
 The annotated tag should name Tesatlas Hub v1.0.0 and its tagger should match
 the project identity documented in `CITATION.cff`.
 
-## Verify a local macOS build
-
-Follow [Build from source](../guides/build-from-source.md#macos-app) using the
-reviewed source commit and an authorised build run. Record the one app path
-printed by the builder. Inspect that app's version and its embedded Hub CLI
-version against `Cargo.toml`; verify its signature, embedded Hub, dependency
-legal bundle and build evidence. Require no command proxy, telemetry receiver
-or package inside the app or distribution output. Retain source identity and
-app/Hub hashes.
-
-This describes the required verification; source checks alone do not establish
-that an app artifact has been built or inspected.
-
 ## Verify a local Debian build
 
 ```sh

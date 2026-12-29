@@ -11,24 +11,23 @@
   <a href="https://github.com/magrathean-uk/tesatlas-hub/tree/main/docs">Documentation</a>
 </p>
 
-- A **Rust** service with a native **macOS** control app; also installable on Debian or in Docker.
+- A **Rust** service, installable on Debian or in Docker.
 - Reads your existing recorder's PostgreSQL database through a read-only role; the recorder keeps collecting.
 - Needs the database schema of recorder release 4.6.0. Check the
   [compatibility page](../docs/releases/source-schema-compatibility.md#current-contract-schema-20261208120000)
   before you update the recorder: Hub keeps the history it has but reads nothing new until it
   supports the new schema.
 - History is stored locally in **SQLite**, with encrypted backup and recovery.
-- Distributed as source only; the signed Mac download, once released, comes from the Magrathean product site.
+- Distributed as source only.
 
 ## Documentation
 
 The [documentation index](../docs/index.md) lists every guide. To start, follow
-[Getting started](../docs/guides/getting-started.md): it covers the Apple-silicon Mac
-requirements, preparing a dedicated read-only PostgreSQL role and seeing the first
-completed drive and charge.
+[Getting started](../docs/guides/getting-started.md): it covers preparing a dedicated
+read-only PostgreSQL role and choosing a Debian or Docker install.
 
 - [Build from source](../docs/guides/build-from-source.md)
-- [Mac history recovery](../docs/operations/backup-and-recovery.md#mac-history-recovery)
+- [Backup and recovery](../docs/operations/backup-and-recovery.md)
 - [Upgrade and rollback](../docs/releases/upgrade.md)
 - [Packages in this repository](../docs/architecture/source-layout.md#packages-in-this-repository), with licences and status
 - [Contributing](CONTRIBUTING.md)
@@ -37,7 +36,7 @@ completed drive and charge.
 
 - A read-only database connection and local history for a selected car.
 - Last source observation, latest completed drive and charge, and an offline status.
-- Catch-up when the Mac starts or wakes, with the latest imported history available if the source goes offline.
+- Catch-up when the Hub starts, with the latest imported history available if the source goes offline.
 - Encrypted backup and recovery.
 - An HTTP and sync API, a command-line interface and TypeScript client.
 

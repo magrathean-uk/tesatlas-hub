@@ -22,7 +22,7 @@
 | Vehicle commands and telemetry push | Not offered. Hub sends no vehicle command and takes no telemetry push; a configuration with a telemetry receiver, or a Fleet configuration with a command proxy, does not load. |
 | Source release | Immutable annotated tag, exact version, clean tree, provenance classification, and licence material. |
 
-Health, readiness and discovery remain unauthenticated on both TLS and loopback listeners. Their current response fields support the Mac app, the upgrade serving check and the phone. The registered GET routes also support HEAD with the same public metadata headers and no body. Browser requests still pass CORS admission; an admitted preflight needs no device bearer and grants no data access. Actual protected requests require their bearer. Any later reduction of public metadata requires compatible consumer migration; the [public-field inventory](https://github.com/magrathean-uk/tesatlas-hub/issues/35) records proposals, not a change to this policy.
+Health, readiness and discovery remain unauthenticated on both TLS and loopback listeners. Their current response fields support health checks and the phone. The registered GET routes also support HEAD with the same public metadata headers and no body. Browser requests still pass CORS admission; an admitted preflight needs no device bearer and grants no data access. Actual protected requests require their bearer. Any later reduction of public metadata requires compatible consumer migration; the [public-field inventory](https://github.com/magrathean-uk/tesatlas-hub/issues/35) records proposals, not a change to this policy.
 
 ## Source login take-over
 
@@ -38,14 +38,13 @@ row it checks for other client sessions on that database and refuses if any
 exist, including dashboards. It also refuses (`source_sessions_hidden`) when the
 role cannot see what another session is, because PostgreSQL hides that from a role
 without the right to read all statistics. It never writes to the source database or
-sends anything to Tesla. Stopped application containers remain discoverable by the
-Mac app. They must not be running or automatically restart; closing the web
-page or pausing collection is insufficient. Keep PostgreSQL running and the
-source application stopped, including between windows.
+sends anything to Tesla. The source application's containers must not be running
+or automatically restart; closing the web page or pausing collection is
+insufficient. Keep PostgreSQL running and the source application stopped,
+including between windows.
 
-The Mac app takes the source application's `ENCRYPTION_KEY` in a secure field, clears the
-field as the take-over starts and passes the key and database password to the
-local Hub verb on standard input. The key is used in memory to decrypt the
+The verb reads the source application's `ENCRYPTION_KEY` and the database
+password from standard input. The key is used in memory to decrypt the
 pair, then discarded. The Hub never puts the key in a command argument,
 environment variable, log line or file, and never keeps it for later use.
 See the [migration guide](../releases/migration.md) for where to find it.
@@ -88,12 +87,10 @@ return to the source's stored login after signing out in Hub; the other states
 require a new sign-in in the source application. Unknown progress is not proof
 that no refresh was sent.
 
-After an interrupted take-over, the app resumes without re-importing and
-checks durable credential status. Reconnecting repeats the stop check. A
-server sign-in password is requested again and is not kept. If take-over
-fails or is declined and no login is stored, **Sign in with Tesla Instead**
-starts Hub awaiting ordinary sign-in, with collection off. After sign-in in
-an open window, collection starts without restarting Hub.
+After an interrupted take-over, running the verb again checks for source
+sessions again, and for the same login it reports `already_taken_over` and
+writes nothing. If take-over fails and no login is stored, sign in with Tesla
+in the ordinary way.
 
 ## A refused token refresh
 

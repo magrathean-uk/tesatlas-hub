@@ -18,7 +18,7 @@ A suitable About description is:
 
 Website: [magrathean.uk/solutions/tesatlas](https://magrathean.uk/solutions/tesatlas/).
 Suggested topics: `vehicle-telemetry`, `self-hosted`, `rust`, `sqlite`, `data-import`,
-`macos`, `debian`.
+`docker`, `debian`.
 
 ## Review remote settings separately
 

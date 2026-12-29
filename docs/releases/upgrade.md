@@ -26,28 +26,12 @@ its verified backup. For rollback, restore the matching backup with the earlier
 build as described below. An earlier build may refuse the 4.6.0 source schema,
 so check its supported recorder schema before attempting another import.
 
-## Mac history-only bundle
+## Mac app installations
 
-Keep the previous bundle and verify an encrypted generation before replacing it.
-No Mac download is published: build the new app yourself
-([Build from source](../guides/build-from-source.md)) and note its version and
-source commit.
-Stop the Hub from the app and quit it. Keep the old app, its verified backup
-and a private copy of its `config.toml` while you open the new app. The default
-configuration is in `~/Library/Application Support/Tesatlas Hub/`. Check the
-selected car and latest completed drive and charge.
-Your existing recorder continues during the change.
-
-If the new bundle fails, keep its diagnostics, stop the service and quit the app. Use
-[Mac history recovery](../operations/backup-and-recovery.md#mac-history-recovery)
-with the previous bundle to restore and check its matching backup in a new
-private directory. In the default Hub folder, rename the current `data` and
-`config.toml` to unused names. Put the verified restored `data` folder and
-saved `config.toml` in their original locations. Move the replacement app
-aside, return the previous bundle to Applications and use **Start Hub**.
-Verify the selected car and completed drive and charge dates again.
-Keep the displaced data and the
-encrypted generation until recovery is verified.
+The native Mac app and its installed service are retired; commit `ab14455d` is
+the last one with them. A Hub that the app installed keeps running until you
+stop it. [The native Mac app is retired](../guides/install-macos.md) says how to
+stop it, back up its data and move to Docker.
 
 ## Debian package: upgrade, and going back
 
@@ -311,13 +295,6 @@ the Hub's home folder, `/var/lib/tesatlas-hub`, to exist and be owned by
 folder. The restored data has no pairing, so every phone pairs again, and its
 saved source needs the password file at the same path.
 
-On macOS, replace Tesatlas Hub.app in `/Applications` or `~/Applications` and
-open it. The app rewrites an older per-user agent after preflight, including an
-installer-era or Rust-installed agent. It leaves the root-owned installer-era
-payload alone. Follow the [administrator cleanup](../guides/install-macos.md#installer-era-administrator-cleanup)
-only after all local users have replaced or removed their older agents.
-Local apps are ad-hoc signed and unnotarised.
-
 ### Resuming an interrupted history download
 
 An older Hub may have signed two lists of packs for the same snapshot and
@@ -386,31 +363,31 @@ it keeps the old image, backs up to a host folder and restores into a new volume
 ## Prepare
 
 1. Record the installed version, platform, configuration location, and current
-   service status. Save the previous app or Debian package.
+   service status. Save the previous Debian package.
 2. While the existing Hub service is running, close the collection window,
    wait for `window status` to report `closed`, and export recovery credentials
    using [Backup and recovery](../operations/backup-and-recovery.md). Export is
    forwarded to the service and refuses to run while it is stopped.
-3. Stop Hub through the Mac app or `systemctl stop tesatlas-hub.service`
-   on Debian, then create, verify and retain an offline data backup. The
+3. Stop Hub (`systemctl stop tesatlas-hub.service` on Debian), then create,
+   verify and retain an offline data backup. The
    backup takes the exclusive Hub instance lock. Keep the data backup,
    credential export and recovery key private and separately recoverable.
    Prevent simultaneous collectors from owning the same refresh credentials.
    A data-only restore does not restore collector authority, TLS,
    configuration or service state; retain and rehearse those inputs separately.
-4. Inspect your new app or Debian package and retain its checksum, source commit, toolchain
+4. Inspect your new Debian package and retain its checksum, source commit, toolchain
    versions and completed build/test results.
 
 ## Install and check
 
-Copy the replacement app or install the Debian package following the [macOS](../guides/install-macos.md)
-or [Debian](../guides/install-debian.md) guide. Preserve existing data and
+Install the Debian package following the
+[Debian](../guides/install-debian.md) guide. Preserve existing data and
 configuration. For the current Debian candidate, confirm the installed binary
 reports `tesatlas-hub 2026.36.2`; use the version matching the selected package
 on other platforms. Run `doctor` and `status` against the existing
 configuration, and inspect logs.
-Start collection only after configuration and diagnostics are usable. On Mac,
-confirm the app reports Running and Ready; on Debian inspect the systemd unit.
+Start collection only after configuration and diagnostics are usable. On Debian
+inspect the systemd unit.
 These local checks do not by themselves prove fresh vehicle data or recovery.
 
 ## Recover from a failed upgrade
@@ -421,12 +398,8 @@ older binary against a data directory already migrated by a newer version.
 Verify the previous backup, restore it into a new private directory, restore
 its separately exported recovery credentials when applicable, then select that
 restored directory while the service remains stopped before installing the
-matching previous app or Debian package. The exact synthetic Debian ARM64
+matching previous Debian package. The exact synthetic Debian ARM64
 `2026.36.1-1 -> 2026.36.2-1` journey was rolled back this way with an earlier
 build of `2026.36.2`; the present build no longer migrates the data of
 `2026.36.1`, and this is not a general cross-version downgrade promise. Never let old and new instances
 refresh the same credentials concurrently.
-
-After a direct CLI migration on macOS, open the app and choose **Start Hub**
-when prompted. Retain a separately verified backup-and-restore plan; this
-service start does not establish cross-version downgrade compatibility.

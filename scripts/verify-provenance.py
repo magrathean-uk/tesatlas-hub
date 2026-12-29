@@ -28,9 +28,6 @@ CLASSES = {
 }
 EXCEPTION_CLASSES = {"THIRD-PARTY", "GENERATED", "DATA-OR-FACTS"}
 EXCEPTION_FIELDS = {"origin", "licensing", "release_treatment"}
-# Programme documents, never part of a release. Only the Git index scan skips them:
-# a candidate file set that contains them fails as unclassified.
-EXCLUDED_PREFIX = "workspace/"
 
 
 class ManifestError(RuntimeError):
@@ -81,7 +78,7 @@ def tracked_files(repo: Path) -> set[str]:
         files = {
             item.decode("utf-8")
             for item in completed.stdout.split(b"\0")
-            if item and not item.startswith(EXCLUDED_PREFIX.encode())
+            if item
         }
     except UnicodeDecodeError as exc:
         raise ManifestError("tracked paths must be UTF-8") from exc

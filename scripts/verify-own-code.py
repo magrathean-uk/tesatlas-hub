@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Own-code marker check (DEC-070 rule 1).
 
-Searches tracked files under src, tests, protocol, macos and scripts for
-attribution markers: "ported/adapted/translated/copied/derived from" phrases
+Searches tracked files under src, tests, protocol and scripts for attribution
+markers: "ported/adapted/translated/copied/derived from" phrases
 and upstream copyright or licence lines naming another project. Mentions of
 documented behaviour are not markers. An allowance in
 scripts/name-policy/allow.json blanks only its exact text in the listed file; any
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DIRS = ("src/", "tests/", "protocol/", "macos/", "scripts/")
+DIRS = ("src/", "tests/", "protocol/", "scripts/")
 PROJECT = r"tesla\s*-?\s*mate"
 VERBS = (r"(?i:ported|porting|adapted|translated|transliterated|copied|lifted|"
          r"derived|borrowed|forked|rewritten|re-?implemented|taken|cribbed|"
@@ -63,8 +63,6 @@ def tracked():
 
 # Exact authorised texts that are not in the name-policy table (which is growth-guarded).
 LOCAL_ALLOWED = {
-    "macos/TesatlasHubApp/TesatlasHubApp/TeslaAuthWindowController.swift":
-        ["// SPDX-FileCopyrightText: 2021 Adrian Kumpf"],  # MIT notice, DEC-072 item 1
     "src/geo/geocoder_cache_tests.rs":
         ["Data \u00a9 OpenStreetMap contributors, ODbL 1.0"],  # ODbL attribution string
 }
@@ -113,14 +111,13 @@ def main():
 
 
 def self_test():
-    auth = ("macos/TesatlasHubApp/TesatlasHubApp/TeslaAuthWindowController.swift")
-    allow = allowances().get(auth, ())
-    approved = next(e for e in json.loads(
-        (ROOT / "scripts/name-policy/allow.json").read_text())["entries"]
-        if e["id"] == "tesla-auth-mit-attribution")["match_b64"]
-    approved = base64.b64decode(approved).decode()
+    # A real allowance from LOCAL_ALLOWED: the text is a marker everywhere else.
+    allowed_path = "src/geo/geocoder_cache_tests.rs"
+    allow = allowances()[allowed_path]
+    approved = LOCAL_ALLOWED[allowed_path][0]
     NAMED = "".join(["Te", "sla", "Ma", "te"])  # probe name, not a literal
     must_fail = [
+        (approved, ()),
         ("// copied from SomeOtherProject", ()),
         ("// copied from https://github.com/example/project", ()),
         ("// Copyright 2020 ExampleProject contributors", ()),

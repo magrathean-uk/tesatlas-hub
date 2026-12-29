@@ -84,7 +84,7 @@ The role must have no other privileges, including none inherited through
 `PUBLIC`, and no access to the recorder's credential tables. The Hub refuses a
 role that can write. To find the numeric car IDs, run
 `SELECT id, name FROM public.cars ORDER BY id;`. The database must be reachable
-from this machine on your private network (the Mac guide shows the Docker
+from this machine on your private network (Getting started shows the Docker
 Compose port mapping under [Prepare the PostgreSQL
 reader](getting-started.md#prepare-the-postgresql-reader)); never forward it
 from the internet.

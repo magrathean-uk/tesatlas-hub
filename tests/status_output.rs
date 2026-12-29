@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `status` is one JSON document: the Mac app decodes all it reads from
-//! standard output and standard error together. A refused physical head makes
+//! `status` is one JSON document, also for a caller that decodes all it reads
+//! from standard output and standard error together. A refused physical head makes
 //! the store log at info level while `status` reads it, so `status` writes no
 //! log line unless `RUST_LOG` asks for one.
 
@@ -57,7 +57,7 @@ fn status_of_a_refused_head_is_one_json_document() {
         command
     };
 
-    // The Mac app reads both streams through one pipe.
+    // Both streams through one pipe.
     let (mut reader, writer) = std::io::pipe().expect("pipe");
     let mut child = command()
         .stdout(writer.try_clone().expect("pipe"))

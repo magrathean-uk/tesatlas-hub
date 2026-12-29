@@ -31,8 +31,6 @@ fn main() -> ExitCode {
 }
 
 async fn hub_main() -> ExitCode {
-    #[cfg(unix)]
-    if let Some(code) = tesatlas_hub::platform::name_migration::run_if_requested() { return code; }
     run_cli(Cli::parse()).await
 }
 
@@ -85,7 +83,7 @@ async fn run_cli(cli: Cli) -> ExitCode {
     // Opt-in error reporting: a no-op unless built with the `sentry` feature
     // and TESATLAS_HUB_SENTRY_DSN is set.
     let _telemetry = tesatlas_hub::runtime::telemetry::init();
-    // The Mac app reads both streams through one pipe for these reports.
+    // A caller may read both streams of these reports through one pipe.
     #[cfg(unix)]
     let quiet = matches!(&cli.command, Command::Status | Command::SourceCheck { .. });
     #[cfg(not(unix))]
@@ -99,8 +97,8 @@ async fn run_cli(cli: Cli) -> ExitCode {
     let logging = tracing_subscriber::fmt::layer()
         .with_ansi(std::io::stderr().is_terminal())
         .with_target(false);
-    // These commands answer with one JSON document on stdout, which the app
-    // and scripts decode; their log lines go to stderr.
+    // These commands answer with one JSON document on stdout, which scripts
+    // decode; their log lines go to stderr.
     #[cfg(unix)]
     let json_answer = quiet || matches!(&cli.command, Command::Preflight { .. });
     #[cfg(not(unix))]
@@ -113,15 +111,6 @@ async fn run_cli(cli: Cli) -> ExitCode {
         | Command::Control { command: ControlCommand::SetGeofence { .. }, .. }) {
         tesatlas_hub::runtime::telemetry::install_logging(filter, logging.with_writer(std::io::stderr));
     } else { tesatlas_hub::runtime::telemetry::install_logging(filter, logging); }
-    #[cfg(target_os = "macos")]
-    if matches!(&cli.command, Command::Serve) {
-        tesatlas_hub::macos_launch_agent::compact_inherited_logs();
-        // A service can run for months: keep its log files short meanwhile.
-        let _ = std::thread::Builder::new().name("log-compaction".to_owned()).spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
-            tesatlas_hub::macos_launch_agent::compact_inherited_logs();
-        });
-    }
     let kind = match &cli.command {
         Command::Migrate { .. } => dev::Kind::Import,
         Command::Serve => dev::Kind::Serve,
@@ -165,9 +154,8 @@ fn answer_recording_check(config_path: &Path, stdout: &mut impl std::io::Write) 
 
 /// The exit status of a finished `setup-fleet` verb. A refusal is the
 /// contract's bare `<code>: <text>` line on `stderr` (M09-T19a sections 1 and
-/// 11), the form `setup-fleet figures` writes and the Mac app reads, with
-/// exit 1. An error that carries no refusal code is reported as every other
-/// command reports it.
+/// 11), the form `setup-fleet figures` writes, with exit 1. An error that
+/// carries no refusal code is reported as every other command reports it.
 fn report_fleet_outcome(
     result: Result<(), Box<dyn std::error::Error>>,
     stderr: &mut impl std::io::Write,
@@ -571,22 +559,24 @@ trait CredentialService {
     fn resume(&mut self) -> Result<(), Box<dyn std::error::Error>>;
 }
 
-/// The per-user LaunchAgent on a Mac, the packaged systemd unit on Linux.
+/// The packaged systemd unit on Linux; nothing on a Mac.
 struct InstalledCredentialService;
 
+/// A Mac has no installed service to stop or start again. A Hub that runs there
+/// holds the lifetime lock, which refuses the command.
 #[cfg(target_os = "macos")]
 impl CredentialService for InstalledCredentialService {
     fn is_running(&mut self) -> Result<bool, Box<dyn std::error::Error>> {
-        Ok(tesatlas_hub::macos_launch_agent::service_is_loaded()?)
+        Ok(false)
     }
     fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(tesatlas_hub::macos_launch_agent::stop_installed()?)
+        Ok(())
     }
     fn pause(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(tesatlas_hub::macos_launch_agent::pause_installed()?)
+        Ok(())
     }
     fn resume(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(tesatlas_hub::macos_launch_agent::load_installed()?)
+        Ok(())
     }
 }
 

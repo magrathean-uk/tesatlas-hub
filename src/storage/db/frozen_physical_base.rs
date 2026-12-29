@@ -8,10 +8,11 @@
 // ambiguous or not in its canonical form owns nothing it could name: every
 // sweep that reads it refuses instead of guessing, so no pack is deleted.
 //
-// No production code writes a record yet. The tracked item STORAGE-T3b-d in
-// workspace/.plan/BACKLOG.md (planned for after 1.0) adds the writer and the
-// takeover readers. The sweeps and backups already honour a record, so that a
-// store written by that later build stays safe under this one.
+// No production code writes a record yet. The open item STORAGE-T3b-d (planned
+// for after 1.0) adds the writer and the takeover readers. The sweeps and
+// backups already honour a record, so that a store written by that later build
+// stays safe under this one. If the idea is dropped, remove the record, its
+// readers and their reads in the pack sweep and the backup together.
 
 /// Every `hub_metadata` row whose key starts with this belongs to the frozen
 /// set, whatever follows (a damaged separator or vehicle id included).
@@ -113,7 +114,7 @@ pub(crate) struct FrozenPhysicalBaseTable {
     pub(crate) hub_rows: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d in workspace/.plan/BACKLOG.md"))]
+#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d, the frozen base record has no writer"))]
 /// Why a freeze, or a verification of a frozen base, refused.
 #[derive(Debug, Error)]
 pub(crate) enum FrozenPhysicalBaseRefusal {
@@ -140,7 +141,7 @@ pub(crate) enum FrozenPhysicalBaseRefusal {
     Store(#[from] StoreError),
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d in workspace/.plan/BACKLOG.md"))]
+#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d, the frozen base record has no writer"))]
 /// What a scan of a head's packs found: the logical digest, the row count
 /// and the per-table provenance counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +151,7 @@ pub(crate) struct FrozenPhysicalBaseScan {
     pub(crate) tables: Vec<FrozenPhysicalBaseTable>,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d in workspace/.plan/BACKLOG.md"))]
+#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d, the frozen base record has no writer"))]
 /// Decodes every pack of `manifest` with the authenticated 2.2 decoder and
 /// digests its rows: per pack in manifest order its ordinal and row count,
 /// then per row (table order, id order) the table, id and row digest. The
@@ -378,7 +379,7 @@ fn frozen_physical_base_in(
         .find(|base| base.vehicle_id == vehicle_id))
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d in workspace/.plan/BACKLOG.md"))]
+#[cfg_attr(not(test), allow(dead_code, reason = "no production caller yet: STORAGE-T3b-d, the frozen base record has no writer"))]
 impl HubStore {
     /// The vehicle's frozen physical base, if any. Any record that does not
     /// read back is refused.

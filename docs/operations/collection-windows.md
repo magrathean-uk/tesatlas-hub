@@ -30,29 +30,27 @@ the running Hub service, which
 holds the window authority. With no service running they are refused with
 `service_not_running` before they read any file, standard input or the
 network. The issuer verbs (`window issuer-init`, `window issuer-trust`,
-`window issue`, `window void`) and `window host-id` run on the issuer Mac
-without a service.
+`window issue`, `window void`) and `window host-id` run without a service: the
+issuer verbs on the owner's Mac, and `window host-id` on the Hub host.
 
 ## Migration and first refresh
 
-The app discovers a source deployment that is already stopped. Its application
+Before a take-over, stop the source application. Its application
 containers must not be running, dashboards and other database clients must be
 disconnected, and automatic restart must not bring them back. Keep PostgreSQL
 running. Closing a web page or pausing collection does not stop the application.
 Keep the source stopped for as long as Hub owns that login.
 
 A repeat take-over for the same login reports `already_taken_over` and writes
-nothing; a different login in the slot is refused. After an app restart or a
-lost connection, setup resumes take-over without importing again. Reconnect
-and repeat the stop check; a server sign-in password is asked for again and
-is not kept.
+nothing; a different login in the slot is refused.
 
-If take-over fails or is declined, **Sign in with Tesla Instead** starts the
-ordinary sign-in route. With the imported car and no login, Hub runs with
-collection off until sign-in inside an open window, then collects without a
-restart.
+If take-over fails or you decide against it, sign in with Tesla in the Hub
+instead. With the imported car and no login, Hub runs with collection off until
+sign-in inside an open window. With `interval_seconds` set, it then collects
+without a restart.
 
-The app distinguishes four refresh states. `none_sent` means the source login
+The Hub distinguishes four refresh states, which `status` shows as
+`legacyCredentials.refreshProgress`. `none_sent` means the source login
 is untouched and the first refresh waits for a window; sign out in Hub before
 returning to the source. `attempt_recorded` means a refresh is in progress:
 keep the source stopped until its outcome is known, and use a new sign-in if
@@ -222,8 +220,8 @@ window alone cannot establish that the car is being recorded.
   before giving the source application sole control of the login. Check
   that application for new durable observations after it starts.
 - macOS refuses `mode = "always_on"` when it loads the configuration, and an
-  always-on controller built on macOS never opens its gate; the Mac Hub keeps
-  collection windows.
+  always-on controller built on macOS never opens its gate; a Hub run from
+  source on a Mac keeps collection windows.
 
 To change modes, stop the service and update the configuration. Recheck the
 recorder handover before starting it again. Removing the mode key (or setting
@@ -275,7 +273,8 @@ recorder handover before starting it again. Removing the mode key (or setting
 
 ## Issuer key custody
 
-- The issuer runs on the owner's Mac only. Its Ed25519 private key lives in a
+- The issuer runs on the owner's Mac only, in a terminal, as commands of a
+  [source build](../guides/build-from-source.md). Its Ed25519 private key lives in a
   password manager and is read at each issuance as a 0600 file passed by path. It
   is never stored in a repository, the data directory, a backup, a build machine
   or the login keychain.
@@ -300,51 +299,6 @@ recorder handover before starting it again. Removing the mode key (or setting
   ledger is missing or its chain is broken; the approver is not the owner or the
   approval reference is empty; the expiry is not after the start, is already
   past or exceeds the ceiling; or the interval overlaps another grant.
-
-## First start on a fresh Mac
-
-On a Mac with no Hub service yet, the owner sign-in starts the service, so the
-window verbs below have something to talk to:
-
-1. Open the app. In setup choose **Get Started**, **New installation**,
-   **Continue**, **Owner sign-in**, **Continue**, then **Connect Tesla**.
-2. The app confirms that no Hub LaunchAgent file exists and no Hub job is
-   loaded, writes the default configuration, installs and starts the Hub
-   service and waits until it answers (the page shows **Setting up Hub…**).
-   Nothing is sent to Tesla, nothing is imported and no account is created.
-3. A Hub that was never configured (every collector path off, a loopback
-   bind, no car, no credential and no imported history) starts idle: its
-   start check prints `"state": "idle"`, `window status`, `window trust`,
-   `window open` and `window close` answer on the local control channel, and
-   the collector stays off. Any other state is checked as before, so a Hub
-   that is configured but broken still refuses to start.
-4. With no Open window the page shows "Hub is set up and running on this
-   Mac" as a notice, not an error: the service stays running and idle, both
-   Tesla sign-in actions are unavailable and the bottom button is **Done**,
-   which closes set-up without touching the service. The page asks the
-   service again, read-only, whenever it shows and whenever you return to the
-   set-up window, so it follows the window: with a window open it is the
-   ordinary page with **Connect Tesla**. A faulted window (its state needs a
-   new trust document), an answer the app cannot read, a pending credential
-   recovery or a service that does not answer are never shown as the healthy
-   notice: each has its own line. The window's close button works once the
-   service answers, also after **Back**, and closing leaves Hub running. If
-   the start fails, the page shows why and the app removes the service it
-   installed (only that one); press **Connect Tesla** to retry. A removal that
-   fails is reported and finished by the next press.
-5. Trust the issuer, issue a grant and open the window as described below.
-6. Return to the set-up window (or open set-up again from the app's Tesla
-   account menu): the page shows **Connect Tesla** and the Tesla sign-in page
-   opens when you press it. The sign-in runs in the running service, inside
-   the window; the service does not restart.
-7. Once a car is configured, the sign-in sets the collection interval (300
-   seconds) in the configuration and reloads the collector before it
-   reports completion: the collector runs inside the Open window at once and
-   stops when the window closes. After a stop or a restart the Hub passes the
-   usual checks (a car and the Hub's own login) and collects only inside an
-   Open window. The Hub records that it was set up in `hub-setup.json` beside
-   its catalogue; a set-up Hub whose `hub.sqlite` is missing or empty refuses
-   to start instead of starting as new.
 
 ## Trust the issuer on a Hub
 
@@ -392,20 +346,25 @@ have its own document accepted without the dialog.
    grant at or below the consumption anchor.
 3. If the grant starts in the future the window is Pending and opens at the
    start time.
-4. Sign in with the Hub app while `window status` reports Open. The app passes
-   the authorisation code, its PKCE verifier and the redirect URI to
-   `tesatlas-hub setup` on standard input; `setup` forwards them to the
-   running service, which performs the exchange and vehicle discovery. Outside
-   an Open window the service refuses with `window_closed`. Collection starts
-   once Hub holds its own login. Confirm the latest observation advances.
+4. Sign in while `window status` reports Open: run `tesatlas-hub setup begin`
+   and `tesatlas-hub setup complete`, as in
+   [Sign in again on a server without a screen](#sign-in-again-on-a-server-without-a-screen),
+   which serves a first sign-in too. Collection starts once Hub holds its own
+   login. Confirm the latest observation advances.
+
+   A program that runs the Tesla page itself can instead pass the authorisation
+   code, its PKCE verifier and the redirect URI to `tesatlas-hub setup` as one
+   JSON object on standard input; `setup` forwards them to the running service,
+   which performs the exchange and vehicle discovery. Outside an Open window the
+   service refuses with `window_closed`.
 
    Fleet polling with your own application uses the same window: its
    registration, sign-in and car discovery each need the window Open and are
    refused with `window_closed` otherwise. Polling then runs inside the window
    only and stops at its deadline. See the [Fleet guide](../guides/fleet-setup.md).
 
-   The exchange uses Tesla's standard public owner client, the same values the
-   app's sign-in window sends: client `ownerapi`, redirect
+   The exchange uses Tesla's standard public owner client: client `ownerapi`,
+   redirect
    `tesla://auth/callback`, scope `openid email offline_access`, and the global
    owner token endpoint `https://auth.tesla.com/oauth2/v3/token`. The refresh
    of the Hub's own pair uses the same client, under the one refresh fence.
@@ -446,8 +405,8 @@ have its own document accepted without the dialog.
    still stored: the service recognises the sign-in it stored, sends nothing
    to Tesla's token endpoint (`"signIn": "resumed"`) and only lists the cars
    again. After that, a new sign-in is needed. These `setup` instructions
-   describe Legacy Owner sign-in, the only sign-in the Mac app offers. Fleet is
-   set up with the `setup-fleet` command; see the
+   describe Legacy Owner sign-in. Fleet is set up with the `setup-fleet`
+   command; see the
    [Fleet guide](../guides/fleet-setup.md).
    This Legacy login is only sent to Tesla's Owner API: an
    `owner_api_base_url` naming another host is refused
@@ -481,6 +440,10 @@ have its own document accepted without the dialog.
    its login was committed refuses `window_closed` and leaves at most an unused
    binding, which expires; one cut off after the commit is stored with
    `"aftercare": "pending"`.
+
+   Once its own login is stored, the Hub records that it was set up in
+   `hub-setup.json` beside its catalogue. A set-up Hub whose `hub.sqlite` is
+   missing or empty refuses to start instead of starting as new.
 
 ## Sign in again on a server without a screen
 

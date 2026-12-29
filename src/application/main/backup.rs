@@ -5,7 +5,7 @@
 // builds it for `serve` from the `[backup]` configuration. The recovery
 // password stays in the source `backup.password_source` names (the Mac
 // Keychain, or an owned file) and is read at each run; `backup-password`
-// below is how the app saves it in the Keychain (M06-T17).
+// below saves it in the Keychain (M06-T17).
 
 /// Starts the schedule for `serve`. Scheduled runs wait while the Hub is in
 /// its restored-without-keys state; `backup-now` is refused there by the
@@ -80,25 +80,6 @@ fn offline_backup_refusal(
     }
 }
 
-/// The app submits the original and proposed TOML as a JSON pair. Return a
-/// generic refusal so malformed input never includes configuration in output.
-fn run_backup_config_check(input: impl std::io::Read) -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Read as _;
-    const MAX_INPUT: u64 = 8 * 1024 * 1024;
-    let refusal = "The backup settings could not be edited safely. The Hub configuration was left in place.";
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    input.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_INPUT {
-        return Err(refusal.into());
-    }
-    let [before, after]: [String; 2] = serde_json::from_slice(&bytes).map_err(|_| refusal)?;
-    let (before, after) = (zeroize::Zeroizing::new(before), zeroize::Zeroizing::new(after));
-    if !tesatlas_hub::config::backup_config_edit_is_scoped(&before, &after) {
-        return Err(refusal.into());
-    }
-    Ok(())
-}
-
 /// The monthly broken-drive repair schedule (M03-T28a): started beside the
 /// backup schedule, with automatic runs off until a stored on. A due run waits
 /// for an import, a hand-back, a backup (through the shared maintenance
@@ -133,10 +114,9 @@ fn start_repair_schedule(
 }
 
 /// `backup-password store|compare|status --account <account>` (M06-T17,
-/// DEC-123 option A): the app hands the password to this binary on standard
-/// input, so the Keychain item is created and owned by the service binary the
-/// LaunchAgent runs. Prints one JSON line naming the outcome, never the
-/// password.
+/// DEC-123 option A): the password is read from standard input, so the
+/// Keychain item is created and owned by this binary, the one the service runs.
+/// Prints one JSON line naming the outcome, never the password.
 fn run_backup_password(
     action: BackupPasswordAction,
     account: &str,
@@ -183,8 +163,7 @@ fn run_backup_password(
 }
 
 /// `generate-backup-password`: prints one new recovery password (160 random
-/// bits) as the only line of standard output, for the owner or the Mac app to
-/// keep. The Hub saves it nowhere, and no configuration is read.
+/// bits) as the only line of standard output, for the owner to keep. The Hub saves it nowhere, and no configuration is read.
 fn run_generate_backup_password() -> Result<(), Box<dyn std::error::Error>> {
     let password =
         zeroize::Zeroizing::new(tesatlas_hub::data_recovery::generate_recovery_password()?);

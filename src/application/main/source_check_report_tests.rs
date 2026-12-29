@@ -65,7 +65,7 @@ fn synthetic_source_check_snapshot() -> SourceDbCheckSnapshot {
 fn source_check_reports_neutral_keys_and_schema_recognised() {
     let actual = source_check_success_report(42, &synthetic_source_check_snapshot(), true, true);
     let expected: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-recognised.json"
+        "../../../tests/fixtures/source-check-recognised.json"
     ))
     .unwrap();
     for key in ["legacyTokenPair", "sourceTokensRelationPresent"] {
@@ -124,7 +124,7 @@ fn source_check_not_recognised_report_is_false_without_label() {
         source_check_failure_details(&SourceDbReaderError::MissingMigrationVersion);
     let actual =
         source_check_failure_report(42, "incompatible", "schema_mismatch", observed, guidance);
-    let expected:serde_json::Value=serde_json::from_str(include_str!("../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-not-recognised.json")).unwrap();
+    let expected:serde_json::Value=serde_json::from_str(include_str!("../../../tests/fixtures/source-check-not-recognised.json")).unwrap();
     assert_eq!(actual, expected);
     assert_eq!(actual["sourceSchemaRecognised"], false);
     for key in [
@@ -136,19 +136,19 @@ fn source_check_not_recognised_report_is_false_without_label() {
     }
 }
 
-/// Review REV-M03-T08 finding 2: both report paths and both shared app
+/// Review REV-M03-T08 finding 2: both report paths and both shared
 /// fixtures name the current reviewed set (revision, count, newest migration
-/// and set label) together, so the CLI and the app cannot drift apart.
+/// and set label) together, so the CLI and the fixtures cannot drift apart.
 #[test]
 fn source_check_reports_and_fixtures_name_the_current_reviewed_set() {
     use tesatlas_hub::source_db_schema::CURRENT_REVIEWED_SOURCE_SET as SET;
     let label = &SET.migration_set_sha256[..12];
     let recognised: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-recognised.json"
+        "../../../tests/fixtures/source-check-recognised.json"
     ))
     .unwrap();
     let refused: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-not-recognised.json"
+        "../../../tests/fixtures/source-check-not-recognised.json"
     ))
     .unwrap();
     for accept in [true, false] {
@@ -194,7 +194,7 @@ fn source_check_reports_and_fixtures_name_the_current_reviewed_set() {
 
 /// Review REV-M03-T08 finding 3: the producer names the new set and release
 /// together. A recognised report carries the reason code and required
-/// release the app admits, and a source still at the earlier reviewed set is
+/// release, and a source still at the earlier reviewed set is
 /// refused with guidance to update the source application to 4.6.0 first.
 #[test]
 fn source_check_names_release_4_6_0_and_guides_an_earlier_set_source() {
@@ -518,9 +518,9 @@ fn mt4_1_keyless_migrate_reuses_the_existing_source() {
 }
 
 #[test]
-fn mt4_2_gui_argument_vector_reuses_the_existing_source() {
+fn mt4_2_history_only_argument_vector_reuses_the_existing_source() {
     let arguments: Vec<String> = serde_json::from_str(include_str!(
-        "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/import-history-argv.json"
+        "../../../tests/fixtures/import-history-arguments.json"
     ))
     .unwrap();
     assert_migration_argument_identity(arguments);

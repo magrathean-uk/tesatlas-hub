@@ -529,7 +529,7 @@ impl HubStore {
 
     /// Every gap, oldest first, for status and tests (C3 R13, R66). Bounded by
     /// `limit`.
-    #[allow(dead_code)] // Tests only until the API has a gaps resource: HUB-GAPS-RESOURCE in workspace/.plan/BACKLOG.md.
+    #[allow(dead_code)] // Tests only until HUB-GAPS-RESOURCE: a gaps resource in the next hub-http-v1 minor, read through this method.
     pub(crate) fn collection_gaps(
         &self,
         limit: i64,
@@ -1292,8 +1292,7 @@ impl HubStore {
     }
 
     /// Mark every unnotified alert gap as notified (C3 R66: the control CLI's
-    /// `collector gaps acknowledge` and, on the Mac, the GUI's after it has shown
-    /// them). Returns how many gaps were marked. Public because the control CLI is
+    /// `collector gaps acknowledge`). Returns how many gaps were marked. Public because the control CLI is
     /// a separate binary of this crate.
     pub fn acknowledge_collection_gaps(&self, now_ms: i64) -> Result<usize, StoreError> {
         validate_timestamp("collection gap acknowledgement", now_ms)?;

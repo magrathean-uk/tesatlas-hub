@@ -10,7 +10,6 @@
   ],
   "depDirs": [
     "protocol/.venv",
-    "sdk-typescript/node_modules",
-    "home-assistant/.venv"
+    "sdk-typescript/node_modules"
   ]
 }

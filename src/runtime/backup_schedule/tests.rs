@@ -892,7 +892,7 @@ fn backup_schedule_real_runner_writes_a_verifiable_generation_and_leaks_no_passw
     assert!(!state_text.contains(PASSWORD));
 }
 
-// M06-T04: the read-only status the Mac app shows.
+// M06-T04: the read-only status.
 #[test]
 fn backup_schedule_status_reports_the_last_generation_next_run_and_a_block() {
     let dir = tempfile::tempdir().unwrap();
@@ -993,7 +993,7 @@ fn backup_schedule_the_keychain_password_runs_the_backup_and_an_unreadable_item_
     let waiting = password_file(dir.path(), "backup-password", PASSWORD.as_bytes(), 0o600);
     let cases: Vec<(FakeKeychain, &str, &str)> = vec![
         (FakeKeychain::failing(KeychainFailure::Missing), "/Hub/backup-password", "is not in the Keychain"),
-        (FakeKeychain::failing(KeychainFailure::Missing), waiting.to_str().unwrap(), "waiting to move into the Keychain"),
+        (FakeKeychain::failing(KeychainFailure::Missing), waiting.to_str().unwrap(), "does not read the file"),
         (FakeKeychain::failing(KeychainFailure::Refused), "/Hub/backup-password", "may not read"),
         (FakeKeychain::failing(KeychainFailure::Unreadable), "/Hub/backup-password", "cannot be read"),
         (FakeKeychain::holding("/Hub/backup-password", &[0xff, 0xfe]), "/Hub/backup-password", "cannot be read"),
@@ -1011,7 +1011,7 @@ fn backup_schedule_the_keychain_password_runs_the_backup_and_an_unreadable_item_
     assert!(waiting.exists());
 
     // Through the service's runner: the run is refused, recorded with its
-    // code and message for the app, and retried at the retry wait.
+    // code and message, and retried at the retry wait.
     let root = crate::private_tempdir().unwrap();
     let store = HubStore::initialize(root.path().join("data")).expect("store");
     let destination = root.path().join("destination");
@@ -1123,12 +1123,12 @@ fn backup_password_source_each_value_is_accepted_where_valid() {
         BackupSettings::from_config_on(&keychain, true).password,
         Some(PasswordSource::Keychain { account: keychain::DEFAULT_ACCOUNT.to_owned() })
     );
-    // With the path the app writes: that path is the item's account.
+    // With a configured path: that path is the item's account.
     let named = backup_table(
         "enabled = true\ndestination = \"/b\"\npassword_source = \"keychain\"\npassword_file = \"/Users/me/Hub/backup-password\"\n",
         true,
     )
-    .expect("keychain with the app's path");
+    .expect("keychain with a configured path");
     assert_eq!(
         BackupSettings::from_config_on(&named, true).password,
         Some(PasswordSource::Keychain { account: "/Users/me/Hub/backup-password".to_owned() })
@@ -1396,7 +1396,7 @@ fn backup_password_source_store_replaces_in_place_reads_back_and_keeps_the_old_p
     assert_eq!(store_password(&memory, "", PASSWORD.as_bytes()).unwrap_err().code, BACKUP_PASSWORD_INVALID);
 }
 
-/// REV-CX-M06-T12 finding 5 and REV-CX-M06-T13 finding 4: the app asks the
+/// REV-CX-M06-T12 finding 5 and REV-CX-M06-T13 finding 4: a caller asks the
 /// service whether an item exists and what it holds.
 #[test]
 fn backup_password_source_compare_and_status_answer_through_the_service_access() {
@@ -1555,7 +1555,7 @@ fn backup_schedule_the_missing_password_source_refusal_names_the_keychain_and_th
 }
 
 /// REV-CX-M06-T17 CR-7: a scheduled password file in use with a CR, LF or NUL
-/// inside moves into the Keychain with its exact bytes (as the app frames it
+/// inside moves into the Keychain with its exact bytes (as a caller frames it
 /// on standard input), the service's runner backs up with it, and the
 /// recovery commands open that backup from the original file's bytes after a
 /// `#pw-file` line. One that ends in CR or LF is refused on store
@@ -1584,7 +1584,7 @@ fn backup_password_source_a_legacy_password_with_line_ends_or_nul_migrates_and_r
         let file = password_file(root.path(), &format!("legacy-{index}"), &body, 0o600);
         let in_use = password::read_password_file(&file).expect("the file was a usable password");
         assert_eq!(in_use.as_bytes(), original);
-        // The app's framing: one more LF unless the password ends in CR.
+        // The framing: one more LF unless the password ends in CR.
         let mut framed = original.to_vec();
         if original.last() != Some(&b'\r') {
             framed.push(b'\n');
@@ -1633,7 +1633,7 @@ fn backup_password_source_store_refuses_a_final_line_end_and_a_legacy_item_still
     counterexample.push(b'\n');
     let mut framed = counterexample.clone();
     framed.push(b'\n');
-    let sent = password_from_input(&framed[..]).expect("the app's framing is read");
+    let sent = password_from_input(&framed[..]).expect("the framing is read");
     assert_eq!(sent.as_slice(), counterexample.as_slice());
     let memory = MemoryKeychain::default();
     let refusal = store_password(&memory, account, &sent).expect_err("refused");
@@ -1658,7 +1658,7 @@ fn backup_password_source_store_refuses_a_final_line_end_and_a_legacy_item_still
 }
 
 /// REV-CX-M06-T17 CR-2: the service's loader reads a basic quoted key with
-/// escapes as the same key, so the app must too (its tests use this spelling).
+/// escapes as the same key, so a caller must too.
 #[test]
 fn backup_password_source_an_escaped_source_key_is_the_same_key() {
     let table = "enabled = true\ndestination = \"/Volumes/B\"\n\"password\\u005fsource\" = \"file\"\npassword_file = \"/Users/fixture/backup-password\"\n";
@@ -1668,7 +1668,7 @@ fn backup_password_source_an_escaped_source_key_is_the_same_key() {
 }
 
 /// REV-CX-M06-T17 CR-6: an item holding the same bytes as an old file but not
-/// a password the service can use is a refusal, never `equal`, so the app
+/// a password the service can use is a refusal, never `equal`, so a caller
 /// keeps the file.
 #[test]
 fn backup_password_source_an_equal_but_unusable_item_is_not_equal() {

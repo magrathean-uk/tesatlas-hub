@@ -20,18 +20,18 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         scripts = root / "hub" / "scripts"
-        tools = root / "scripts" / "dev"
+        tools = root / "bin"
         sdk = root / "hub" / "sdk-typescript"
         node = root / "toolchains" / "node-pinned" / "v1.2.3" / "bin"
-        for path in (scripts, tools, sdk, node, root / "hub" / "protocol", root / "hub" / "home-assistant"):
+        for path in (scripts, tools, sdk, node, root / "hub" / "protocol"):
             path.mkdir(parents=True)
         gate = scripts / "gate.sh"
         shutil.copyfile(Path(__file__).with_name("gate.sh"), gate)
         (sdk / ".node-version").write_text("1.2.3\n")
-        (tools / "env.sh").write_text(":\n")
+        (scripts / "build-env.sh").write_text(":\n")
         # `nice` stands for every check: the test suite reports counts, and one check can be made to fail.
         stubs = {
-            tools / "with-heavy-build-lock.sh": "exit 0", tools / "uptime": "exit 0",
+            scripts / "with-heavy-build-lock.sh": 'echo "locked $*"', tools / "uptime": "exit 0",
             node / "node": "exit 0", node / "npm": "exit 0",
             tools / "docker": "exit 1",
             tools / "systemctl": "echo active",
@@ -63,6 +63,13 @@ esac""",
                 preexec_fn=no_regular_file_writes if fail else None,
             )
 
+        # Without the marker the gate re-runs itself under the lock script beside it.
+        del env["HUB_GATE_LOCKED"]
+        unlocked = run("quick")
+        assert unlocked.returncode == 0, unlocked.stderr
+        assert unlocked.stdout.startswith("locked ") and unlocked.stdout.endswith("/hub/scripts/gate.sh quick\n"), unlocked.stdout
+        env["HUB_GATE_LOCKED"] = "1"
+
         dry = run("--dry-run", "quick")
         names = [line.split()[2].rstrip(":") for line in dry.stdout.splitlines()]
         assert dry.returncode == 0 and names
@@ -77,6 +84,9 @@ esac""",
         for line in run("--dry-run", "full").stdout.splitlines():
             _, verb, name, rest = line.split(" ", 3)
             planned[name] = f"{name} exit 0" if verb == "run" else f"{name} skipped ({rest})"
+        retired = {"mac-ui-compare-tests:", "home-assistant:", "mac-app:"}
+        assert not retired & set(planned), sorted(retired & set(planned))
+        assert "heavy-lock-tests:" in planned
         planned["cargo-test:"] += " (3 passed, 0 failed, 2 ignored)"
         planned["interop-tests:"] += " (2 passed, 0 failed, 0 ignored)"
         full = run("full")

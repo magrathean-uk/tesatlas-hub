@@ -41,7 +41,7 @@ The importer may use that database's table and column names, which are needed
 to read it; it must not copy that program's code.
 
 Hub names no other vehicle-data software in user-facing text, documentation,
-its API, its command line, its app or new legal text, apart from some internal
+its API, its command line or new legal text, apart from some internal
 file and format names that later releases replace. It recognises a database it
 can import by the database's schema, not by a product name. Earlier published
 records keep their wording.
