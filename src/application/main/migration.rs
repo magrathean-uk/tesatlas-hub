@@ -353,7 +353,7 @@ async fn run_macos_migration_prepared(
                 "captureMode": "online-snapshot",
                 "credentialScope": "history-only",
                 "applicationVersionStatus": "unknown",
-                "schemaEvidence": "v4_5_compatible_schema",
+                "schemaEvidence": "v4_6_compatible_schema",
                 "selectedCarId": car_id,
                 "projectedRows": report.projected_rows,
                 "brokenDrives": report.projection.broken_drives,
@@ -462,7 +462,6 @@ async fn run_macos_migration_prepared(
     let fleet_still_present = tesatlas_hub::auth::credential_sign_in::credential_status(&store, &config.data_dir, current_epoch_ms()?)?.fleet_credentials.present;
     progress.advance_finalizing(3, 4);
     tracing::info!(
-        selected_car_id = car_id,
         projected_rows = report.projected_rows,
         fleet_tokens_preserved = fleet_still_present,
         "Source database history imported; source PostgreSQL was not written; no credential was read or changed"
@@ -540,6 +539,119 @@ fn final_migration_capture_scope(online_snapshot: bool) -> MigrationCaptureScope
 }
 
 #[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+#[error("{}: make room on the Hub data volume and retry the import", tesatlas_hub::runtime::history_refresh::HistoryRefreshReason::InsufficientFreeSpace.as_str())]
+struct MigrationImportSpaceError(#[source] tesatlas_hub::source_db_import::SourceDbImportError);
+
+#[cfg(unix)]
+fn migration_import_error(error: tesatlas_hub::source_db_import::SourceDbImportError) -> Box<dyn std::error::Error> {
+    if import_short_of_room(&error) {
+        Box::new(MigrationImportSpaceError(error))
+    } else {
+        Box::new(error)
+    }
+}
+
+#[cfg(all(unix, test))]
+mod migration_import_error_tests {
+    use super::*;
+    use tesatlas_hub::{
+        db::StoreError,
+        hub_pack::ProjectionPackError,
+        import_projection_state::SourceDbProjectionStateError,
+        physical_publication::SourceDbPhysicalPublicationError,
+        source_db_direct::SourceDbDirectError,
+        source_db_fragments::SourceDbFragmentError,
+        source_db_import::SourceDbImportError,
+        source_db_stage::SourceDbStageError,
+    };
+
+    fn diagnostic(error: Box<dyn std::error::Error>, fleet: bool) -> (u8, String) {
+        let mut stderr = Vec::new();
+        let status = if fleet { report_fleet_outcome(Err(error), &mut stderr) } else { report_outcome(Err(error), &mut stderr) };
+        (status, String::from_utf8(stderr).expect("UTF-8 diagnostic"))
+    }
+
+    #[test]
+    fn migration_late_space_refusals_keep_cause_and_name_reason() {
+        fn pack() -> ProjectionPackError {
+            ProjectionPackError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 }
+        }
+        fn stage() -> SourceDbStageError {
+            SourceDbStageError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 }
+        }
+        fn state() -> SourceDbProjectionStateError {
+            SourceDbProjectionStateError::InsufficientFreeSpace { required: 1_451_661_760, available: 1_074_511_872 }
+        }
+        let errors: [fn() -> SourceDbImportError; 14] = [
+            || SourceDbImportError::Fragments(SourceDbFragmentError::Pack(pack())),
+            || SourceDbImportError::Pack(pack()),
+            || SourceDbImportError::ProjectionState(state()),
+            || SourceDbImportError::Direct(SourceDbDirectError::Pack(pack())),
+            || SourceDbImportError::Direct(SourceDbDirectError::ProjectionState(state())),
+            || SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Pack(pack())),
+            || SourceDbImportError::Store(StoreError::SourceDbProjectionState(state())),
+            || SourceDbImportError::Direct(SourceDbDirectError::Store(StoreError::SourceDbProjectionState(state()))),
+            || SourceDbImportError::PhysicalPublication(SourceDbPhysicalPublicationError::Store(
+                StoreError::PhysicalV3Pack(pack()),
+            )),
+            || SourceDbImportError::Fragments(SourceDbFragmentError::Stage(stage())),
+            || SourceDbImportError::Fragments(SourceDbFragmentError::ProjectionState(state())),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Pack(pack()))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Stage(stage()))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(state()))),
+        ];
+        for make_error in errors {
+            for fleet in [false, true] {
+                let (old_status, old_text) = diagnostic(Box::new(make_error()), fleet);
+                let (status, text) = diagnostic(migration_import_error(make_error()), fleet);
+                assert_eq!(status, old_status);
+                assert_eq!(status, 1);
+                assert!(!old_text.contains("insufficient_free_space"), "{old_text}");
+                assert!(old_text.contains("1451661760") && old_text.contains("1074511872"), "{old_text}");
+                assert_eq!(
+                    text,
+                    format!(
+                        "tesatlas-hub: insufficient_free_space: make room on the Hub data volume and retry the import\n{}",
+                        old_text.replacen("tesatlas-hub: ", "caused by: ", 1),
+                    ),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn migration_other_import_errors_keep_their_diagnostic() {
+        let errors: [fn() -> SourceDbImportError; 5] = [
+            || SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow),
+            || SourceDbImportError::Store(StoreError::WriteRefused("fixture")),
+            || SourceDbImportError::Fragments(SourceDbFragmentError::Stage(SourceDbStageError::Durability(
+                std::io::Error::other("fixture"),
+            ))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::ProjectionState(
+                SourceDbProjectionStateError::StateCapacityOverflow,
+            ))),
+            || SourceDbImportError::Direct(SourceDbDirectError::Fragment(SourceDbFragmentError::Pack(
+                ProjectionPackError::InstalledThenFailed {
+                    path: "fixture".into(),
+                    sha256: tesatlas_hub::protocol::Sha256Digest::from_bytes([0; 32]),
+                    source: Box::new(ProjectionPackError::Durability(std::io::Error::other("fixture"))),
+                },
+            ))),
+        ];
+        for make_error in errors {
+            for fleet in [false, true] {
+                let old = diagnostic(Box::new(make_error()), fleet);
+                let actual = diagnostic(migration_import_error(make_error()), fleet);
+                assert_eq!(actual, old);
+                assert_eq!(actual.0, 1);
+                assert!(!actual.1.contains("insufficient_free_space"));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn import_direct_migration_snapshot(
     store: &HubStore,
@@ -554,10 +666,6 @@ async fn import_direct_migration_snapshot(
     progress: SourceDbMigrationProgressReporter,
 ) -> Result<(SourceDbImportReport, SourceDbImportSummary), Box<dyn std::error::Error>> {
     tracing::info!(
-        host = source.host(),
-        port = source.port(),
-        database = source.database_name(),
-        car_id,
         "starting source database read-only snapshot import"
     );
     let imported_at_ms = current_epoch_ms()?;
@@ -578,7 +686,7 @@ async fn import_direct_migration_snapshot(
                 limits,
                 progress,
             )
-            .await?
+            .await
         }
         MigrationCaptureScope::SettledWithoutCredentials => {
             import_selected_from_postgres_with_schema_22_and_progress(
@@ -590,9 +698,9 @@ async fn import_direct_migration_snapshot(
                 limits,
                 progress,
             )
-            .await?
+            .await
         }
-    };
+    }.map_err(migration_import_error)?;
     Ok((selected.import, selected.summary))
 }
 
@@ -633,8 +741,8 @@ fn migration_progress_reporter(online_snapshot: bool) -> SourceDbMigrationProgre
         drop(previous);
         let stdout = std::io::stdout();
         let mut output = stdout.lock();
-        if let Err(error) = write_migration_progress_event(&mut output, &event) {
-            tracing::warn!(%error, "could not write source database migration progress");
+        if write_migration_progress_event(&mut output, &event).is_err() {
+            tracing::warn!("could not write source database migration progress");
         }
     })
 }

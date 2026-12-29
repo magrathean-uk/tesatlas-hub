@@ -2647,3 +2647,66 @@ async fn a_history_drive_waiting_for_backfill_cannot_be_cached_as_an_empty_route
     let empty_drive = format!("/v1/vehicles/{vehicle}/drives/16/positions");
     assert!(empty(walk(&app, &empty_drive, "").await));
 }
+
+/// As above for an ordinary migration, which saves no checkpoint: the
+/// inventory of the import names the drives whose positions are missing. A
+/// drive that no import lists stays an empty page.
+#[tokio::test]
+async fn an_imported_drive_without_a_checkpoint_answers_service_unavailable() {
+    let history = History::new();
+    let app = history.app();
+    let vehicle = vehicle_a();
+    let base = format!("/v1/vehicles/{vehicle}/drives/10/positions");
+    let empty_drive = format!("/v1/vehicles/{vehicle}/drives/16/positions");
+    let source = history
+        .store
+        .register_source(&SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "no-checkpoint"), 1_000)
+        .unwrap();
+    let db = history.store.open().unwrap();
+    // Only the inventory matters here, not the base it was published with.
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db.execute(
+        concat!(
+            "INSERT INTO ",
+            crate::db::import_table_names::import_projection_state_heads_table!(),
+            "(vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
+             VALUES (?1, ?2, ?3, 1, 1)"
+        ),
+        rusqlite::params![vehicle.to_string(), source.source_id.to_string(), Uuid::from_u128(9).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        concat!(
+            "INSERT INTO ",
+            crate::db::import_table_names::import_projection_state_rows_table!(),
+            "(vehicle_id, entity_ordinal, entity_id, car_id, projection_sha256)
+             VALUES (?1, 1, 10, 1, zeroblob(32)), (?1, 1, 15, 1, zeroblob(32))"
+        ),
+        [vehicle.to_string()],
+    )
+    .unwrap();
+    assert_eq!(ids_of(&response_json(call(&app, &base).await).await).len(), 5, "collected positions are served");
+    db.execute(
+        "DELETE FROM materialised_positions WHERE vehicle_id=?1 AND drive_id=10",
+        [vehicle.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    for query in ["", "from_ms=20&to_ms=25"] {
+        expect_error(
+            call(&app, &with_query(&base, query)).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+        )
+        .await;
+    }
+    for missing in [15, 999] {
+        expect_error(
+            call(&app, &format!("/v1/vehicles/{vehicle}/drives/{missing}/positions")).await,
+            StatusCode::NOT_FOUND,
+            "drive_not_found",
+        )
+        .await;
+    }
+    assert!(ids_of(&response_json(call(&app, &empty_drive).await).await).is_empty());
+}

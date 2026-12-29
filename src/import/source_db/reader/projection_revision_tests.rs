@@ -1002,14 +1002,119 @@ const LEDGER: &[Pin] = &[
     },
     Pin {
         revision: 9,
-        sources: "628ce6f48735761330fad61829db802138dc5bbdf9398cb8ba0df3e6c4e01bc3",
+        sources: "c401ba09aeeb41ec73bc6a5ee0d126c68a3ddba3ec2c9b8205db6c7e0266671a",
         decision: Decision::NoOutputChange(
-            "A full import can fold the sync history while a verified capture from an earlier recorder release waits to be replaced. The fold carries the same rows into the fresh base. Reading, projection and the capture are unchanged.",
+            "Linux now compiles the recording reserve as a child module. Allocation, pressure thresholds and transaction writes stay the same. No projected row changes.",
         ),
     },
     Pin {
         revision: 9,
-        sources: "60854848ca2e8e1e147522698dd6399453ffa9c5803cb826361cecdb715ba06b",
+        sources: "7a495d88b6c9089d3996a54b2d78cc286df46b2abf9a8b8042c5d05dcbc3aa4c",
+        decision: Decision::NoOutputChange(
+            "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "891a9cb1935f6befb38266a1518147be279e460bb672cefe48b0352bd7a7f18d",
+        decision: Decision::NoOutputChange(
+            "The fixture now checks a positive value in a setting outside the published rows. All Rust changes are confined to the synthetic tests and their discovery markers.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "7731fbb7ccc4cc111c211cf881e63dc33caf8a70ce70ab9cdb54d173dfcde195",
+        decision: Decision::NoOutputChange(
+            "Pack replacement and cleanup warnings now omit the digest, staging path and raw error. The operations, receipts, projected data and published pack bytes are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "bfb358f289abc5d0eea8676bd40a6ccb4bef20e72797b1e0851b09428030f392",
+        decision: Decision::NoOutputChange(
+            "The eligibility probe cannot install a new base. It still verifies each fragment and retains the transport row total for unchanged history. A changed probe aborts before publication, as before.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "ac622c6f7d8d01e3c6feee08e54d98bc4158251ccf851d44e67ed029b33dc7e2",
+        decision: Decision::NoOutputChange(
+            "The public position page also asks the import inventory, on its own read snapshot, before it answers an empty page. The read writes nothing: imported rows, stored routes, checkpoints and packs are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "059bd88c1fb425312e1233ae02ff805bc430326b7491cef7073c0264f6df792f",
+        decision: Decision::NoOutputChange(
+            "A committed drive route takes its drive off the in-memory list of oversized drives, so the backfill reads it in its ordinary place again. The rows read, their projection, the stored route and the packs are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "f68445bac265ffc179536aa8c9179821c06fe555cacd8ed434237a0a91cb5c66",
+        decision: Decision::NoOutputChange(
+            "The per-pass backfill budget includes discarded batches after a successful single-drive retry. Only the point at which a pass pauses changes. Each completed route has the same positions and projection.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "c7083179ce2d57e11531ba097a8570077a23ccc0f4bad5fe404523b1cbdea2c8",
+        decision: Decision::NoOutputChange(
+            "An unchanged empty source session skips an unnecessary lifecycle write. The stored history, monotonic source watermarks, projected rows and pack format are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "fa902bc76a5f2bf4663349a87af3ee093de6f0a56080067769ac5e3d764adc7c",
+        decision: Decision::NoOutputChange(
+            "The collector reports the position count already returned by the lifecycle transaction. Removing the duplicate count leaves all stored rows and the published projection unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "6319768f4b6329767fcd909bfbe0038263c91feb18f046b39f120e1fed2fc178",
+        decision: Decision::NoOutputChange(
+            "The reopened pack check uses the surrounding layout for method calls. Only line breaks and trailing commas change. The verification and cleanup operations are identical.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "d0917ce13dcee5c6a31bd9c504f10e1b801169bd2be4732ea056fa893fd2a5c3",
+        decision: Decision::NoOutputChange(
+            "Checking for later journal revisions changes when a resumed sweep can take another turn. The live span and latest drive and charge checks still protect the same history and only superseded or unreferenced rows can be removed.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "4f113221ec7e1e1ae54404c0706751af81ad4083dfc74617cb54c06440bdf413",
+        decision: Decision::NoOutputChange(
+            "Only the compressed scratch file is released after successful handback decode. The working stage and published projection are identical.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "64b2648c5d69e04e6947fd5b3496a30e4ce5dd60ae93f958adb5eb29c004572d",
+        decision: Decision::NoOutputChange(
+            "Service and API diagnostics omit identifiers and private request data. The same source and stored rows are projected.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "bdfdc44d705188ba7c7c9eb38bec76591d91f50fa88590958c9bf2be195f5538",
+        decision: Decision::NoOutputChange(
+            "Only the pack space refusal message changes as the updates writer passes it to the caller. Successful rows, pack bytes, limits and publication order are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "4059d304ba665abf2960cf499adfa6f47ded353ab52a38463f0cef90cf882420",
+        decision: Decision::NoOutputChange(
+            "The seal of a restored window can keep a pending window's own row and still close the Hub's open sessions, as it does with no window. Only this host's window controller asks for it. The rows read from recorder history and their projection are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 9,
+        sources: "1ec94443e0b4e9f352d16eb041a70ba05f8a060e1cbce6d6aa192370e30476cb",
         decision: Decision::NoOutputChange(
             "The check of a capture from an earlier recorder release now reports fixed reasons to the log. When a fold may run, and the rows it carries, are unchanged.",
         ),
@@ -1141,8 +1246,23 @@ const LEDGER_CHAIN: &[&str] = &[
     "7b55de5e2427c8ae802fee5abce93c7187d8e4bb1f9cd62623d6128e55f9175a",
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
-    "bf3fdf267a0c0e1ce11b6cdf822b664331c776dd1a38320bb0f200ca78b493df",
-    "16dbd764856d8670510488b2e7249aeceb0d25053cf6ab071bf1d23eda1d290a",
+    "707c04dbedc1798dcfc907f07c7c3b85ee4bce3994aacd54aea95ede290cafa2",
+    "fa869996660fbf1ef66363302626e40303b2a6f82df5152321b111ce470bec00",
+    "90bf254e659c2b9332bb80f5f0d101714c05fb669cd34b950809eb7e6165a310",
+    "2325d61b80bc0c35a48d2cb9ed2511015dfcf2bd74aef38f3f7726cb2ba71159",
+    "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
+    "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
+    "66cc6eb9926cafde014cabc73ece0fcc764634fa8c8868f58a9e08deb07f6657",
+    "ab7a3c5a541001fe8338340f39388f1dbda1183f2bf0900cd64fd00e1ecc7a15",
+    "a58b508ce640b3493a61e38a281ae16a1df8ba19acdfddd1387da4c19753ac3a",
+    "50825315d329182cbeac0686b3a4b6bdc2b9d83e6f696d7076b905b8dc449f8e",
+    "35955ec2080c5ff471db3f7e7996ff1a8ce8842c6d00453bf63bfe5f41215720",
+    "93c321dd85d16ce99a0e9a76a0a36b100a9521beb870af909dbcc8d732af4bf1",
+    "b999d5e61b8ba96486a843713b69c0540c057766c2743351a18bed8497503567",
+    "e5d1e58a9f49d7435ecd3457622bb22fee841f7d013fffcc22667334121b923a",
+    "244bd94866c826cdc4ed9175e2494f45cb374cdc1a5cc0b63a35d95786e2aa59",
+    "281d5f95f430776aa827c161b2e4c3431eb15a9c7f643a68aa3519da705d464e",
+    "6c1554ce0719a1dd97446fd115eb86d98e84d11fba6aaeb618a16e1dcf1bb65d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

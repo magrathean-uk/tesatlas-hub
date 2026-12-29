@@ -20,6 +20,7 @@ case), 1 when a check failed, 3 when nothing failed but a requested check did no
 from functools import partial
 import json
 from pathlib import Path
+import re
 import sys
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -41,6 +42,7 @@ ADDED_CASE_IDS = (
 REQUIRED_CASE_IDS = checks.REQUIRED_CASE_IDS | set(ADDED_CASE_IDS)
 INPUT_KINDS = {**checks.INPUT_KINDS, 'full_page_vehicle_id': 'uuid', 'full_page_drive_id': 'id', 'full_page_charge_id': 'id'}
 _LATER = checks.EXECUTION_ORDER.index('later-current')  # the added reads run before anything changes the Hub
+JSON_SPACE = re.compile(r'[ \t\n\r]*')  # RFC 8259: the only characters allowed between tokens
 EXECUTION_ORDER = (*checks.EXECUTION_ORDER[:_LATER], *ADDED_CASE_IDS, *checks.EXECUTION_ORDER[_LATER:])
 
 
@@ -72,16 +74,33 @@ def alias_mismatches(item, pairs, exceptions=()):
 
 
 def first_item_bytes(body):
-    """The bytes of the first element of the `items` array of one served page, as the Hub wrote them."""
-    marker = body.find(b'"items":[')
-    if marker < 0:
-        raise CheckFailure('a page body holds no items array')
-    start = marker + len(b'"items":[')
+    """The bytes of the first element of the top-level `items` array of one validated page, as the Hub wrote them.
+
+    The members are walked in the JSON text, so spacing, an escaped key or another `items` member further in changes
+    nothing. The parsed item is not serialised again, because that could change its length.
+    """
+    decoder = json.JSONDecoder()
     try:
-        _, end = json.JSONDecoder().raw_decode(body[start:].decode('utf-8'), 0)
-    except ValueError:
+        text = body.decode('utf-8')
+        at = _after_space(text, 0)
+        more = text[at] == '{'
+        while more:
+            key, at = decoder.raw_decode(text, _after_space(text, at + 1))
+            at = _after_space(text, _after_space(text, at) + 1)  # past the colon
+            if key == 'items' and text[at] == '[':
+                start = _after_space(text, at + 1)
+                _, end = decoder.raw_decode(text, start)
+                return text[start:end].encode('utf-8')
+            _, at = decoder.raw_decode(text, at)
+            at = _after_space(text, at)
+            more = text[at] == ','
+    except (ValueError, IndexError):
         raise CheckFailure('a page body holds no first item') from None
-    return body[start:].decode('utf-8')[:end].encode('utf-8')
+    raise CheckFailure('a page body holds no items array')
+
+
+def _after_space(text, at):
+    return JSON_SPACE.match(text, at).end()
 
 
 def current_alias_problems(profile, value):

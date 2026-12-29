@@ -86,7 +86,14 @@ extension HubController {
             || diagnostic.contains("deadline exceeded") {
             return "timeout"
         }
-        if diagnostic.contains("no space left on device")
+        // The CLI writes top-level errors and their causes on separate lines.
+        let spaceRefusal = diagnostic.components(separatedBy: .newlines).contains { line in
+            line.hasPrefix("tesatlas-hub: insufficient_free_space: ")
+                || line.hasPrefix("caused by: insufficient_free_space: ")
+                || line.hasPrefix("insufficient_free_space: ")
+        }
+        if spaceRefusal
+            || diagnostic.contains("no space left on device")
             || diagnostic.contains("database or disk is full")
             || diagnostic.contains("disk full")
             || diagnostic.contains("sqlite_full")

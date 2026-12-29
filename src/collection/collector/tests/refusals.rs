@@ -2076,8 +2076,34 @@ async fn ct66_the_owner_loop_refuses_after_a_repeated_403_and_an_owner_retry_ask
 
 // ---- CT56: the decision log of the holds and refusals ---------------------------------------------
 
+// A real scheduler hold retains its reason and probe timing without identifying the car.
 #[test]
-fn ct56_the_decision_log_of_holds_and_refusals_names_the_hub_id_and_leaks_nothing() {
+fn pause_event_keeps_reason_and_timing_without_vehicle_identifiers() {
+    let log = DecisionLog::start();
+    let mut core = ep_online_core(1);
+    let hub = k6_hub_ids(&mut core, 1)[0];
+    let id = core_id(1);
+    let now = core.at(60);
+    core.scheduler.pause_vehicle(
+        id, PauseReason::PersistentFailure, ErrorClass::Transient, Some(503), now,
+    );
+    let vehicle = &core.scheduler.vehicles[&id];
+    assert_eq!(vehicle.hold, VehicleHold::Paused(PauseReason::PersistentFailure));
+    assert_eq!(vehicle.next_probe_due, Some(now + K_PAUSE_PROBE));
+    let text = log.contents();
+    let line = text.lines()
+        .find(|line| line.contains("paused_persistent_failure"))
+        .expect("pause transition");
+    assert!(line.contains("class=Transient"), "{line}");
+    assert!(line.contains("http_status=503"), "{line}");
+    assert!(line.contains("next_in_ms="), "{line}");
+    assert!(!line.contains(&hub.to_string()), "{line}");
+    assert!(!line.contains("VIN00000000000001"), "{line}");
+    assert!(!line.contains("vehicle="), "{line}");
+}
+
+#[test]
+fn ct56_the_decision_log_of_holds_and_refusals_omits_identifiers() {
     let log = DecisionLog::start();
     let mut core = ep_online_core(1);
     let hub = k6_hub_ids(&mut core, 1)[0];
@@ -2138,8 +2164,8 @@ fn ct56_the_decision_log_of_holds_and_refusals_names_the_hub_id_and_leaks_nothin
 
     let text = log.contents();
     assert!(
-        text.contains(&hub.to_string()),
-        "the Hub id is logged\n{text}"
+        !text.contains(&hub.to_string()),
+        "the Hub id is private\n{text}"
     );
     for reason in [
         "paused_persistent_failure",

@@ -257,6 +257,7 @@ fn design_later_98_offer_is_refused_for_an_uncatalogued_digest_or_a_stale_bindin
     let at = fixture.now_ms + 10;
     let stale_delta = [PackOffer { digest: fixture.delta_digests[0], kind: PackOfferKind::Delta }];
     // The changed set into the superseded head: that head moved, no lease.
+    crate::test_log_capture::arm();
     assert!(matches!(
         fixture.store.record_pack_offers_at(
             fixture.other_device,
@@ -278,6 +279,13 @@ fn design_later_98_offer_is_refused_for_an_uncatalogued_digest_or_a_stale_bindin
         ),
         Err(StoreError::PhysicalV3AdmissionConflict)
     ));
+    let logs = crate::test_log_capture::disarm();
+    for reason in ["the selected head is no longer served", "the object left the catalogue"] {
+        let line = logs.lines().find(|line| line.contains(reason)).expect("offer refusal logged");
+        assert!(!line.contains(&fixture.binding.vehicle_id.to_string()), "{line}");
+        assert!(!line.contains(&fixture.other_device.to_string()), "{line}");
+        assert!(!line.contains("vehicle_id"), "{line}");
+    }
     let current = fixture
         .current
         .manifest

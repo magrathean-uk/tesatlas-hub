@@ -832,16 +832,14 @@ async fn ct53_transitions_are_emitted_once() {
                 "the scheduler row was written once"
             );
             assert_eq!(log.lines("INFO", "reported_asleep"), 1);
-            // The one event carries every field R9 names: the Hub id (never a Tesla
-            // id), the phases it moved between, the time to the car's next action and
-            // the gate flag.
+            // The event carries the phases, timing and gate flag without an identifier.
             let asleep = log
                 .contents()
                 .lines()
                 .find(|line| line.contains(" INFO ") && line.contains("reported_asleep"))
                 .map(str::to_owned)
                 .expect("the transition event");
-            assert!(asleep.contains("vehicle=unmapped"), "{asleep}");
+            assert!(!asleep.contains("vehicle="), "{asleep}");
             assert!(asleep.contains("from=\"unknown\""), "{asleep}");
             assert!(asleep.contains("to=\"asleep\""), "{asleep}");
             assert!(asleep.contains("gated=false"), "{asleep}");
@@ -864,7 +862,7 @@ async fn ct53_transitions_are_emitted_once() {
                 .map(str::to_owned)
                 .expect("event");
             assert!(line.contains("http_status=503"), "{line}");
-            assert!(line.contains(&format!("vehicle={hub}")), "{line}");
+            assert!(!line.contains(&hub.to_string()), "{line}");
             assert!(line.contains("next_in_ms="), "{line}");
             assert!(line.contains("class=Transient"), "{line}");
             assert!(line.contains("collector.decision"), "{line}");
@@ -1072,7 +1070,7 @@ fn a_failed_commit_restores_every_transition_of_the_tick_but_not_its_requests() 
 // ---- CT56 -------------------------------------------------------------------
 
 #[tokio::test]
-async fn ct56_the_decision_log_carries_the_hub_id_and_no_identifier_of_the_car() {
+async fn ct56_the_decision_log_omits_identifiers_of_the_car() {
     let log = DecisionLog::start();
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     SUPERVISED_COLLECTOR_TEST_SEAM
@@ -1114,7 +1112,7 @@ async fn ct56_the_decision_log_carries_the_hub_id_and_no_identifier_of_the_car()
             bed.scheduler.observe_clock(bed.now());
 
             let text = log.contents();
-            assert!(text.contains(&hub.to_string()), "the Hub id is logged");
+            assert!(!text.contains(&hub.to_string()), "the Hub id is private");
             for reason in [
                 "first_contact_read",
                 "reported_asleep",

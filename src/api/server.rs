@@ -926,11 +926,10 @@ where
     // The publication task ends cooperatively; its active bounded turn finishes
     // before serving returns.
     if let Some(drain) = publication_drain
-        && let Err(error) = drain.stop_and_join().await
+        && drain.stop_and_join().await.is_err()
     {
         tracing::error!(
             target: "collector.publication",
-            error = %error,
             "collector-less publication task ended with an error"
         );
     }
@@ -1100,8 +1099,8 @@ async fn health() -> impl IntoResponse {
 async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let hub_id = match state.store.installation_id() {
         Ok(hub_id) => hub_id,
-        Err(error) => {
-            tracing::error!(%error, "cannot load Hub discovery identity");
+        Err(_) => {
+            tracing::error!("cannot load Hub discovery identity");
             return public_api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service_unavailable",
@@ -1159,8 +1158,8 @@ async fn vehicles(State(state): State<AppState>, headers: HeaderMap) -> Response
         .published_vehicles_in_scope(state.vehicle_scope(&device))
     {
         Ok(vehicles) => Json(VehicleList { vehicles }).into_response(),
-        Err(error) => {
-            tracing::error!(%error, "cannot load published vehicles");
+        Err(_) => {
+            tracing::error!("cannot load published vehicles");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1191,13 +1190,13 @@ async fn current_vehicle(State(state): State<AppState>, uri: Uri, headers: Heade
         Err(crate::db::StoreError::UnknownVehicle(_)) => {
             return StatusCode::NOT_FOUND.into_response();
         }
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load current vehicle rows");
+        Err(_) => {
+            tracing::error!("cannot load current vehicle rows");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
     let Ok(now_ms) = state.summary_now_ms() else {
-        tracing::error!(%vehicle_id, "cannot read the clock for the current vehicle summary");
+        tracing::error!("cannot read the clock for the current vehicle summary");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut summary = crate::current_state::build_stored_vehicle_summary(
@@ -1212,8 +1211,8 @@ async fn current_vehicle(State(state): State<AppState>, uri: Uri, headers: Heade
             .geofence_name_at(vehicle_id, latitude, longitude)
         {
             Ok(geofence) => geofence,
-            Err(error) => {
-                tracing::error!(%error, %vehicle_id, "cannot match current vehicle geofence");
+            Err(_) => {
+                tracing::error!("cannot match current vehicle geofence");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
@@ -1434,8 +1433,8 @@ async fn claim_pairing(
         // Do not distinguish a bad secret from expiry, reuse, or an unknown
         // identifier. All of those are invalid pairing authorization.
         Err(crate::db::StoreError::PairingRejected) => StatusCode::UNAUTHORIZED.into_response(),
-        Err(error) => {
-            tracing::error!(%error, "cannot claim pairing invitation");
+        Err(_) => {
+            tracing::error!("cannot claim pairing invitation");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1484,8 +1483,8 @@ async fn rotate_device(State(state): State<AppState>, headers: HeaderMap) -> Res
         })
         .into_response(),
         Err(crate::db::StoreError::PairingRejected) => unauthorized(),
-        Err(error) => {
-            tracing::error!(%error, "cannot rotate paired device bearer");
+        Err(_) => {
+            tracing::error!("cannot rotate paired device bearer");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1554,8 +1553,8 @@ async fn manifest(
                         }
                     }
                     Ok(None) => StatusCode::NOT_ACCEPTABLE.into_response(),
-                    Err(error) => {
-                        tracing::error!(%error, "cannot load v2 lineage manifest");
+                    Err(_) => {
+                        tracing::error!("cannot load v2 lineage manifest");
                         StatusCode::SERVICE_UNAVAILABLE.into_response()
                     }
                 }
@@ -1597,8 +1596,8 @@ fn legacy_manifest(state: &AppState, vehicle_id: Uuid, headers: &HeaderMap) -> R
         Err(crate::db::StoreError::SchemaPublicationUnavailable(_)) => {
             StatusCode::NOT_ACCEPTABLE.into_response()
         }
-        Err(error) => {
-            tracing::error!(%error, "cannot load sync manifest");
+        Err(_) => {
+            tracing::error!("cannot load sync manifest");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1643,14 +1642,14 @@ async fn signing_keys(State(state): State<AppState>, uri: Uri, headers: HeaderMa
         return denied.into_status_response();
     }
     let Some(signing) = state.manifest_signing.as_deref() else {
-        tracing::error!(%vehicle_id, "manifest signing key is unavailable");
+        tracing::error!("manifest signing key is unavailable");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let document = signing_keys_document(signing, vehicle_id);
     match bounded_no_store_json(&document) {
         Ok(response) => response,
         Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot serialize bounded signing-key response");
+            tracing::error!(%error, "cannot serialize bounded signing-key response");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1706,13 +1705,13 @@ fn prepared_receipt(
                 return response;
             }
             bounded_no_store_json_bytes(bytes).unwrap_or_else(|error| {
-                tracing::error!(%error, %vehicle_id, "prepared receipt exceeds response bound");
+                tracing::error!(%error, "prepared receipt exceeds response bound");
                 StatusCode::SERVICE_UNAVAILABLE.into_response()
             })
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot resolve prepared receipt");
+        Err(_) => {
+            tracing::error!("cannot resolve prepared receipt");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
@@ -1847,7 +1846,7 @@ fn schema_22_pair(state: &AppState, vehicle_id: Uuid) -> Option<(Vec<u8>, Vec<u8
         return None;
     };
     crate::updates_delivery::schema_22_signed_artifacts(&state.store, vehicle_id, key)
-        .inspect_err(|error| tracing::error!(%error, "schema 2.2 pair unavailable"))
+        .inspect_err(|_| tracing::error!("schema 2.2 pair unavailable"))
         .ok()
 }
 
@@ -1917,8 +1916,8 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                             ) {
                                 Ok(Some(pack)) => break 'current (pack, true),
                                 Ok(None) => {}
-                                Err(error) => {
-                                    tracing::error!(%error, %digest, "cannot load admitted prepared pack");
+                                Err(_) => {
+                                    tracing::error!("cannot load admitted prepared pack");
                                     prepared_failed = true;
                                 }
                             }
@@ -1950,8 +1949,8 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                             Err(response) => return response,
                         }
                     }
-                    Err(error) => {
-                        tracing::error!(%error, %digest, "cannot load admitted changed-set pack");
+                    Err(_) => {
+                        tracing::error!("cannot load admitted changed-set pack");
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                 }
@@ -1974,22 +1973,22 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                         (pack, true)
                     }
                     Ok(None) => {
-                        tracing::error!(%digest, "admitted physical pack moved during lookup");
+                        tracing::error!("admitted physical pack moved during lookup");
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     Err(response) => return response,
                 }
             }
-            Err(error) => {
-                tracing::error!(%error, %digest, "cannot load admitted physical pack");
+            Err(_) => {
+                tracing::error!("cannot load admitted physical pack");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         },
         Err(crate::db::StoreError::SchemaPublicationUnavailable(_)) => {
             return StatusCode::NOT_ACCEPTABLE.into_response();
         }
-        Err(error) => {
-            tracing::error!(%error, "cannot load pack catalog entry");
+        Err(_) => {
+            tracing::error!("cannot load pack catalog entry");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -2093,8 +2092,8 @@ fn device_auth_from_store(
     match result {
         Ok(Some(device)) => DeviceAuthDecision::Allow(device),
         Ok(None) => DeviceAuthDecision::Unauthorized,
-        Err(error) => {
-            tracing::error!(%error, "cannot authenticate paired device");
+        Err(_) => {
+            tracing::error!("cannot authenticate paired device");
             DeviceAuthDecision::Unavailable
         }
     }
@@ -2475,11 +2474,27 @@ mod tests;
 #[path = "server/cors_tests.rs"]
 mod cors_tests;
 
-fn trace_router(router: Router<AppState>) -> Router<AppState> {
+fn trace_router<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
     if crate::runtime::development_event_log::enabled() {
         router
     } else {
-        router.layer(TraceLayer::new_for_http())
+        router.layer(TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+            let method = match *request.method() {
+                axum::http::Method::GET => "GET",
+                axum::http::Method::POST => "POST",
+                _ => "OTHER",
+            };
+            tracing::debug_span!("request", method, version = ?request.version())
+        }).on_failure(|failure: tower_http::classify::ServerErrorsFailureClass, latency: Duration, _span: &tracing::Span| {
+            match failure {
+                tower_http::classify::ServerErrorsFailureClass::StatusCode(status) => {
+                    tracing::error!(%status, latency_ms = latency.as_millis(), "response failed");
+                }
+                tower_http::classify::ServerErrorsFailureClass::Error(_) => {
+                    tracing::error!(latency_ms = latency.as_millis(), "request service failed");
+                }
+            }
+        }))
     }
 }
 async fn development_http_event(request: Request<Body>, next: Next) -> Response {

@@ -54,7 +54,6 @@ macro_rules! codes {
     ($name:ident { $($variant:ident = $value:literal => $text:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         #[repr(u8)]
-        #[cfg_attr(not(test), allow(dead_code, reason = "Part E handoff API; consumed by Parts K, S and V1."))]
         pub(crate) enum $name { $($variant = $value),+ }
         impl $name {
             #[cfg_attr(not(test), allow(dead_code, reason = "Part E handoff API; consumed by Parts K, S and V1."))]
@@ -75,13 +74,6 @@ codes!(CredentialOrigin {
 codes!(RefreshOwner { Hub = 1 => "hub", External = 2 => "external" });
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) struct KeyId(pub [u8; KEY_ID_BYTES]);
 
 impl fmt::Debug for KeyId {
@@ -91,13 +83,6 @@ impl fmt::Debug for KeyId {
 }
 
 #[derive(Clone, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) struct EnvelopePlace {
     pub table: u8,
     pub slot: CredentialSlot,
@@ -137,13 +122,6 @@ impl fmt::Debug for EnvelopeHeader {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) enum BindingField {
     Table,
     Slot,
@@ -155,13 +133,6 @@ pub(crate) enum BindingField {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) enum EnvelopeError {
     Truncated,
     OverCap,
@@ -179,25 +150,11 @@ mod nonce_source_sealed {
     pub trait Sealed {}
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) trait NonceSource: nonce_source_sealed::Sealed {
     fn next(&mut self) -> Result<[u8; ENVELOPE_NONCE_BYTES], EnvelopeError>;
 }
 
 #[derive(Debug, Default)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) struct OsNonces;
 
 impl nonce_source_sealed::Sealed for OsNonces {}
@@ -270,13 +227,6 @@ impl NonceSource for FixedNonces {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) trait EnvelopeKeys {
     fn envelope_key(&self, id: KeyId) -> Option<&Zeroizing<[u8; ENVELOPE_KEY_BYTES]>>;
 }
@@ -287,13 +237,6 @@ fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(hmac_sha256(salt, ikm))
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
     let prk = hkdf_extract(salt, ikm);
     let mut expansion = Zeroizing::new(Vec::with_capacity(info.len() + 1));
@@ -302,24 +245,10 @@ pub(crate) fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<
     Zeroizing::new(hmac_sha256(prk.as_ref(), &expansion))
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn derive_envelope_key(root: &[u8; ENVELOPE_KEY_BYTES]) -> Zeroizing<[u8; 32]> {
     hkdf_sha256_32(&[0; 32], root, ENVELOPE_KEY_INFO)
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn canonical_token(token: &[u8]) -> &[u8] {
     let is_edge = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let start = token
@@ -333,13 +262,6 @@ pub(crate) fn canonical_token(token: &[u8]) -> &[u8] {
     &token[start..end]
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn refresh_fingerprint(token: &[u8]) -> [u8; FINGERPRINT_BYTES] {
     // R9's existing SHA-256 interface does not promise to wipe its internal
     // partial-block buffer. No stronger erasure claim is made here.
@@ -386,13 +308,6 @@ fn aead_seal(
     Ok(tag.into())
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn seal_value(
     k_enc: &[u8; ENVELOPE_KEY_BYTES],
     key_id: KeyId,
@@ -426,13 +341,6 @@ pub(crate) fn seal_value(
     Ok(std::mem::take(&mut *envelope))
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn check_envelope_length(len: usize) -> Result<(), EnvelopeError> {
     if len < ENVELOPE_OVERHEAD_BYTES {
         Err(EnvelopeError::Truncated)
@@ -443,13 +351,6 @@ pub(crate) fn check_envelope_length(len: usize) -> Result<(), EnvelopeError> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn parse_header(
     header: &[u8; ENVELOPE_HEADER_BYTES],
 ) -> Result<EnvelopeHeader, EnvelopeError> {
@@ -478,13 +379,6 @@ pub(crate) fn parse_header(
     })
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn check_place(
     header: &EnvelopeHeader,
     expected: &EnvelopePlace,
@@ -534,13 +428,6 @@ thread_local! {
     static DECRYPTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Part E handoff API; consumed by Parts K, S and V1."
-    )
-)]
 pub(crate) fn open_value(
     keys: &dyn EnvelopeKeys,
     expected: &EnvelopePlace,

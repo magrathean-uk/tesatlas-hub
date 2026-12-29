@@ -837,14 +837,10 @@ impl VehicleScheduler {
         } else {
             Some(deadline_after(now, vehicle.interval(&timing, now)))
         };
-        let hub_id = vehicle
-            .hub_id
-            .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
         let phase = vehicle.phase.code();
         if first {
             tracing::info!(
                 target: "collector.decision",
-                vehicle = %hub_id,
                 from = phase,
                 to = phase,
                 reason = "rest_failure",
