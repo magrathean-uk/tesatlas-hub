@@ -2458,10 +2458,9 @@ impl CredentialConnection {
             tracing::warn!("credential durability not recorded: the startup fence refused it");
             return;
         }
-        if let Err(error) = self.record_credential_durability("unavailable") {
+        if self.record_credential_durability("unavailable").is_err() {
             // The diagnostic must not replace the failed barrier's primary error.
             tracing::warn!(
-                error = %error,
                 "cannot record unavailable credential durability after failed barrier"
             );
         }
@@ -2666,9 +2665,8 @@ fn credential_schema_rung(connection: &Connection, fresh: bool) -> Result<(), St
     match result {
         Ok(()) => restored,
         Err(error) => {
-            if let Err(restore_error) = restored {
-                tracing::warn!(error = %restore_error,
- "cannot restore schema-rung secure_delete");
+            if restored.is_err() {
+                tracing::warn!("cannot restore schema-rung secure_delete");
             }
             Err(error)
         }

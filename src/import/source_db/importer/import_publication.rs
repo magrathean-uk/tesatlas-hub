@@ -85,11 +85,11 @@ impl SourceDbIdentityRegistrationGuard<'_> {
 impl Drop for SourceDbIdentityRegistrationGuard<'_> {
     fn drop(&mut self) {
         if let Some(checkpoint) = self.checkpoint.take()
-            && let Err(error) = self
+            && let Err(_error) = self
                 .store
                 .rollback_source_db_identity_registration(&checkpoint)
         {
-            tracing::error!(%error, "could not roll back unproved source database identity registration");
+            tracing::error!("could not roll back unproved source database identity registration");
         }
     }
 }
@@ -132,12 +132,12 @@ impl Drop for UnpublishedDirectDeltaPacks<'_> {
             if !chunk.may_remove_unpublished_file() {
                 continue;
             }
-            if let Err(error) = self.store.remove_unretained_pack(
+            if let Err(_error) = self.store.remove_unretained_pack(
                 self.publication_gate,
                 chunk.metadata.sha256,
                 &chunk.path,
             ) {
-                tracing::warn!(path = %chunk.path.display(), %error, "could not durably remove unpublished direct source database delta pack");
+                tracing::warn!("could not durably remove unpublished direct source database delta pack");
             }
         }
     }
@@ -627,8 +627,6 @@ fn finish_import_physical(
         Ok(stage) => Some(stage),
         Err(reason) => {
             tracing::warn!(
-                %vehicle_id,
-                %reason,
                 "the import's capture was not kept; the 1.4 head stays refused until the \
                  publication is finished from the capture"
             );
@@ -692,13 +690,13 @@ pub(crate) fn resume_import_publications(
             ))?,
         };
         match &outcome {
-            ImportPublicationOutcome::Refused(reason) => tracing::warn!(
-                %vehicle_id,
-                %reason,
+            ImportPublicationOutcome::Refused(_) => tracing::warn!(
                 "an interrupted import's publication cannot be finished from its capture; the \
                  1.4 head stays refused until the next import"
             ),
-            outcome => tracing::info!(%vehicle_id, ?outcome, "an interrupted import's publication"),
+            ImportPublicationOutcome::Abandoned => tracing::info!(outcome = "abandoned", "an interrupted import's publication"),
+            ImportPublicationOutcome::Finished(None) => tracing::info!(outcome = "finished_without_physical_head", "an interrupted import's publication"),
+            ImportPublicationOutcome::Finished(Some(kind)) => tracing::info!(outcome = "finished", ?kind, "an interrupted import's publication"),
         }
         outcomes.push((vehicle_id, outcome));
     }
@@ -1253,14 +1251,14 @@ fn resume_import_publication_in_handback(
                     store, cursor_key, physical.working.stage_mut(), &admission, now, &scratch.path,
                 )
             });
-            if !clock.stopped() && let Err(reason) = finish_prepared_month(
+            if !clock.stopped() && let Err(_reason) = finish_prepared_month(
                 store,
                 cursor_key,
                 clock,
                 &admission,
                 month.map_err(|error| error.to_string()),
             ) {
-                tracing::warn!(%vehicle, %reason, "optional prepared month is unavailable after import recovery");
+                tracing::warn!("optional prepared month is unavailable after import recovery");
             }
         }
         drop(built);
@@ -1463,8 +1461,8 @@ fn record_repair_candidates(
     let Some(index) = packs.repair_candidates.take() else {
         return;
     };
-    if let Err(error) = store.record_drive_repair_index(source_id, vehicle_id, &index, at_ms) {
-        tracing::warn!(%error, "drive repair candidate index was not recorded");
+    if let Err(_error) = store.record_drive_repair_index(source_id, vehicle_id, &index, at_ms) {
+        tracing::warn!("drive repair candidate index was not recorded");
     }
 }
 
@@ -1545,10 +1543,11 @@ async fn capture_direct_import_snapshot(
     source_id: Uuid,
     vehicle_id: Uuid,
     successor: bool,
+    fold_probe: bool,
     window_rebind: bool,
     legacy_bridge: bool,
     capture_physical: bool,
-    require_checkpoint: bool,
+    cutover_policy: CaptureCutoverPolicy<'_>,
     progress: SourceDbMigrationProgressReporter,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let writer = ProjectionPackWriter::new(store.packs_dir())
@@ -1604,9 +1603,24 @@ async fn capture_direct_import_snapshot(
             Ok(capture)
         };
     if successor {
+        let mode = match cutover_policy {
+            CaptureCutoverPolicy::HistoryRefresh { .. } => SuccessorCaptureMode::Bounded,
+            CaptureCutoverPolicy::HistorySnapshot | CaptureCutoverPolicy::HistoryRebuild { .. } => {
+                // A fold probe cannot publish its capture: unchanged history
+                // promotes the existing head, and changed history aborts before
+                // publication. The gate keeps the positive fold proof valid.
+                // Otherwise, retain the full candidate if the fence cannot be read.
+                if fold_probe || store.v2_live_delta_history(publication_gate, vehicle_id).unwrap_or(false) {
+                    SuccessorCaptureMode::Disposable
+                } else {
+                    SuccessorCaptureMode::Full
+                }
+            }
+            _ => SuccessorCaptureMode::Full,
+        };
         let position_reuse = if capture_physical && source.verifies_history_role() {
             prepare_history_position_reuse(
-                store, &binding, require_checkpoint.then_some(limits.maximum_stage_bytes),
+                store, &binding, (mode == SuccessorCaptureMode::Bounded).then_some(limits.maximum_stage_bytes),
             )
         } else {
             None
@@ -1622,7 +1636,7 @@ async fn capture_direct_import_snapshot(
             capture_range,
             stage_capture,
             position_reuse,
-            require_checkpoint,
+            mode,
             progress,
             capture_factory,
         )
@@ -1683,8 +1697,8 @@ fn prepare_history_position_reuse(
                     stage: crate::source_db_stage::OwnedSourceDbStage::new(stage),
                 })
             };
-            load().map_err(|error| {
-                tracing::warn!(%error, "verified position checkpoint stage unavailable");
+            load().map_err(|_error| {
+                tracing::warn!("verified position checkpoint stage unavailable");
             }).ok()
         };
         Ok::<_, String>(Some(crate::source_db_reader::HistoryPositionArchive {
@@ -1694,8 +1708,8 @@ fn prepare_history_position_reuse(
     };
     match load() {
         Ok(prior) => prior,
-        Err(error) => {
-            tracing::warn!(%error, "verified position checkpoint metadata unavailable");
+        Err(_error) => {
+            tracing::warn!("verified position checkpoint metadata unavailable");
             None
         }
     }
@@ -1708,10 +1722,10 @@ impl PreparedHistoryCatchup<'_> {
         cursor_key: &CursorKey,
     ) -> (ProductionUpdatesPublication, crate::physical_publication::PhysicalV3Publication) {
         let physical = self.transaction.physical.publication().clone();
-        if let Err(error) = crate::sync::prepared_map::publish_selected_month(
+        if let Err(_error) = crate::sync::prepared_map::publish_selected_month(
             store, cursor_key, self.working.stage_mut(), &physical.admission, self.now_ms,
         ) {
-            tracing::warn!(%error, "optional prepared month is unavailable after history import");
+            tracing::warn!("optional prepared month is unavailable after history import");
         }
         drop(self.working);
         drop(self.scratch);
@@ -1910,8 +1924,8 @@ fn finish_resumed_import(
         Err(ResumeImportPhysicalError::ShortOfRoom(error)) => {
             return Ok(Some(ImportPublicationOutcome::Refused(error.to_string())));
         }
-        Err(ResumeImportPhysicalError::Unplannable(reason)) => {
-            tracing::warn!(%vehicle, %reason, "the recovered import's physical 1.4 head is unplannable");
+        Err(ResumeImportPhysicalError::Unplannable(_reason)) => {
+            tracing::warn!("the recovered import's physical 1.4 head is unplannable");
             import_publication_crash_point("published");
             store.clear_import_publication_intent(gate, vehicle, Some(intent.run_id))?;
             sweep_import_publication_files(store);
@@ -1953,8 +1967,8 @@ fn finish_resumed_import(
             inputs,
             prepared: false,
         };
-        if let Err(error) = store.record_physical_v3_handback_plan(gate, vehicle, Some(&record)) {
-            tracing::warn!(%vehicle, %error, "the recovered import's head plan was not recorded");
+        if let Err(_error) = store.record_physical_v3_handback_plan(gate, vehicle, Some(&record)) {
+            tracing::warn!("the recovered import's head plan was not recorded");
         }
     }
     physical.month_for = Some(published.admission);

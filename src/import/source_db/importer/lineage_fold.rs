@@ -13,6 +13,14 @@
 // follow it through the signed rebase path. The import then decides on the
 // fresh base as before.
 
+fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, ProjectionPackError> {
+    chunks.iter().try_fold(0_u64, |total, chunk| {
+        total
+            .checked_add(chunk.metadata.row_count)
+            .ok_or(ProjectionPackError::ManifestTotalsOverflow)
+    })
+}
+
 /// What one import published.
 enum ImportPass {
     Captured(Box<CapturedSourceDbImport>),

@@ -1115,6 +1115,118 @@ fn replay_difference_reports_only_the_path() {
     assert!(first_difference(&expected, &expected, "").is_none());
 }
 
+/// Both nullable capacity values and the shared drive-end/charge position
+/// survive import, an unchanged refresh and a store reopen.
+#[test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+fn recorder_v4_6_shared_boundary_survives_refresh_and_reopen() {
+    let server = Server::from_env();
+    server.runtime.block_on(async {
+        let owner = server.owner("source_fixture").await;
+        owner.batch_execute(
+            "UPDATE public.car_settings SET usable_kwh_new = CASE id WHEN 101 THEN 75.25 ELSE NULL END
+             WHERE id IN (101, 202)",
+        ).await.expect("set synthetic v4.6 capacities");
+        let rows = owner.query(
+            "SELECT c.id::bigint, s.usable_kwh_new::text, d.end_position_id::bigint, p.position_id::bigint
+             FROM public.cars c JOIN public.car_settings s ON s.id = c.settings_id
+             JOIN public.drives d ON d.car_id = c.id AND d.end_date IS NOT NULL
+             JOIN public.charging_processes p ON p.car_id = c.id AND p.end_date IS NOT NULL
+             WHERE c.id IN (101, 202) ORDER BY c.id", &[],
+        ).await.expect("fixture relationships");
+        assert_eq!(rows.len(), 2);
+        for (row, car, capacity, position) in [
+            (&rows[0], 101_i64, Some("75.25"), 1302_i64),
+            (&rows[1], 202_i64, None, 2302_i64),
+        ] {
+            assert_eq!(row.get::<_, i64>(0), car);
+            assert_eq!(row.get::<_, Option<String>>(1).as_deref(), capacity);
+            assert_eq!(row.get::<_, i64>(2), position);
+            assert_eq!(row.get::<_, i64>(3), position);
+        }
+        let migration = owner.query_one(
+            "SELECT count(*) FROM public.schema_migrations WHERE version = 20261208120000", &[],
+        ).await.expect("v4.6 migration");
+        assert_eq!(migration.get::<_, i64>(0), 1);
+    });
+
+    let mut hub = ReplayHub::new();
+    // An invitation grants only the vehicles active when it is claimed.
+    for car in [101, 202] {
+        assert_eq!(hub.import_or_refresh(&server, car), "imported");
+    }
+    let mut mirrors = BTreeMap::new();
+    for (car, drive, first, last, charge, sample) in [
+        (101_i64, 1101_i64, 1301_i64, 1302_i64, 1201_i64, 1401_i64),
+        (202, 2101, 2301, 2302, 2201, 2401),
+    ] {
+        assert_eq!(hub.outputs(&server, car, "imported", false)["existing_client"], "bootstrap");
+        verify_closed_history(&server, &hub, car);
+        let vehicle = hub.vehicles[&car];
+        let before = replay_read_model(&hub.store, vehicle);
+        for (kind, count) in [("drives", 1), ("positions", 0), ("charges", 1), ("charge_samples", 2)] {
+            assert_eq!(before[kind].as_array().expect("read model rows").len(), count, "car {car}: {kind}");
+        }
+        assert_eq!((before["route_drives"].as_u64(), before["route_positions"].as_u64()), (Some(0), Some(0)));
+        let mirror = hub.clients[&car].mirror.clone();
+        for (table, expected) in [
+            ("cars", vec![car]), ("car_settings", vec![car]), ("drives", vec![drive]),
+            ("positions", vec![first, last]), ("charging_processes", vec![charge]),
+            ("charges", vec![sample, sample + 1]),
+        ] {
+            let ids: Vec<i64> = mirror.rows.get(table).into_iter().flat_map(|rows| rows.keys().copied()).collect();
+            assert_eq!(ids, expected, "car {car}: {table}");
+        }
+        assert_eq!(mirror.rows["cars"][&car]["settings_id"].as_i64(), Some(car));
+        // Capacity belongs to the history basis, not the published 2.2 rows.
+        assert!(mirror.rows["car_settings"][&car].get("usable_kwh_new").is_none());
+        assert_eq!(mirror.rows["car_settings"][&car]["suspend_min"].as_i64(), Some(21));
+        assert_eq!(mirror.rows["car_settings"][&car]["enabled"].as_i64(), Some(1));
+        let mirrored_drive = &mirror.rows["drives"][&drive];
+        let mirrored_charge = &mirror.rows["charging_processes"][&charge];
+        assert_eq!(mirrored_drive["car_id"].as_i64(), Some(car));
+        assert_eq!(mirrored_drive["start_position_id"].as_i64(), Some(first));
+        assert_eq!(mirrored_drive["end_position_id"].as_i64(), Some(last));
+        assert_eq!(mirrored_charge["car_id"].as_i64(), Some(car));
+        assert_eq!(mirrored_charge["position_id"].as_i64(), Some(last));
+        for id in [first, last] {
+            assert_eq!(mirror.rows["positions"][&id]["car_id"].as_i64(), Some(car));
+            assert_eq!(mirror.rows["positions"][&id]["drive_id"].as_i64(), Some(drive));
+        }
+        for id in [sample, sample + 1] {
+            assert_eq!(mirror.rows["charges"][&id]["charging_process_id"].as_i64(), Some(charge));
+        }
+        assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
+        assert_eq!(hub.outputs(&server, car, "refresh skipped", false)["existing_client"], "no_op");
+        verify_closed_history(&server, &hub, car);
+        assert_eq!(hub.clients[&car].mirror, mirror);
+        let after = replay_read_model(&hub.store, vehicle);
+        let mut expected = before.clone();
+        expected["route_drives"] = 1.into();
+        expected["route_positions"] = 2.into();
+        assert_eq!(after, expected, "car {car}: only the route was backfilled");
+        let route = hub.store.public_drive_positions_page(vehicle, drive, 0, i64::MAX, None, 10)
+            .expect("backfilled route").into_iter().map(|row| row.position).collect::<Vec<_>>();
+        assert_eq!(route.iter().map(|row| row.id).collect::<Vec<_>>(), vec![first, last]);
+        let route = serde_json::to_value(route).expect("route json");
+
+        hub.store = HubStore::open_existing(hub.data()).expect("reopen Hub store");
+        assert_eq!(hub.import_or_refresh(&server, car), "refresh skipped");
+        assert_eq!(hub.outputs(&server, car, "refresh skipped", false)["existing_client"], "no_op");
+        verify_closed_history(&server, &hub, car);
+        assert_eq!(hub.clients[&car].mirror, mirror);
+        assert_eq!(replay_read_model(&hub.store, vehicle), after);
+        let reopened: Vec<_> = hub.store.public_drive_positions_page(vehicle, drive, 0, i64::MAX, None, 10)
+            .expect("reopened route").into_iter().map(|row| row.position).collect();
+        assert_eq!(serde_json::to_value(reopened).expect("route json"), route);
+        mirrors.insert(car, mirror);
+    }
+    for (car, mirror) in mirrors {
+        assert_eq!(hub.outputs(&server, car, "unchanged", false)["existing_client"], "no_op");
+        assert_eq!(hub.clients[&car].mirror, mirror, "car {car}: another car changed the mirror");
+    }
+}
+
 /// I9: the golden replay corpus. Each scenario's outputs equal its
 /// expected.json; TESATLAS_HUB_REPLAY_BLESS=1 writes them instead.
 #[test]

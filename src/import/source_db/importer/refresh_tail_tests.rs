@@ -50,6 +50,71 @@ impl ViewFixture {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn settings_only_changes_wake_the_tail_and_respect_the_selected_car() {
+    use crate::source_db_reader::{TailProbe, TailSnapshot, TailVerdict};
+
+    async fn changed(probe: &TailProbe, before: &TailSnapshot) -> TailSnapshot {
+        let started = std::time::Instant::now();
+        loop {
+            let now = probe.read().await.expect("settings probe");
+            match now.verdict_since(before) {
+                TailVerdict::Tail => return now,
+                TailVerdict::Unchanged => (),
+                other => panic!("unexpected verdict: {other:?}"),
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(15), "settings counter did not flush");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+
+    let fixture = view_fixture("tail-settings").await;
+    let probe = fixture.probe().await;
+    let mut baseline = probe.read().await.expect("baseline");
+    assert_eq!(probe.read().await.unwrap().verdict_since(&baseline), TailVerdict::Unchanged);
+    let head = fixture.store.v2_head(fixture.vehicle).unwrap();
+    fixture.change("other car", "UPDATE public.car_settings SET suspend_min = suspend_min + 1 WHERE id = 202").await;
+    baseline = changed(&probe, &baseline).await;
+    match fixture.scoped_first(HistoryRefreshScope::Tail).await {
+        Some((report, None)) => assert!(report.skipped),
+        other => panic!("another car must not republish: {other:?}"),
+    }
+    assert_eq!(fixture.store.v2_head(fixture.vehicle).unwrap(), head);
+    assert_eq!(probe.read().await.unwrap().verdict_since(&baseline), TailVerdict::Unchanged);
+
+    for (label, sql) in [
+        ("capacity", "UPDATE public.car_settings SET usable_kwh_new = 73.51 WHERE id = 101"),
+        ("projected setting", "UPDATE public.car_settings SET suspend_min = suspend_min + 1 WHERE id = 101"),
+        ("global setting", "UPDATE public.settings SET unit_of_length = 'mi' WHERE id = 100"),
+    ] {
+        let stored = fixture.store.history_refresh_basis(fixture.vehicle).unwrap().unwrap().1;
+        fixture.change(label, sql).await;
+        baseline = changed(&probe, &baseline).await;
+        let (lease, car, schema) = crate::source_db_reader::open_exported_snapshot_lease(
+            &fixture.source, &fixture.password, 101, view_refresh_limits(),
+        ).await.unwrap();
+        let current = crate::source_db_reader::read_source_db_tail_checkpoint(
+            &lease, &fixture.source, &fixture.password, car, view_refresh_limits(), &schema.fingerprint, &stored, 1,
+        ).await.unwrap();
+        lease.finish().await.unwrap();
+        let changes = current.refresh_changes(&stored).expect("comparable basis");
+        let table = if label == "global setting" { "settings" } else { "car_settings" };
+        assert_eq!(changes.tables, [table], "{label}");
+        assert_eq!((changes.position_ranges, changes.charge_ranges), (0, 0));
+        match fixture.scoped_first(HistoryRefreshScope::Tail).await {
+            Some((report, Some(_))) => assert!(!report.skipped, "{label}"),
+            other => panic!("{label}: expected a changed view: {other:?}"),
+        }
+        match fixture.scoped_first(HistoryRefreshScope::Tail).await {
+            Some((report, None)) => assert!(report.skipped, "{label}: duplicate"),
+            other => panic!("{label}: repeated refresh: {other:?}"),
+        }
+        assert_eq!(probe.read().await.unwrap().verdict_since(&baseline), TailVerdict::Unchanged);
+    }
+    probe.finish().await;
+}
+
 /// The tail checkpoint is the full checkpoint of the same snapshot: after an
 /// append, and after an edit of a small table, but it does not see an edit of
 /// an older position (the probe's counters send that to the full comparison).
@@ -250,7 +315,7 @@ async fn the_probe_names_each_kind_of_change_and_costs_almost_nothing() {
     let (before, after) = (tuples().await, tuples().await);
     let sql = "EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON) SELECT \
         (SELECT pg_catalog.array_agg(s.relname ORDER BY s.relname) FROM pg_catalog.pg_stat_user_tables AS s \
-          WHERE s.schemaname = 'public' AND s.relname = ANY(ARRAY['addresses','cars','charges','charging_processes','drives','geofences','positions','states','updates'])) AS relnames, \
+          WHERE s.schemaname = 'public' AND s.relname = ANY(ARRAY['addresses','car_settings','cars','charges','charging_processes','drives','geofences','positions','settings','states','updates'])) AS relnames, \
         (SELECT max(position.id) FROM public.positions AS position) AS max_position_id, \
         (SELECT max(charge.id) FROM public.charges AS charge) AS max_charge_id, drive.id, process.id \
         FROM (SELECT 1) AS one \

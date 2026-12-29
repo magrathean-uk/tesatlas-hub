@@ -253,7 +253,7 @@ pub struct SourceDbTotals {
 }
 
 impl SourceDbCheckSnapshot {
-    /// The database account, its server and the car's name stay out of the
+    /// The database account, its server and the car's identity stay out of the
     /// log: a service log is kept and shared. The report itself holds them.
     pub fn log(&self) {
         tracing::info!(
@@ -268,7 +268,6 @@ impl SourceDbCheckSnapshot {
             "Source database schema"
         );
         tracing::info!(
-            car_id = self.selected_car.id,
             vin_present = self.selected_car.vin_present,
             open_drives = self.open_sessions.drives,
             open_charges = self.open_sessions.charging_processes,
@@ -311,7 +310,6 @@ pub async fn check_source_history_compatibility(
     limits: SourceDbReadLimits,
 ) -> Result<SourceDbCheckSnapshot, SourceDbReaderError> {
     tracing::info!(
-        selected_car_id,
         "connecting to source database PostgreSQL for a read-only compatibility check"
     );
     let (session, selected_car_id_i16, schema) =

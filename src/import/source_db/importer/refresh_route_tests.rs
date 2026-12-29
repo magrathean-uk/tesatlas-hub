@@ -67,6 +67,95 @@ impl ViewFixture {
     }
 }
 
+/// A recorder schema change cannot certify an old route. The service's full
+/// recovery must restore the corrected route before a quiet source can leave
+/// it stale indefinitely.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn service_recovers_corrected_route_after_source_schema_change() {
+    let mut fixture = view_fixture("route-schema-recovery").await;
+    assert_eq!(fixture.backfill_all().await, 1);
+    let positions = |fixture: &ViewFixture| {
+        fixture.served_route(1101).iter()
+            .map(|row| serde_json::to_value(&row.position).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let old = positions(&fixture);
+    assert_eq!(old.iter().map(|row| row["id"].as_i64().unwrap()).collect::<Vec<_>>(), [1301, 1302]);
+    let binding = fixture.store.history_refresh_basis(fixture.vehicle).unwrap().unwrap().0;
+
+    // Model the earlier review in the Hub's metadata alone. The recorder's
+    // actual catalogue, the binding and the imported rows stay untouched.
+    let key = format!("history_position_checkpoint:{}", fixture.vehicle);
+    let raw = rusqlite::Connection::open(fixture.store.database_path()).unwrap();
+    let value: String = raw.query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0)).unwrap();
+    let mut committed: serde_json::Value = serde_json::from_str(&value).unwrap();
+    let schema = committed["checkpoint"]["basis"]["schema"].as_str().unwrap().to_owned();
+    let earlier = "b".repeat(64);
+    assert_ne!(schema, earlier);
+    committed["checkpoint"]["basis"]["schema"] = serde_json::json!(earlier);
+    assert_eq!(raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key]).unwrap(), 1);
+    drop(raw);
+
+    let mut notes = HistoryRefreshNotes::default();
+    let mut route_append = None;
+    let probe = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Full, &mut notes, &mut route_append,
+    ).await.unwrap();
+    assert!(probe.is_none() && notes.basis_changed && route_append.is_none(), "an earlier schema proves no route");
+    assert_eq!(positions(&fixture), old);
+
+    fixture.change("correct a position", "UPDATE public.positions SET latitude = -37.5 WHERE id = 1301 AND car_id = 101").await;
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    let interrupted = refresh_selected_history_scoped(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        fixture.vehicle, view_refresh_limits(), HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), stop,
+    ).await;
+    assert!(matches!(interrupted, Err(SourceDbImportError::HistoryRefreshInterrupted)));
+    assert_eq!(positions(&fixture), old, "a stop before publication leaves the prior route intact");
+
+    let mut notes = HistoryRefreshNotes::default();
+    let result = refresh_selected_history_scoped(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        fixture.vehicle, view_refresh_limits(), HistoryRefreshScope::Full, &mut notes,
+        tokio_util::sync::CancellationToken::new(),
+    ).await;
+    assert!(notes.basis_changed);
+    match result {
+        Ok(_) => (),
+        Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::BasisChanged))) => {
+            rebuild_selected_history_with_routes(
+                &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+                view_refresh_limits(), Default::default(), &tokio_util::sync::CancellationToken::new(),
+            ).await.expect("service rebuild after basis refusal");
+        }
+        Err(error) => panic!("service recovery failed: {error:?}"),
+    }
+    let mut expected = old.clone();
+    expected[0]["latitude"] = serde_json::json!(-37.5);
+    assert_ne!(expected, old);
+    assert_eq!(positions(&fixture), expected, "the directly served route is corrected and ordered");
+    assert_eq!(fixture.store.history_refresh_basis(fixture.vehicle).unwrap().unwrap().0, binding);
+    assert!(!fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    assert!(!fixture.store.has_unpublished_sync_mutations(fixture.vehicle).unwrap());
+
+    let report = refresh_selected_history_scoped(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        fixture.vehicle, view_refresh_limits(), HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
+        tokio_util::sync::CancellationToken::new(),
+    ).await.expect("quiet duplicate");
+    assert!(report.skipped);
+    assert_eq!(positions(&fixture), expected);
+    fixture.store = HubStore::initialize(fixture._root.path().join("hub")).expect("reopened store");
+    assert_eq!(positions(&fixture), expected);
+    assert!(!fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap());
+    assert!(!fixture.store.has_unpublished_sync_mutations(fixture.vehicle).unwrap());
+}
+
 /// A full import publishes no routes; the backfill reads every drive's route
 /// from the recorder and the JSON route then serves exactly the recorder's
 /// positions for each.
@@ -490,4 +579,264 @@ async fn a_rebuild_after_a_tail_refresh_preserves_the_unchanged_neighbour_of_an_
         .await;
     publish().await;
     fixture.assert_route_pending(1101);
+}
+
+/// An ordinary migration does not ask for the history role, so it finishes
+/// without a refresh checkpoint, in either capture mode. Its drives have
+/// positions in the source and none here: never an empty page.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_drive_without_a_checkpoint_cannot_have_an_empty_route() {
+    let (history_source, password) = view_fixture_source();
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source");
+    assert!(history_source.verifies_history_role() && !source.verifies_history_role());
+    let cursor_key = CursorKey::from_bytes([135; 32]);
+    for snapshot in [false, true] {
+        let request = view_request(if snapshot { "no-checkpoint-snapshot" } else { "no-checkpoint-settled" });
+        let root = crate::private_tempdir().expect("fixture data root");
+        let store = HubStore::initialize(root.path().join("hub")).expect("fresh store");
+        let imported = if snapshot {
+            import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+                &store, &source, &password, &cursor_key, &request, view_import_limits(), Default::default(),
+            )
+            .await
+        } else {
+            import_selected_from_postgres_with_schema_22_and_progress(
+                &store, &source, &password, &cursor_key, &request, view_import_limits(), Default::default(),
+            )
+            .await
+        };
+        let vehicle = imported.expect("ordinary import").import.vehicle_id;
+        assert!(store.history_refresh_basis(vehicle).unwrap().is_none(), "no checkpoint was saved");
+        assert_eq!(store.drive_route_totals(vehicle).unwrap(), (0, 0));
+        let page = || {
+            store
+                .public_drive_positions_page(vehicle, 1101, 0, i64::MAX, None, 2_049)
+                .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
+        };
+        assert!(matches!(page(), Err(crate::db::StoreError::DriveRoutePending)), "snapshot {snapshot}");
+        let written = backfill_drive_routes(
+            &store, &source, &password, &request, vehicle, view_refresh_limits(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert!(written >= 1);
+        assert_eq!(page().unwrap(), [1301, 1302], "the next read has the route");
+    }
+}
+
+impl ViewFixture {
+    /// The store as a restarted Hub opens it, with nothing held in memory.
+    fn restart(&mut self) {
+        self.store = HubStore::initialize(self._root.path().join("hub")).expect("reopened store");
+    }
+
+    async fn backfill_pass(&self, bounds: RouteBackfillBounds) -> u64 {
+        backfill_drive_routes_within(
+            &self.store, &self.source, &self.password, &self.request, self.vehicle, view_refresh_limits(),
+            &tokio_util::sync::CancellationToken::new(), bounds,
+        )
+        .await
+    }
+
+    fn missing_routes(&self) -> Vec<i64> {
+        self.store.drive_ids_missing_route(self.vehicle, u32::MAX).expect("missing routes")
+    }
+}
+
+/// A discarded batch still uses the pass budget when its newest drive fits
+/// on the single-drive retry. A restart resumes with the older drive.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn discarded_route_batch_counts_against_the_pass_budget() {
+    let bounds = RouteBackfillBounds {
+        positions: 3, batch_positions: 2, single_drive_positions: 2, ..ROUTE_BACKFILL_BOUNDS
+    };
+    let mut fixture = view_fixture_of(
+        "route-discarded-budget",
+        "UPDATE public.drives SET end_date = '2026-12-01 12:11:00', end_position_id = 1303,
+             end_km = 120.0, distance = 0.0, duration_min = 1
+         WHERE id = 1102",
+    )
+    .await;
+    assert_eq!(fixture.missing_routes(), [1102, 1101]);
+    assert_eq!(fixture.source_routes().await[&1102], [1303]);
+    assert_eq!(fixture.source_routes().await[&1101], [1301, 1302]);
+
+    // The batch exceeds two positions. Its retry stores 1102 and spends the
+    // rest of the pass budget. 1101 must not be read in the same pass.
+    assert_eq!(fixture.backfill_pass(bounds).await, 1);
+    assert_eq!(fixture.missing_routes(), [1101]);
+    fixture.assert_route_pending(1101);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303]);
+
+    fixture.restart();
+    assert_eq!(fixture.missing_routes(), [1101]);
+    fixture.assert_route_pending(1101);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303]);
+    assert_eq!(fixture.backfill_pass(bounds).await, 1);
+    assert!(fixture.missing_routes().is_empty());
+    assert_eq!(fixture.served_route(1101).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303]);
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+}
+
+/// One drive a single position over the limit for one drive no longer keeps
+/// the older one from its route. The bounds are the service's, by a thousand.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_drive_over_the_backfill_limit_leaves_the_older_one_its_route() {
+    let bounds = RouteBackfillBounds {
+        positions: ROUTE_BACKFILL_POSITIONS / 1_000,
+        batch_positions: ROUTE_BACKFILL_BATCH_POSITIONS / 1_000,
+        single_drive_positions: ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS / 1_000,
+        ..ROUTE_BACKFILL_BOUNDS
+    };
+    // 1102 ends with 501 positions.
+    let fixture = view_fixture_of(
+        "route-oversized",
+        "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         SELECT 10000 + n, 101, 1102, timestamp '2026-12-01 12:10:00' + n * interval '100 milliseconds',
+                -38.021, -15.003, 120.0 + n * 0.01
+           FROM generate_series(1, 500) AS n;
+         UPDATE public.drives SET end_date = '2026-12-01 12:10:50', end_position_id = 10500,
+             end_km = 125.0, distance = 5.0, duration_min = 1
+         WHERE id = 1102",
+    )
+    .await;
+    assert_eq!(fixture.missing_routes(), [1102, 1101]);
+    for stored in [1, 0] {
+        assert_eq!(fixture.backfill_pass(bounds).await, stored);
+        assert_eq!(fixture.missing_routes(), [1102]);
+        fixture.assert_route_pending(1102);
+        assert_eq!(fixture.served_route(1101).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
+    }
+    assert!(fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+}
+
+/// Five oversized drives, more than one pass may read, above a history of
+/// many batches, with small bounds. No pass stores a part of a route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_own() {
+    const OVERSIZED: [i64; 5] = [1_011_040, 1_011_039, 1_011_038, 1_011_037, 1_011_036];
+    // A batch of the fixture's drives holds 64 * 120 positions. An oversized
+    // drive, of 10,001, costs a batch and itself, so one pass reads two.
+    let bounds = RouteBackfillBounds {
+        positions: 36_000, batch_positions: 8_000, single_drive_positions: 10_000, ..ROUTE_BACKFILL_BOUNDS
+    };
+    let mut fixture = view_fixture_of(
+        "route-oversized-many",
+        "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         SELECT 200000000 + (drive.id - 1011036) * 10000 + n, 101, drive.id,
+                drive.start_date + n * interval '100 milliseconds', -38.012, -15.003, drive.start_km + n * 0.001
+           FROM public.drives AS drive CROSS JOIN generate_series(1, 9881) AS n
+          WHERE drive.id BETWEEN 1011036 AND 1011040",
+    )
+    .await;
+    let all = fixture.missing_routes();
+    assert!(all.len() > 1_000 && all.starts_with(&OVERSIZED), "{:?}", &all[..6]);
+    let next = |fixture: &ViewFixture| fixture.store.next_drive_routes_to_read(fixture.vehicle, 1, true).unwrap();
+
+    // Bounds that are used up, and a stop, end a pass before its first read.
+    assert_eq!(fixture.backfill_pass(RouteBackfillBounds { deadline: std::time::Duration::ZERO, ..bounds }).await, 0);
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    let stopped = backfill_drive_routes_within(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        &stop, bounds,
+    )
+    .await;
+    assert_eq!((stopped, next(&fixture)), (0, vec![OVERSIZED[0]]));
+
+    // The first pass finds two and has read enough. A restart forgets them.
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(next(&fixture), [OVERSIZED[2]]);
+    fixture.restart();
+    assert_eq!(next(&fixture), [OVERSIZED[0]]);
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(next(&fixture), [OVERSIZED[4]]);
+
+    let mut stored = 0;
+    let mut passes = 0;
+    while fixture.missing_routes().len() > OVERSIZED.len() {
+        let pass = fixture.backfill_pass(bounds).await;
+        assert!((1..=320).contains(&pass), "each pass gets on, within its bounds: {pass}");
+        stored += pass;
+        passes += 1;
+        assert!(passes <= 10, "{stored} routes in {passes} passes");
+    }
+    assert_eq!(fixture.missing_routes(), OVERSIZED);
+    assert_eq!(stored, (all.len() - OVERSIZED.len()) as u64);
+    let source = fixture.source_routes().await;
+    let served = |fixture: &ViewFixture, drive| {
+        fixture.served_route(drive).iter().map(|row| row.position.id).collect::<Vec<_>>()
+    };
+    for drive in &all[OVERSIZED.len()..] {
+        assert_eq!(served(&fixture, *drive), source[drive], "drive {drive}");
+    }
+
+    // Only oversized drives are left: one of them for each pass, in turn.
+    let mut turns = Vec::new();
+    for _ in 0..=OVERSIZED.len() {
+        turns.extend(next(&fixture));
+        assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    }
+    assert_eq!(turns.first(), turns.last(), "{turns:?}");
+    turns.sort_unstable_by(|a, b| b.cmp(a));
+    turns.dedup();
+    assert_eq!(turns, OVERSIZED);
+    for drive in OVERSIZED {
+        fixture.assert_route_pending(drive);
+    }
+
+    // The source is corrected: the drive gets its whole route on its turn.
+    let corrected = OVERSIZED[2];
+    fixture.change("correct one", "DELETE FROM public.positions WHERE id >= 200000000 AND drive_id = 1011038").await;
+    let mut stored = 0;
+    for _ in 0..OVERSIZED.len() {
+        stored += fixture.backfill_pass(bounds).await;
+    }
+    assert_eq!(stored, 1);
+    assert_eq!(served(&fixture, corrected), fixture.source_routes().await[&corrected]);
+    assert_eq!(served(&fixture, corrected).len(), 120);
+    let left = [OVERSIZED[0], OVERSIZED[1], OVERSIZED[3], OVERSIZED[4]];
+    assert_eq!(fixture.missing_routes(), left);
+
+    // After a restart too they stay pending and nothing stored is lost.
+    let totals = fixture.store.drive_route_totals(fixture.vehicle).unwrap();
+    fixture.restart();
+    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(fixture.missing_routes(), left);
+    assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), totals);
+}
+
+/// The incremental refresh stores a corrected drive's route itself. When a
+/// change on the full path then drops it, the backfill reads that drive in its
+/// ordinary place, not after every other drive without a route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_corrected_drive_stored_by_the_refresh_is_no_longer_left_for_last() {
+    let fixture = view_fixture("route-oversized-corrected").await;
+    fixture.backfill_all().await;
+    let drive = 1_010_500_i64;
+    fixture.store.defer_oversized_route(fixture.vehicle, drive);
+    fixture.change("correct", "UPDATE public.positions SET latitude = latitude + 0.5 WHERE drive_id = 1010500").await;
+    let (_, stats) = fixture.incremental("correct").await;
+    assert!(stats.writes.routes_written >= 1, "{stats:?}");
+    fixture.change("edit", "UPDATE public.positions SET latitude = latitude + 0.25 WHERE drive_id = 1010500").await;
+    let taken = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
+    )
+    .await
+    .expect("refresh");
+    assert!(taken.is_none(), "the full path is left to run");
+    let dropped = fixture.missing_routes();
+    assert!(dropped.contains(&drive) && dropped.len() > 1, "{dropped:?}");
+    assert_eq!(fixture.store.next_drive_routes_to_read(fixture.vehicle, u32::MAX, true).unwrap(), dropped);
 }
