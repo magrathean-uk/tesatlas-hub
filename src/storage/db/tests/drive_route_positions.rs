@@ -188,6 +188,59 @@ fn drives_missing_a_route_are_listed_newest_first() {
     assert!(matches!(store.drive_ids_missing_route(Uuid::nil(), 2), Err(StoreError::NilVehicleId)));
 }
 
+/// A drive over the backfill's limit gives way to every other drive, however
+/// many there are, and stays pending. Only then is the one that has waited
+/// longest offered again, and only when asked for.
+#[test]
+fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
+    let (temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4, 5]);
+    let next = |store: &HubStore, limit, recheck| store.next_drive_routes_to_read(vehicle, limit, recheck).unwrap();
+    assert_eq!(next(&store, 2, true), [5, 4]);
+    store.clone().defer_oversized_route(vehicle, 5);
+    store.defer_oversized_route(vehicle, 3);
+    assert_eq!(next(&store, 2, true), [4, 2], "the limit counts the drives that are offered");
+    assert_eq!(store.drive_ids_missing_route(vehicle, 10).unwrap(), [5, 4, 3, 2, 1], "none is forgotten");
+    assert!(store.drive_route_backfill_pending(vehicle).unwrap());
+
+    let route = |id| (id, vec![route_position(id * 10, id, 1_000)]);
+    route_put(&store, vehicle, &[route(4), route(2), route(1)], true);
+    assert!(next(&store, 10, false).is_empty());
+    assert_eq!(next(&store, 10, true), [5], "one alone");
+    store.defer_oversized_route(vehicle, 5);
+    assert_eq!(next(&store, 10, true), [3], "each has its turn");
+    // Another path stored it meanwhile.
+    route_put(&store, vehicle, &[route(3)], true);
+    assert_eq!(next(&store, 10, true), [5]);
+    // A new drive goes first again.
+    store.open().unwrap()
+        .execute(
+            "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, 6, 1, ?2)",
+            params![vehicle.to_string(), public_history_drive_json(6, 1_000, Some(9_000))],
+        )
+        .unwrap();
+    assert_eq!(next(&store, 10, true), [6]);
+
+    drop(store);
+    let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
+    assert_eq!(next(&reopened, 10, true), [6, 5], "a restart reads each of them once more");
+}
+
+/// A drive whose corrected route was stored is not oversized any more: if a
+/// rebuild then discards that route, the drive is read in its ordinary place.
+#[test]
+fn a_drive_whose_route_was_stored_is_no_longer_left_for_last() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4]);
+    let next = || store.next_drive_routes_to_read(vehicle, 10, true).unwrap();
+    store.defer_oversized_route(vehicle, 4);
+    store.defer_oversized_route(vehicle, 3);
+    assert_eq!(next(), [2, 1]);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    assert_eq!(store.commit_drive_routes(&gate, vehicle, &[(4, vec![route_position(40, 4, 1_000)])]).unwrap(), 1);
+    assert_eq!(next(), [2, 1], "the other one still waits");
+    assert_eq!(store.discard_drive_routes(&gate, vehicle, &[4]).unwrap(), 1);
+    assert_eq!(next(), [4, 2, 1]);
+}
+
 #[test]
 fn the_route_table_is_created_once_and_survives_a_reopen() {
     let temporary = crate::private_tempdir().expect("temporary store");

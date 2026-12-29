@@ -1042,6 +1042,13 @@ const LEDGER: &[Pin] = &[
             "The public position page also asks the import inventory, on its own read snapshot, before it answers an empty page. The read writes nothing: imported rows, stored routes, checkpoints and packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "059bd88c1fb425312e1233ae02ff805bc430326b7491cef7073c0264f6df792f",
+        decision: Decision::NoOutputChange(
+            "A committed drive route takes its drive off the in-memory list of oversized drives, so the backfill reads it in its ordinary place again. The rows read, their projection, the stored route and the packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1175,6 +1182,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "2325d61b80bc0c35a48d2cb9ed2511015dfcf2bd74aef38f3f7726cb2ba71159",
     "a5fcf457d9331872234f851f4e702a3f3aa5024af5efea2df1baa8b0b6aa1465",
     "6b39f3a8b5d374d568cdebc4d86b779e1d250216f57708047e9de1a7f014b344",
+    "66cc6eb9926cafde014cabc73ece0fcc764634fa8c8868f58a9e08deb07f6657",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

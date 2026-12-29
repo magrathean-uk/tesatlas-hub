@@ -925,6 +925,7 @@ impl HubStore {
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        self.oversized_routes.stored(vehicle_id, commit.routes);
         Ok(Ok(writes))
     }
 }
@@ -1271,6 +1272,27 @@ fn invalidate_retained_drive_routes_in(
     }
 }
 
+/// The drives of each vehicle whose route the backfill found over its limit
+/// for one drive, longest unread first. In memory only and shared by the
+/// clones of one store: it orders the reads, so a restart costs one more read
+/// of each such drive and nothing else.
+#[derive(Debug, Clone, Default)]
+struct OversizedRoutes(std::sync::Arc<std::sync::Mutex<HashMap<Uuid, Vec<i64>>>>);
+
+impl OversizedRoutes {
+    fn with<T>(&self, vehicle_id: Uuid, act: impl FnOnce(&mut Vec<i64>) -> T) -> T {
+        // Each change leaves the list whole, so poison loses nothing.
+        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        act(all.entry(vehicle_id).or_default())
+    }
+
+    /// These routes are committed, so their drives are not oversized now. One
+    /// that a rebuild discards later is read in its ordinary place.
+    fn stored(&self, vehicle_id: Uuid, routes: &[DriveRoute]) {
+        self.with(vehicle_id, |drives| drives.retain(|id| !routes.iter().any(|(stored, _)| stored == id)));
+    }
+}
+
 impl HubStore {
     /// A bounded route pass may leave work even when no recorder rows
     /// change. Only request another pass if the read model permits one.
@@ -1282,6 +1304,47 @@ impl HubStore {
     /// Source drives of the vehicle that have no stored route yet and may get
     /// one, newest first (the drives an App needs first), at most `limit`.
     pub(crate) fn drive_ids_missing_route(&self, vehicle_id: Uuid, limit: u32) -> Result<Vec<i64>, StoreError> {
+        self.drive_ids_missing_route_except(vehicle_id, limit, &[])
+    }
+
+    /// The drives the backfill reads next: those of
+    /// [`Self::drive_ids_missing_route`] it has not found oversized, so that
+    /// such a drive never holds up the others. Once only oversized ones are
+    /// left and `recheck` asks for them, the one that has waited longest,
+    /// alone: its source rows may have changed since.
+    pub(crate) fn next_drive_routes_to_read(
+        &self,
+        vehicle_id: Uuid,
+        limit: u32,
+        recheck: bool,
+    ) -> Result<Vec<i64>, StoreError> {
+        let oversized = self.oversized_routes.with(vehicle_id, |drives| drives.clone());
+        let next = self.drive_ids_missing_route_except(vehicle_id, limit, &oversized)?;
+        if !next.is_empty() || !recheck || oversized.is_empty() {
+            return Ok(next);
+        }
+        let missing = self.drive_ids_missing_route(vehicle_id, u32::MAX)?;
+        Ok(self.oversized_routes.with(vehicle_id, |drives| {
+            drives.retain(|id| missing.contains(id));
+            drives.first().copied().into_iter().collect()
+        }))
+    }
+
+    /// The backfill found this drive over its limit for one drive. It stays
+    /// without a route and is read again after every other one.
+    pub(crate) fn defer_oversized_route(&self, vehicle_id: Uuid, drive_id: i64) {
+        self.oversized_routes.with(vehicle_id, |drives| {
+            drives.retain(|id| *id != drive_id);
+            drives.push(drive_id);
+        });
+    }
+
+    fn drive_ids_missing_route_except(
+        &self,
+        vehicle_id: Uuid,
+        limit: u32,
+        except: &[i64],
+    ) -> Result<Vec<i64>, StoreError> {
         use crate::db::hub_ids::HUB_ID_BASE;
 
         if vehicle_id.is_nil() {
@@ -1309,9 +1372,9 @@ impl HubStore {
             .query_map(params![vehicle_id.to_string(), HUB_ID_BASE], |row| row.get::<_, i64>(0))
             .map_err(StoreError::Query)?;
         // The rows are read one by one, so the limit ends the scan too.
-        rows.filter(|id| match (id, &seam) {
-            (Ok(id), Some(seam)) => seam.admits(*id),
-            _ => true,
+        rows.filter(|id| match id {
+            Ok(id) => !except.contains(id) && seam.as_ref().is_none_or(|seam| seam.admits(*id)),
+            Err(_) => true,
         })
         .take(usize::try_from(limit).unwrap_or(usize::MAX))
         .collect::<Result<_, _>>()
@@ -1351,6 +1414,7 @@ impl HubStore {
             }
         };
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        self.oversized_routes.stored(vehicle_id, routes);
         Ok(written)
     }
 

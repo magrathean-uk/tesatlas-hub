@@ -82,10 +82,14 @@ async fn import_view_store(
 }
 
 async fn view_fixture(source_key: &str) -> ViewFixture {
+    view_fixture_of(source_key, "").await
+}
+
+/// [`view_fixture`] of a source that `sql` changed before the import.
+async fn view_fixture_of(source_key: &str, sql: &str) -> ViewFixture {
     let (source, password) = view_fixture_source();
     let cursor_key = CursorKey::from_bytes([135; 32]);
     let request = view_request(source_key);
-    let (root, store, vehicle) = import_view_store(&source, &password, &cursor_key, &request).await;
     let (owner, connection) = tokio_postgres::Config::new()
         .host_path(std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket"))
         .port(source.port())
@@ -94,6 +98,9 @@ async fn view_fixture(source_key: &str) -> ViewFixture {
         .connect(tokio_postgres::NoTls)
         .await
         .expect("disposable fixture owner");
+    let owner_task = tokio::spawn(connection);
+    owner.batch_execute(sql).await.expect("fixture change");
+    let (root, store, vehicle) = import_view_store(&source, &password, &cursor_key, &request).await;
     ViewFixture {
         _root: root,
         store,
@@ -103,7 +110,7 @@ async fn view_fixture(source_key: &str) -> ViewFixture {
         request,
         vehicle,
         owner,
-        _owner_task: tokio::spawn(connection),
+        _owner_task: owner_task,
     }
 }
 
