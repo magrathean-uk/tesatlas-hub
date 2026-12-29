@@ -31,7 +31,8 @@ CREATE TABLE public."car_settings" (
     "use_streaming_api" boolean NOT NULL,
     "enabled" boolean NOT NULL,
     "lfp_battery" boolean NOT NULL,
-    "usable_kwh_new" numeric(5,2)
+    "usable_kwh_new" numeric(5,2),
+    CHECK ("usable_kwh_new" > 0)
 );
 CREATE TABLE public."settings" (
     "id" bigint PRIMARY KEY,
