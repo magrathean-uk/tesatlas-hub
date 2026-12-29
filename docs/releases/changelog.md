@@ -48,6 +48,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   Hub program. A package already at the output path now stays as it was until
   the new one is complete.
 
+### Mac app text
+
+- In Bengali, Catalan, Croatian and Hindi, 314 of the app's texts no longer start
+  with a row number and a bar, such as `77|` on the history heading at first run.
+  The translations themselves are unchanged.
+
 ### Data, sign-in and service
 
 - The Fleet setup guide now explains when Linux can start polling, how
