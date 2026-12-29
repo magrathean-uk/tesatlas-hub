@@ -339,7 +339,7 @@ fn an_importer_fragmented_base_folds_into_fewer_packs() {
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_TEST_POSTGRES_URL (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the native corpus or set TESATLAS_HUB_TEST_POSTGRES_URL (run with --ignored)"]
 async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
     let url = std::env::var("TESATLAS_HUB_TEST_POSTGRES_URL")
         .expect("set TESATLAS_HUB_TEST_POSTGRES_URL to run this ignored test");

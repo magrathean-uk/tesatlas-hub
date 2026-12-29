@@ -271,6 +271,7 @@ impl HubStore {
             immutable_snapshot: None,
             stream_audit_failed_cars: std::sync::Arc::default(),
             refresh_memory: std::sync::Arc::default(),
+            oversized_routes: OversizedRoutes::default(),
             #[cfg(target_os = "linux")]
             recording_space: None,
             #[cfg(test)]
@@ -665,6 +666,7 @@ impl HubStore {
             immutable_snapshot,
             stream_audit_failed_cars: std::sync::Arc::default(),
             refresh_memory: std::sync::Arc::default(),
+            oversized_routes: OversizedRoutes::default(),
             #[cfg(target_os = "linux")]
             recording_space: None,
             #[cfg(test)]

@@ -207,7 +207,9 @@ fi
 
 # Sums the counts of every test binary in a cargo log, so ignored tests show.
 test_counts() {
-    awk '/^test result:/ {
+    # The unfiltered cargo-test run includes reports from tests that run themselves again.
+    awk -v check="$2" '/^test result:/ {
+        if (check == "cargo-test" && /; [1-9][0-9]* filtered out/) next
         seen = 1
         for (i = 1; i < NF; i++) {
             if ($(i + 1) ~ /^passed/) passed += $i
@@ -247,7 +249,7 @@ while IFS='|' read -r name dir cmd needs <&3; do
     ) >"$log" 2>&1 </dev/null
     code=$?
     ran=$((ran + 1))
-    printf '%s\n' "$name: exit $code$(test_counts "$log")"
+    printf '%s\n' "$name: exit $code$(test_counts "$log" "$name")"
     if [ "$code" -eq 0 ]; then
         rm -f "$log"
     else

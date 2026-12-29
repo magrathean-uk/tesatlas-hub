@@ -33,7 +33,8 @@ enum HubTestScratch {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
         let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
         precondition(length > 1 && length <= buffer.count, "confstr(_CS_DARWIN_USER_TEMP_DIR) failed")
-        let url = URL(fileURLWithPath: realPath(String(cString: buffer)), isDirectory: true)
+        let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let url = URL(fileURLWithPath: realPath(path), isDirectory: true)
         precondition(!isUnderRealHome(url), "the Darwin temporary directory is under the real home: \(url.path)")
         return url
     }()

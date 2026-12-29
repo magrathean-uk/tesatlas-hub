@@ -575,6 +575,66 @@ fn startup_cleanup_rejects_an_owned_name_symlink() {
 }
 
 #[test]
+fn damaged_pack_replacement_warning_does_not_name_the_pack() {
+    let temporary = crate::private_tempdir().expect("pack store");
+    let source = snapshot();
+    let writer = ProjectionPackWriter::new(temporary.path());
+    let original = writer.write_full_snapshot(&request(&source)).expect("original pack");
+    let original_bytes = fs::read(&original.path).expect("original bytes");
+    fs::write(&original.path, b"damaged synthetic pack").expect("damage pack");
+
+    let log = crate::test_log_capture::during(|| {
+        let repaired = writer.write_full_snapshot(&request(&source)).expect("repair pack");
+        assert_eq!(repaired.path, original.path);
+        assert_eq!(repaired.ownership(), ProjectionPackOwnership::ReusedExisting);
+        assert_eq!(fs::read(&repaired.path).unwrap(), original_bytes);
+    });
+    let warning = log.lines().find(|line| {
+        line.contains("a damaged pack file was replaced with a verified copy")
+    }).expect("replacement warning is visible");
+    assert!(warning.contains(" WARN "));
+    assert!(warning.ends_with("a damaged pack file was replaced with a verified copy"));
+    assert!(!log.contains(&original.metadata.sha256.to_string()));
+    assert!(!log.contains(original.path.to_str().unwrap()));
+    assert!(!log.contains(original.path.file_name().unwrap().to_str().unwrap()));
+    assert!(!log.contains(temporary.path().to_str().unwrap()));
+    assert!(!log.contains("path="));
+}
+
+#[test]
+fn post_commit_warnings_do_not_expose_staging_paths_or_errors() {
+    use crate::durability_fault::{DurabilityFaultPoint, inject};
+
+    for (point, message, staging_remains) in [
+        (DurabilityFaultPoint::PackStagingUnlink, "pack committed with staging cleanup pending", true),
+        (DurabilityFaultPoint::PackStagingDirectoryFsync, "pack committed with staging directory sync pending", false),
+    ] {
+        let temporary = crate::private_tempdir().expect("pack store");
+        let source = snapshot();
+        let log = crate::test_log_capture::during(|| {
+            let _fault = inject(point);
+            let built = ProjectionPackWriter::new(temporary.path())
+                .write_full_snapshot(&request(&source))
+                .expect("pack remains committed");
+            assert_eq!(built.ownership(), ProjectionPackOwnership::Created);
+            assert_eq!(built.cleanup_state(), ProjectionPackCleanupState::PendingStartupRepair);
+            assert!(built.path.is_file());
+            let staging_count = fs::read_dir(temporary.path().join(".staging"))
+                .expect("staging directory")
+                .count();
+            assert_eq!(staging_count > 0, staging_remains);
+        });
+        let warning = log.lines().find(|line| line.contains(message))
+            .expect("post-commit warning is visible");
+        assert!(warning.contains(" WARN "));
+        assert!(warning.ends_with(message));
+        assert!(!log.contains(temporary.path().to_str().unwrap()));
+        assert!(!log.contains("path="));
+        assert!(!log.contains("injected durability fault"));
+    }
+}
+
+#[test]
 fn existing_content_retry_repeats_the_final_directory_sync() {
     use crate::durability_fault::{DurabilityFaultPoint, inject};
 

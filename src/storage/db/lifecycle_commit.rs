@@ -65,29 +65,6 @@ impl HubStore {
         Ok((positions, samples, stats))
     }
 
-    /// Add the ids of one parent's stored open children to `ids`, reading ids
-    /// only, `page_rows` at a time (C1 R88, the collector's count).
-    pub(crate) fn open_child_ids_paged(
-        &self,
-        vehicle_id: Uuid,
-        kind: OpenChildKind,
-        parent_id: i64,
-        page_rows: usize,
-        ids: &mut std::collections::HashSet<i64>,
-        stats: &mut ClosePageStats,
-    ) -> Result<(), StoreError> {
-        let connection = self.open()?;
-        collect_open_child_ids(
-            &connection,
-            &vehicle_id.to_string(),
-            kind,
-            parent_id,
-            page_rows,
-            ids,
-            stats,
-        )
-    }
-
     fn maybe_stream_fault(&self, point: StreamFaultPoint) -> Result<(), StoreError> {
         #[cfg(test)]
         {

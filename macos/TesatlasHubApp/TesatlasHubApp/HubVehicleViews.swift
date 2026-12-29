@@ -17,7 +17,6 @@ final class HubVehicleCardView: NSView {
     private let nameLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let selector = NSPopUpButton()
-    private let commandStack = NSStackView()
     private let stateRow = HubStatusRowView(symbol: "info.circle", title: HubL10n.text("hub.HubVehicleViews.state_label", fallback: "State"),
                                             detail: "")
     private let batteryRow = HubStatusRowView(symbol: "battery.75percent", title: HubL10n.text("hub.HubVehicleViews.battery_label", fallback: "Battery"),
@@ -26,12 +25,8 @@ final class HubVehicleCardView: NSView {
                                                detail: "")
     private let connectionRow = HubStatusRowView(symbol: "clock.arrow.circlepath", title: HubL10n.text("hub.HubVehicleViews.telemetry_label", fallback: "Telemetry"),
                                                  detail: HubL10n.text("hub.HubVehicleViews.28.1622", fallback: "Whether stored telemetry is current, cached, or unknown"))
-    private let legacySurface = HubSurfaceView(fill: .elevated)
-    private let legacyMessage = NSTextField(wrappingLabelWithString:
-        HubL10n.text("hub.HubVehicleViews.31.1623", fallback: "Vehicle commands are available when Hub connects through Fleet Telemetry."))
     private var representedVehicles: [HubControlVehicle] = []
     private var selectedVehicleID: UUID?
-    private var commandGroupButtons: [HubActionButton] = []
 
     init(actions: HubVehicleCardActions) {
         self.actions = actions
@@ -70,81 +65,6 @@ final class HubVehicleCardView: NSView {
         let header = NSStackView(views: [carTile, titleStack, NSView(), selector])
         header.alignment = .centerY
         header.spacing = 12
-
-        let groups: [(String, String, [HubVehicleControl])] = [
-            (HubL10n.text("hub.HubVehicleViews.climate_group", fallback: "Climate"), "fan", [.climateStart, .climateStop]),
-            (HubL10n.text("hub.HubVehicleViews.access_group", fallback: "Access"), "lock", [.lock, .unlock]),
-            (HubL10n.text("hub.LogsWindowController.19.1714", fallback: "More"), "ellipsis.circle", [.wake, .flashLights, .honkHorn])
-        ]
-        commandStack.orientation = .vertical
-        commandStack.alignment = .leading
-        commandStack.spacing = 0
-        for (index, group) in groups.enumerated() {
-            let (title, symbol, commands) = group
-            let key = commands == Self.commandGroups["climate"] ? "climate"
-                : commands == Self.commandGroups["access"] ? "access" : "more"
-            if index > 0 {
-                let line = HubOnboardingHairlineView()
-                commandStack.addArrangedSubview(line)
-                line.widthAnchor.constraint(equalTo: commandStack.widthAnchor).isActive = true
-            }
-            let button = HubActionButton(title: title,
-                                         target: self, action: #selector(showCommands(_:)))
-            button.identifier = NSUserInterfaceItemIdentifier(key)
-            button.hubFont = HubTypography.action
-            button.hubStyle = .neutral
-            button.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: HubMetrics.actionMinimumWidth).isActive = true
-            button.setAccessibilityHelp("Choose a \(title.lowercased()) command")
-            commandGroupButtons.append(button)
-            let detail: String
-            switch key {
-            case "climate": detail = HubL10n.text("hub.HubVehicleViews.102.1640", fallback: "Start or stop cabin climate.")
-            case "access": detail = HubL10n.text("hub.HubVehicleViews.103.1642", fallback: "Lock or unlock your vehicle.")
-            default: detail = HubL10n.text("hub.HubVehicleViews.104.1643", fallback: "Wake, flash lights, or honk.")
-            }
-            let row = commandRow(symbol: symbol, title: key == "more" ? HubL10n.text("hub.HubVehicleViews.106.1645", fallback: "Other commands") : title,
-                                 detail: detail, control: button)
-            commandStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: commandStack.widthAnchor).isActive = true
-        }
-
-        legacyMessage.font = .systemFont(ofSize: 11.5)
-        legacyMessage.textColor = HubPalette.mutedForeground
-        legacyMessage.maximumNumberOfLines = 2
-        legacyMessage.translatesAutoresizingMaskIntoConstraints = false
-        legacySurface.identifier = NSUserInterfaceItemIdentifier("hub.vehicle.legacy-message")
-        legacySurface.wantsLayer = true
-        legacySurface.layer?.cornerRadius = 9
-        legacySurface.layer?.cornerCurve = .continuous
-        legacySurface.addSubview(legacyMessage)
-        NSLayoutConstraint.activate([
-            legacyMessage.leadingAnchor.constraint(equalTo: legacySurface.leadingAnchor, constant: 12),
-            legacyMessage.trailingAnchor.constraint(equalTo: legacySurface.trailingAnchor, constant: -12),
-            legacyMessage.topAnchor.constraint(equalTo: legacySurface.topAnchor, constant: 8),
-            legacyMessage.bottomAnchor.constraint(equalTo: legacySurface.bottomAnchor, constant: -8)
-        ])
-
-        let commandTitle = NSTextField(labelWithString: HubL10n.text("hub.HubVehicleViews.128.1647", fallback: "Vehicle controls"))
-        commandTitle.font = .systemFont(ofSize: 14, weight: .medium)
-        commandTitle.textColor = HubPalette.mutedForeground
-        let commandCard = HubSurfaceView(fill: .navigationGroup)
-        commandCard.wantsLayer = true
-        commandCard.layer?.cornerRadius = 10
-        commandCard.layer?.cornerCurve = .continuous
-        commandStack.translatesAutoresizingMaskIntoConstraints = false
-        commandCard.addSubview(commandStack)
-        NSLayoutConstraint.activate([
-            commandStack.leadingAnchor.constraint(equalTo: commandCard.leadingAnchor),
-            commandStack.trailingAnchor.constraint(equalTo: commandCard.trailingAnchor),
-            commandStack.topAnchor.constraint(equalTo: commandCard.topAnchor),
-            commandStack.bottomAnchor.constraint(equalTo: commandCard.bottomAnchor)
-        ])
-        let commandArea = NSStackView(views: [commandTitle, commandCard])
-        commandArea.orientation = .vertical
-        commandArea.alignment = .leading
-        commandArea.spacing = 7
-        commandCard.widthAnchor.constraint(equalTo: commandArea.widthAnchor).isActive = true
 
         let stateCard = HubSurfaceView(fill: .navigationGroup)
         stateCard.wantsLayer = true
@@ -205,9 +125,6 @@ final class HubVehicleCardView: NSView {
         connectionRow.value = vehicle?.telemetryStatus.displayName ?? HubL10n.text("hub.HubVehicleViews.205.1653", fallback: "Unknown")
         connectionRow.statusTone = vehicle?.telemetryStatus == .current ? .success : .neutral
 
-        let fleet = provider == .fleet
-        legacySurface.isHidden = true
-        commandGroupButtons.forEach { $0.isEnabled = enabled && fleet && vehicle != nil }
         setAccessibilityLabel(vehicle.map { "\($0.displayName), \($0.status)" } ?? emptyTitle)
     }
 
@@ -271,27 +188,6 @@ final class HubVehicleCardView: NSView {
         case .flashLights: return "bolt"
         case .honkHorn: return "speaker.wave.2"
         }
-    }
-
-    private func commandRow(symbol: String, title: String, detail: String,
-                            control: HubActionButton) -> NSView {
-        let tile = HubIconTileView(symbol: symbol, accessibilityDescription: title)
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = .systemFont(ofSize: 12)
-        detailLabel.textColor = HubPalette.mutedForeground
-        let copy = NSStackView(views: [titleLabel, detailLabel])
-        copy.orientation = .vertical
-        copy.alignment = .leading
-        copy.spacing = 2
-        let row = NSStackView(views: [tile, copy, NSView(), control])
-        row.alignment = .centerY
-        row.spacing = 12
-        row.edgeInsets = NSEdgeInsets(top: 10, left: HubMetrics.rowHorizontalInset,
-                                     bottom: 10, right: HubMetrics.rowHorizontalInset)
-        row.heightAnchor.constraint(equalToConstant: HubMetrics.rowHeight).isActive = true
-        return row
     }
 
     @available(*, unavailable)

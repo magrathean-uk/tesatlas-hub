@@ -3,8 +3,10 @@
 // The drive-route backfill: drives the read model holds without a stored route
 // (everything a full import published, and any drive whose route the
 // incremental view discarded) get theirs read from the source, newest first,
-// a bounded amount per refresh. The source is read on one exported snapshot
-// and never written; a failure here never fails the refresh that ran it.
+// a bounded amount per refresh. A drive over the limit for one drive stays
+// without a route and gives way to the others. The source is read on one
+// exported snapshot and never written; a failure here never fails the refresh
+// that ran it.
 
 /// Run the service's full rebuild and start restoring any routes the new
 /// publication invalidated. A quiet recorder may give the probe no reason
@@ -63,6 +65,22 @@ const ROUTE_BACKFILL_POSITIONS: usize = 1_500_000;
 const ROUTE_BACKFILL_BATCH_POSITIONS: usize = 300_000;
 const ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS: usize = 500_000;
 
+/// The bounds of one pass; the tests use smaller ones.
+#[derive(Debug, Clone, Copy)]
+struct RouteBackfillBounds {
+    deadline: std::time::Duration,
+    positions: usize,
+    batch_positions: usize,
+    single_drive_positions: usize,
+}
+
+const ROUTE_BACKFILL_BOUNDS: RouteBackfillBounds = RouteBackfillBounds {
+    deadline: ROUTE_BACKFILL_DEADLINE,
+    positions: ROUTE_BACKFILL_POSITIONS,
+    batch_positions: ROUTE_BACKFILL_BATCH_POSITIONS,
+    single_drive_positions: ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS,
+};
+
 /// Routes written by this pass.
 async fn backfill_drive_routes(
     store: &HubStore,
@@ -72,6 +90,20 @@ async fn backfill_drive_routes(
     vehicle_id: Uuid,
     limits: SourceDbReadLimits,
     stop: &tokio_util::sync::CancellationToken,
+) -> u64 {
+    backfill_drive_routes_within(store, source, password, request, vehicle_id, limits, stop, ROUTE_BACKFILL_BOUNDS).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn backfill_drive_routes_within(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    request: &SourceDbImportRequest,
+    vehicle_id: Uuid,
+    limits: SourceDbReadLimits,
+    stop: &tokio_util::sync::CancellationToken,
+    bounds: RouteBackfillBounds,
 ) -> u64 {
     let Ok(selected_car_id) = selected_car_id(request) else {
         return 0;
@@ -98,39 +130,47 @@ async fn backfill_drive_routes(
         let mut written = 0_u64;
         let mut read = 0_usize;
         let mut batch_drives = crate::db::DRIVE_ROUTE_BACKFILL_DRIVES;
+        let mut oversized = false;
         let outcome: Result<(), SourceDbImportError> = async {
-            while !stop.is_cancelled() && started.elapsed() < ROUTE_BACKFILL_DEADLINE && read < ROUTE_BACKFILL_POSITIONS {
-                let mut missing = store.drive_ids_missing_route(vehicle_id, batch_drives)?;
-                if missing.is_empty() {
+            while !stop.is_cancelled() && started.elapsed() < bounds.deadline && read < bounds.positions {
+                // One oversized drive read again is enough for a pass.
+                let mut drives = store.next_drive_routes_to_read(vehicle_id, batch_drives, !oversized)?;
+                drives.sort_unstable();
+                let Some(&newest) = drives.last() else {
                     break;
-                }
-                missing.sort_unstable();
-                let batch = crate::source_db_direct::read_direct_drive_routes(
-                    lane.client(), selected_car_id, selected_car_id_i16, &missing, limits, ROUTE_BACKFILL_BATCH_POSITIONS,
-                )
-                .await?;
-                let routes = match batch {
-                    Some(routes) => routes,
-                    None => {
+                };
+                let mut dropped = 0;
+                let mut batch = None;
+                if drives.len() > 1 {
+                    batch = crate::source_db_direct::read_direct_drive_routes(
+                        lane.client(), selected_car_id, selected_car_id_i16, &drives, limits, bounds.batch_positions,
+                    )
+                    .await?;
+                    if batch.is_none() {
                         // The next drives are about as long: the same batch
                         // size would read and drop as many rows every turn.
                         batch_drives = (batch_drives / 2).max(1);
-                        let newest = missing[missing.len() - 1];
-                        match crate::source_db_direct::read_direct_drive_routes(
-                            lane.client(), selected_car_id, selected_car_id_i16, &[newest], limits,
-                            ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS,
-                        )
-                        .await?
-                        {
-                            Some(routes) => routes,
-                            None => {
-                                tracing::warn!("a drive's route is too large for the backfill; it stays without one");
-                                break;
-                            }
-                        }
+                        dropped = bounds.batch_positions;
                     }
+                }
+                if batch.is_none() {
+                    batch = crate::source_db_direct::read_direct_drive_routes(
+                        lane.client(), selected_car_id, selected_car_id_i16, &[newest], limits,
+                        bounds.single_drive_positions,
+                    )
+                    .await?;
+                }
+                let Some(routes) = batch else {
+                    // Older drives still get their turn, in this pass while
+                    // its bounds allow and in the next ones, which leave this
+                    // drive for last.
+                    tracing::warn!("a drive's route is too large for the backfill; it stays without one");
+                    store.defer_oversized_route(vehicle_id, newest);
+                    oversized = true;
+                    read += dropped + bounds.single_drive_positions;
+                    continue;
                 };
-                read += routes.iter().map(|(_, route)| route.len()).sum::<usize>().max(1);
+                read += dropped + routes.iter().map(|(_, route)| route.len()).sum::<usize>().max(1);
                 let gate = store.acquire_publication_gate().await?;
                 let stored = store.commit_drive_routes(&gate, vehicle_id, &routes)?;
                 written += stored;
@@ -158,8 +198,8 @@ async fn backfill_drive_routes(
             }
             written
         }
-        Err(error) => {
-            tracing::warn!(%error, "history refresh could not store drive routes; the next refresh tries again");
+        Err(_) => {
+            tracing::warn!("history refresh could not store drive routes; the next refresh tries again");
             0
         }
     }
