@@ -24,7 +24,11 @@ fn client_of(store: &HubStore, vehicle_id: Uuid) -> Client {
 fn a_full_sync_history_is_folded_so_the_import_fits_and_keeps_the_hubs_rows() {
     let fixture = fixture();
     let vehicle_id = fixture.binding.vehicle_id;
+    assert!(!fixture.store.v2_live_delta_history(&fixture.gate, vehicle_id).expect("live history"));
+    assert!(live_heads(&fixture.store, vehicle_id).is_empty());
     let (h1, h2) = collect(&fixture);
+    assert!(!live_heads(&fixture.store, vehicle_id).is_empty(), "collection published a live span");
+    assert!(fixture.store.v2_live_delta_history(&fixture.gate, vehicle_id).expect("live history"));
     let used = packs_in_use(&fixture);
     assert!(used > 1, "the Hub's collection added deltas to the base");
     let limit = used + 1;
@@ -53,6 +57,8 @@ fn a_full_sync_history_is_folded_so_the_import_fits_and_keeps_the_hubs_rows() {
     )
     .expect("fold");
     assert_eq!(folded, LineageFoldBeforeImport::Folded { before: used, after: 1 });
+    assert!(live_heads(&fixture.store, vehicle_id).is_empty(), "the fold removed the live spans");
+    assert!(fixture.store.v2_live_delta_history(&fixture.gate, vehicle_id).expect("folded live history"));
     let lineage = fixture
         .store
         .lineage_manifest_for_vehicle(vehicle_id)
@@ -134,6 +140,15 @@ fn a_lineage_with_room_or_no_smaller_fold_is_kept() {
         "the unfoldable head is recorded, so later imports skip the build"
     );
     assert_eq!(fold(1), LineageFoldBeforeImport::Kept);
+
+    assert!(live_heads(&fixture.store, vehicle_id).is_empty(), "the fold removed the live spans");
+    let Fixture { _temporary, store, gate, .. } = fixture;
+    drop(gate);
+    drop(store);
+    let restarted = HubStore::initialize(_temporary.path()).expect("restart store");
+    let gate = restarted.try_acquire_publication_gate().expect("restart gate");
+    assert!(live_heads(&restarted, vehicle_id).is_empty(), "restart did not restore the spans");
+    assert!(restarted.v2_live_delta_history(&gate, vehicle_id).expect("live history after restart"));
 }
 
 /// The full import's loop: a capacity refusal folds the lineage and lets

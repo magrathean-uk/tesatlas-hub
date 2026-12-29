@@ -54,8 +54,8 @@ fn stable_chunk_reuse(store: &HubStore, vehicle_id: Uuid) -> StableChunkReuse {
     if !stable_chunks_enabled() {
         return StableChunkReuse::default();
     }
-    let chunks = store.physical_v3_stable_inputs(vehicle_id).unwrap_or_else(|error| {
-        tracing::warn!(%error, "the inputs of the last stable chunks cannot be read; every chunk is built again");
+    let chunks = store.physical_v3_stable_inputs(vehicle_id).unwrap_or_else(|_| {
+        tracing::warn!("the inputs of the last stable chunks cannot be read; every chunk is built again");
         Vec::new()
     });
     StableChunkReuse::new(store.packs_dir().join("sha256"), chunks)
@@ -92,8 +92,8 @@ fn build_stable_sidecar(
     ) {
         Ok(stable) => Ok(Some(stable)),
         Err(error) if require_enabled_layouts => Err(error),
-        Err(error) => {
-            tracing::warn!(%error, vehicle_id = %binding.vehicle_id,
+        Err(_) => {
+            tracing::warn!(
                 "stable chunks are unavailable for this head; it is served head-bound only");
             Ok(None)
         }
@@ -137,14 +137,14 @@ fn record_stable_sidecar(
         return;
     };
     let recorded = catalogue_stable_sidecar(store, gate, &stable, bound);
-    if let Err(error) = recorded {
-        tracing::warn!(%error, vehicle_id = %stable.binding.vehicle_id,
+    if recorded.is_err() {
+        tracing::warn!(
             "stable chunks could not be catalogued; the head is served head-bound only");
         for chunk in &stable.chunks {
             if chunk.ownership() == crate::hub_pack::ProjectionPackOwnership::Created
-                && let Err(error) = store.remove_unretained_pack(gate, chunk.metadata.sha256, &chunk.path)
+                && store.remove_unretained_pack(gate, chunk.metadata.sha256, &chunk.path).is_err()
             {
-                tracing::warn!(%error, "uncatalogued stable chunk retained for gated reclaim");
+                tracing::warn!("uncatalogued stable chunk retained for gated reclaim");
             }
         }
     } else {
@@ -156,12 +156,12 @@ fn record_stable_sidecar(
 /// Record what the catalogued chunks were built from, so the next head can take
 /// over those of unchanged months. Without the record it builds every chunk.
 fn record_stable_inputs(store: &HubStore, gate: &PublicationGate, stable: &PhysicalCandidate) {
-    if let Err(error) = store.record_physical_v3_stable_inputs(
+    if store.record_physical_v3_stable_inputs(
         gate,
         stable.binding.vehicle_id,
         stable.stable_inputs(),
-    ) {
-        tracing::warn!(%error, "the inputs of the stable chunks were not recorded; the next head builds every chunk");
+    ).is_err() {
+        tracing::warn!("the inputs of the stable chunks were not recorded; the next head builds every chunk");
     }
 }
 
@@ -180,22 +180,15 @@ thread_local! {
 }
 
 /// PG-1: logs one line, "handback phase timing", with the `phase` name, its
-/// `ms` duration, the `passes` it covers and, for a per-vehicle phase, its
-/// `vehicle_id`. Only the clock is read; a phase that does not run logs
-/// nothing.
+/// `ms` duration and the `passes` it covers. Per-vehicle totals remain
+/// separate in memory. A phase that does not run logs nothing.
 fn emit_handback_phase(
-    vehicle_id: Option<Uuid>,
     phase: &'static str,
     elapsed: std::time::Duration,
     passes: u32,
 ) {
     let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    match vehicle_id {
-        Some(vehicle_id) => {
-            tracing::info!(%vehicle_id, %phase, ms, passes, "handback phase timing");
-        }
-        None => tracing::info!(%phase, ms, passes, "handback phase timing"),
-    }
+    tracing::info!(%phase, ms, passes, "handback phase timing");
 }
 
 fn record_handback_phase(
@@ -219,7 +212,7 @@ fn record_handback_phase(
         true
     });
     if !absorbed {
-        emit_handback_phase(vehicle_id, phase, elapsed, 1);
+        emit_handback_phase(phase, elapsed, 1);
     }
 }
 
@@ -252,19 +245,18 @@ impl Drop for HandbackRun {
         }
         let totals = HANDBACK_RUN.with(|run| run.borrow_mut().take()).unwrap_or_default();
         for total in totals {
-            emit_handback_phase(total.vehicle_id, total.phase, total.elapsed, total.passes);
+            emit_handback_phase(total.phase, total.elapsed, total.passes);
         }
     }
 }
 
 /// Runs `run` under a `tracing` subscriber and returns its result with the
-/// PG-1 lines it logged: each is `(vehicle_id, phase, ms)` of a phase line
-/// (`vehicle_id` empty for a run-level phase), or `("", "gate_held", ms)`
-/// for the total gate-held line (tests).
+/// PG-1 lines it logged: each is `(phase, ms, passes)` of a phase line, or
+/// `("gate_held", ms, None)` for the total gate-held line (tests).
 #[cfg(test)]
 pub(crate) fn capture_handback_timing<T>(
     run: impl FnOnce() -> T,
-) -> (T, Vec<(String, String, u64)>) {
+) -> (T, Vec<(String, u64, Option<u32>)>) {
     let (result, text) = capture_handback_log(run);
     let field = |line: &str, name: &str| -> Option<String> {
         let start = line.find(&format!("{name}="))? + name.len() + 1;
@@ -273,16 +265,17 @@ pub(crate) fn capture_handback_timing<T>(
     let mut lines = Vec::new();
     for line in text.lines() {
         if line.contains("handback phase timing") {
+            assert!(field(line, "vehicle_id").is_none(), "identifier in phase line: {line}");
             lines.push((
-                field(line, "vehicle_id").unwrap_or_default(),
                 field(line, "phase").expect("a phase"),
                 field(line, "ms").expect("ms").parse().expect("ms is a number"),
+                Some(field(line, "passes").expect("passes").parse().expect("passes is a number")),
             ));
         } else if line.contains("handback gate held") {
             lines.push((
-                String::new(),
                 "gate_held".to_owned(),
                 field(line, "gate_held_ms").expect("ms").parse().expect("ms is a number"),
+                None,
             ));
         }
     }
@@ -318,8 +311,7 @@ pub(crate) fn capture_handback_log<T>(run: impl FnOnce() -> T) -> (T, String) {
         // subscriber is the only one can register its callsite as disabled;
         // registering the phase callsites here, under this subscriber, first
         // keeps them enabled. The warm-up lines are dropped.
-        emit_handback_phase(Some(Uuid::nil()), "warm_up", std::time::Duration::ZERO, 0);
-        emit_handback_phase(None, "warm_up", std::time::Duration::ZERO, 0);
+        emit_handback_phase("warm_up", std::time::Duration::ZERO, 0);
         warm.0.lock().expect("sink").clear();
         run()
     });
@@ -344,7 +336,7 @@ impl HandbackPhase {
             vehicle_id: Some(vehicle_id),
             phase,
             started: std::time::Instant::now(),
-            _heartbeat: crate::source_db_progress::PhaseHeartbeat::start(Some(vehicle_id), phase),
+            _heartbeat: crate::source_db_progress::PhaseHeartbeat::start(phase),
         }
     }
 
@@ -354,7 +346,7 @@ impl HandbackPhase {
             vehicle_id: None,
             phase,
             started: std::time::Instant::now(),
-            _heartbeat: crate::source_db_progress::PhaseHeartbeat::start(None, phase),
+            _heartbeat: crate::source_db_progress::PhaseHeartbeat::start(phase),
         }
     }
 }
@@ -588,7 +580,7 @@ fn publish_recorded_physical_v3_stage_reporting_month_with_clock(
             now_ms,
         ) {
             Ok(()) => prepared = true,
-            Err(error) => tracing::warn!(%error, vehicle_id = %publication.admission.vehicle_id,
+            Err(_) => tracing::warn!(
                 "optional prepared month is unavailable; local map generation remains authoritative"),
         }
     }
@@ -609,8 +601,8 @@ fn publish_recorded_physical_v3_stage_reporting_month_with_clock(
     dev::record(event);
     // The outcome is the publication's: a stage file left behind changes
     // neither a served head nor the reason a head was not published.
-    if let Err(error) = stage.discard() {
-        tracing::warn!(%error, published = result.is_ok(), "the consumed physical stage could not be removed");
+    if stage.discard().is_err() {
+        tracing::warn!(published = result.is_ok(), "the consumed physical stage could not be removed");
     }
     result.map(|publication| (publication, prepared))
 }
@@ -753,15 +745,15 @@ fn publish_sealed_physical_v3_stage_inner(
                         stage_limits.minimum_free_bytes,
                     ) {
                         Ok(delta) => Some(delta),
-                        Err(error) => {
-                            tracing::warn!(%error, vehicle_id = %candidate.binding.vehicle_id,
+                        Err(_) => {
+                            tracing::warn!(
                             "bounded physical changed set unavailable; signed full replacement remains available");
                             None
                         }
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, vehicle_id = %candidate.binding.vehicle_id,
+                Err(_) => {
+                    tracing::warn!(
                         "physical changed set candidate identity unavailable");
                     None
                 }
@@ -877,9 +869,9 @@ pub(crate) fn cleanup_unpublished_builder_pack(path: &std::path::Path, digest: S
             Ok(_) => {
                 if let Ok(store) = HubStore::open_existing(data_dir)
                     && let Ok(gate) = store.try_acquire_publication_gate()
-                    && let Err(error) = store.remove_unretained_pack(&gate, digest, path)
+                    && store.remove_unretained_pack(&gate, digest, path).is_err()
                 {
-                    tracing::warn!(%error, "unpublished pack retained for gated reclaim");
+                    tracing::warn!("unpublished pack retained for gated reclaim");
                 }
                 return;
             }
@@ -890,7 +882,7 @@ pub(crate) fn cleanup_unpublished_builder_pack(path: &std::path::Path, digest: S
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(%error, "unpublished private pack could not be removed");
+        tracing::warn!("unpublished private pack could not be removed");
     }
 }
 
@@ -1072,8 +1064,8 @@ pub(crate) fn build_handback_head(
         HandbackBuildStop::check().map_err(BuildStopped)?;
         match built {
             Ok(delta) => Some(Box::new(delta)),
-            Err(error) => {
-                tracing::warn!(%error, %vehicle_id, "bounded physical changed set unavailable; signed full replacement remains available");
+            Err(_) => {
+                tracing::warn!("bounded physical changed set unavailable; signed full replacement remains available");
                 None
             }
         }
@@ -1300,8 +1292,8 @@ fn install_stable_sidecar(
     };
     match link(&mut stable) {
         Ok(()) => record_stable_sidecar(store, gate, Some(*stable), bound),
-        Err(error) => {
-            tracing::warn!(%error, vehicle_id = %stable.binding.vehicle_id,
+        Err(_) => {
+            tracing::warn!(
                 "stable chunks could not be installed; the head is served head-bound only");
         }
     }
@@ -1332,7 +1324,7 @@ fn install_handback_pack(
                 std::fs::remove_file(&chunk.path)?;
             } else {
                 std::fs::rename(&chunk.path, target)?;
-                tracing::warn!(pack = %pack.sha256, "a damaged pack file was replaced with a verified copy");
+                tracing::warn!("a damaged pack file was replaced with a verified copy");
             }
             Ok(false)
         }
@@ -1410,9 +1402,8 @@ fn emit_full_candidate(
     let withheld = crate::physical_fragments::withheld_open_sessions(stage)?;
     if !withheld.is_empty() {
         tracing::info!(
-            vehicle_id = %binding.vehicle_id,
-            drives = ?withheld.drives,
-            charging_processes = ?withheld.charging_processes,
+            drives = withheld.drives.len(),
+            charging_processes = withheld.charging_processes.len(),
             "open sessions left out of the head; each reaches the App as a live root when it closes"
         );
     }
@@ -1511,13 +1502,13 @@ pub(crate) fn prepare_first_history_physical_head(
         // The normal drop path cannot re-acquire our publication gate.
         // Recheck catalogue and candidate ownership under this same gate.
         let created = writer.take_physical_creations();
-        if let Err(error) = store.remove_unretained_packs(
+        if store.remove_unretained_packs(
             publication_gate,
             created
                 .iter()
                 .map(|(digest, path)| (*digest, path.as_path())),
-        ) {
-            tracing::warn!(%error, "unfinished first history packs retained for gated reclaim");
+        ).is_err() {
+            tracing::warn!("unfinished first history packs retained for gated reclaim");
         }
     }
     result

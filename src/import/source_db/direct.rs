@@ -70,8 +70,15 @@ enum DirectCaptureMode {
     /// The first base in place of the collector's own: it publishes packs
     /// too, and its state also holds the rows the seam may change.
     WindowRebind,
-    SuccessorDiff { require_checkpoint: bool },
+    SuccessorDiff { mode: SuccessorCaptureMode },
     LegacyBridgeCapture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuccessorCaptureMode {
+    Full,
+    Disposable,
+    Bounded,
 }
 
 // Measured against the exact STRICT/WITHOUT ROWID spool schema, an initial
@@ -214,8 +221,8 @@ where
     .await
 }
 
-/// Capture a successor comparison and a complete fallback candidate from the
-/// same source snapshot. Import publication prefers sparse deltas while they fit.
+/// Capture a successor comparison and, when needed, a complete fallback
+/// candidate from the same source snapshot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     source: &ReadOnlySource,
@@ -228,7 +235,7 @@ pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     sequence: SequenceRange,
     stage_capture: DirectStageCapture<'_>,
     position_reuse: Option<crate::source_db_reader::HistoryPositionArchive>,
-    require_checkpoint: bool,
+    mode: SuccessorCaptureMode,
     progress: SourceDbMigrationProgressReporter,
     mut capture_factory: F,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
@@ -248,7 +255,7 @@ where
         sequence,
         progress,
         |limits| capture_factory(limits).map(Some),
-        DirectCaptureMode::SuccessorDiff { require_checkpoint },
+        DirectCaptureMode::SuccessorDiff { mode },
         true,
         stage_capture,
         position_reuse,
@@ -343,7 +350,7 @@ where
         )
         .await?;
         let total_rows = direct_source_row_count(source_counts)?;
-        let require_checkpoint = matches!(capture_mode, DirectCaptureMode::SuccessorDiff { require_checkpoint: true });
+        let require_checkpoint = matches!(capture_mode, DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Bounded });
         if require_checkpoint && total_rows > u64::try_from(read_limits.maximum_rows).unwrap_or(u64::MAX) {
             return Err(SourceDbDirectError::HistoryCheckpointRequired(
                 HistoryRefreshLimit::HistoryTooLarge,
@@ -351,7 +358,6 @@ where
         }
         progress.report(SourceDbMigrationPhase::Counting, 0, total_rows);
         tracing::info!(
-            selected_car_id,
             total_rows,
             duration_ms = elapsed_millis(source_count_started),
             "counted source database migration source rows"
@@ -395,8 +401,8 @@ where
             .await
             {
                 Ok(checkpoint) => Some(checkpoint),
-                Err(error) => {
-                    tracing::warn!(%error, "position checkpoint unavailable for this history import");
+                Err(_) => {
+                    tracing::warn!("position checkpoint unavailable; reading all positions for this history import");
                     None
                 }
             }
@@ -470,7 +476,6 @@ where
                         SourceDbDirectError::Fragment(SourceDbFragmentError::TooManyFragments),
                     )?;
                     tracing::warn!(
-                        selected_car_id,
                         previous_max_rows_per_fragment = fragment_limits.max_rows_per_fragment,
                         next_max_rows_per_fragment = next.max_rows_per_fragment,
                         previous_max_projected_json_bytes =
@@ -509,7 +514,6 @@ where
         capture.physical_stage = physical_stage;
         capture.position_checkpoint = position_checkpoint;
         tracing::info!(
-            selected_car_id,
             duration_ms = elapsed_millis(capture_started),
             "finished source database direct capture"
         );
@@ -550,7 +554,6 @@ async fn write_direct_full_snapshot_once(
     progress.report(SourceDbMigrationPhase::Metadata, 0, total_rows);
     let metadata_started = Instant::now();
     tracing::debug!(
-        snapshot_id = %snapshot_id,
         direct_retained_row_units = retention.retained_row_units,
         related_position_cache_ids = retention.related_position_cache_ids,
         "admitted bounded direct source database retention"
@@ -629,7 +632,6 @@ async fn write_direct_full_snapshot_once(
         total_rows,
     );
     tracing::info!(
-        selected_car_id,
         address_rows = source_counts.addresses,
         geofence_rows = source_counts.geofences,
         duration_ms = elapsed_millis(metadata_started),
@@ -652,10 +654,7 @@ async fn write_direct_full_snapshot_once(
             return Err(error.into());
         }
     };
-    tracing::debug!(
-        snapshot_id = %snapshot_id,
-        "capturing source database snapshot"
-    );
+    tracing::debug!("capturing source database snapshot");
     let result = write_from_session(
         lane.client(),
         selected_car_id,
@@ -1230,6 +1229,12 @@ async fn write_from_session(
             .with_synchronous_pack_builds(),
         DirectCaptureMode::LegacyBridgeCapture => sink.capture_only(),
     };
+    if matches!(capture_mode,
+        DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Bounded }
+        | DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Disposable })
+    {
+        sink = sink.discard_verified_fragments();
+    }
     if let Some(mut projection_state) = projection_state {
         // Every source drive and charge is held before any child streams, so
         // the seam's lens can take all of them now (M03-T21).
@@ -1281,7 +1286,6 @@ async fn write_from_session(
     )
     .await?;
     tracing::info!(
-        selected_car_id,
         related_position_rows = related_positions.len(),
         duration_ms = elapsed_millis(related_positions_started),
         "prefetched source database related positions"
@@ -1403,18 +1407,21 @@ async fn write_from_session(
     // publication hand-off instead of cloning as many as 32,768 drive rows.
     let mut materialised_drives = projected_drives.into_values().collect::<Vec<_>>();
     materialised_drives.sort_by_key(|drive| drive.id);
+    let disposable_transport_rows = sink.disposable_transport_rows();
     let (chunks, projection_state, selected_car) = sink.into_parts();
+    let mut packs = StagedProjectionPacks::new_with_projection_state(
+        chunks,
+        report,
+        fingerprint,
+        legacy_physical_fingerprint,
+        imported_geofences,
+        projection_state,
+        selected_car,
+    )
+    .with_repair_candidates(repair_candidates);
+    packs.disposable_transport_rows = disposable_transport_rows;
     Ok(DirectSnapshotCapture {
-        packs: StagedProjectionPacks::new_with_projection_state(
-            chunks,
-            report,
-            fingerprint,
-            legacy_physical_fingerprint,
-            imported_geofences,
-            projection_state,
-            selected_car,
-        )
-        .with_repair_candidates(repair_candidates),
+        packs,
         materialised_car: projected_car,
         materialised_drives,
         materialised_charges,
@@ -2035,7 +2042,6 @@ async fn write_positions(
     );
     let phase_started = Instant::now();
     tracing::info!(
-        selected_car_id,
         "starting source database position history capture"
     );
     let mut accept = |position: SourceDbPosition| -> Result<(), SourceDbDirectError> {
@@ -2065,7 +2071,6 @@ async fn write_positions(
                 progress_total_rows,
             );
             tracing::info!(
-                selected_car_id,
                 source_position_rows,
                 projected_positions = report.projected_positions,
                 "staging source database position history"
@@ -2159,7 +2164,6 @@ async fn write_positions(
         )
         .await?;
         tracing::info!(
-            selected_car_id,
             "Source database position history stream opened"
         );
         while let Some(row) = within_source_reply_deadline(reply_deadline, rows.next_row()).await? {
@@ -2179,7 +2183,6 @@ async fn write_positions(
         progress_total_rows,
     );
     tracing::info!(
-        selected_car_id,
         source_position_rows,
         projected_positions = report.projected_positions,
         duration_ms = elapsed_millis(phase_started),
@@ -2426,7 +2429,6 @@ async fn write_charges(
         progress_total_rows,
     );
     tracing::info!(
-        selected_car_id,
         source_charge_rows = charge_rows,
         projected_charge_samples = report.projected_charge_samples,
         duration_ms = elapsed_millis(phase_started),

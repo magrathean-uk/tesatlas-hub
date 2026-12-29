@@ -8,7 +8,6 @@ use std::{
 };
 
 use serde::Serialize;
-use uuid::Uuid;
 
 /// How often long finalising work says it is still running (G3: a large
 /// history spent more than an hour in finalising without a log line).
@@ -53,7 +52,6 @@ impl ProgressTicker {
 
 struct ActivePhase {
     id: u64,
-    vehicle_id: Option<Uuid>,
     phase: &'static str,
     started: Instant,
     last_logged: Instant,
@@ -73,13 +71,13 @@ fn due_heartbeats(
     phases: &mut [ActivePhase],
     now: Instant,
     interval: Duration,
-) -> Vec<(Option<Uuid>, &'static str, Duration)> {
+) -> Vec<(&'static str, Duration)> {
     phases
         .iter_mut()
         .filter(|phase| now.saturating_duration_since(phase.last_logged) >= interval)
         .map(|phase| {
             phase.last_logged = now;
-            (phase.vehicle_id, phase.phase, now.saturating_duration_since(phase.started))
+            (phase.phase, now.saturating_duration_since(phase.started))
         })
         .collect()
 }
@@ -92,12 +90,12 @@ pub(crate) struct PhaseHeartbeat {
 }
 
 impl PhaseHeartbeat {
-    pub(crate) fn start(vehicle_id: Option<Uuid>, phase: &'static str) -> Self {
+    pub(crate) fn start(phase: &'static str) -> Self {
         let mut state = HEARTBEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = state.next_id;
         state.next_id = state.next_id.wrapping_add(1);
         let now = Instant::now();
-        state.phases.push(ActivePhase { id, vehicle_id, phase, started: now, last_logged: now });
+        state.phases.push(ActivePhase { id, phase, started: now, last_logged: now });
         if !state.watcher {
             state.watcher = std::thread::Builder::new()
                 .name("finalising-heartbeat".to_owned())
@@ -126,16 +124,14 @@ fn watch_heartbeats() {
             }
             due_heartbeats(&mut state.phases, Instant::now(), FINALISING_PROGRESS_INTERVAL)
         };
-        for (vehicle_id, phase, elapsed) in due {
-            let elapsed_s = elapsed.as_secs();
-            match vehicle_id {
-                Some(vehicle_id) => tracing::info!(
-                    %vehicle_id, phase, elapsed_s, "import finalising phase still running"
-                ),
-                None => tracing::info!(phase, elapsed_s, "import finalising phase still running"),
-            }
+        for (phase, elapsed) in due {
+            log_heartbeat(phase, elapsed);
         }
     }
+}
+
+fn log_heartbeat(phase: &'static str, elapsed: Duration) {
+    tracing::info!(phase, elapsed_s = elapsed.as_secs(), "import finalising phase still running");
 }
 
 /// Non-secret phase label attached to machine-readable migration progress.
@@ -355,14 +351,13 @@ mod tests {
         let interval = Duration::from_secs(60);
         let mut phases = vec![ActivePhase {
             id: 1,
-            vehicle_id: None,
             phase: "digest",
             started,
             last_logged: started,
         }];
         assert!(due_heartbeats(&mut phases, started + Duration::from_secs(59), interval).is_empty());
         let due = due_heartbeats(&mut phases, started + interval, interval);
-        assert_eq!(due, [(None, "digest", interval)]);
+        assert_eq!(due, [("digest", interval)]);
         assert!(due_heartbeats(&mut phases, started + Duration::from_secs(119), interval).is_empty());
         assert_eq!(due_heartbeats(&mut phases, started + 2 * interval, interval).len(), 1);
 
@@ -371,11 +366,22 @@ mod tests {
         let mut quiet = ProgressTicker::new("digest", 10);
         assert!(!quiet.advance(3), "a short loop logs nothing");
 
-        let heartbeat = PhaseHeartbeat::start(None, "fixture");
+        let heartbeat = PhaseHeartbeat::start("fixture");
         let id = heartbeat.id;
         assert!(HEARTBEATS.lock().unwrap().phases.iter().any(|phase| phase.id == id));
         drop(heartbeat);
         assert!(!HEARTBEATS.lock().unwrap().phases.iter().any(|phase| phase.id == id));
+    }
+
+    #[test]
+    fn heartbeat_log_contains_only_phase_and_elapsed_time() {
+        let log = crate::test_log_capture::during(|| {
+            let heartbeat = PhaseHeartbeat::start("fixture");
+            log_heartbeat("fixture", Duration::from_secs(60));
+            drop(heartbeat);
+        });
+        assert!(log.contains("fixture") && log.contains("elapsed_s=60"), "{log}");
+        assert!(!log.contains("vehicle_id") && !log.contains("00000000-0000-0000-0000-000123456789"), "{log}");
     }
 
     #[test]

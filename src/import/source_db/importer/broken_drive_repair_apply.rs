@@ -243,8 +243,6 @@ fn settle_drive_repair_batch(
             }
             DriveRepairSettlement::Superseded => {
                 tracing::info!(
-                    %vehicle_id,
-                    batch_id,
                     "an import superseded every component of the repair batch before its head \
                      was settled; the batch is cancelled"
                 );
@@ -258,8 +256,6 @@ fn settle_drive_repair_batch(
             DriveRepairSettlement::NotPublishing => crate::db::DriveRepairCompensation::default(),
         };
     tracing::warn!(
-        %vehicle_id,
-        batch_id,
         "the repair batch's head was not served; its rows were restored and its components wait"
     );
     publish_physical_heads_after_handback(store, cursor_key, publication_gate)?;

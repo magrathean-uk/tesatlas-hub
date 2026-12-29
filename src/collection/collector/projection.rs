@@ -538,40 +538,6 @@ fn materialise_lifecycle_for_collection_provider(
     Ok(report)
 }
 
-/// Count the positions of the batch's closed drives (C1 R88): per drive, the
-/// in-batch ids plus the stored ones, each id once. Stored ids are read page by
-/// page and nothing but ids is held. Returns the count and the page statistics.
-fn count_closed_positions(
-    store: &HubStore,
-    vehicle_id: Uuid,
-    delta: &crate::lifecycle::LifecycleDelta,
-    page_rows: usize,
-) -> Result<(usize, crate::db::ClosePageStats), crate::db::StoreError> {
-    let mut stats = crate::db::ClosePageStats::default();
-    let mut positions = 0;
-    for drive in &delta.drives {
-        let mut ids = std::collections::HashSet::new();
-        ids.extend(
-            delta
-                .positions
-                .iter()
-                .chain(delta.open_drive_positions.iter())
-                .filter(|position| position.drive_id == Some(drive.id))
-                .map(|position| position.id),
-        );
-        store.open_child_ids_paged(
-            vehicle_id,
-            crate::db::OpenChildKind::Position,
-            drive.id,
-            page_rows,
-            &mut ids,
-            &mut stats,
-        )?;
-        positions += ids.len();
-    }
-    Ok((positions, stats))
-}
-
 fn materialise_vehicle_lifecycle(
     store: &HubStore,
     vehicle_id: Uuid,
@@ -649,13 +615,6 @@ fn materialise_vehicle_lifecycle_with(
             report.lifecycle_quarantines += 1;
         }
         report.drives_closed += step.delta.drives.len();
-        // Stationary / free positions that close in this step.
-        report.positions_materialised += step
-            .delta
-            .positions
-            .iter()
-            .filter(|position| position.drive_id.is_none())
-            .count();
         crate::lifecycle::merge_step_delta(&mut total_delta, step.delta);
     }
 
@@ -665,16 +624,6 @@ fn materialise_vehicle_lifecycle_with(
     if let Some(open) = state.open_charge.as_mut() {
         open.samples.clear();
     }
-    // Closed drives materialise durable open-row positions that were never kept
-    // in active memory. Count them for the materialisation report, reading the
-    // stored ids a page at a time (C1 R88).
-    let (positions, _stats) = count_closed_positions(
-        store,
-        vehicle_id,
-        &total_delta,
-        crate::lifecycle::K_CLOSE_PAGE_ROWS,
-    )?;
-    report.positions_materialised += positions;
     let encoded = state.encode().map_err(CollectorError::Lifecycle)?;
     let commit = crate::db::LifecycleCommit {
         vehicle_id,
@@ -691,6 +640,7 @@ fn materialise_vehicle_lifecycle_with(
         }
         None => store.commit_lifecycle_delta_counted(&commit)?,
     };
+    report.positions_materialised = counts.positions;
     report.charges_closed = counts.charges;
     report.charge_samples_materialised = counts.charge_samples;
     Ok(report)

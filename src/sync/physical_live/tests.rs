@@ -1042,6 +1042,51 @@ fn an_open_charge_is_not_published_until_it_closes() {
 }
 
 #[test]
+fn a_drive_with_a_stationary_endpoint_shared_with_an_open_charge_folds() {
+    use crate::{
+        hub_pack::ProjectionFixedNumericV2_2,
+        source_db_reader::LiveSessionRows,
+        sync::physical_fragments::tests::{physical_charging_process, physical_drive, physical_position},
+    };
+    for endpoint_returned_with_charge in [false, true] {
+        let mut fx = Fx::new();
+        let (drive_id, mut mutations) = fx.drive(0, T0, ("Start", "End"), true);
+        let (charge_id, charge) = fx.charge(0, T0 + 1_000, "End", false);
+        mutations.extend(charge);
+        let parked = 1_100_123_i32;
+        let mut drive = physical_drive();
+        drive.id = drive_id as i32;
+        drive.start_position_id = None;
+        drive.end_position_id = Some(parked);
+        let mut process = physical_charging_process(charge_id as i32, ProjectionFixedNumericV2_2::Finite(420));
+        process.position_id = parked;
+        process.end_date_pg_us = None;
+        let mut position = physical_position();
+        position.id = parked;
+        position.drive_id = None;
+        let sessions = LiveSessionRows {
+            drives: vec![drive],
+            positions: if endpoint_returned_with_charge { vec![position] } else { vec![] },
+            charging_processes: vec![process],
+            ..LiveSessionRows::default()
+        };
+        let exact = super::store::exact_rows_by_key(super::convert::exact_session_rows(&sessions).unwrap());
+        let before = store_digests(&fx.store, fx.vehicle);
+        for attempt in 0..2 {
+            assert_eq!(
+                fx.store.apply_mutations_exact(fx.vehicle, &mutations, &exact).unwrap(),
+                ApplyOutcome::NeedsRotation(RotationReason::OrphanChild),
+                "attempt {attempt}, position returned: {endpoint_returned_with_charge}"
+            );
+            assert_same("no partial publication", &store_digests(&fx.store, fx.vehicle), &before);
+            assert_eq!(fx.store.pending_summary(fx.vehicle).unwrap().rows, 0);
+            fx.store = LiveStore::open(&fx.dir.path().join("live.sqlite")).unwrap();
+            assert_eq!(fx.store.rotation_requested(fx.vehicle).unwrap().unwrap().reason, Some(RotationReason::OrphanChild));
+        }
+    }
+}
+
+#[test]
 fn physical_rows_carry_exact_representations() {
     let mut fx = Fx::new();
     let (_, m) = fx.drive(3, T0, ("Home, 1 High Street", "Work, Station Road"), true);

@@ -1323,6 +1323,15 @@ impl ApplyWork {
             match root {
                 Root::Drive(drive) => {
                     if let Some(row) = exact.get(&("drives", drive.id)) {
+                        // A full capture can keep a stationary endpoint even
+                        // when a drive-scoped read cannot supply it.
+                        for column in ["start_position_id", "end_position_id"] {
+                            if let Some(id) = row.int(column)
+                                && exact.get(&("positions", id)).and_then(|p| p.int("drive_id")) != Some(drive.id)
+                            {
+                                return Ok(Some((RotationReason::OrphanChild, ("drives", drive.id))));
+                            }
+                        }
                         // The recorder's own drive row and every one of its
                         // positions, as a full publication carries them.
                         for position in exact.range(("positions", i64::MIN)..=("positions", i64::MAX)).map(|(_, row)| row) {

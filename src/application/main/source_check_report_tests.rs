@@ -64,22 +64,16 @@ fn synthetic_source_check_snapshot() -> SourceDbCheckSnapshot {
 #[test]
 fn source_check_reports_neutral_keys_and_schema_recognised() {
     let actual = source_check_success_report(42, &synthetic_source_check_snapshot(), true, true);
-    let mut expected: serde_json::Value = serde_json::from_str(include_str!(
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
         "../../../macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-recognised.json"
     ))
     .unwrap();
-    // The report no longer carries the source-token keys (M02-T02): the
-    // check never inspects them and says so. The shared app fixture still
-    // holds them as nulls until the app side drops them.
-    let object = expected.as_object_mut().unwrap();
     for key in ["legacyTokenPair", "sourceTokensRelationPresent"] {
-        assert!(object.remove(key).is_some_and(|value| value.is_null()), "{key}");
         assert!(actual.get(key).is_none(), "{key}");
     }
-    object.insert("credentialsInspected".to_owned(), serde_json::json!(false));
     assert_eq!(actual, expected);
     assert_eq!(actual["sourceSchemaRecognised"], true);
-    assert_eq!(actual["schemaSetLabel"], "65c5af7596b2");
+    assert_eq!(actual["schemaSetLabel"], "0861c6d541fd");
     let forbidden = ["tesl", "amate"].concat();
     assert!(
         !serde_json::to_string(&actual)
@@ -90,7 +84,38 @@ fn source_check_reports_neutral_keys_and_schema_recognised() {
     let pending = source_check_success_report(42, &synthetic_source_check_snapshot(), true, false);
     assert_eq!(pending["status"], "confirmation_required");
     assert_eq!(pending["sourceSchemaRecognised"], true);
-    assert_eq!(pending["schemaSetLabel"], "65c5af7596b2");
+    assert_eq!(pending["schemaSetLabel"], "0861c6d541fd");
+}
+
+#[test]
+fn source_check_acknowledgement_reports_are_consistent_in_both_modes() {
+    let snapshot = synthetic_source_check_snapshot();
+    let reference = source_check_success_report(42, &snapshot, false, false);
+    for (history_only, accept, status, reason, version_status) in [
+        (false, false, "confirmation_required", "v4_6_version_unconfirmed", "unknown"),
+        (false, true, "compatible", "v4_6_compatible_schema", "operator-acknowledged"),
+        (true, false, "confirmation_required", "v4_6_schema_acknowledgement_required", "unknown"),
+        (true, true, "compatible", "v4_6_compatible_schema", "unknown"),
+    ] {
+        let report = source_check_success_report(42, &snapshot, history_only, accept);
+        assert_eq!(report.as_object().unwrap().keys().collect::<Vec<_>>(),
+            reference.as_object().unwrap().keys().collect::<Vec<_>>());
+        assert_eq!(report["status"], status);
+        assert_eq!(report["reasonCode"], reason);
+        assert_eq!(report["applicationVersionStatus"], version_status);
+        assert_eq!(report["versionAcknowledged"], accept);
+        assert_eq!(report["versionEvidence"], "database_schema_only");
+        assert_eq!(report["schemaEvidence"], "v4_6_compatible_schema");
+        assert_eq!(report["sourceSchemaRecognised"], true);
+    }
+}
+
+#[test]
+fn source_check_confirmation_error_matches_the_mode() {
+    assert_eq!(source_check_confirmation_error(true),
+        "schema-only history acknowledgement required; see JSON report");
+    assert_eq!(source_check_confirmation_error(false),
+        "source application version confirmation required; see JSON report");
 }
 
 #[test]
@@ -151,8 +176,8 @@ fn source_check_reports_and_fixtures_name_the_current_reviewed_set() {
     }
     for reason in [
         "schema_mismatch",
-        "older_than_v4_5_compatible_schema",
-        "newer_than_v4_5_compatible_schema",
+        "older_than_v4_6_compatible_schema",
+        "newer_than_v4_6_compatible_schema",
     ] {
         let failure = source_check_failure_report(42, "incompatible", reason, None, "guidance");
         for report in [&failure, &refused] {
@@ -170,24 +195,32 @@ fn source_check_reports_and_fixtures_name_the_current_reviewed_set() {
 /// Review REV-M03-T08 finding 3: the producer names the new set and release
 /// together. A recognised report carries the reason code and required
 /// release the app admits, and a source still at the earlier reviewed set is
-/// refused with guidance to update the source application to 4.5.0 first.
+/// refused with guidance to update the source application to 4.6.0 first.
 #[test]
-fn source_check_names_release_4_5_0_and_guides_an_earlier_set_source() {
+fn source_check_names_release_4_6_0_and_guides_an_earlier_set_source() {
     use tesatlas_hub::source_db_schema::{
         CURRENT_REVIEWED_SOURCE_SET as SET, V4_4_REVIEWED_SOURCE_SET,
     };
-    assert_eq!(SET.release, "4.5.0");
+    assert_eq!(SET.release, "4.6.0");
+    assert_eq!(SET.source_revision, "accf75e5c9353f7a851e6cd1951e3abc841208c7");
+    assert_eq!(SET.migration_count, 109);
+    assert_eq!(SET.newest_migration, 20_261_208_120_000_i64);
+    assert_eq!(SET.migration_set_sha256, "0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe");
     let success = source_check_success_report(42, &synthetic_source_check_snapshot(), true, true);
     assert_eq!(success["status"], "compatible");
-    assert_eq!(success["reasonCode"], "v4_5_compatible_schema");
-    assert_eq!(success["schemaEvidence"], "v4_5_compatible_schema");
-    assert_eq!(success["requiredVersion"], "4.5.0");
+    assert_eq!(success["reasonCode"], "v4_6_compatible_schema");
+    assert_eq!(success["schemaEvidence"], "v4_6_compatible_schema");
+    assert_eq!(success["requiredVersion"], "4.6.0");
     let migration_ack =
         source_check_success_report(42, &synthetic_source_check_snapshot(), false, true);
-    assert_eq!(migration_ack["reasonCode"], "v4_5_compatible_schema");
+    assert_eq!(migration_ack["reasonCode"], "v4_6_compatible_schema");
     let pending = source_check_success_report(42, &synthetic_source_check_snapshot(), false, false);
-    assert_eq!(pending["reasonCode"], "v4_5_version_unconfirmed");
-    assert!(pending["guidance"].as_str().unwrap().contains("4.5.0"));
+    assert_eq!(pending["reasonCode"], "v4_6_version_unconfirmed");
+    assert!(pending["guidance"].as_str().unwrap().contains("4.6.0"));
+    let history_pending = source_check_success_report(42, &synthetic_source_check_snapshot(), true, false);
+    assert_eq!(history_pending["reasonCode"], "v4_6_schema_acknowledgement_required");
+    assert_eq!(history_pending["sourceSchemaRecognised"], true);
+    assert_eq!(history_pending["versionAcknowledged"], false);
 
     let earlier_set = SourceDbReaderError::Schema(SchemaCompatibilityError::LegacyMigration {
         found: V4_4_REVIEWED_SOURCE_SET.newest_migration,
@@ -196,16 +229,34 @@ fn source_check_names_release_4_5_0_and_guides_an_earlier_set_source() {
     let (status, reason, observed, guidance) = source_check_failure_details(&earlier_set);
     let refused = source_check_failure_report(42, status, reason, observed, guidance);
     assert_eq!(refused["status"], "incompatible");
-    assert_eq!(refused["reasonCode"], "older_than_v4_5_compatible_schema");
+    assert_eq!(refused["reasonCode"], "older_than_v4_6_compatible_schema");
     assert_eq!(refused["observedMigrationVersion"], 20_261_014_120_000_i64);
-    assert_eq!(refused["requiredVersion"], "4.5.0");
+    assert_eq!(refused["requiredVersion"], "4.6.0");
     assert_eq!(refused["sourceSchemaRecognised"], false);
     let guidance = refused["guidance"].as_str().unwrap();
     assert!(
-        guidance.contains("update it to release 4.5.0"),
+        guidance.contains("update it to release 4.6.0"),
         "{guidance}"
     );
     assert!(guidance.contains("Back up"), "{guidance}");
+}
+
+#[test]
+fn source_check_refuses_the_previous_4_5_migration() {
+    use tesatlas_hub::source_db_schema::{
+        CURRENT_REVIEWED_SOURCE_SET as SET, V4_5_REVIEWED_SOURCE_SET,
+    };
+    let error = SourceDbReaderError::Schema(SchemaCompatibilityError::LegacyMigration {
+        found: V4_5_REVIEWED_SOURCE_SET.newest_migration,
+        minimum: SET.newest_migration,
+    });
+    let (status, reason, observed, guidance) = source_check_failure_details(&error);
+    let report = source_check_failure_report(42, status, reason, observed, guidance);
+    assert_eq!(report["status"], "incompatible");
+    assert_eq!(report["reasonCode"], "older_than_v4_6_compatible_schema");
+    assert_eq!(report["observedMigrationVersion"], V4_5_REVIEWED_SOURCE_SET.newest_migration);
+    assert_eq!(report["requiredVersion"], "4.6.0");
+    assert_eq!(report["sourceSchemaRecognised"], false);
 }
 
 #[test]
@@ -227,8 +278,8 @@ fn source_check_unreached_comparison_reports_null() {
         assert!(actual.get("schemaSetLabel").is_none());
     }
     for reason in [
-        "older_than_v4_5_compatible_schema",
-        "newer_than_v4_5_compatible_schema",
+        "older_than_v4_6_compatible_schema",
+        "newer_than_v4_6_compatible_schema",
         "schema_mismatch",
     ] {
         assert_eq!(

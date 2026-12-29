@@ -109,6 +109,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedCheckLog {
 async fn a_source_check_logs_no_account_server_or_car_name() {
     let logs = CapturedCheckLog::default();
     let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
         .with_writer(logs.clone())
         .finish();
@@ -123,20 +125,24 @@ async fn a_source_check_logs_no_account_server_or_car_name() {
     ))
     .expect("valid source");
     let password = SourceDbPassword::from_bytes(b"fixture-password").expect("password");
-    check_source_history_compatibility(&source, &password, 1, SourceDbReadLimits::default())
+    let marker_car_id = 27_341;
+    check_source_history_compatibility(&source, &password, marker_car_id, SourceDbReadLimits::default())
         .await
         .expect_err("no server answers");
 
     let mut snapshot = check_snapshot();
     snapshot.connection.current_user = "marker-account".to_owned();
     snapshot.connection.server_address = "192.0.2.7".to_owned();
+    snapshot.selected_car.id = marker_car_id;
     snapshot.selected_car.name = Some("Marker Car".to_owned());
     snapshot.log();
 
     let text = String::from_utf8(logs.0.lock().expect("log buffer").clone()).expect("log text");
     assert!(text.contains("read-only compatibility check"), "{text}");
     assert!(text.contains("vin_present"), "{text}");
-    for private in ["marker-account", "marker-database", "127.0.0.1", "192.0.2.7", "Marker Car"] {
+    assert!(text.contains("selected_positions=1000"), "{text}");
+    assert!(!text.contains("car_id"), "the log contains a car ID field: {text}");
+    for private in ["marker-account", "marker-database", "127.0.0.1", "192.0.2.7", "Marker Car", "27341"] {
         assert!(!text.contains(private), "the log names {private}: {text}");
     }
 }
@@ -1383,7 +1389,7 @@ fn failed_physical_capture_discards_its_private_open_stage() {
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_URL and TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_ADMIN_URL (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the empty physical schema"]
 async fn physical_v3_capture_uses_one_exported_snapshot_and_discards_hook_failures_when_configured()
 {
     let required = |name: &str| {

@@ -840,11 +840,13 @@ fn pg1_finding3_repair_recovery_logs_one_line_per_vehicle_and_phase() {
     let phase_lines: Vec<&str> = log.lines().filter(|line| line.contains("handback phase timing")).collect();
     let mut seen = std::collections::BTreeSet::new();
     for line in &phase_lines {
-        let key = (
-            line.split("vehicle_id=").nth(1).map(|rest| rest.split_whitespace().next().unwrap_or("")),
-            line.split("phase=").nth(1).and_then(|rest| rest.split_whitespace().next()),
-        );
-        assert!(seen.insert(key), "a vehicle and phase repeats: {phase_lines:?}");
+        assert!(!line.contains("vehicle_id="), "identifier field in phase line: {line}");
+        assert!(!line.contains(&vehicle.to_string()), "vehicle identifier in phase line: {line}");
+        let phase = line.split("phase=").nth(1).and_then(|rest| rest.split_whitespace().next())
+            .expect("a phase field");
+        let _: u64 = line.split("ms=").nth(1).and_then(|rest| rest.split_whitespace().next())
+            .and_then(|ms| ms.parse().ok()).expect("a numeric duration");
+        assert!(seen.insert(phase), "a phase repeats for the fixture vehicle: {phase_lines:?}");
     }
     let checks: Vec<&&str> = phase_lines.iter().filter(|line| line.contains("phase=checks")).collect();
     assert_eq!(checks.len(), 1, "{phase_lines:?}");

@@ -80,8 +80,8 @@ impl HandbackRunGuard<'_> {
 
 impl Drop for HandbackRunGuard<'_> {
     fn drop(&mut self) {
-        if let Err(error) = rustix::fs::flock(self.file, rustix::fs::FlockOperation::Unlock) {
-            tracing::warn!(%error, "handback run lock could not be released");
+        if rustix::fs::flock(self.file, rustix::fs::FlockOperation::Unlock).is_err() {
+            tracing::warn!("handback run lock could not be released");
         }
     }
 }
@@ -109,6 +109,14 @@ pub(crate) enum HandbackPhysicalOutcome {
     Withheld(String),
     /// The vehicle has no physical head any more: its kept stage went.
     Pruned,
+}
+
+fn import_publication_category(outcome: &ImportPublicationOutcome) -> &'static str {
+    match outcome {
+        ImportPublicationOutcome::Abandoned => "abandoned",
+        ImportPublicationOutcome::Finished(_) => "finished",
+        ImportPublicationOutcome::Refused(_) => "refused",
+    }
 }
 
 fn physical_kept_dir(store: &HubStore) -> std::path::PathBuf {
@@ -286,15 +294,13 @@ fn keep_physical_source(
     })();
     match recorded {
         Ok(stage) => Some(stage),
-        Err(reason) => {
+        Err(_) => {
             tracing::warn!(
-                %vehicle_id,
-                %reason,
                 "the import's physical stage was not kept; a handback leaves the 1.4 head refused \
                  until the next import"
             );
-            if let Err(reason) = forget_physical_kept(store, publication_gate, vehicle_id) {
-                tracing::warn!(%vehicle_id, %reason, "the failed keep's record was not forgotten");
+            if forget_physical_kept(store, publication_gate, vehicle_id).is_err() {
+                tracing::warn!("the failed keep's record was not forgotten");
             }
             None
         }
@@ -581,12 +587,9 @@ fn convert_legacy_kept(
     legacy: &SourceDbStage,
     source: &[u8],
 ) {
-    let vehicle_id = binding.vehicle_id;
     match try_convert_legacy_kept(store, publication_gate, kept, binding, legacy, source) {
-        Ok(()) => tracing::info!(%vehicle_id, "the kept raw stage was converted to a kept archive"),
-        Err(reason) => tracing::warn!(
-            %vehicle_id,
-            %reason,
+        Ok(()) => tracing::info!("the kept raw stage was converted to a kept archive"),
+        Err(_) => tracing::warn!(
             "the kept raw stage stays as it is; its conversion is retried at the next handback"
         ),
     }
@@ -640,7 +643,7 @@ pub(crate) fn convert_legacy_kept_bases(
             )
         };
         convert().map_err(|reason| (vehicle_id, reason))?;
-        tracing::info!(%vehicle_id, "a legacy kept raw stage was converted before a backup");
+        tracing::info!("a legacy kept raw stage was converted before a backup");
     }
     Ok(())
 }
@@ -747,10 +750,10 @@ pub(crate) fn publish_physical_handback(
     let _timing = crate::physical_publication::HandbackRun::start();
     {
         let _phase = crate::physical_publication::HandbackPhase::run_level("resume");
-        for (vehicle_id, outcome) in
+        for (_, outcome) in
             resume_import_publications_in_handback(store, cursor_key, run, clock)?
         {
-            tracing::info!(%vehicle_id, ?outcome, "import publication resumed before the handback");
+            tracing::info!(outcome = import_publication_category(&outcome), "import publication resumed before the handback");
         }
     }
 
@@ -765,7 +768,7 @@ pub(crate) fn publish_physical_handback(
         let before = clock.held_ms();
         let outcome = publish_vehicle_handback(store, cursor_key, run, clock, vehicle_id);
         let gate_held_ms = clock.held_ms().saturating_sub(before);
-        tracing::info!(%vehicle_id, gate_held_ms, "handback vehicle gate held");
+        tracing::info!(gate_held_ms, "handback vehicle gate held");
         outcomes.push((vehicle_id, checked_handback_outcome(vehicle_id, outcome)?));
         if clock.stopped() {
             return Ok(outcomes);
@@ -788,7 +791,7 @@ pub(crate) fn publish_physical_handback(
             };
             let served = match store.physical_v3_intact_head_served(vehicle_id) {
                 Err(StoreError::PhysicalV3AdmissionConflict) => {
-                    tracing::warn!(%vehicle_id, batch, "repair settlement awaits a valid physical head");
+                    tracing::warn!("repair settlement awaits a valid physical head");
                     continue;
                 }
                 other => other? == Some(true),
@@ -800,7 +803,7 @@ pub(crate) fn publish_physical_handback(
                 served,
                 handback_clock_ms()?,
             )?;
-            tracing::info!(%vehicle_id, batch, ?settlement, "an interrupted repair batch was settled");
+            tracing::info!(?settlement, "an interrupted repair batch was settled");
             matches!(settlement, crate::db::DriveRepairSettlement::Failed(_))
         };
         if compensate {
@@ -839,12 +842,12 @@ fn handback_admission_conflict(error: &SourceDbImportError) -> bool {
 }
 
 fn checked_handback_outcome(
-    vehicle_id: Uuid,
+    _vehicle_id: Uuid,
     result: Result<HandbackPhysicalOutcome, SourceDbImportError>,
 ) -> Result<HandbackPhysicalOutcome, SourceDbImportError> {
     match result {
         Err(error) if handback_admission_conflict(&error) => {
-            tracing::warn!(%vehicle_id, "current physical head failed admission during handback");
+            tracing::warn!("current physical head failed admission during handback");
             Ok(withheld_handback(
                 "the current physical head failed admission",
             ))
@@ -1149,8 +1152,8 @@ fn cleanup_handback_attempt(
     })();
     match cleanup {
         Ok(done) => done,
-        Err(error) => {
-            tracing::warn!(%vehicle_id, %error, "handback candidate cleanup deferred");
+        Err(_) => {
+            tracing::warn!("handback candidate cleanup deferred");
             false
         }
     }
@@ -1342,8 +1345,8 @@ fn build_vehicle_handback(
                 match build_legacy_conversion(&scratch.path, kept, binding, &legacy, &source_bytes)
                 {
                     Ok(archive) => Some(archive),
-                    Err(reason) => {
-                        tracing::warn!(%vehicle_id, %reason, "legacy kept conversion deferred");
+                    Err(_) => {
+                        tracing::warn!("legacy kept conversion deferred");
                         None
                     }
                 }
@@ -1496,7 +1499,7 @@ fn open_archived_working_in_scratch(
 
     let vehicle_id = binding.vehicle_id;
     let name = kept_archive_name(vehicle_id, archive.generation);
-    let copy = || -> std::io::Result<()> {
+    let copy = || -> std::io::Result<Option<(std::os::fd::OwnedFd, std::fs::File)>> {
         let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
         let kept_dir = rustix::fs::open(
             archive_directory,
@@ -1538,6 +1541,15 @@ fn open_archived_working_in_scratch(
                 "insufficient working space for kept archive",
             ));
         }
+        // Hold the scratch directory for best-effort cleanup, without making
+        // opening it an additional requirement for a successful handback.
+        let scratch_dir = rustix::fs::open(
+            scratch,
+            rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        ).ok();
         let mut target = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1554,9 +1566,20 @@ fn open_archived_working_in_scratch(
             ));
         }
 
-        Ok(())
+        let cleanup = scratch_dir.and_then(|directory| {
+            let scratch_metadata = rustix::fs::fstat(&directory).ok()?;
+            // The source and scratch may name the same directory. Never
+            // unlink through that directory, even if the paths differ.
+            if scratch_metadata.st_dev == dir.st_dev
+                && scratch_metadata.st_ino == dir.st_ino
+            {
+                return None;
+            }
+            Some((directory, target))
+        });
+        Ok(cleanup)
     };
-    copy().map_err(|error| format!("a private copy of the kept archive: {error}"))?;
+    let cleanup = copy().map_err(|error| format!("a private copy of the kept archive: {error}"))?;
     let working = SourceDbStage::decode_kept_archive(
         scratch,
         &name,
@@ -1569,6 +1592,18 @@ fn open_archived_working_in_scratch(
         },
     )
     .map_err(|error| format!("the kept archive: {error}"))?;
+    if let Some((directory, target)) = cleanup
+        && let Ok(file) = rustix::fs::fstat(&target)
+        && let Ok(entry) = rustix::fs::statat(
+            &directory,
+            name.as_str(),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        && entry.st_dev == file.st_dev
+        && entry.st_ino == file.st_ino
+    {
+        let _ = rustix::fs::unlinkat(&directory, name.as_str(), rustix::fs::AtFlags::empty());
+    }
     Ok(crate::source_db_stage::OwnedSourceDbStage::new(working))
 }
 
@@ -1700,18 +1735,16 @@ fn finish_vehicle_handback(
                     inputs,
                     prepared: false,
                 };
-                if let Err(error) =
-                    store.record_physical_v3_handback_plan(gate, vehicle_id, Some(&recorded))
+                if store.record_physical_v3_handback_plan(gate, vehicle_id, Some(&recorded)).is_err()
                 {
-                    tracing::warn!(%error, %vehicle_id, "the head's plan inputs were not recorded");
+                    tracing::warn!("the head's plan inputs were not recorded");
                 }
             }
             if let (Some(archive), Some(kept)) = (changed.conversion.take(), kept) {
                 let _phase = HandbackPhase::start(vehicle_id, "conversion");
-                if let Err(reason) =
-                    finish_legacy_conversion(store, gate, vehicle_id, kept, scratch, archive)
+                if finish_legacy_conversion(store, gate, vehicle_id, kept, scratch, archive).is_err()
                 {
-                    tracing::warn!(%vehicle_id, %reason, "legacy kept conversion deferred");
+                    tracing::warn!("legacy kept conversion deferred");
                 }
             }
             HandbackPhysicalOutcome::Published(published.kind)
@@ -1764,12 +1797,18 @@ pub(crate) fn publish_physical_after_handback(
             now_ms,
         ) {
             Err(error) if handback_admission_conflict(&error) => {
-                tracing::warn!(%vehicle_id, batch_id, "repair settlement awaits a valid physical head");
+                tracing::warn!("repair settlement awaits a valid physical head");
                 continue;
             }
             other => other?,
         };
-        tracing::info!(%vehicle_id, batch_id, ?outcome, "an interrupted repair batch was settled");
+        let category = match outcome {
+            DriveRepairApplyOutcome::Refused(_) => "refused",
+            DriveRepairApplyOutcome::Idle(_) => "idle",
+            DriveRepairApplyOutcome::Served { .. } => "served",
+            DriveRepairApplyOutcome::Compensated { .. } => "compensated",
+        };
+        tracing::info!(outcome = category, "an interrupted repair batch was settled");
     }
     Ok(outcomes)
 }
@@ -1789,8 +1828,8 @@ fn publish_physical_heads_after_handback(
     let resumed = resume_import_publications(store, cursor_key, publication_gate);
     drop(resume_phase);
     let resumed = resumed?;
-    for (vehicle_id, outcome) in resumed {
-        tracing::info!(%vehicle_id, ?outcome, "import publication resumed before the handback");
+    for (_, outcome) in resumed {
+        tracing::info!(outcome = import_publication_category(&outcome), "import publication resumed before the handback");
     }
     let mut outcomes = Vec::new();
     for vehicle_id in store.physical_v3_kept_vehicles()? {
@@ -1809,13 +1848,10 @@ fn publish_physical_heads_after_handback(
             };
         match &outcome {
             HandbackPhysicalOutcome::Restates => tracing::info!(
-                %vehicle_id,
                 "the window's plan restates an imported row; the 1.4 head stays refused until \
                  the next import"
             ),
-            HandbackPhysicalOutcome::Withheld(reason) => tracing::warn!(
-                %vehicle_id,
-                %reason,
+            HandbackPhysicalOutcome::Withheld(_) => tracing::warn!(
                 "the 1.4 head was not planned after the handback; it stays refused until the \
                  next import"
             ),
@@ -2103,8 +2139,6 @@ fn serve_unchanged_head(
         &crate::db::coverage_digest(packs.coverage().intervals()),
     )?;
     tracing::info!(
-        %vehicle_id,
-        snapshot_id = %current,
         "the handback's plan inputs are those of the current 1.4 head; it is served under the \
          new coverage without planning it again"
     );
@@ -2165,8 +2199,8 @@ fn prepare_month_of_served_head(
         return;
     }
     let result = finish_prepared_month(store, cursor_key, clock, admission, month);
-    if let Err(reason) = result {
-        tracing::warn!(%vehicle_id, %reason, "optional prepared month is unavailable; local map generation remains authoritative");
+    if result.is_err() {
+        tracing::warn!("optional prepared month is unavailable; local map generation remains authoritative");
     }
 }
 
@@ -2269,15 +2303,12 @@ fn prepare_month_of_served_head_with_gate(
     match prepared {
         Ok(()) => {
             recorded.prepared = true;
-            if let Err(error) =
-                store.record_physical_v3_handback_plan(publication_gate, vehicle_id, Some(&recorded))
+            if store.record_physical_v3_handback_plan(publication_gate, vehicle_id, Some(&recorded)).is_err()
             {
-                tracing::warn!(%vehicle_id, %error, "the prepared month was not recorded");
+                tracing::warn!("the prepared month was not recorded");
             }
         }
-        Err(reason) => tracing::warn!(
-            %vehicle_id,
-            %reason,
+        Err(_) => tracing::warn!(
             "optional prepared month is unavailable; local map generation remains authoritative"
         ),
     }
@@ -2303,9 +2334,9 @@ fn lower_handback_thread_priority() {
             .and_then(|path| path.file_name()?.to_str()?.parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw);
         if let Some(thread) = thread
-            && let Err(error) = rustix::process::setpriority_process(Some(thread), 19)
+            && rustix::process::setpriority_process(Some(thread), 19).is_err()
         {
-            tracing::debug!(%error, "the handback thread keeps its priority");
+            tracing::debug!("the handback thread keeps its priority");
         }
     }
 }
