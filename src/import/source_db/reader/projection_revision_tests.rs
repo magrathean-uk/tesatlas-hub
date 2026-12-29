@@ -1028,6 +1028,13 @@ const LEDGER: &[Pin] = &[
             "Admission diagnostics omit vehicle names, snapshot identifiers and private pack details. The admitted rows and pack projection remain identical.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "8ecdcd68acdb01277582462cab56073ca845d76cce9663f0236b1ec553ae25d2",
+        decision: Decision::NoOutputChange(
+            "Pack replacement and cleanup warnings now omit the digest, staging path and raw error. The operations, receipts, projected data and published pack bytes are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1159,6 +1166,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f6dfa52fe0c8ec12abf20006ba00631b2f4eb5424d551452f1a78a7ccd6aba03",
     "0a5ff8a7eef23734d7e4dad1f3da636f875425243c8ca9222880d32a439e163a",
     "5cfb424a88b3c3c0dc4244b9ae15b19bb13b5cf1ec02d4b6ab4e13759641c41b",
+    "194e0eef8c796f79d5add5ba0c08dfd3fb72d8a2837325d5cd6959d2928a0cd2",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
