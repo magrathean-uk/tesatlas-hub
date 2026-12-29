@@ -789,7 +789,7 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
     assert_eq!(retired(), 1);
     assert_eq!(lineage(), after);
     assert_eq!(physical(), physical_after);
-    let reopened = HubStore::open_existing(&root.path().join("hub")).unwrap();
+    let reopened = HubStore::open_existing(root.path().join("hub")).unwrap();
     assert_eq!(reopened.lineage_manifest_for_vehicle(vehicle).unwrap().unwrap(), after);
     assert_eq!(
         reopened.pending_physical_v3_control_admission_for_vehicle(vehicle).unwrap().unwrap().snapshot_id,
