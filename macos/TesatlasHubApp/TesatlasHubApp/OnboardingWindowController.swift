@@ -142,7 +142,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         checkboxWithTitle: HubL10n.text("hub.OnboardingWindowController.200.1857", fallback: "Use a local PostgreSQL snapshot (history only)"), target: nil, action: nil
     )
     let migrationVersionAcknowledgement = NSButton(
-        checkboxWithTitle: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import."),
+        checkboxWithTitle: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.6.0 or later and will not be updated during the import."),
         target: nil,
         action: nil
     )
@@ -275,7 +275,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                 compatible: true,
                 message: HubL10n.text("hub.OnboardingWindowController.292.1862", fallback: "Ready to import."),
                 reasonCode: "preview",
-                requiredVersion: HubSourceCheckResult.requiredSourceRelease, schemaRecognised: true, schemaSetLabel: "0123456789ab"
+                requiredVersion: HubSourceCheckResult.requiredSourceRelease, schemaRecognised: true,
+                schemaSetLabel: HubSourceCheckResult.reviewedSchemaSetLabel
             )
         } else if effectivePreviewRoute == "migration-error" {
             migrationDiagnostic = SourceSSHDiagnostic(
@@ -1021,7 +1022,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     var localHistoryAcknowledgement: String {
         historyFirstRun
             ? HubL10n.text("hub.historySetup.acknowledgeSchema", fallback: "I agree to check the source schema before importing its history.")
-            : HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
+            : HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.6.0 or later and will not be updated during the import.")
     }
 
     var isPreviewConnectedMigration: Bool {
@@ -1796,6 +1797,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                      fallback: "This sign-in can no longer be resumed. Sign in with Tesla again.")
     }
 
+    static func configuredCarsMessage(_ count: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        HubL10n.format("hub.signIn.discovery.configured", fallback: "Cars configured: %1$@",
+                       arguments: [count.formatted(.number.locale(locale))], bundle: bundle, locale: locale)
+    }
+
     func setupFinished(_ result: Result<Void, Error>) {
         resetMigrationProgress()
         setBusy(false)
@@ -1809,7 +1815,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             }
             stopObservingDiscoveryRetryExpiry()
             configuredCarsNote = controller.lastVehiclesConfigured.map {
-                HubL10n.format("hub.signIn.discovery.configured", fallback: "Cars configured: %d", arguments: [$0])
+                Self.configuredCarsMessage($0)
             }
             state.advance()
             checks = []

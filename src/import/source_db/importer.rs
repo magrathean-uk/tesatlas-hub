@@ -48,7 +48,7 @@ use crate::{
     source_db_connection::ReadOnlySource,
     source_db_direct::{
         DirectSnapshotCapture, DirectStageCapture, DirectUpdatesSourceV2_2, HistoryRefreshLimit,
-        SourceDbDirectError,
+        SourceDbDirectError, SuccessorCaptureMode,
         capture_direct_snapshot_for_legacy_bridge,
         capture_direct_successor_diff_with_projection_state,
         write_direct_full_snapshot_with_projection_state,
@@ -940,9 +940,6 @@ async fn import_pass(
     defer_fold: bool,
 ) -> Result<ImportPass, SourceDbImportError> {
     tracing::info!(
-        host = source.host(),
-        port = source.port(),
-        database = source.database_name(),
         prepare_schema_22,
         "Source database import opening a read-only PostgreSQL snapshot; source rows are never deleted"
     );
@@ -1017,6 +1014,9 @@ async fn import_pass(
     };
     let window_rebind = window_lineage.is_some();
     let successor = prior_v2_head.is_some() && !legacy_bridge && !window_rebind;
+    let fold_trigger = lineage_fold_trigger(fold_ceiling);
+    // Only a positive proof survives capture; a negative or failed probe is checked again below.
+    let fold_probe = defer_fold && successor && lineage_can_fold(store, vehicle.vehicle_id, fold_trigger).unwrap_or(false);
     if refresh_budget.is_some() && (!successor || store.history_position_checkpoint(&binding)?.is_none()) {
         return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::NoStoredCheckpoint).into());
     }
@@ -1070,10 +1070,11 @@ async fn import_pass(
         registered_source.source_id,
         vehicle.vehicle_id,
         successor,
+        fold_probe,
         window_rebind,
         legacy_bridge,
         prepare_schema_22,
-        refresh_budget.is_some(),
+        cutover_policy,
         progress,
     )
     .await
@@ -1084,10 +1085,7 @@ async fn import_pass(
             return Err(error.into());
         }
     };
-    let _finalising = crate::source_db_progress::PhaseHeartbeat::start(
-        Some(vehicle.vehicle_id),
-        "finalizing",
-    );
+    let _finalising = crate::source_db_progress::PhaseHeartbeat::start("finalizing");
     cutover_policy.check()?;
     if let Err(error) = admit_session_source_ids(&first_capture.open_session) {
         store.abort_import_generation(run_id)?;
@@ -1188,11 +1186,10 @@ async fn import_pass(
     let unchanged_history = !legacy_bridge
         && !window_rebind
         && store.source_fingerprint_matches(vehicle.vehicle_id, direct.fingerprint)?;
-    let fold_trigger = lineage_fold_trigger(fold_ceiling);
     if defer_fold
         && successor
         && !unchanged_history
-        && lineage_can_fold(store, vehicle.vehicle_id, fold_trigger)?
+        && (fold_probe || lineage_can_fold(store, vehicle.vehicle_id, fold_trigger)?)
     {
         // No publication intent exists. Discard only this probe's new, unowned packs under the gate.
         store.abort_import_generation(run_id)?;
@@ -1200,8 +1197,8 @@ async fn import_pass(
         direct.keep_chunks();
         // Nothing here is published. A refused removal leaves the probe's
         // files to startup repair and gated reclaim and must not stop the fold.
-        if let Err(error) = discard_unpublished_chunks(store, &publication_gate, &direct.chunks) {
-            tracing::warn!(%error, "discarded fold probe cleanup deferred");
+        if discard_unpublished_chunks(store, &publication_gate, &direct.chunks).is_err() {
+            tracing::warn!("discarded fold probe cleanup deferred");
         }
         return Ok(ImportPass::ChangeAtFoldTrigger);
     }
@@ -1357,7 +1354,7 @@ async fn import_pass(
             publication,
         }));
     }
-    let transport_rows = transport_row_count(&direct.chunks)?;
+    let transport_rows = direct.disposable_transport_rows.map_or_else(|| transport_row_count(&direct.chunks), Ok)?;
     if unchanged_history {
         let history = history_input.as_mut().map(|input| {
             prepare_history_catchup(
@@ -1490,7 +1487,7 @@ async fn import_pass(
             other => other?,
         };
         if let DirectSuccessorRoute::NewBase(planned) = route {
-            if refresh_budget.is_some() {
+            if refresh_budget.is_some() || direct.disposable_transport_rows.is_some() {
                 return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::TooManyChanges).into());
             }
             let mut event = crate::runtime::development_event_log::Event::new(
@@ -1572,6 +1569,11 @@ async fn import_pass(
                 publication,
             }));
         }
+    }
+    if direct.disposable_transport_rows.is_some() {
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(
+            HistoryRefreshLimit::TooManyChanges,
+        ).into());
     }
     if let Some(expected) = window_lineage.as_ref() {
         // The rebind publishes its base and the seam on it from this capture
@@ -2858,14 +2860,6 @@ fn reconcile_failed_full_snapshot_candidate(
     // deliberately ambiguous and startup repair must preserve its evidence.
     staged.keep_chunks();
     Ok(())
-}
-
-fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, ProjectionPackError> {
-    chunks.iter().try_fold(0_u64, |total, chunk| {
-        total
-            .checked_add(chunk.metadata.row_count)
-            .ok_or(ProjectionPackError::ManifestTotalsOverflow)
-    })
 }
 
 #[derive(Debug, Error)]

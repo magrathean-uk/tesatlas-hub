@@ -13,8 +13,8 @@
 
 - A **Rust** service with a native **macOS** control app; also installable on Debian or in Docker.
 - Reads your existing recorder's PostgreSQL database through a read-only role; the recorder keeps collecting.
-- Needs the database schema of recorder release 4.5.0. Check the
-  [compatibility page](../docs/releases/source-schema-compatibility.md#current-contract-schema-20261102130000)
+- Needs the database schema of recorder release 4.6.0. Check the
+  [compatibility page](../docs/releases/source-schema-compatibility.md#current-contract-schema-20261208120000)
   before you update the recorder: Hub keeps the history it has but reads nothing new until it
   supports the new schema.
 - History is stored locally in **SQLite**, with encrypted backup and recovery.
