@@ -474,9 +474,10 @@ full pass even if the source is unchanged. Allow space for the rebuild.
 Later refreshes can reuse the new checkpoint.
 
 A direct refresh stores changed rows in a temporary spool before it
-selects the publication path. The spool holds at most 256 MiB of changed
-row data, or less when the staging budget leaves less space. The error
-gives the applicable byte limit. Free pack capacity cannot increase it.
+selects the publication path. The spool may use the staging budget
+(`maximum_stage_bytes`), or less when the disk has less room. The error
+gives the applicable byte limit and says whether the disk set it. Free pack
+capacity cannot increase it.
 Keep the previous history intact if the refresh stops at this limit.
 
 A compatibility import made by an older release can leave a list of
