@@ -33,9 +33,15 @@ def main():
         stubs = {
             tools / "with-heavy-build-lock.sh": "exit 0", tools / "uptime": "exit 0",
             node / "node": "exit 0", node / "npm": "exit 0",
+            tools / "docker": "exit 1",
+            tools / "systemctl": "echo active",
             tools / "date": "echo 23",  # the full gate runs at night only
             tools / "nice": """case "$*" in
-    *" cargo test --locked") echo 'test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out' ;;
+    *" cargo test --locked")
+        echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.01s'
+        echo 'test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out' ;;
+    *" --example interop_fixture")
+        echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out' ;;
     *verify-own-code.py) echo 'first line of the output'; seq 40; exit "${STUB_OWN_CODE:-0}" ;;
 esac""",
         }
@@ -72,6 +78,7 @@ esac""",
             _, verb, name, rest = line.split(" ", 3)
             planned[name] = f"{name} exit 0" if verb == "run" else f"{name} skipped ({rest})"
         planned["cargo-test:"] += " (3 passed, 0 failed, 2 ignored)"
+        planned["interop-tests:"] += " (2 passed, 0 failed, 0 ignored)"
         full = run("full")
         assert full.returncode == 0, full.stderr
         assert full.stdout.splitlines()[:-1] == list(planned.values()), full.stdout

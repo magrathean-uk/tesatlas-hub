@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "A(z) %1$@ parancsot elfogadta a rendszer ehhez a járműhöz: %2$@";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Vissza";
-"hub.HubVehicleViews.102.1640" = "Az utastér-klíma indítása vagy leállítása.";
-"hub.HubVehicleViews.103.1642" = "A jármű bezárása vagy kinyitása.";
-"hub.HubVehicleViews.104.1643" = "Jármű felébresztése, fények felvillantása vagy a kürt megszólaltatása.";
-"hub.HubVehicleViews.106.1645" = "Egyéb parancsok";
-"hub.HubVehicleViews.128.1647" = "Járművezérlés";
 "hub.HubVehicleViews.205.1653" = "Ismeretlen";
 "hub.HubVehicleViews.28.1622" = "A tárolt telemetria aktuális, gyorsítótárazott vagy ismeretlen állapotú-e.";
-"hub.HubVehicleViews.31.1623" = "A járműparancsok akkor érhetők el, ha a Hub Fleet Telemetryn keresztül csatlakozik.";
 "hub.HubVehicleViews.376.1673" = "Nincs beállított jármű";
 "hub.HubVehicleViews.469.1683" = "A beállított járműveid.";
 "hub.HubVehicleViews.500.1685" = "Csatlakoztass egy Tesla-fiókot, és indítsd el a Hubot a járművek megjelenítéséhez.";
-"hub.HubVehicleViews.access_group" = "Hozzáférés";
 "hub.HubVehicleViews.battery_label" = "Akkumulátor";
-"hub.HubVehicleViews.climate_group" = "Klíma";
 "hub.HubVehicleViews.location_label" = "Hely";
 "hub.HubVehicleViews.state_label" = "Állapot";
 "hub.HubVehicleViews.telemetry_label" = "Telemetria";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Ez a bejelentkezés már nem folytatható. Jelentkezz be újra a Teslával.";
 
-"hub.signIn.discovery.configured" = "Beállított autók: %d";
+"hub.signIn.discovery.configured" = "Beállított autók: %1$@";
 
 "hub.signIn.reportInvalid" = "A Hub nem tudta megerősíteni a bejelentkezést. Jelentkezz be újra a Teslával.";
 

@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "گاڑی %2$@ کے لیے %1$@ کمانڈ قبول ہو گئی";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "واپس";
-"hub.HubVehicleViews.102.1640" = "کیبن کا کلائمیٹ کنٹرول شروع یا بند کریں۔";
-"hub.HubVehicleViews.103.1642" = "اپنی گاڑی کے دروازے لاک یا اَن لاک کریں۔";
-"hub.HubVehicleViews.104.1643" = "گاڑی جگائیں، لائٹس چمکائیں یا ہارن بجائیں۔";
-"hub.HubVehicleViews.106.1645" = "دیگر کمانڈز";
-"hub.HubVehicleViews.128.1647" = "گاڑی کے کنٹرولز";
 "hub.HubVehicleViews.205.1653" = "نامعلوم";
 "hub.HubVehicleViews.28.1622" = "محفوظ شدہ ٹیلی میٹری موجودہ، کیش شدہ یا نامعلوم ہے";
-"hub.HubVehicleViews.31.1623" = "جب Hub، Fleet Telemetry کے ذریعے منسلک ہو تو گاڑی کے کمانڈز دستیاب ہوتے ہیں۔";
 "hub.HubVehicleViews.376.1673" = "کوئی کنفیگر شدہ گاڑیاں نہیں";
 "hub.HubVehicleViews.469.1683" = "آپ کی کنفیگر شدہ گاڑیاں۔";
 "hub.HubVehicleViews.500.1685" = "یہاں گاڑیاں دیکھنے کے لیے Tesla اکاؤنٹ منسلک کریں اور Hub شروع کریں۔";
-"hub.HubVehicleViews.access_group" = "دروازوں کا کنٹرول";
 "hub.HubVehicleViews.battery_label" = "بیٹری";
-"hub.HubVehicleViews.climate_group" = "کلائمیٹ";
 "hub.HubVehicleViews.location_label" = "مقام";
 "hub.HubVehicleViews.state_label" = "حالت";
 "hub.HubVehicleViews.telemetry_label" = "ٹیلی میٹری";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "یہ سائن اِن اب دوبارہ شروع نہیں کیا جا سکتا۔ دوبارہ Tesla کے ساتھ سائن اِن کریں۔";
 
-"hub.signIn.discovery.configured" = "ترتیب دی گئی گاڑیاں: %d";
+"hub.signIn.discovery.configured" = "ترتیب دی گئی گاڑیاں: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub سائن اِن کی تصدیق نہیں کر سکا۔ دوبارہ Tesla کے ساتھ سائن اِن کریں۔";
 

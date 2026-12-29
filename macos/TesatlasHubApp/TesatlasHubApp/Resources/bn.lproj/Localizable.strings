@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "%1$@ কমান্ডটি %2$@ গাড়ির জন্য গৃহীত হয়েছে";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "ফিরে যান";
-"hub.HubVehicleViews.102.1640" = "কেবিনের ক্লাইমেট চালু বা বন্ধ করুন।";
-"hub.HubVehicleViews.103.1642" = "আপনার গাড়ির তালা দিন বা খুলুন।";
-"hub.HubVehicleViews.104.1643" = "গাড়ি জাগিয়ে তুলুন, বাতি ঝলকান বা হর্ন বাজান।";
-"hub.HubVehicleViews.106.1645" = "অন্যান্য কমান্ড";
-"hub.HubVehicleViews.128.1647" = "গাড়ির নিয়ন্ত্রণ";
 "hub.HubVehicleViews.205.1653" = "অজানা";
 "hub.HubVehicleViews.28.1622" = "সংরক্ষিত টেলিমেট্রি বর্তমান, ক্যাশে করা, নাকি অজানা";
-"hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry-এর মাধ্যমে সংযুক্ত হলে গাড়ির কমান্ড পাওয়া যায়।";
 "hub.HubVehicleViews.376.1673" = "কনফিগার করা কোনো গাড়ি নেই";
 "hub.HubVehicleViews.469.1683" = "আপনার কনফিগার করা গাড়িগুলো।";
 "hub.HubVehicleViews.500.1685" = "এখানে গাড়ি দেখতে Tesla অ্যাকাউন্ট সংযুক্ত করুন এবং Hub চালু করুন।";
-"hub.HubVehicleViews.access_group" = "প্রবেশ নিয়ন্ত্রণ";
 "hub.HubVehicleViews.battery_label" = "ব্যাটারি";
-"hub.HubVehicleViews.climate_group" = "ক্লাইমেট";
 "hub.HubVehicleViews.location_label" = "অবস্থান";
 "hub.HubVehicleViews.state_label" = "অবস্থা";
 "hub.HubVehicleViews.telemetry_label" = "টেলিমেট্রি";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "এই সাইন ইন আর পুনরায় চালু করা যাবে না। আবার Tesla দিয়ে সাইন ইন করুন।";
 
-"hub.signIn.discovery.configured" = "কনফিগার করা গাড়ি: %d";
+"hub.signIn.discovery.configured" = "কনফিগার করা গাড়ি: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub সাইন ইন নিশ্চিত করতে পারেনি। আবার Tesla দিয়ে সাইন ইন করুন।";
 

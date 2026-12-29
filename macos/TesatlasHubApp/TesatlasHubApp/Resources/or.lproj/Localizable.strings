@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "%2$@ ପାଇଁ %1$@ ଗ୍ରହଣ କରାଗଲା";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "ପଛକୁ";
-"hub.HubVehicleViews.102.1640" = "କ୍ୟାବିନ୍ କ୍ଲାଇମେଟ୍ ଚାଲୁ କିମ୍ବା ବନ୍ଦ କରନ୍ତୁ।";
-"hub.HubVehicleViews.103.1642" = "ଆପଣଙ୍କ ଯାନର ଦ୍ୱାର ଲକ୍ କିମ୍ବା ଅନଲକ୍ କରନ୍ତୁ।";
-"hub.HubVehicleViews.104.1643" = "ଯାନକୁ ଜାଗ୍ରତ କରନ୍ତୁ, ଲାଇଟ୍ ଝଲକାନ୍ତୁ କିମ୍ବା ହର୍ଣ୍ଣ ବଜାନ୍ତୁ।";
-"hub.HubVehicleViews.106.1645" = "ଅନ୍ୟ କମାଣ୍ଡ";
-"hub.HubVehicleViews.128.1647" = "ଯାନ ନିୟନ୍ତ୍ରଣ";
 "hub.HubVehicleViews.205.1653" = "ଅଜ୍ଞାତ";
 "hub.HubVehicleViews.28.1622" = "ସଞ୍ଚିତ ଟେଲିମେଟ୍ରି ସାମ୍ପ୍ରତିକ, କ୍ୟାଶ୍‌ରେ ଥିବା କିମ୍ବା ଅଜ୍ଞାତ କି ନାହିଁ";
-"hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry ମାଧ୍ୟମରେ ସଂଯୁକ୍ତ ହେଲେ ଯାନ କମାଣ୍ଡ ଉପଲବ୍ଧ ହୁଏ।";
 "hub.HubVehicleViews.376.1673" = "କୌଣସି ଯାନ ବିନ୍ୟାସିତ ନାହିଁ";
 "hub.HubVehicleViews.469.1683" = "ଆପଣଙ୍କ ବିନ୍ୟାସିତ ଯାନଗୁଡ଼ିକ।";
 "hub.HubVehicleViews.500.1685" = "ଏଠାରେ ଯାନ ଦେଖିବାକୁ ଏକ Tesla ଖାତା ସଂଯୋଗ କରି Hub ଆରମ୍ଭ କରନ୍ତୁ।";
-"hub.HubVehicleViews.access_group" = "ପ୍ରବେଶ";
 "hub.HubVehicleViews.battery_label" = "ବ୍ୟାଟେରୀ";
-"hub.HubVehicleViews.climate_group" = "କ୍ଲାଇମେଟ୍";
 "hub.HubVehicleViews.location_label" = "ଅବସ୍ଥାନ";
 "hub.HubVehicleViews.state_label" = "ସ୍ଥିତି";
 "hub.HubVehicleViews.telemetry_label" = "ଟେଲିମେଟ୍ରି";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "ଏହି ସାଇନ୍ ଇନ୍ ଆଉ ପୁନଃଆରମ୍ଭ କରାଯାଇପାରିବ ନାହିଁ। ପୁଣି Tesla ସହ ସାଇନ୍ ଇନ୍ କରନ୍ତୁ।";
 
-"hub.signIn.discovery.configured" = "କନ୍ଫିଗର୍ ହୋଇଥିବା ଗାଡ଼ି: %d";
+"hub.signIn.discovery.configured" = "କନ୍ଫିଗର୍ ହୋଇଥିବା ଗାଡ଼ି: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub ସାଇନ୍ ଇନ୍ ନିଶ୍ଚିତ କରିପାରିଲା ନାହିଁ। ପୁଣି Tesla ସହ ସାଇନ୍ ଇନ୍ କରନ୍ତୁ।";
 
