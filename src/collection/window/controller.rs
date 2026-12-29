@@ -354,11 +354,10 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
         }
         Ok(())
     })();
-    if let Err(error) = &written {
+    if written.is_err() {
         mark_coverage_unreconciled(dir, window.seq);
         tracing::warn!(
             seq = window.seq,
-            %error,
             "the window's handback did not reach the store's coverage; the 1.4 heads are \
              refused until it does"
         );
@@ -463,7 +462,6 @@ pub(crate) fn try_hand_back_always_on_recording(
         Ok(None) => Ok(None),
         Err(error) => {
             tracing::warn!(
-                %error,
                 "always-on recording could not be handed back; the next start that does not collect \
                  always-on retries"
             );
@@ -653,8 +651,8 @@ impl WindowController {
             });
         let login = match login {
             Ok(login) => login,
-            Err(error) => {
-                tracing::warn!(%error, "always-on collection: the stored login could not be read");
+            Err(_) => {
+                tracing::warn!("always-on collection: the stored login could not be read");
                 if starting || inner.always_on.login.is_none() {
                     inner.always_on.login_blocked = true;
                 }
@@ -754,8 +752,7 @@ impl WindowController {
                 }
             }
             Ok(None) => {}
-            Err(error) => tracing::warn!(
-                %error,
+            Err(_) => tracing::warn!(
                 "always-on collection: its start was not recorded; the next check retries it"
             ),
         }
@@ -795,7 +792,6 @@ impl WindowController {
                 inner.always_on.settled = report.settled;
                 for seal in &report.sealed {
                     tracing::info!(
-                        vehicle_id = %seal.vehicle_id,
                         since_ms = seal.since_ms,
                         until_ms = seal.until_ms,
                         "always-on collection: the drives and charges collected are sealed for the \
@@ -809,8 +805,7 @@ impl WindowController {
                     inner.always_on.delivery_noted_mono = None;
                 }
             }
-            Err(error) => tracing::warn!(
-                %error,
+            Err(_) => tracing::warn!(
                 "always-on collection: the coverage seal failed; the next check retries it"
             ),
         }
@@ -1802,7 +1797,6 @@ impl WindowController {
         tracing::info!(
             seq = grant.seq,
             until,
-            drive = drive.drive_id,
             "collection window reached its signed expiry during a drive; it stays open while \
              that drive does, until its drive grace ends"
         );

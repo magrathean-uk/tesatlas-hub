@@ -91,8 +91,8 @@ pub(super) fn require_vehicle_access(
     {
         Ok(true) => Ok(()),
         Ok(false) => Err(VehicleAccessDenied::NotFound),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot check public vehicle visibility");
+        Err(_) => {
+            tracing::error!("cannot check public vehicle visibility");
             Err(VehicleAccessDenied::Unavailable)
         }
     }

@@ -133,7 +133,7 @@ printf 'oci_version=%s\n' "$(encode "$src_oci_version")"
     static func admittedVersion(ociVersion: String?) throws -> String? {
         switch classifyVersion(ociVersion: ociVersion) {
         case let .supported(version): return version
-        case .tooOld: throw HubActionError.commandFailed(HubL10n.text("hub.SourceServerImporter.747.2589", fallback: "Guided import requires source application release 4.5.0 or later."))
+        case .tooOld: throw HubActionError.commandFailed(HubL10n.text("hub.SourceServerImporter.747.2589", fallback: "Guided import requires source application release 4.6.0 or later."))
         case .unknown: return nil
         }
     }
@@ -141,20 +141,32 @@ printf 'oci_version=%s\n' "$(encode "$src_oci_version")"
     private static func parseVersion(_ rawValue: String?) -> SourceVersionClassification {
         guard var value = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return .unknown }
+        let labelIsBounded = value.utf8.count <= 128
         if value.hasPrefix("refs/tags/") { value.removeFirst("refs/tags/".count) }
-        if value.contains("@") { return .unknown }
         if value.hasPrefix("v") { value.removeFirst() }
         let displayedVersion = value
-        let stable = !value.contains("-")
-        let core = value.split(separator: "+", maxSplits: 1).first.map(String.init) ?? value
+        let parts = value.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let core = parts.first, core.utf8.count <= 128 else { return .unknown }
         let components = core.split(separator: ".", omittingEmptySubsequences: false)
         let patchValue = components.count == 3 ? Int(components[2]) : 0
         guard (2...3).contains(components.count),
+              components.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
               let major = Int(components[0]),
               let minor = Int(components[1]),
               let patch = patchValue, major >= 0, minor >= 0, patch >= 0 else { return .unknown }
-        guard stable else { return .tooOld(displayedVersion) }
-        if major > 4 || (major == 4 && minor >= 5) {
+        let isOld = major < 4 || (major == 4 && minor < 6)
+        let invalidLabel: SourceVersionClassification = isOld ? .tooOld(String(core)) : .unknown
+        guard labelIsBounded else { return invalidLabel }
+        if parts.count == 2 {
+            let identifiers = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+            guard identifiers.allSatisfy({ identifier in
+                !identifier.isEmpty && identifier.utf8.allSatisfy { byte in
+                    (48...57).contains(byte) || (65...90).contains(byte) ||
+                        (97...122).contains(byte) || byte == 45
+                }
+            }) else { return invalidLabel }
+        }
+        if !isOld {
             return .supported(displayedVersion)
         }
         return .tooOld(displayedVersion)

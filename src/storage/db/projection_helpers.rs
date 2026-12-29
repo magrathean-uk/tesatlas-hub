@@ -459,9 +459,7 @@ fn recompute_car_efficiency(
     }
     drop(statement);
     if skipped > 0 {
-        // R7: the vehicle id and a count only.
         tracing::warn!(
-            vehicle_id = %vehicle_id,
             skipped,
             "undecodable charge rows or samples skipped by the efficiency recomputation"
         );

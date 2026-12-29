@@ -7,16 +7,28 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Toolchain and dependencies
 
+- The full gate now counts each Rust test once when a test runs itself again
+  in a child process. The checks and their exit codes stay the same.
+- Release builds call the sign-in storage check directly. This clears a
+  Clippy warning and keeps the same clean-up after a failed write.
 - The Hub builds with Rust 1.101.0. The minimum Rust version is still 1.98.1.
   The Docker builder stays on Rust 1.100.1 until its official image has 1.101.
 - The Home Assistant integration is now tested against Home Assistant 2026.12.3
   with the official `pytest-homeassistant` plugin, and its Compose example pins
   that version. The minimum version is still 2026.8.3 and is still tested.
+- The source manifest test now compares different file modes even when new
+  files are private by default.
+  The local checks use separate environments so the two versions load their
+  own pytest plugins.
 - The Hub uses one cryptography library for TLS and its certificates, `aws-lc-rs`.
   `ring` is no longer built in. Existing keys and certificates stay valid.
 - The TypeScript client has no runtime dependencies any more.
+- The Linux recording reserve now builds as its own module. Its size and the
+  rules for releasing disk space are unchanged.
 - SQLite stays at 3.54.0 and `rusqlite` at 0.41.0. The published contract for
   prepared map packs admits no newer SQLite writer.
+- The repository name check now waits for a match before aligning normalised
+  Unicode text with the original. It still searches both raw and decoded text.
 
 ### Mac app tests
 
@@ -25,14 +37,39 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   strings, so they pass on a Mac set to British English. The app is unchanged.
 - The tests now build in Swift language mode 6, as the app does, so the compiler
   checks them for data races too.
+- The Mac app now passes the selected view to accessibility announcements and
+  decodes system buffers up to the first zero byte. A test captures the alert
+  instead of closing a modal window from a background thread.
+
+### Packaging
+
+- `scripts/build-deb.sh` now stops when it is interrupted. Before, a signal at
+  the wrong moment could still give a package that had the service unit but no
+  Hub program. A package already at the output path now stays as it was until
+  the new one is complete.
+
+### Mac app text
+
+- In Bengali, Catalan, Croatian and Hindi, 314 of the app's texts no longer start
+  with a row number and a bar, such as `77|` on the history heading at first run.
+  The translations themselves are unchanged.
+- The Mac tests check that every language shows the required recorder
+  version in all eight setup messages.
 
 ### Data, sign-in and service
 
+- The Fleet setup guide now explains when Linux can start polling, how
+  always-on collection works and which details the status command shows.
+- The service now reports recording decisions, route requests, repairs and sync
+  failures without including the car’s identifier or the address of the request.
+  Timings, counts and the reasons for refusals remain available.
 - With the legacy sign-in, the running collector now logs
   `legacy car list accepted` at `INFO` for the first car list that it accepts,
   and again for the first one after the stored sign-in changes. The
   [runbook](../operations/runbook.md#accepted-car-lists-with-the-legacy-sign-in)
   says how to read these lines.
+- When the Hub cannot open or verify a new history pack before publication,
+  it now tries to remove the unused file. Packs already in use stay in place.
 - After a restore from a backup taken during a collection window, a temporary
   write failure at start no longer leaves the restored drive or charge open
   until a restart or an import. The Hub tries again while no window is open and
@@ -200,6 +237,10 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - `control export-gpx` now reads the stored routes of imported drives. It no
   longer prints an empty track with exit status 0 for a drive whose positions
   it does not hold: it exits 1 when the database does not hold the whole track.
+- After an ordinary migration, which saves no refresh checkpoint, the positions
+  of an imported drive that the Hub does not hold now answer
+  `503 service_unavailable`, as the [API guide](../guides/api.md) says. They were
+  a successful empty page, which looked like a drive without a track.
 - The debug log of the live stream no longer shows the car's stream number when the
   server repeats it inside an error word.
 - At the charge limit a plugged-in car can alternate between charging at
@@ -346,7 +387,7 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   `status` says when an upgrade is unfinished.
 - A missing or damaged pack of a car's current history no longer stops later imports
   and hand-backs. The next one restores the file or publishes the history again, and
-  the log names the file.
+  the log reports the damage and the repair action without naming the pack.
 - Encrypted backups carry only the packs that the catalogue references. A leftover
   file in the pack folder no longer enters a backup or stops one: the report counts
   it in `unreferencedPacks`, and `repair` removes it.
@@ -415,11 +456,16 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   again.
 - `scripts/build-deb.sh --output-dir` names a Debian package after its full version, so
   a new build no longer replaces the package kept for a rollback.
+- Users without root access can now read the dependency notices in Debian
+  packages even when the builder used a restrictive umask such as `077`.
 - Docker: the image takes its public CA roots from a current, separately pinned Debian
   image. Rebuild it to get them; they no longer include emSign ECC Root CA - G3.
 
 ### Collection
 
+- The two-step collector now reports every position it saved, including
+  positions kept separately when a drive was too short. The stored history
+  is unchanged.
 - Fleet polling no longer counts the list of your cars as charged. Tesla's vehicle
   endpoints page, read on 2026-12-25, does not charge it; vehicle data reads are still
   charged. State checks now default to every 30 s (was 600 s) and the list to every
@@ -476,10 +522,47 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Imports and history
 
+- `source-check` now prints its JSON report on its own. If you enable logging
+  with `RUST_LOG`, the messages go to standard error.
+- Logs for the recorder check, import progress and handback now report counts,
+  timings and outcomes without naming the car or its capture files. The selected
+  car remains in the requested JSON report.
+- The recorder check now notices edits to car or global settings without
+  waiting for the next full history check.
+- When a drive ends at a position shared with a charge, the Hub rebuilds
+  the history if the live update cannot include that position. The open
+  charge stays out of the published history.
+- Mac setup recognises a stable recorder version with a hyphen in the build
+  label, such as `4.6.0+build-12`. The database checks still apply.
+- History import and Mac setup now require the [recorder 4.6.0
+  schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
+  The Hub can still verify history it published from earlier supported releases.
+  The new battery capacity setting participates in refresh checks and stays
+  out of the existing schema 2.2 packs.
+- When a recorder check needs confirmation, the command line now asks for
+  consent to use the schema as evidence. The recorder release stays unknown.
+- A repeated import with no open sessions now leaves the stored session and
+  history revision alone when the source has made no progress. A later
+  source watermark still advances the history.
+- After a recording window, the Hub releases the temporary compressed copy of the
+  history as soon as the working copy has been verified. The original stays available
+  for a retry.
+- When a later space check stops a history import, `migrate` now reports
+  `insufficient_free_space` and keeps the byte counts. If history has already
+  been saved, the message still says which publication needs to finish.
+- Background refreshes and rebuilds now report `insufficient_free_space`
+  when the updates writer refuses to prepare or publish a pack for lack of room.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.
 - A repeated import of an unchanged history keeps the packs that phones already hold.
+- During a bounded refresh, the Hub now discards each temporary full history
+  pack after checking it. It still verifies every fragment and counts the
+  same rows. A full history import can also discard these temporary packs
+  when a published update from the Hub means the original base must be kept.
+  It does the same while checking whether nearly full sync history needs
+  to be folded. It still builds the complete candidate when a replacement
+  base is possible.
 - Packs that a new head displaces, and small expired ones, are removed earlier. A pack
   that a head, a download, a backup or a phone within its retention needs always stays.
 - An impossible reading of the recorder no longer stops an import. The reading is left
@@ -500,13 +583,21 @@ With the direct owner sign-in and always-on recording on Linux:
   history. A finished drive or charge is still published straight away.
 - The log says when a history source goes away and comes back, then once an hour, and
   no longer names its account, server, database or car.
-- The catalogue no longer keeps a second copy of every recorded row: a storage reclaim
-  removes the published journal rows that nothing reads again.
+- Storage cleanup removes published journal rows that nothing reads again. It now
+  takes turns between cars and continues from the last committed batch. A long
+  run of protected drives or charges could previously block every later row.
+  Restarting the Hub starts the scan again. The same protection rules apply.
 - A check for broken drives that finds gaps but may not repair them says so, instead of
   reporting that nothing needed repair. Drives in the imported base history cannot be
   repaired yet.
 - `status` counts the rows that a history refresh left out because a figure is missing,
   in `historyFreshness.rowsLeftOut`.
+- An imported drive with more than 500,000 positions no longer keeps older drives
+  without their positions. The Hub leaves such a drive for last and reads it again
+  later, in case the source was corrected. Until then its positions still answer
+  `503 service_unavailable`.
+- When the Hub retries a smaller group of routes, it now counts the positions
+  already read from the discarded batch towards that refresh's budget.
 
 ### Backups
 
@@ -523,6 +614,13 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Mac app
 
+- The Mac app no longer builds hidden buttons and labels each time it creates
+  a vehicle card. The card still shows the same information and selector.
+- When a toolbar section has focus, the left and right arrow keys move between
+  sections. The app tells VoiceOver which tab is selected. Tooltips and spoken
+  help keep their translated wording after a refresh.
+- The Mac app now records a history import that stops for lack of free space
+  as `disk_space` when the Hub reports the reason before the disk is full.
 - Appearance offers System, Light and Dark. Logs open at the newest service entries and
   can be searched, the Activity and Settings pages scroll, and diagnostics counts only
   real checks.
@@ -530,13 +628,23 @@ With the direct owner sign-in and always-on recording on Linux:
   configuration before the app saves it. The app and its service are signed with the
   hardened runtime, which keeps other programs' code out of the service that reads the
   backup password.
+- After sign-in, the app shows the number of configured cars in the selected
+  language and formats the number for the current region.
 - The app no longer contains the Fleet command proxy and the telemetry receiver, which
   the Hub could not start. Building it no longer needs a Go toolchain.
+- The Mac app builds without the warning about a redundant service file check.
+- If a later version stored a history refresh result that this Hub does not know,
+  Overview keeps the four history dates and shows a warning. It hid the dates before
+  and could show that all was well.
 - In British English, the app now announces that the Hub has started, stopped or
   restarted, not that it is about to. In British, Australian and Indian English, the
   privacy notes say that only known credentials, identifiers and sensitive values are
   redacted, and the vehicle controls message names the Tesla Fleet API, as the English
   text does.
+- When the app moves a Hub from its earlier name and the running service takes more than
+  five minutes to stop, Try Again now starts the Hub under its new name. Before, a stop
+  that finished after the wait could leave the Hub off with no message. A service that you
+  stopped with Stop Hub in the meantime stays stopped.
 
 ### API, clients and Docker
 

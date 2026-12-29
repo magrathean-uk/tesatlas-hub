@@ -155,6 +155,8 @@ class CandidateSourceManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(CandidateManifestError, "size"):
                 load_candidate_paths(root, manifest)
 
+            # With a 077 umask the file would already match the 0600 in the manifest.
+            source.chmod(0o400)
             manifest = self.write_manifest(root, ["source.rs"])
             value = json.loads(manifest.read_text())
             value["files"][0]["mode"] = "0600"

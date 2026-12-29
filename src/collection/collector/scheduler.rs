@@ -1194,10 +1194,9 @@ fn rate_limit_retry_after_seconds(error: &CollectorError) -> Option<u64> {
 }
 
 /// One transition of the decision log (C3 R9, R10): exactly one INFO event of
-/// target `collector.decision` with the car's Hub id (never a Tesla id, VIN or
-/// name), the states and the reason, the time to the car's next action when it
-/// has one, and whether a gated read caused it (R36 passes `true`). The
-/// event never carries a VIN, a Tesla id, a display name, a coordinate, a token,
+/// target `collector.decision` with the states, reason, time to the next action
+/// when there is one, and whether a gated read caused it (R36 passes `true`). The
+/// event never carries a Hub id, VIN, Tesla id, display name, coordinate, token,
 /// a URL or a response body (R9).
 fn log_vehicle_transition(
     vehicle: &ScheduledVehicle,
@@ -1218,15 +1217,11 @@ fn log_vehicle_transition_gated(
     now: Instant,
     gated: bool,
 ) {
-    let hub_id = vehicle
-        .hub_id
-        .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
     let next_in_ms = vehicle.next_due(false).map(|due| {
         u64::try_from(due.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
     });
     tracing::info!(
         target: "collector.decision",
-        vehicle = %hub_id,
         from,
         to,
         reason,
@@ -1261,9 +1256,6 @@ fn http_status_of(error: &CollectorError) -> Option<u16> {
 /// the repeats log at DEBUG, so a lasting fault emits one event, not one per
 /// poll.
 fn log_read_failure(vehicle: &ScheduledVehicle, http_status: Option<u16>, now: Instant) {
-    let hub_id = vehicle
-        .hub_id
-        .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
     let class = format!("{:?}", vehicle.last_error.unwrap_or(ErrorClass::Transient));
     let next_in_ms = vehicle.next_read_due.map(|due| {
         u64::try_from(due.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
@@ -1271,7 +1263,6 @@ fn log_read_failure(vehicle: &ScheduledVehicle, http_status: Option<u16>, now: I
     if vehicle.consecutive_failures == 1 {
         tracing::info!(
             target: "collector.decision",
-            vehicle = %hub_id,
             from = vehicle.phase.code(),
             to = vehicle.phase.code(),
             reason = "rest_failure",
@@ -1284,7 +1275,6 @@ fn log_read_failure(vehicle: &ScheduledVehicle, http_status: Option<u16>, now: I
     } else {
         tracing::debug!(
             target: "collector.decision",
-            vehicle = %hub_id,
             reason = "rest_failure",
             failures = vehicle.consecutive_failures,
             class = %class,

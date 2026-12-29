@@ -469,11 +469,11 @@ fn read_sample(store: &HubStore, vehicle_id: Uuid, reader: &Mutex<SamplerReader>
     })();
     match result {
         Ok(sampled) => Some(sampled),
-        Err(error) => {
+        Err(_) => {
             // A connection that failed is not trusted again.
             reader.connection = None;
             reader.data_version = None;
-            tracing::debug!(%error, %vehicle_id, "live wait cannot sample the catalogue");
+            tracing::debug!("live wait cannot sample the catalogue");
             None
         }
     }
@@ -607,8 +607,8 @@ impl WaitAuthorization {
         let device = match self.store.authenticate_device(&self.bearer) {
             Ok(Some(device)) => device,
             Ok(None) => return Recheck::Unauthorized,
-            Err(error) => {
-                tracing::warn!(%error, "cannot check the bearer of an open wait");
+            Err(_) => {
+                tracing::warn!("cannot check the bearer of an open wait");
                 return Recheck::Unavailable;
             }
         };
@@ -619,8 +619,8 @@ impl WaitAuthorization {
         ) {
             Ok(true) => Recheck::Allowed,
             Ok(false) => Recheck::NotGranted,
-            Err(error) => {
-                tracing::warn!(%error, "cannot check the vehicle grant of an open wait");
+            Err(_) => {
+                tracing::warn!("cannot check the vehicle grant of an open wait");
                 Recheck::Unavailable
             }
         }
