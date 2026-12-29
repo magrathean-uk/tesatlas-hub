@@ -68,8 +68,10 @@ async fn start_first_stream(
         return Ok(true);
     }
     run.batch.waiting = pump.waiting_cars(run.scheduler);
+    let unsent = run.scheduler.pending_wake_reads();
     let now = run.scheduler.clock.mono_now();
     if matches!(run.commit_now(now).await?, TickOutcome::Failed) {
+        run.scheduler.forget_unsent_wake_reads(&unsent);
         return Ok(false);
     }
     // The commit can wait for the publication gate: look at the car again.

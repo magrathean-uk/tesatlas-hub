@@ -772,9 +772,11 @@ async fn a_busy_writer_outlasting_the_retry_budget_keeps_the_accepted_head_and_t
     bed.runtime.held_frame.as_mut().unwrap().busy.as_mut().unwrap().remaining = 7;
     let mut pending = StreamDrainResult::default();
     let mut budget = DrainBudget::new(Instant::now());
+    let spare = stream_with_producer(0).0.remove(0);
+    let mut streams = vec![std::mem::replace(&mut bed.runtime, spare)];
     StreamPump {
         store: &bed.store,
-        streams: std::slice::from_mut(&mut bed.runtime),
+        streams: &mut streams,
         projection_car_ids: &mut bed.cache,
         pending: &mut pending,
         budget: &mut budget,
@@ -782,6 +784,7 @@ async fn a_busy_writer_outlasting_the_retry_budget_keeps_the_accepted_head_and_t
     .drain_before_reply(&mut bed.core.scheduler, car)
     .await
     .expect("a busy writer is no fault of the reply");
+    bed.runtime = streams.remove(0);
     assert_eq!(bed.runtime.busy_retry().unwrap().remaining, 7);
     assert_eq!(bed.runtime.events.len(), 1);
     bed.runtime.held_frame.as_mut().unwrap().busy.as_mut().unwrap().remaining = 1;

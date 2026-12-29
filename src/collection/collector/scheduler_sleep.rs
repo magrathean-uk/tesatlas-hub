@@ -827,6 +827,25 @@ impl VehicleScheduler {
         short
     }
 
+    /// The cars whose wake read is planned and has no reply yet.
+    fn pending_wake_reads(&self) -> Vec<VehicleId> {
+        self.vehicles
+            .iter()
+            .filter(|(_, vehicle)| vehicle.in_flight && vehicle.wake_read_pending)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The wake reads of `ids` were never sent, so they do not count towards the limit
+    /// of R35: the car's next wake still asks for its read.
+    fn forget_unsent_wake_reads(&mut self, ids: &[VehicleId]) {
+        for id in ids {
+            if let Some(vehicle) = self.vehicles.get_mut(id) {
+                vehicle.last_wake_read = None;
+            }
+        }
+    }
+
     /// Whether a stream started inside the tick took its one short delay.
     fn take_short_start_in_tick(&mut self) -> bool {
         std::mem::take(&mut self.short_start_in_tick)

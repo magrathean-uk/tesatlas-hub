@@ -10,7 +10,7 @@ fn driving_fields() -> Value {
     fields
 }
 
-/// Three cars asleep since `t0` that a list has just named online; cars 1 and 2 are due.
+/// Two cars asleep since `t0` that a list has just named online: both are due.
 struct WakeBed {
     pump: PumpBed,
     auth: CollectionAuth,
@@ -41,6 +41,7 @@ impl WakeBed {
         }));
         let mut pump = PumpBed::new();
         pump.scheduler.continuous_recording = true;
+        pump.scheduler.vehicles.clear();
         let list = |state: &str| [1, 2].map(|id| core_vehicle(id, state)).to_vec();
         pump.scheduler.accept_discovery(list("asleep"), pump.t0);
         for id in [1, 2] {
@@ -291,6 +292,8 @@ struct FirstStreamWire {
     lists: Arc<AtomicUsize>,
     second_reads: Arc<AtomicUsize>,
     second_replies: Arc<AtomicUsize>,
+    /// The vehicle time of every driving reply: the later stream frames stay newer.
+    drive_time: Arc<std::sync::OnceLock<i64>>,
     /// Frame values for car 1, sent in order once it is subscribed.
     frames: Arc<Mutex<std::collections::VecDeque<String>>>,
     subscribed: Arc<AtomicUsize>,
@@ -313,9 +316,10 @@ async fn first_stream_read(
     axum::extract::Path(id): axum::extract::Path<u64>,
 ) -> axum::response::Response {
     let mut fields = parked_fields();
-    let now = current_epoch_millis().expect("clock");
+    let mut at = current_epoch_millis().expect("clock");
     if id == 1 {
         fields = driving_fields();
+        at = *wire.drive_time.get_or_init(|| at);
     } else {
         wire.second_reads.fetch_add(1, Ordering::SeqCst);
         while wire.hold_second.load(Ordering::SeqCst) {
@@ -323,7 +327,7 @@ async fn first_stream_read(
         }
         wire.second_replies.fetch_add(1, Ordering::SeqCst);
     }
-    fields["drive_state"]["timestamp"] = json!(now);
+    fields["drive_state"]["timestamp"] = json!(at);
     (StatusCode::OK, json!({"response": fields}).to_string()).into_response()
 }
 
@@ -371,11 +375,16 @@ async fn first_stream_until(label: &str, mut condition: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("{label}"));
 }
 
-/// The stored stream positions of car 1 at or after `from_ms`, by time.
+/// The positions of car 1's open drive at or after `from_ms`, by time. Only its stream
+/// has a place: the replies carry none.
 fn first_stream_positions(store: &HubStore, from_ms: i64) -> Vec<i64> {
     let connection = store.open().expect("connection");
     let mut statement = connection
-        .prepare("SELECT observed_at_ms FROM materialised_positions WHERE observed_at_ms >= ?1 ORDER BY observed_at_ms")
+        .prepare(
+            "SELECT CAST(json_extract(row_json, '$.date_ms') AS INTEGER) AS at_ms
+               FROM lifecycle_open_rows
+              WHERE source_table = 'positions' AND at_ms >= ?1 ORDER BY at_ms",
+        )
         .expect("positions");
     let times = statement
         .query_map([from_ms], |row| row.get(0))
@@ -439,34 +448,45 @@ async fn the_owner_loop_stores_a_driving_stream_while_another_cars_read_is_held(
     started.await.expect("the loop is ready");
     first_stream_until("both cars are seen asleep", || seam.tick_checkpoints().len() >= 2).await;
 
-    // Frames are 100 ms apart in the car's time. The first ends the wait for the stream.
-    let from = current_epoch_millis().expect("clock") - 5_000;
-    let at = |step: i64| from + step * 100;
-    let send = |step: i64| {
-        let value = format!("{},30,12345.6,80,25,,51.5,-0.12,15,D,241.25,230.5,180", at(step));
+    wire.awake.store(true, Ordering::SeqCst);
+    first_stream_until("the driving reply", || wire.drive_time.get().is_some()).await;
+    let from = current_epoch_millis().expect("clock") + 1;
+    let send = |at_ms: i64| {
+        let value = format!("{at_ms},30,12345.6,80,25,,51.5,-0.12,15,D,241.25,230.5,180");
         wire.frames.lock().unwrap().push_back(value);
     };
-    send(0);
-    wire.awake.store(true, Ordering::SeqCst);
+    let mut scheduled = Vec::new();
+    // Each new value is at least 100 ms after the one before it.
+    let mut next = async || {
+        sleep(Duration::from_millis(110)).await;
+        scheduled.push(current_epoch_millis().expect("clock"));
+        *scheduled.last().unwrap()
+    };
+    // The first value ends the wait for the stream.
+    send(next().await);
     first_stream_until("the second read is pending", || wire.second_reads.load(Ordering::SeqCst) == 1).await;
     // While the second car's reply is held on the credential: two values, one repeated.
-    for step in [1, 2, 2] {
-        send(step);
-    }
+    send(next().await);
+    let repeated = next().await;
+    send(repeated);
+    send(repeated);
     first_stream_until("the values are stored behind the held read", || {
-        first_stream_positions(&store, from).iter().filter(|time| **time <= at(2)).count() == 3
+        first_stream_positions(&store, from).contains(&repeated)
     })
     .await;
+    assert_eq!(first_stream_positions(&store, from).len(), 3);
     assert_eq!(wire.second_replies.load(Ordering::SeqCst), 0, "the second reply is still held");
     assert_eq!(wire.subscribed.load(Ordering::SeqCst), 1);
 
     wire.hold_second.store(false, Ordering::SeqCst);
     first_stream_until("the second reply", || wire.second_replies.load(Ordering::SeqCst) >= 1).await;
-    for step in 3..=5 {
-        send(step);
+    let mut last = 0;
+    for _ in 0..3 {
+        last = next().await;
+        send(last);
     }
     first_stream_until("the later values are stored", || {
-        first_stream_positions(&store, from).contains(&at(5))
+        first_stream_positions(&store, from).contains(&last)
     })
     .await;
     shutdown.send(()).expect("stop");
@@ -477,10 +497,6 @@ async fn the_owner_loop_stores_a_driving_stream_while_another_cars_read_is_held(
     // Every scheduled value is there once after a restart, and none twice.
     drop(store);
     let reopened = HubStore::initialize(temporary.path()).expect("reopen");
-    let scheduled: Vec<i64> = (0..=5).map(at).collect();
-    let stored = first_stream_positions(&reopened, from);
-    assert_eq!(
-        stored.iter().copied().filter(|time| *time <= at(5)).collect::<Vec<_>>(),
-        scheduled
-    );
+    assert_eq!(scheduled.len(), 6);
+    assert_eq!(first_stream_positions(&reopened, from), scheduled);
 }

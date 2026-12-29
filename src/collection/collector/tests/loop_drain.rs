@@ -2189,7 +2189,7 @@ async fn a_backlogged_stream_gives_ready_owner_work_a_turn_after_one_drain() {
     first_read_parked(&mut core);
     let ended = Arc::new(AtomicBool::new(false));
     let (stream, events) = hung_stream_runtime(1, &ended);
-    let mut streams = [stream];
+    let mut streams = vec![stream];
     let sample_ms = current_epoch_millis().expect("clock") - 60_000;
     events.try_send(drain_stream_frame(sample_ms, 0)).expect("buffered telemetry");
     for _ in 1..K_STREAM_EVENT_CAPACITY {
