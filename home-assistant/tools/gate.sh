@@ -31,9 +31,9 @@ if got != want:
 PY
 }
 
-step uv run --locked pytest
-step uv run --locked --no-default-groups --group floor pytest
-step uv run --locked ruff check .
+step uv run --isolated --locked pytest
+step uv run --isolated --locked --no-default-groups --group floor pytest
+step uv run --isolated --locked ruff check .
 echo "gate: compatibility/hub.json profile hash"
 [ "$dry" -eq 1 ] || compat_check
 echo "gate: ok"

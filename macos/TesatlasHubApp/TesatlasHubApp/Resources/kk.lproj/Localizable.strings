@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "%1$@ пәрмені %2$@ үшін қабылданды";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Артқа";
-"hub.HubVehicleViews.102.1640" = "Салон климатын қосыңыз немесе өшіріңіз.";
-"hub.HubVehicleViews.103.1642" = "Көлігіңізді құлыптаңыз немесе құлпын ашыңыз.";
-"hub.HubVehicleViews.104.1643" = "Көлікті оятыңыз, шамдарын жыпылықтатыңыз немесе сигнал беріңіз.";
-"hub.HubVehicleViews.106.1645" = "Басқа пәрмендер";
-"hub.HubVehicleViews.128.1647" = "Көлікті басқару пәрмендері";
 "hub.HubVehicleViews.205.1653" = "Белгісіз";
 "hub.HubVehicleViews.28.1622" = "Сақталған телеметрияның жаңартылғанын, кэштелгенін немесе белгісіз екенін көрсетеді";
-"hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry арқылы қосылғанда көлік пәрмендері қолжетімді болады.";
 "hub.HubVehicleViews.376.1673" = "Бапталған көлік жоқ";
 "hub.HubVehicleViews.469.1683" = "Бапталған көліктеріңіз.";
 "hub.HubVehicleViews.500.1685" = "Көліктерді осы жерден көру үшін Tesla тіркелгісін қосып, Hub-ті іске қосыңыз.";
-"hub.HubVehicleViews.access_group" = "Есіктерді басқару";
 "hub.HubVehicleViews.battery_label" = "Батарея";
-"hub.HubVehicleViews.climate_group" = "Климат";
 "hub.HubVehicleViews.location_label" = "Орналасқан жері";
 "hub.HubVehicleViews.state_label" = "Күй";
 "hub.HubVehicleViews.telemetry_label" = "Телеметрия";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Бұл кіруді енді жалғастыру мүмкін емес. Tesla арқылы қайта кіріңіз.";
 
-"hub.signIn.discovery.configured" = "Бапталған көліктер: %d";
+"hub.signIn.discovery.configured" = "Бапталған көліктер: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub кіруді растай алмады. Tesla арқылы қайта кіріңіз.";
 

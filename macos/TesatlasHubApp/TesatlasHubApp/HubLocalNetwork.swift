@@ -51,7 +51,8 @@ enum HubLocalNetwork {
             var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count),
                               nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            found.append(Interface(name: String(cString: name), address: String(cString: text)))
+            let host = String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            found.append(Interface(name: String(cString: name), address: host))
         }
         return found
     }

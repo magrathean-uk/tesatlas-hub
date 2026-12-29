@@ -105,6 +105,44 @@ final class HubPresentationStateTests: XCTestCase {
         XCTAssertEqual(normal.action, .none)
     }
 
+    /// The service reads an outcome that a later build stored as `unknown`. The dates beside it stay valid.
+    func testUnknownRefreshOutcomeKeepsTheDatesAndWarns() throws {
+        func report(outcome: String = "unknown", stale: Bool = false, importing: Bool = false) -> [String: Any] {
+            ["outcome": outcome, "stale": stale, "importing": importing, "lastSourceObservationMs": 5,
+             "lastSuccessMs": 7, "latestDriveEndMs": 3, "latestChargeEndMs": 4]
+        }
+        for (stale, importing) in [(false, false), (true, false), (false, true), (true, true)] {
+            let payload = report(stale: stale, importing: importing)
+            let history = try XCTUnwrap(HubHistoryFreshness.parse(payload))
+            XCTAssertEqual(history.lastSourceObservationMs, 5)
+            XCTAssertEqual(history.lastSuccessMs, 7)
+            XCTAssertEqual(history.latestDriveEndMs, 3)
+            XCTAssertEqual(history.latestChargeEndMs, 4)
+            // Fresh: status unavailable. Stale and importing: the same words as for a known outcome.
+            let known = try XCTUnwrap(HubHistoryFreshness.parse(report(outcome: "current", stale: stale, importing: importing)))
+            let expected = stale || importing ? known.subtitle
+                : HubL10n.text("hub.overview.statusUnavailable", fallback: "Status unavailable")
+            XCTAssertEqual(history.subtitle, expected)
+
+            let running = HubOverviewStatus.make(for: overviewSnapshot(history: payload))
+            XCTAssertEqual(running.tone, .warning)
+            XCTAssertEqual(running.symbol, "exclamationmark.triangle")
+            XCTAssertEqual(running.subtitle, expected)
+            XCTAssertEqual(running.action, .none)
+            let stopped = HubOverviewStatus.make(for: overviewSnapshot(health: .stopped, history: payload))
+            XCTAssertEqual(stopped, HubOverviewStatus.make(for: overviewSnapshot(health: .stopped)))
+            XCTAssertEqual(stopped.action, .start)
+        }
+        // Without dates it is still not reported as an empty history.
+        let undated = HubHistoryFreshness.parse(["outcome": "unknown", "stale": false, "importing": false])
+        XCTAssertEqual(undated?.subtitle, HubL10n.text("hub.overview.statusUnavailable", fallback: "Status unavailable"))
+        // Only the documented fallback is accepted; a malformed report stays invalid.
+        XCTAssertNil(HubHistoryFreshness.parse(report(outcome: "some_future_outcome")))
+        var malformed = report()
+        malformed["lastSuccessMs"] = "7"
+        XCTAssertNil(HubHistoryFreshness.parse(malformed))
+    }
+
     func testOverviewLayoutUsesTwoBoundedColumnsOnlyWhenThereIsRoom() {
         XCTAssertEqual(HubOverviewLayout.make(forWidth: 820), .singleColumn)
         XCTAssertEqual(HubOverviewLayout.make(forWidth: 960), .singleColumn)

@@ -43,6 +43,11 @@ The other relevant codes are `v4_6_version_unconfirmed` and
 `v4_6_schema_acknowledgement_required`. Only the current reviewed set is
 admitted for new reads.
 
+The command-line `source-check` reads history only, even on a Hub that can
+record. Its `versionAcknowledged` field records whether the user accepted
+schema evidence. Its `applicationVersionStatus` stays `unknown` because
+the database cannot identify the running application release.
+
 Mac setup also checks that `schemaSetLabel` is `0861c6d541fd`, the first twelve
 hexadecimal digits of the migration set digest. This keeps the setup report
 consistent with the Hub. The reader still checks the full set at import.

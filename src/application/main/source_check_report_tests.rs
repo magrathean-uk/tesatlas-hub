@@ -94,6 +94,37 @@ fn source_check_reports_neutral_keys_and_schema_recognised() {
 }
 
 #[test]
+fn source_check_acknowledgement_reports_are_consistent_in_both_modes() {
+    let snapshot = synthetic_source_check_snapshot();
+    let reference = source_check_success_report(42, &snapshot, false, false);
+    for (history_only, accept, status, reason, version_status) in [
+        (false, false, "confirmation_required", "v4_6_version_unconfirmed", "unknown"),
+        (false, true, "compatible", "v4_6_compatible_schema", "operator-acknowledged"),
+        (true, false, "confirmation_required", "v4_6_schema_acknowledgement_required", "unknown"),
+        (true, true, "compatible", "v4_6_compatible_schema", "unknown"),
+    ] {
+        let report = source_check_success_report(42, &snapshot, history_only, accept);
+        assert_eq!(report.as_object().unwrap().keys().collect::<Vec<_>>(),
+            reference.as_object().unwrap().keys().collect::<Vec<_>>());
+        assert_eq!(report["status"], status);
+        assert_eq!(report["reasonCode"], reason);
+        assert_eq!(report["applicationVersionStatus"], version_status);
+        assert_eq!(report["versionAcknowledged"], accept);
+        assert_eq!(report["versionEvidence"], "database_schema_only");
+        assert_eq!(report["schemaEvidence"], "v4_6_compatible_schema");
+        assert_eq!(report["sourceSchemaRecognised"], true);
+    }
+}
+
+#[test]
+fn source_check_confirmation_error_matches_the_mode() {
+    assert_eq!(source_check_confirmation_error(true),
+        "schema-only history acknowledgement required; see JSON report");
+    assert_eq!(source_check_confirmation_error(false),
+        "source application version confirmation required; see JSON report");
+}
+
+#[test]
 fn source_check_not_recognised_report_is_false_without_label() {
     let (_, _, observed, guidance) =
         source_check_failure_details(&SourceDbReaderError::MissingMigrationVersion);
