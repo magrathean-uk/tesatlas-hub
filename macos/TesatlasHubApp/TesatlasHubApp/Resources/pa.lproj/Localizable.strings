@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "%2$@ ਲਈ %1$@ ਕਮਾਂਡ ਸਵੀਕਾਰ ਕੀਤੀ ਗਈ";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "ਪਿੱਛੇ";
-"hub.HubVehicleViews.102.1640" = "ਕੈਬਿਨ ਦਾ ਜਲਵਾਯੂ ਨਿਯੰਤਰਣ ਚਾਲੂ ਜਾਂ ਬੰਦ ਕਰੋ।";
-"hub.HubVehicleViews.103.1642" = "ਆਪਣੇ ਵਾਹਨ ਦੇ ਦਰਵਾਜ਼ੇ ਲੌਕ ਜਾਂ ਅਨਲੌਕ ਕਰੋ।";
-"hub.HubVehicleViews.104.1643" = "ਵਾਹਨ ਜਗਾਓ, ਲਾਈਟਾਂ ਫਲੈਸ਼ ਕਰੋ ਜਾਂ ਹਾਰਨ ਵਜਾਓ।";
-"hub.HubVehicleViews.106.1645" = "ਹੋਰ ਕਮਾਂਡਾਂ";
-"hub.HubVehicleViews.128.1647" = "ਵਾਹਨ ਨਿਯੰਤਰਣ";
 "hub.HubVehicleViews.205.1653" = "ਅਣਜਾਣ";
 "hub.HubVehicleViews.28.1622" = "ਇਹ ਦੱਸਦਾ ਹੈ ਕਿ ਸੰਭਾਲਿਆ ਟੈਲੀਮੈਟਰੀ ਡਾਟਾ ਮੌਜੂਦਾ, ਕੈਸ਼ ਕੀਤਾ ਜਾਂ ਅਣਜਾਣ ਹੈ।";
-"hub.HubVehicleViews.31.1623" = "Hub, Fleet Telemetry ਰਾਹੀਂ ਕਨੈਕਟ ਹੋਣ ’ਤੇ ਵਾਹਨ ਕਮਾਂਡਾਂ ਉਪਲਬਧ ਹੁੰਦੀਆਂ ਹਨ।";
 "hub.HubVehicleViews.376.1673" = "ਕੋਈ ਸੰਰਚਿਤ ਵਾਹਨ ਨਹੀਂ";
 "hub.HubVehicleViews.469.1683" = "ਤੁਹਾਡੇ ਵੱਲੋਂ ਸੰਰਚਿਤ ਵਾਹਨ।";
 "hub.HubVehicleViews.500.1685" = "ਵਾਹਨ ਦੇਖਣ ਲਈ Tesla ਖਾਤਾ ਕਨੈਕਟ ਕਰੋ ਅਤੇ Hub ਸ਼ੁਰੂ ਕਰੋ।";
-"hub.HubVehicleViews.access_group" = "ਪਹੁੰਚ";
 "hub.HubVehicleViews.battery_label" = "ਬੈਟਰੀ";
-"hub.HubVehicleViews.climate_group" = "ਜਲਵਾਯੂ ਨਿਯੰਤਰਣ";
 "hub.HubVehicleViews.location_label" = "ਟਿਕਾਣਾ";
 "hub.HubVehicleViews.state_label" = "ਸਥਿਤੀ";
 "hub.HubVehicleViews.telemetry_label" = "ਟੈਲੀਮੈਟਰੀ";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "ਇਹ ਸਾਈਨ ਇਨ ਹੁਣ ਮੁੜ ਸ਼ੁਰੂ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਦਾ। ਦੁਬਾਰਾ Tesla ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।";
 
-"hub.signIn.discovery.configured" = "ਸੰਰਚਿਤ ਕਾਰਾਂ: %d";
+"hub.signIn.discovery.configured" = "ਸੰਰਚਿਤ ਕਾਰਾਂ: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub ਸਾਈਨ ਇਨ ਦੀ ਪੁਸ਼ਟੀ ਨਹੀਂ ਕਰ ਸਕਿਆ। ਦੁਬਾਰਾ Tesla ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।";
 

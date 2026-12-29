@@ -1309,6 +1309,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
             .contains { $0.stringValue.contains("Exact source database") })
         let fresh = try XCTUnwrap(buttons(in: onboarding.window?.contentView)
             .first { $0.title == "New installation" })
+        XCTAssertFalse(fresh.isHidden)
         XCTAssertTrue(labels(in: onboarding.window?.contentView).contains {
             $0.stringValue == "Start with a fresh database."
         })

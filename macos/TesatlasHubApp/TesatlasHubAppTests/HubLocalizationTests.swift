@@ -42,6 +42,48 @@ final class HubLocalizationTests: XCTestCase {
         }
     }
 
+    func testNoLanguageShowsARowNumberBeforeItsText() throws {
+        // Four languages once shipped values such as "77|Connecta l’historial", with a row number still
+        // in front.
+        let rowNumber = #"^\s*\d+\s*\|"#
+        func leaves(_ value: Any) -> [String] {
+            if let text = value as? String { return [text] }
+            return (value as? [String: Any])?.values.flatMap(leaves) ?? []
+        }
+        XCTAssertNotNil("77|Connecta".range(of: rowNumber, options: .regularExpression))
+        XCTAssertNil("%1$@ | 77".range(of: rowNumber, options: .regularExpression))
+
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let languages = Bundle.main.localizations.filter { $0 != "Base" }
+        XCTAssertEqual(languages.count, 56)
+        for language in languages {
+            let directory = resources.appendingPathComponent("\(language).lproj")
+            for name in ["Localizable.strings", "Localizable.stringsdict"] {
+                let data = try Data(contentsOf: directory.appendingPathComponent(name))
+                let table = try XCTUnwrap(PropertyListSerialization.propertyList(
+                    from: data, format: nil
+                ) as? [String: Any])
+                XCTAssertFalse(table.isEmpty, "\(language): \(name)")
+                let numbered = table.filter { entry in
+                    leaves(entry.value).contains { $0.range(of: rowNumber, options: .regularExpression) != nil }
+                }
+                XCTAssertEqual(numbered.keys.sorted(), [], "\(language): \(name)")
+            }
+        }
+
+        // The first-run page, as the app looks its heading and button up.
+        let firstRun = ["bn": ["ইতিহাস সংযুক্ত করুন", "সেটআপ গাইড খুলুন"],
+                        "ca": ["Connecta l’historial", "Obre la guia de configuració"],
+                        "hi": ["इतिहास कनेक्ट करें", "सेटअप मार्गदर्शिका खोलें"],
+                        "hr": ["Povežite povijest", "Otvori upute za postavljanje"]]
+        for (language, expected) in firstRun {
+            let bundle = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("\(language).lproj")))
+            XCTAssertEqual([HubL10n.text("hub.historySetup.heading", fallback: "", bundle: bundle),
+                            HubL10n.text("hub.historySetup.openGuide", fallback: "", bundle: bundle)],
+                           expected, language)
+        }
+    }
+
     func testEveryTextKeyTheSourcesUseIsInTheEnglishTableAndTheTableHoldsNoOther() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("TesatlasHubApp")
@@ -388,6 +430,58 @@ final class HubLocalizationTests: XCTestCase {
             .first { $0.title == "Verbinden…" })
         XCTAssertFalse(button.isEnabled)
         onboarding.setBusy(false)
+    }
+
+    func testConfiguredCarsMessageUsesTranslatedTextAndCurrentNumberConvention() throws {
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let italian = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("it.lproj")))
+        let german = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("de.lproj")))
+        let italianLocale = Locale(identifier: "it_IT")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(0, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 0")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(1, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 1")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(3, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 3")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(12345, bundle: italian, locale: italianLocale),
+                       "Auto configurate: 12.345")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(3, bundle: german,
+                                                                         locale: Locale(identifier: "de_DE")),
+                       "Konfigurierte Fahrzeuge: 3")
+    }
+
+    func testConfiguredCarsMessageFallsBackForInvalidAndMissingFormats() throws {
+        let folder = HubTestScratch.directory
+            .appendingPathComponent("hub-configured-cars-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let english = folder.appendingPathComponent("en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: english, withIntermediateDirectories: true)
+        let table = english.appendingPathComponent("Localizable.strings")
+        try "\"hub.signIn.discovery.configured\" = \"Invalid %d\";\n"
+            .write(to: table, atomically: true, encoding: .utf8)
+        let invalid = try XCTUnwrap(Bundle(url: folder))
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(12345, bundle: invalid, locale: locale),
+                       "Cars configured: 12,345")
+        let missingFolder = folder.appendingPathComponent("missing", isDirectory: true)
+        try FileManager.default.createDirectory(at: missingFolder, withIntermediateDirectories: true)
+        let missing = try XCTUnwrap(Bundle(url: missingFolder))
+        XCTAssertEqual(OnboardingWindowController.configuredCarsMessage(2, bundle: missing, locale: locale),
+                       "Cars configured: 2")
+    }
+
+    func testConfiguredCarsFormatIsConsistentAcrossTheCatalogue() throws {
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let languages = Bundle.main.localizations.filter { $0 != "Base" }
+        XCTAssertEqual(languages.count, 56)
+        for language in languages {
+            let url = resources.appendingPathComponent("\(language).lproj/Localizable.strings")
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+            let table = try XCTUnwrap(plist as? [String: String])
+            let value = try XCTUnwrap(table["hub.signIn.discovery.configured"], language)
+            XCTAssertEqual(value.components(separatedBy: "%1$@").count, 2, language)
+            XCTAssertFalse(value.replacingOccurrences(of: "%1$@", with: "").contains("%"), language)
+        }
     }
 
     func testMissingAndInvalidFormatsFallBackSafely() throws {
