@@ -470,6 +470,9 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Imports and history
 
+- After a recording window, the Hub releases the temporary compressed copy of the
+  history as soon as the working copy has been verified. The original stays available
+  for a retry.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.

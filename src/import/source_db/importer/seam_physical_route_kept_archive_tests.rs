@@ -194,6 +194,45 @@ fn handback_kept_archive_replaces_the_raw_kept_stage() {
     assert_only_the_recorded_pair(&fixture);
 }
 
+/// Decoding leaves a usable private stage, while the kept pair remains
+/// available to reopen without retaining a compressed copy in scratch.
+#[test]
+fn handback_kept_archive_releases_the_compressed_copy_after_decode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_with_positions(), None);
+    let kept = kept_record(&fixture);
+    let archive = kept.archive.as_ref().expect("an archive");
+    let directory = physical_kept_dir(&fixture.store);
+    let name = kept_archive_name(fixture.binding.vehicle_id, archive.generation);
+    let paths = [
+        directory.join(&name),
+        directory.join(kept_generation_source_name(fixture.binding.vehicle_id, archive.generation)),
+    ];
+    let before = paths.each_ref().map(|path| std::fs::read(path).expect("kept file"));
+    let scratch = crate::private_tempdir().expect("scratch");
+    assert_eq!(std::fs::metadata(scratch.path()).expect("scratch mode").permissions().mode() & 0o077, 0);
+    let working = open_archived_working_in_scratch(
+        &directory, &kept, archive, &fixture.binding, scratch.path(),
+    )
+    .expect("decoded working stage");
+    assert_eq!(working.stage().path().parent(), Some(scratch.path().join(".staging").as_path()));
+    assert_eq!(working.stage().sealed_logical_digest().expect("usable stage").to_string(), kept.stage);
+    assert_eq!(paths.each_ref().map(|path| std::fs::read(path).expect("kept file")), before);
+    assert_only_the_recorded_pair(&fixture);
+
+    let retry_scratch = crate::private_tempdir().expect("retry scratch");
+    let reopened = open_archived_working_in_scratch(
+        &directory, &kept, archive, &fixture.binding, retry_scratch.path(),
+    )
+    .expect("kept archive reopens");
+    assert_eq!(reopened.stage().sealed_logical_digest().expect("reopened stage").to_string(), kept.stage);
+    assert_eq!(paths.each_ref().map(|path| std::fs::read(path).expect("kept file")), before);
+    assert!(!scratch.path().join(&name).exists(), "compressed archive copy remains in scratch");
+}
+
 /// Old against new with a window's drive: the archive's head and changed
 /// set are the legacy path's.
 #[test]
