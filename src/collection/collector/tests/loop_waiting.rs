@@ -1977,3 +1977,331 @@ async fn ct74b_the_owner_loop_ends_on_the_loss_of_sensitive_access_with_no_stop_
     assert_an_unrecorded_stop_recovers_with_one_downtime_gap(&bed.store, "legacy");
     bed.server.abort();
 }
+
+// ---- The wait for a waking car's stream (#523) -----------------------------
+//
+// The real Owner loop on a paused clock that only the test moves. The first list
+// reports every car asleep and each later one online, so all cars wake together,
+// and every read says the car is driving.
+
+#[derive(Clone)]
+struct WakeWire {
+    cars: usize,
+    lists: Arc<AtomicUsize>,
+    /// The cars read, in the order the requests arrived.
+    reads: Arc<Mutex<Vec<usize>>>,
+    /// A car whose reads are held until `release` gets a permit.
+    held_car: Option<usize>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+async fn wake_products(State(wire): State<WakeWire>) -> axum::response::Response {
+    let state = if wire.lists.fetch_add(1, Ordering::SeqCst) == 0 { "asleep" } else { "online" };
+    let cars: Vec<Value> = (1..=wire.cars)
+        .map(|id| json!({
+            "id": id, "vehicle_id": id, "vin": drain_vin(id), "state": state,
+            "display_name": format!("Wake {id}"), "in_service": false,
+        }))
+        .collect();
+    (StatusCode::OK, json!({"response": cars, "count": wire.cars}).to_string()).into_response()
+}
+
+async fn wake_vehicle_data(
+    State(wire): State<WakeWire>,
+    axum::extract::Path(id): axum::extract::Path<usize>,
+) -> axum::response::Response {
+    wire.reads.lock().expect("reads").push(id);
+    if wire.held_car == Some(id) {
+        wire.release.acquire().await.expect("never closed").forget();
+    }
+    let now = current_epoch_millis().expect("clock");
+    (
+        StatusCode::OK,
+        json!({"response": {
+            "drive_state": {"timestamp": now, "shift_state": "D", "speed": 30},
+            "charge_state": {"battery_level": 80, "timestamp": now}
+        }})
+        .to_string(),
+    )
+        .into_response()
+}
+
+/// Real time for loopback I/O. The paused clock does not move.
+async fn wake_settle() {
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(100)))
+        .await
+        .expect("settle");
+}
+
+/// Move the clock by at most `limit`, in small steps, until `condition` holds.
+async fn wake_advance_until(limit: Duration, label: &str, mut condition: impl FnMut() -> bool) {
+    let step = Duration::from_millis(50);
+    let mut moved = Duration::ZERO;
+    loop {
+        for _ in 0..50 {
+            if condition() {
+                return;
+            }
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(2)))
+                .await
+                .expect("pause");
+        }
+        assert!(moved < limit, "{label}");
+        tokio::time::advance(step).await;
+        moved += step;
+    }
+}
+
+struct WakeBed {
+    _temporary: tempfile::TempDir,
+    wire: WakeWire,
+    task: JoinHandle<Result<(), CollectorError>>,
+    shutdown: oneshot::Sender<()>,
+    server: JoinHandle<()>,
+    /// Holds automatic time advance back while it lives.
+    _clock: std::sync::mpsc::Sender<()>,
+}
+
+impl WakeBed {
+    async fn start(
+        cars: usize,
+        held_car: Option<usize>,
+        stream_endpoint: String,
+        seam: Arc<SupervisedCollectorTestSeam>,
+    ) -> Self {
+        crate::crypto::install_default_provider();
+        let (clock, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            let _ = held.recv();
+        });
+        tokio::time::pause();
+        let temporary = crate::private_tempdir().expect("temporary Hub");
+        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let cursor_key = CursorKey::from_bytes([0x5E; 32]);
+        finish_collection_for_provider(
+            &store,
+            &cursor_key,
+            &ManualCollection {
+                vehicles: (1..=cars)
+                    .map(|id| Vehicle::for_test(id as u64, &drain_vin(id), "online"))
+                    .collect(),
+                snapshots: Vec::new(),
+                failures: Vec::new(),
+            },
+            CollectorProvider::Legacy,
+        )
+        .await
+        .expect("configure the cars");
+        let wire = WakeWire {
+            cars,
+            lists: Arc::new(AtomicUsize::new(0)),
+            reads: Arc::new(Mutex::new(Vec::new())),
+            held_car,
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let router = Router::new()
+            .route("/api/1/products", get(wake_products))
+            .route("/api/1/vehicles/{id}/vehicle_data", get(wake_vehicle_data))
+            .with_state(wire.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("Owner API double");
+        });
+        let base = url::Url::parse(&format!("http://{address}/")).expect("base");
+        let auth = auth_for(&base, false);
+        // Longer than any time a test moves the clock.
+        let client = OwnerApi::for_fake_http(base, Duration::from_secs(600)).expect("client");
+        let config = supervised_restart_test_config(temporary.path());
+        let (shutdown, stopped) = oneshot::channel();
+        let task = tokio::spawn(SUPERVISED_COLLECTOR_TEST_SEAM.scope(seam, async move {
+            run_supervised_with_access(
+                &store,
+                &config,
+                supervised_restart_test_cadence(),
+                client,
+                auth,
+                stream_endpoint,
+                cursor_key,
+                None,
+                RunWriteGuard::for_run(None),
+                async move {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+        }));
+        Self { _temporary: temporary, wire, task, shutdown, server, _clock: clock }
+    }
+
+    fn reads(&self) -> Vec<usize> {
+        self.wire.reads.lock().expect("reads").clone()
+    }
+
+    async fn stop(self) {
+        let _ = self.shutdown.send(());
+        wake_advance_until(Duration::from_secs(60), "the loop ends", || self.task.is_finished())
+            .await;
+        self.task.await.expect("join").expect("orderly stop");
+        self.server.abort();
+    }
+}
+
+/// What a test tells an injected stream run: subscribe (`true`), or end without
+/// having subscribed. A run that is told nothing keeps its signal.
+type WakeRuns = Arc<Mutex<std::collections::BTreeMap<usize, oneshot::Sender<bool>>>>;
+
+fn held_signal_runs(seam: &SupervisedCollectorTestSeam) -> WakeRuns {
+    let runs = WakeRuns::default();
+    let registered = Arc::clone(&runs);
+    seam.inject_stream_runs(Arc::new(move |injection: StreamInjection| {
+        let StreamInjection { run, events, mut stop, mut ready, .. } = injection;
+        let (tell, mut told) = oneshot::channel();
+        registered.lock().expect("runs").insert(run, tell);
+        tokio::spawn(async move {
+            let _events = events;
+            tokio::select! {
+                _ = &mut stop => return Ok(()),
+                subscribe = &mut told => {
+                    if subscribe != Ok(true) {
+                        return Err(crate::tesla_stream::StreamSupervisorError::EventQueueFull);
+                    }
+                }
+            }
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
+            let _ = stop.await;
+            Ok(())
+        })
+    }));
+    runs
+}
+
+fn tell_run(runs: &WakeRuns, run: usize, subscribe: bool) {
+    let tell = runs.lock().expect("runs").remove(&run).expect("the run exists");
+    tell.send(subscribe).expect("the run is alive");
+}
+
+#[tokio::test]
+async fn wake_wait_is_two_seconds_in_all_across_another_cars_slow_read() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    let runs = held_signal_runs(&seam);
+    let bed = WakeBed::start(3, Some(2), "ws://127.0.0.1:9/streaming/".to_owned(), seam).await;
+    wake_advance_until(Duration::from_secs(30), "the first stream starts", || {
+        runs.lock().expect("runs").contains_key(&1)
+    })
+    .await;
+    wake_settle().await;
+    assert_eq!(bed.reads(), [1]);
+
+    // The first car's stream uses 500 ms of the allowance.
+    tokio::time::advance(Duration::from_millis(500)).await;
+    wake_settle().await;
+    assert_eq!(bed.reads(), [1]);
+    tell_run(&runs, 1, true);
+    wake_advance_until(Duration::from_millis(200), "the second read is sent", || {
+        bed.reads().contains(&2)
+    })
+    .await;
+
+    // The second car's read takes five seconds, which are not a wait for a stream.
+    tokio::time::advance(Duration::from_secs(5)).await;
+    wake_settle().await;
+    bed.wire.release.add_permits(1 << 10);
+    wake_advance_until(Duration::ZERO, "the second stream starts", || {
+        runs.lock().expect("runs").contains_key(&2)
+    })
+    .await;
+    wake_settle().await;
+
+    // About 1,500 ms are left. The second stream never subscribes.
+    tokio::time::advance(Duration::from_millis(1_200)).await;
+    wake_settle().await;
+    assert!(!bed.reads().contains(&3), "the second car's stream still has time");
+    tokio::time::advance(Duration::from_millis(350)).await;
+    wake_advance_until(Duration::ZERO, "the third read is sent", || bed.reads().contains(&3))
+        .await;
+    bed.stop().await;
+}
+
+#[tokio::test]
+async fn wake_wait_ends_when_the_stream_task_dies() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    let runs = held_signal_runs(&seam);
+    let bed = WakeBed::start(2, None, "ws://127.0.0.1:9/streaming/".to_owned(), seam).await;
+    wake_advance_until(Duration::from_secs(30), "the first stream starts", || {
+        runs.lock().expect("runs").contains_key(&1)
+    })
+    .await;
+    wake_settle().await;
+    assert_eq!(bed.reads(), [1]);
+    tell_run(&runs, 1, false);
+    wake_advance_until(Duration::from_millis(500), "the dead run releases the loop", || {
+        bed.reads().contains(&2)
+    })
+    .await;
+    bed.stop().await;
+}
+
+/// The real stream supervisor against a loopback peer that holds its first
+/// connection until the test lets it go on, then either serves the stream or
+/// drops the connection.
+async fn real_supervisor_releases_the_wake_wait(subscribes: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("stream listener");
+    let endpoint = format!("ws://{}/streaming/", listener.local_addr().expect("address"));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let subscribed = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let peer = tokio::spawn({
+        let (connections, subscribed, gate) =
+            (Arc::clone(&connections), Arc::clone(&subscribed), Arc::clone(&gate));
+        async move {
+            let (socket, _) = listener.accept().await.expect("stream connection");
+            connections.fetch_add(1, Ordering::SeqCst);
+            gate.acquire().await.expect("never closed").forget();
+            if !subscribes {
+                drop(socket);
+                return std::future::pending().await;
+            }
+            let mut socket = accept_async(socket).await.expect("upgrade");
+            while let Some(Ok(message)) = socket.next().await {
+                if message.to_text().is_ok_and(|text| text.contains("data:subscribe")) {
+                    subscribed.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+    });
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    let bed = WakeBed::start(2, None, endpoint, seam).await;
+    wake_advance_until(Duration::from_secs(30), "the first read is sent", || !bed.reads().is_empty())
+        .await;
+    wake_settle().await;
+    // Past the longest start delay of a stream (1 s).
+    tokio::time::advance(Duration::from_millis(1_100)).await;
+    wake_advance_until(Duration::ZERO, "the stream connects", || {
+        connections.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    wake_settle().await;
+    assert_eq!(bed.reads(), [1], "the next read waits for the stream");
+    gate.add_permits(1);
+    // At least 800 ms of the allowance are left, so this is an early release.
+    wake_advance_until(Duration::from_millis(500), "the attempt releases the loop", || {
+        bed.reads().contains(&2) && (!subscribes || subscribed.load(Ordering::SeqCst) == 1)
+    })
+    .await;
+    bed.stop().await;
+    peer.abort();
+}
+
+#[tokio::test]
+async fn wake_wait_lets_the_first_stream_subscribe_before_the_next_read() {
+    real_supervisor_releases_the_wake_wait(true).await;
+}
+
+#[tokio::test]
+async fn wake_wait_ends_when_the_first_stream_attempt_fails() {
+    real_supervisor_releases_the_wake_wait(false).await;
+}

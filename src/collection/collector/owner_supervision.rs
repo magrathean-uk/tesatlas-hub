@@ -286,6 +286,9 @@ where
             startup_result?;
             let mut vehicle_reader =
                 store.configured_vehicle_reader(scheduler.is_direct_recorder());
+            // What consecutive isolated wakes in a due batch may still wait, together.
+            const WAKE_BATCH_WAIT: Duration = Duration::from_secs(2);
+            let mut wake_wait_left = WAKE_BATCH_WAIT;
             'collection: loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -463,6 +466,9 @@ where
                 // One tick (C3 R5): the list, the targeted checks and the reads of
                 // this iteration, committed in one transaction.
                 let tick_now = clock.mono_now();
+                if !scheduler.owner_work_due(None, tick_now) {
+                    wake_wait_left = WAKE_BATCH_WAIT;
+                }
                 scheduler.begin_tick();
                 // C3 R65: the owner's actions apply inside the tick, so the
                 // transaction that stores their effects also marks them applied.
@@ -492,6 +498,7 @@ where
                 }
                 let mut requests_sent = false;
                 let mut signed_out = false;
+                let mut isolated_wake = None;
                 let tick_wrote: bool;
                 let mut disconnect_after: Vec<VehicleId> = Vec::new();
                 {
@@ -609,13 +616,11 @@ where
                     }
                     if !signed_out {
                         let work_now = clock.mono_now();
-                        let checks = run.scheduler.due_offline_state_vehicles(work_now);
-                        // C3 R51, R52: the probes of held cars share the tick with the
-                        // reads and count against the same in-flight cap.
-                        let probes = run.scheduler.due_probe_vehicles(work_now);
-                        let due = run
+                        let (checks, probes, due) = run
                             .scheduler
-                            .due_vehicles_with_streams(work_now, &mut streams);
+                            .due_owner_batch(work_now, &mut streams);
+                        isolated_wake = run.scheduler.owner_isolated_in_flight
+                            .filter(|id| due.contains(id));
                         requests_sent |=
                             !checks.is_empty() || !probes.is_empty() || !due.is_empty();
                         let client_ref = &client;
@@ -940,7 +945,13 @@ where
                 // cars it found asleep; the gates the tick asked to revoke are
                 // revoked.
                 apply_gate_revocations(&mut scheduler, &streams);
-                reconcile_streams(
+                // Other work may have become due while the wake's read was pending.
+                if let Some(wake) = isolated_wake
+                    && scheduler.owner_work_due(Some(wake), clock.mono_now())
+                {
+                    scheduler.owner_normal_batch_next = true;
+                }
+                let WakeReady(first_wake) = reconcile_streams(
                     store,
                     &mut scheduler,
                     &mut streams,
@@ -953,6 +964,25 @@ where
                     &mut drain_budget,
                 )
                 .await?;
+                if let (Some(wake), Some((stream, ready))) = (isolated_wake, first_wake)
+                    && wake == stream
+                    && scheduler.vehicles.get(&wake)
+                        .is_some_and(|car| car.phase == PollPhase::Driving)
+                {
+                    StreamPump {
+                        store,
+                        streams: &mut streams,
+                        projection_car_ids: &mut stream_projection_car_ids,
+                        pending: &mut pending_drain,
+                        budget: &mut drain_budget,
+                    }
+                    .while_waiting(&mut scheduler, async {
+                        let started = Instant::now();
+                        let _ = timeout(wake_wait_left, ready).await;
+                        wake_wait_left = wake_wait_left.saturating_sub(started.elapsed());
+                    })
+                    .await?;
+                }
                 if tick_wrote || requests_sent {
                     publish_collector_status(scheduler.status(clock.mono_now()));
                 }

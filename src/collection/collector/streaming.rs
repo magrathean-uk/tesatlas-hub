@@ -463,6 +463,8 @@ fn new_stream_event_channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<Stre
     mpsc::channel(STREAM_EVENT_CHANNEL_CAPACITY)
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn ensure_vehicle_stream(
     store: &HubStore,
     streams: &mut Vec<VehicleStreamRuntime>,
@@ -475,6 +477,25 @@ fn ensure_vehicle_stream(
     write_guard: Option<&RunWriteGuard>,
     telemetry_queued: Arc<tokio::sync::Notify>,
     short_wake_jitter: bool,
+) -> bool {
+    ensure_vehicle_stream_with_signal(store, streams, vehicle_id, stream_vehicle_id, auth, client,
+        health_timeout, stream_endpoint, write_guard, telemetry_queued, short_wake_jitter, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_vehicle_stream_with_signal(
+    store: &HubStore,
+    streams: &mut Vec<VehicleStreamRuntime>,
+    vehicle_id: VehicleId,
+    stream_vehicle_id: StreamVehicleId,
+    auth: &CollectionAuth,
+    client: &OwnerApi,
+    health_timeout: Duration,
+    stream_endpoint: Option<&str>,
+    write_guard: Option<&RunWriteGuard>,
+    telemetry_queued: Arc<tokio::sync::Notify>,
+    short_wake_jitter: bool,
+    ready: Option<oneshot::Sender<()>>,
 ) -> bool {
     let CollectionAuth::Legacy {
         manager,
@@ -504,7 +525,7 @@ fn ensure_vehicle_stream(
     // Under test a run may be started by the test's own factory, after the checks
     // above: the loop's drains, stops and restarts then act on it as on any run.
     #[cfg(test)]
-    let stop = match supervised_test_stream_run(vehicle_id, &events, stop) {
+    let (stop, ready) = match supervised_test_stream_run(vehicle_id, &events, stop, ready) {
         Ok(task) => {
             streams.push(VehicleStreamRuntime {
                 vehicle_id,
@@ -518,7 +539,7 @@ fn ensure_vehicle_stream(
             });
             return true;
         }
-        Err(stop) => stop,
+        Err(unused) => unused,
     };
     let endpoint = stream_endpoint
         .unwrap_or_else(|| streaming_endpoint(*region))
@@ -566,7 +587,7 @@ fn ensure_vehicle_stream(
     let worker_sensitive_access_failure = Arc::clone(&sensitive_access_failure);
     let (quiet, quiet_stop) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let run = supervisor.run_with_quiet_stop(stop, Some(quiet_stop), short_wake_jitter);
+        let run = supervisor.run_with_first_attempt_signal(stop, Some(quiet_stop), short_wake_jitter, ready);
         tokio::pin!(run);
         let result = if let Some(refresh) = refresh_failure {
             tokio::select! {
@@ -2521,6 +2542,10 @@ fn revoke_requested_gates(
     });
 }
 
+/// The car whose first driving read was isolated, and the signal that its
+/// stream has subscribed or its first attempt has ended.
+struct WakeReady(Option<(VehicleId, oneshot::Receiver<()>)>);
+
 /// Stop and start the streams as the scheduler says (C3 R28): the cars whose stream
 /// is no longer wanted, or that have left the scheduler, are stopped together
 /// (`stop_vehicle_streams`: every signal first, concurrent five-second deadlines,
@@ -2539,7 +2564,7 @@ async fn reconcile_streams(
     projection_car_ids: &mut HashMap<VehicleId, StreamContext>,
     pending: &mut StreamDrainResult,
     budget: &mut DrainBudget,
-) -> Result<(), CollectorError> {
+) -> Result<WakeReady, CollectorError> {
     // A stream of a car that has left the scheduler is not wanted either.
     let configured = scheduler
         .vehicles()
@@ -2561,14 +2586,26 @@ async fn reconcile_streams(
     // Limit the shorter delay to one start per reconciliation. Keep
     // the normal spread when the service starts a fleet together.
     let mut used_short_jitter = false;
-    for vehicle in scheduler.vehicles() {
+    let mut first_wake = None;
+    let mut vehicles = scheduler.vehicles();
+    if let Some(wake) = scheduler.owner_isolated_in_flight {
+        vehicles.sort_by_key(|vehicle| vehicle.id != wake);
+    }
+    for vehicle in vehicles {
         let short_wake_jitter = scheduler.take_wake_stream_start(vehicle.id) && !used_short_jitter;
         if scheduler.should_start_stream(vehicle.id) {
             used_short_jitter |= short_wake_jitter;
+            // An isolated driving read may need to hand the credential to its
+            // stream before the next read, even when normal jitter applies.
+            let signal_attempt = scheduler.owner_normal_batch_next
+                && scheduler.owner_isolated_in_flight == Some(vehicle.id)
+                && scheduler.vehicles.get(&vehicle.id)
+                    .is_some_and(|car| car.phase == PollPhase::Driving);
             let span =
                 tracing::info_span!(target: "collector.decision", "legacy_stream");
             let _entered = span.enter();
-            ensure_vehicle_stream(
+            let (ready, receiver) = oneshot::channel();
+            let started = ensure_vehicle_stream_with_signal(
                 store,
                 streams,
                 vehicle.id,
@@ -2580,10 +2617,14 @@ async fn reconcile_streams(
                 scheduler.write_guard(),
                 Arc::clone(&budget.telemetry_queued),
                 short_wake_jitter,
+                signal_attempt.then_some(ready),
             );
+            if signal_attempt && started {
+                first_wake = Some((vehicle.id, receiver));
+            }
         }
     }
-    Ok(())
+    Ok(WakeReady(first_wake))
 }
 
 /// Store one stream frame and judge it as evidence (C3 R36): the scheduler first

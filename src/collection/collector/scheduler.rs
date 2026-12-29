@@ -909,6 +909,10 @@ struct ScheduledVehicle {
 }
 
 impl ScheduledVehicle {
+    fn can_isolate_pending_wake(&self) -> bool {
+        self.wake_read_pending && self.next_check_due.is_none()
+    }
+
     fn new(vehicle: Vehicle, now: Instant, wall_ms: i64) -> Self {
         let settings = EffectiveSettings::from_car(&vehicle.settings);
         let hold = if settings.enabled {
@@ -1467,12 +1471,22 @@ fn apply_reported_state(
 // The scheduler.
 // ---------------------------------------------------------------------------
 
+enum ReadSelection {
+    All,
+    Ordinary,
+    IsolatedWake,
+}
+
 struct VehicleScheduler {
     mode: crate::config::CollectorMode,
     timing: Timing,
     clock: Arc<dyn CollectorClock>,
     jitter: Box<dyn JitterSource + Send>,
     vehicles: BTreeMap<VehicleId, ScheduledVehicle>,
+    /// After an isolated Owner wake, give due ordinary work the next dispatch.
+    /// This is per-run scheduling state, not a persisted or transactional fact.
+    owner_normal_batch_next: bool,
+    owner_isolated_in_flight: Option<VehicleId>,
     account: AccountRecord,
     /// When the scheduler was built: the first list is due then.
     created_at: Instant,
@@ -1588,6 +1602,8 @@ impl VehicleScheduler {
             clock,
             jitter,
             vehicles: BTreeMap::new(),
+            owner_normal_batch_next: false,
+            owner_isolated_in_flight: None,
             account,
             created_at: now,
             clock_watch: (now, wall_ms),
@@ -2056,6 +2072,17 @@ impl VehicleScheduler {
         now: Instant,
         streams: &mut [VehicleStreamRuntime],
     ) -> Vec<VehicleId> {
+        let Some(blocked) = self.prepare_due_reads(now, streams) else {
+            return Vec::new();
+        };
+        self.select_prepared_reads(now, &blocked, ReadSelection::All)
+    }
+
+    fn prepare_due_reads(
+        &mut self,
+        now: Instant,
+        streams: &mut [VehicleStreamRuntime],
+    ) -> Option<Vec<VehicleId>> {
         // The timers that change a car's phase need no request, so they run
         // whether or not the account may send one (C3 R31, R33, R41).
         self.advance_timers(now);
@@ -2081,14 +2108,8 @@ impl VehicleScheduler {
                     }
                 }
             }
-            return Vec::new();
+            return None;
         }
-        let in_flight = self
-            .vehicles
-            .values()
-            .filter(|vehicle| vehicle.in_flight)
-            .count();
-        let capacity = K_MAX_IN_FLIGHT.saturating_sub(in_flight);
         // During a writer stall a parked reply can close a drive ahead of
         // its tail. A moving reply can also start a drive after its first
         // queued positions. Leave those reads due without taking a slot.
@@ -2121,6 +2142,21 @@ impl VehicleScheduler {
                 }
             }
         }
+        Some(blocked)
+    }
+
+    fn select_prepared_reads(
+        &mut self,
+        now: Instant,
+        blocked: &[VehicleId],
+        selection: ReadSelection,
+    ) -> Vec<VehicleId> {
+        let in_flight = self
+            .vehicles
+            .values()
+            .filter(|vehicle| vehicle.in_flight)
+            .count();
+        let capacity = K_MAX_IN_FLIGHT.saturating_sub(in_flight);
         let mut due: Vec<(Instant, VehicleId)> = self
             .vehicles
             .iter()
@@ -2136,7 +2172,17 @@ impl VehicleScheduler {
             })
             .collect();
         due.sort();
-        due.truncate(capacity);
+        match selection {
+            ReadSelection::All => due.truncate(capacity),
+            ReadSelection::Ordinary => {
+                due.retain(|(_, id)| !self.vehicles[id].can_isolate_pending_wake());
+                due.truncate(capacity);
+            }
+            ReadSelection::IsolatedWake => {
+                due.retain(|(_, id)| self.vehicles[id].can_isolate_pending_wake());
+                due.truncate(capacity.min(1));
+            }
+        }
         for (_, id) in &due {
             if let Some(vehicle) = self.vehicles.get_mut(id) {
                 vehicle.in_flight = true;

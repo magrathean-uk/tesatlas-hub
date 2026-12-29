@@ -488,6 +488,8 @@ struct StreamInjection {
     run: usize,
     events: mpsc::Sender<StreamEvent>,
     stop: oneshot::Receiver<()>,
+    /// The signal the loop may be waiting on; dropping it releases the loop.
+    ready: Option<oneshot::Sender<()>>,
     seam: Arc<SupervisedCollectorTestSeam>,
 }
 
@@ -819,16 +821,19 @@ async fn supervised_test_collection_finished(report: &ManualCollectionReport) {
 
 /// The loop admits a car's stream run (C3 R28): the test seam counts it and, when a
 /// factory is installed, takes the run over after the normal checks. Returns the run's
-/// task, or the stop channel back when nothing is injected.
+/// task, or the stop channel and the signal back when nothing is injected.
 #[cfg(test)]
 fn supervised_test_stream_run(
     vehicle_id: VehicleId,
     events: &mpsc::Sender<StreamEvent>,
     stop: oneshot::Receiver<()>,
-) -> Result<JoinHandle<Result<(), crate::tesla_stream::StreamSupervisorError>>, oneshot::Receiver<()>>
-{
+    ready: Option<oneshot::Sender<()>>,
+) -> Result<
+    JoinHandle<Result<(), crate::tesla_stream::StreamSupervisorError>>,
+    (oneshot::Receiver<()>, Option<oneshot::Sender<()>>),
+> {
     let Ok(seam) = SUPERVISED_COLLECTOR_TEST_SEAM.try_with(Arc::clone) else {
-        return Err(stop);
+        return Err((stop, ready));
     };
     let run = seam.stream_admissions.fetch_add(1, Ordering::SeqCst) + 1;
     let factory = seam.stream_runs.lock().expect("stream runs").clone();
@@ -838,9 +843,10 @@ fn supervised_test_stream_run(
             run,
             events: events.clone(),
             stop,
+            ready,
             seam,
         })),
-        None => Err(stop),
+        None => Err((stop, ready)),
     }
 }
 
