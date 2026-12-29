@@ -410,8 +410,9 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   or `import_failed`) and waits for the next interval. `working_file_limit`
   means that the changes since the last import did not fit the import's working
   file, although the volume was not full. That file's limit follows
-  `maximum_stage_bytes` and the free space when the import started. If the source is unreachable, the usual
-  one-minute offline retry still waits until that interval has passed.
+  `maximum_stage_bytes` and the free space when the import started. If the
+  source is unreachable, the usual one-minute offline retry still waits until
+  that interval has passed.
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
   scheduled backup or broken-drive repair waits for it to finish. The one that
   only brings the App's packs up to the JSON view gives way instead: a backup
