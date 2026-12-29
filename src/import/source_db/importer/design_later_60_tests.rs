@@ -1834,3 +1834,40 @@ fn a_committed_imports_capture_is_not_room() {
     let data_dir = fixture.store.imports_dir().parent().expect("data folder").to_owned();
     assert_eq!(interrupted_import_bytes(&data_dir), 0);
 }
+
+#[test]
+fn failed_capture_adoption_logs_no_private_file_name() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let (intent, _stage, _seam) = commit_captured_import(
+        &fixture, root.path(), "synthetic-capture", &base_history(), T + HOUR,
+    );
+    let archive = intent.kept.archive.as_ref().expect("captured archive");
+    let name = kept_archive_name(intent.binding.vehicle_id, archive.generation);
+    std::fs::remove_file(import_publication_dir(&fixture.store).join(&name))
+        .expect("remove synthetic capture");
+
+    let mut reason = String::new();
+    let output = crate::test_log_capture::during(|| {
+        let error = finish_import_physical(
+            &fixture.store, &fixture.cursor_key, &fixture.gate, &intent, None, None,
+        ).expect_err("missing capture must refuse adoption");
+        assert!(error.to_string().contains(&name), "returned error retains the file name");
+        match error {
+            SourceDbImportError::PublicationAdoption { reason: returned, .. } => reason = returned,
+            other => panic!("unexpected error: {other}"),
+        }
+    });
+    assert!(!reason.is_empty());
+    assert!(output.lines().any(|line| line.contains(" WARN ")
+        && line.contains("the import's capture was not kept")), "{output}");
+    for line in output.lines().filter(|line| {
+        !line.starts_with("test TRACE ") || line.contains(" tesatlas_hub::")
+            || line.contains(" recorder.") || line.contains(" collector.")
+    }) {
+        assert!(!line.contains(&name), "{line}");
+        assert!(!line.contains(&reason), "{line}");
+        assert!(!line.contains(&intent.binding.vehicle_id.to_string()), "{line}");
+        assert!(!line.contains("synthetic-capture"), "{line}");
+    }
+}

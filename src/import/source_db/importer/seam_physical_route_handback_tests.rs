@@ -2619,6 +2619,37 @@ mod handback_measurements;
 #[path = "handback_seam_rows_tests.rs"]
 mod handback_seam_rows;
 
+#[test]
+fn pg1_phase_logs_hide_vehicle_ids_and_keep_separate_totals() {
+    use crate::physical_publication::{capture_handback_log, capture_handback_timing, HandbackPhase, HandbackRun};
+
+    let first = uuid::Uuid::from_u128(0x11111111111111111111111111111111);
+    let second = uuid::Uuid::from_u128(0x22222222222222222222222222222222);
+    let phases = || {
+        let _run = HandbackRun::start();
+        drop(HandbackPhase::start(first, "privacy_fixture"));
+        drop(HandbackPhase::start(first, "privacy_fixture"));
+        drop(HandbackPhase::start(second, "privacy_fixture"));
+    };
+    let (_, log) = capture_handback_log(phases);
+    let lines: Vec<_> = log.lines().filter(|line| line.contains("handback phase timing")).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert!(line.contains("phase=privacy_fixture"), "{line}");
+        assert!(!line.contains("vehicle_id="), "{line}");
+        assert!(!line.contains(&first.to_string()) && !line.contains(&second.to_string()), "{line}");
+        let _: u64 = line.split("ms=").nth(1).and_then(|rest| rest.split_whitespace().next())
+            .and_then(|ms| ms.parse().ok()).expect("a numeric duration");
+    }
+    assert!(lines.iter().any(|line| line.contains("passes=2")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("passes=1")), "{lines:?}");
+    let (_, measured) = capture_handback_timing(phases);
+    assert_eq!(measured.len(), 2, "{measured:?}");
+    assert!(measured.iter().all(|(phase, _, _)| phase == "privacy_fixture"));
+    assert_eq!(measured.iter().filter(|(_, _, passes)| *passes == Some(2)).count(), 1, "{measured:?}");
+    assert_eq!(measured.iter().filter(|(_, _, passes)| *passes == Some(1)).count(), 1, "{measured:?}");
+}
+
 // PG-1: the handback's phase timing.
 #[path = "handback_timing_tests.rs"]
 mod handback_timing;

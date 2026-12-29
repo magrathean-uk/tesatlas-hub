@@ -940,9 +940,6 @@ async fn import_pass(
     defer_fold: bool,
 ) -> Result<ImportPass, SourceDbImportError> {
     tracing::info!(
-        host = source.host(),
-        port = source.port(),
-        database = source.database_name(),
         prepare_schema_22,
         "Source database import opening a read-only PostgreSQL snapshot; source rows are never deleted"
     );
@@ -1084,10 +1081,7 @@ async fn import_pass(
             return Err(error.into());
         }
     };
-    let _finalising = crate::source_db_progress::PhaseHeartbeat::start(
-        Some(vehicle.vehicle_id),
-        "finalizing",
-    );
+    let _finalising = crate::source_db_progress::PhaseHeartbeat::start("finalizing");
     cutover_policy.check()?;
     if let Err(error) = admit_session_source_ids(&first_capture.open_session) {
         store.abort_import_generation(run_id)?;
@@ -1200,8 +1194,8 @@ async fn import_pass(
         direct.keep_chunks();
         // Nothing here is published. A refused removal leaves the probe's
         // files to startup repair and gated reclaim and must not stop the fold.
-        if let Err(error) = discard_unpublished_chunks(store, &publication_gate, &direct.chunks) {
-            tracing::warn!(%error, "discarded fold probe cleanup deferred");
+        if discard_unpublished_chunks(store, &publication_gate, &direct.chunks).is_err() {
+            tracing::warn!("discarded fold probe cleanup deferred");
         }
         return Ok(ImportPass::ChangeAtFoldTrigger);
     }

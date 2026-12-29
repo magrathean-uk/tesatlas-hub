@@ -372,7 +372,7 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   `status` says when an upgrade is unfinished.
 - A missing or damaged pack of a car's current history no longer stops later imports
   and hand-backs. The next one restores the file or publishes the history again, and
-  the log names the file.
+  the log reports the damage and the repair action without naming the pack.
 - Encrypted backups carry only the packs that the catalogue references. A leftover
   file in the pack folder no longer enters a backup or stops one: the report counts
   it in `unreferencedPacks`, and `repair` removes it.
@@ -506,6 +506,9 @@ With the direct owner sign-in and always-on recording on Linux:
 
 - `source-check` now prints its JSON report on its own. If you enable logging
   with `RUST_LOG`, the messages go to standard error.
+- Logs for the recorder check, import progress and handback now report counts,
+  timings and outcomes without naming the car or its capture files. The selected
+  car remains in the requested JSON report.
 - The recorder check now notices edits to car or global settings without
   waiting for the next full history check.
 - When a drive ends at a position shared with a charge, the Hub rebuilds
