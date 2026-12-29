@@ -16,8 +16,8 @@ work from a clone.
 ## Before you download
 
 - Keep your existing recorder running on its usual host.
-- Update the recorder to release 4.5.0, the release whose
-  [database schema](../releases/source-schema-compatibility.md#current-contract-schema-20261102130000)
+- Update the recorder to release 4.6.0, the release whose
+  [database schema](../releases/source-schema-compatibility.md#current-contract-schema-20261208120000)
   Hub supports. Hub checks the schema at connection time and refuses an older
   or newer one.
 - Check that page again before every later recorder update. Hub keeps the

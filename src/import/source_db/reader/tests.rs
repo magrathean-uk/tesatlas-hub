@@ -1383,7 +1383,7 @@ fn failed_physical_capture_discards_its_private_open_stage() {
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_URL and TESATLAS_HUB_PHYSICAL_CAPTURE_TEST_POSTGRES_ADMIN_URL (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the empty physical schema"]
 async fn physical_v3_capture_uses_one_exported_snapshot_and_discards_hook_failures_when_configured()
 {
     let required = |name: &str| {

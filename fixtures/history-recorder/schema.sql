@@ -30,7 +30,8 @@ CREATE TABLE public."car_settings" (
     "free_supercharging" boolean NOT NULL,
     "use_streaming_api" boolean NOT NULL,
     "enabled" boolean NOT NULL,
-    "lfp_battery" boolean NOT NULL
+    "lfp_battery" boolean NOT NULL,
+    "usable_kwh_new" numeric(5,2)
 );
 CREATE TABLE public."settings" (
     "id" bigint PRIMARY KEY,
@@ -304,4 +305,5 @@ INSERT INTO public.schema_migrations VALUES
     (20260808090000),
     (20261009120000),
     (20261014120000),
-    (20261102130000);
+    (20261102130000),
+    (20261208120000);

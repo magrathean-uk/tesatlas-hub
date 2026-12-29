@@ -2,6 +2,9 @@
 
 use super::*;
 
+// Counted independently on the reviewed 4.6.0 catalogue.
+const REVIEWED_PHYSICAL_COLUMN_COUNT: usize = 170;
+
 pub(crate) const PINNED_MIGRATION_VERSIONS: [i64; SOURCE_DB_V4_MIGRATION_COUNT] = [
     20190330150000,
     20190330160000,
@@ -111,6 +114,7 @@ pub(crate) const PINNED_MIGRATION_VERSIONS: [i64; SOURCE_DB_V4_MIGRATION_COUNT] 
     20261009120000,
     20261014120000,
     20261102130000,
+    20261208120000,
 ];
 
 fn complete_schema() -> Vec<ObservedColumn<'static>> {
@@ -330,7 +334,7 @@ fn reviewed_migration_pin_requires_the_exact_upstream_set() {
     assert_eq!(SOURCE_DB_V4_SOURCE_REVISION.len(), 40);
     assert_eq!(
         SOURCE_DB_V4_SOURCE_REVISION,
-        "83652a688ef4ff2118572e9f48c49807e348453f"
+        "accf75e5c9353f7a851e6cd1951e3abc841208c7"
     );
     assert!(is_supported_source_db_revision(
         SOURCE_DB_V4_SOURCE_REVISION
@@ -353,7 +357,7 @@ fn reviewed_migration_pin_requires_the_exact_upstream_set() {
     ));
     assert!(matches!(
         validate_migration_versions(
-            &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 1]
+            &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 2]
         ),
         Err(SchemaCompatibilityError::LegacyMigration { .. })
     ));
@@ -408,7 +412,7 @@ fn every_pinned_physical_column_rejects_an_incompatible_type_name() {
             tested += 1;
         }
     }
-    assert_eq!(tested, 169);
+    assert_eq!(tested, REVIEWED_PHYSICAL_COLUMN_COUNT);
 }
 
 #[test]
@@ -523,7 +527,7 @@ fn selected_car_physical_columns_fail_closed_on_every_contract_dimension() {
             .iter()
             .map(|table| table.columns.len())
             .sum::<usize>(),
-        169
+        REVIEWED_PHYSICAL_COLUMN_COUNT
     );
 
     for (table, columns) in tables {
@@ -832,14 +836,14 @@ fn text_family_accepts_current_text_and_varchar_columns() {
 }
 
 #[test]
-fn source_db_schema_20261102130000_is_the_accepted_reviewed_set() {
-    assert_eq!(MAX_VALIDATED_MIGRATION, 20_261_102_130_000);
+fn source_db_schema_20261208120000_is_the_accepted_reviewed_set() {
+    assert_eq!(MAX_VALIDATED_MIGRATION, 20_261_208_120_000);
     assert_eq!(MIN_SUPPORTED_MIGRATION, MAX_VALIDATED_MIGRATION);
-    assert_eq!(PINNED_MIGRATION_VERSIONS.len(), 108);
-    assert_eq!(validate_migration_version(20_261_102_130_000), Ok(()));
+    assert_eq!(PINNED_MIGRATION_VERSIONS.len(), 109);
+    assert_eq!(validate_migration_version(20_261_208_120_000), Ok(()));
     assert_eq!(
         validate_migration_versions(&PINNED_MIGRATION_VERSIONS),
-        Ok(20_261_102_130_000)
+        Ok(20_261_208_120_000)
     );
     // The set hash is the sorted, newline-delimited 14-digit list.
     let mut digest = Sha256::new();
@@ -850,12 +854,12 @@ fn source_db_schema_20261102130000_is_the_accepted_reviewed_set() {
         hex::encode(digest.finalize()),
         SOURCE_DB_V4_MIGRATION_SET_SHA256
     );
-    // Pinned literal: the v4.5.0 database's 108 migrations, newest 20261102130000.
+    // Pinned literal: the v4.6.0 database's 109 migrations, newest 20261208120000.
     assert_eq!(
         SOURCE_DB_V4_MIGRATION_SET_SHA256,
-        "65c5af7596b2a550cccc03203be2825ef1ce892154e1dc2ed573ad0cbb9db3da"
+        "0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe"
     );
-    assert_eq!(PINNED_MIGRATION_VERSIONS.last(), Some(&20_261_102_130_000));
+    assert_eq!(PINNED_MIGRATION_VERSIONS.last(), Some(&20_261_208_120_000));
 }
 
 /// v4.5.0 adds the `terrain_elevation_queue` table. The importer does not read
@@ -896,26 +900,26 @@ fn v4_5_terrain_elevation_queue_is_not_read_and_does_not_trip_the_probe() {
     assert_eq!(validate_observed_schema(&observed), Ok(()));
     assert_eq!(
         validate_migration_versions(&PINNED_MIGRATION_VERSIONS),
-        Ok(20_261_102_130_000)
+        Ok(20_261_208_120_000)
     );
 }
 
 #[test]
-fn source_db_schema_newer_than_20261102130000_is_still_refused() {
+fn source_db_schema_newer_than_20261208120000_is_still_refused() {
     assert_eq!(
-        validate_migration_version(20_261_102_130_001),
+        validate_migration_version(20_261_208_120_001),
         Err(SchemaCompatibilityError::UnreviewedMigration {
-            found: 20_261_102_130_001,
-            maximum: 20_261_102_130_000,
+            found: 20_261_208_120_001,
+            maximum: 20_261_208_120_000,
         })
     );
     let mut newer = PINNED_MIGRATION_VERSIONS.to_vec();
-    newer.push(20_261_201_000_000);
+    newer.push(20_261_209_000_000);
     assert_eq!(
         validate_migration_versions(&newer),
         Err(SchemaCompatibilityError::UnreviewedMigration {
-            found: 20_261_201_000_000,
-            maximum: 20_261_102_130_000,
+            found: 20_261_209_000_000,
+            maximum: 20_261_208_120_000,
         })
     );
 }
@@ -923,23 +927,23 @@ fn source_db_schema_newer_than_20261102130000_is_still_refused() {
 #[test]
 fn source_db_schema_v4_2_and_v4_4_sets_and_partial_sets_are_refused() {
     // The earlier v4.2-compatible set ends at 20260808090000.
-    let v4_2 = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 3];
+    let v4_2 = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 4];
     assert_eq!(v4_2.last(), Some(&20_260_808_090_000));
     assert_eq!(
         validate_migration_versions(v4_2),
         Err(SchemaCompatibilityError::LegacyMigration {
             found: 20_260_808_090_000,
-            minimum: 20_261_102_130_000,
+            minimum: 20_261_208_120_000,
         })
     );
     // The v4.4-compatible set ends at 20261014120000 and must be upgraded.
-    let v4_4 = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 1];
+    let v4_4 = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 2];
     assert_eq!(v4_4.last(), Some(&20_261_014_120_000));
     assert_eq!(
         validate_migration_versions(v4_4),
         Err(SchemaCompatibilityError::LegacyMigration {
             found: 20_261_014_120_000,
-            minimum: 20_261_102_130_000,
+            minimum: 20_261_208_120_000,
         })
     );
     // The newest migration without its 20261009120000 predecessor.
@@ -1030,9 +1034,9 @@ fn reviewed_source_sets_keep_their_own_tuples_and_admission_stays_current() {
     let current = reviewed_source_set(SOURCE_DB_V4_SOURCE_REVISION).expect("current set");
     assert!(current.is_current());
     assert_eq!(current, &CURRENT_REVIEWED_SOURCE_SET);
-    assert_eq!(current.release, "4.5.0");
+    assert_eq!(current.release, "4.6.0");
     assert_eq!(current.migration_count, PINNED_MIGRATION_VERSIONS.len());
-    assert_eq!(current.newest_migration, 20_261_102_130_000);
+    assert_eq!(current.newest_migration, 20_261_208_120_000);
     assert_eq!(
         migration_set_sha256(&PINNED_MIGRATION_VERSIONS),
         current.migration_set_sha256
@@ -1043,8 +1047,8 @@ fn reviewed_source_sets_keep_their_own_tuples_and_admission_stays_current() {
     assert_eq!(earlier.release, "4.2.0");
     assert_eq!(earlier.migration_count, 105);
     assert_eq!(earlier.newest_migration, 20_260_808_090_000);
-    // The v4.2 list is the current list without its three newest migrations.
-    let v4_2_versions = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 3];
+    // The v4.2 list is the current list without its four newest migrations.
+    let v4_2_versions = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 4];
     assert_eq!(v4_2_versions.last(), Some(&20_260_808_090_000));
     assert_eq!(
         migration_set_sha256(v4_2_versions),
@@ -1058,7 +1062,7 @@ fn reviewed_source_sets_keep_their_own_tuples_and_admission_stays_current() {
     assert_eq!(beta.migration_set_sha256, earlier.migration_set_sha256);
 
     assert!(reviewed_source_set("0000000000000000000000000000000000000000").is_none());
-    assert_eq!(REVIEWED_SOURCE_SETS.len(), 4);
+    assert_eq!(REVIEWED_SOURCE_SETS.len(), 5);
     assert_eq!(REVIEWED_SOURCE_SETS[0], CURRENT_REVIEWED_SOURCE_SET);
     // Admission accepts only the current list: the v4.2 list is a legacy source.
     assert!(matches!(
@@ -1075,13 +1079,11 @@ fn migration_set_sha256(versions: &[i64]) -> String {
     hex::encode(digest.finalize())
 }
 
-/// v4.5.0 adds migration 20261102130000 to the v4.4.0 list. New imports admit
-/// and record only the v4.5.0 set; artefacts published under v4.4.0 still
-/// verify against their own revision and tuple.
+/// The v4.4.0 set remains available for historical artefact verification.
 #[test]
 fn v4_4_set_verifies_its_own_artefacts_and_is_refused_for_admission() {
-    let current = reviewed_source_set(SOURCE_DB_V4_SOURCE_REVISION).expect("v4.5.0 set");
-    assert_eq!(current.release, "4.5.0");
+    let current = reviewed_source_set(SOURCE_DB_V4_SOURCE_REVISION).expect("v4.6.0 set");
+    assert_eq!(current.release, "4.6.0");
     assert!(current.is_current());
 
     let v4_4 = reviewed_source_set(SOURCE_DB_V4_4_SOURCE_REVISION).expect("v4.4.0 set");
@@ -1090,16 +1092,67 @@ fn v4_4_set_verifies_its_own_artefacts_and_is_refused_for_admission() {
     assert!(!v4_4.is_current());
     assert_eq!(v4_4.migration_count, 107);
     assert_eq!(v4_4.newest_migration, 20_261_014_120_000);
-    let v4_4_versions = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 1];
+    let v4_4_versions = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 2];
     assert_eq!(
         migration_set_sha256(v4_4_versions),
         v4_4.migration_set_sha256
     );
     assert!(v4_4.matches(v4_4.migration_set_sha256, 107, 20_261_014_120_000));
-    assert!(!v4_4.matches(current.migration_set_sha256, 108, 20_261_102_130_000));
+    assert!(!v4_4.matches(current.migration_set_sha256, 109, 20_261_208_120_000));
     assert!(!current.matches(v4_4.migration_set_sha256, 107, 20_261_014_120_000));
     assert!(matches!(
         validate_migration_versions(v4_4_versions),
         Err(SchemaCompatibilityError::LegacyMigration { .. })
     ));
+}
+
+#[test]
+fn v4_5_set_verifies_its_own_artefacts_and_is_refused_for_admission() {
+    let earlier = reviewed_source_set(SOURCE_DB_V4_5_SOURCE_REVISION).expect("v4.5.0 set");
+    assert_eq!(earlier, &V4_5_REVIEWED_SOURCE_SET);
+    assert_eq!(earlier.source_revision, "83652a688ef4ff2118572e9f48c49807e348453f");
+    assert_eq!(earlier.release, "4.5.0");
+    assert!(!earlier.is_current());
+    assert_eq!(earlier.migration_set_sha256, "65c5af7596b2a550cccc03203be2825ef1ce892154e1dc2ed573ad0cbb9db3da");
+    let versions = &PINNED_MIGRATION_VERSIONS[..PINNED_MIGRATION_VERSIONS.len() - 1];
+    assert_eq!(migration_set_sha256(versions), earlier.migration_set_sha256);
+    assert!(earlier.matches(earlier.migration_set_sha256, 108, 20_261_102_130_000));
+    assert!(!earlier.matches(earlier.migration_set_sha256, 109, 20_261_102_130_000));
+    assert!(!earlier.matches(earlier.migration_set_sha256, 108, 20_261_208_120_000));
+    assert!(!earlier.matches(SOURCE_DB_V4_MIGRATION_SET_SHA256, 108, 20_261_102_130_000));
+    assert_eq!(validate_migration_versions(versions), Err(SchemaCompatibilityError::LegacyMigration {
+        found: 20_261_102_130_000,
+        minimum: 20_261_208_120_000,
+    }));
+}
+
+#[test]
+fn usable_kwh_new_is_pinned_but_not_projected() {
+    assert_eq!(validate_observed_schema(&complete_schema()), Ok(()));
+    assert!(pinned_source_columns(SourceTable::CarSettings)
+        .any(|column| column == ("usable_kwh_new", ValueType::Numeric)));
+    assert!(!projection(SourceTable::Cars).columns.iter()
+        .any(|column| column.source_name == "usable_kwh_new"));
+    assert!(!projection(SourceTable::Cars).sql.contains("usable_kwh_new"));
+
+    let mut missing = complete_schema();
+    missing.retain(|column| !(column.table == "car_settings" && column.name == "usable_kwh_new"));
+    assert_eq!(validate_observed_schema(&missing), Err(SchemaCompatibilityError::MissingColumn {
+        table: "car_settings", column: "usable_kwh_new",
+    }));
+    let mut wrong_type = complete_schema();
+    wrong_type.iter_mut().find(|column| column.table == "car_settings" && column.name == "usable_kwh_new").unwrap().type_name = "float8";
+    assert_eq!(validate_observed_schema(&wrong_type), Err(SchemaCompatibilityError::IncompatibleColumnType {
+        table: "car_settings", column: "usable_kwh_new", expected: ValueType::Numeric,
+    }));
+    let mut wrong_format = complete_schema();
+    wrong_format.iter_mut().find(|column| column.table == "car_settings" && column.name == "usable_kwh_new").unwrap().format_type = "numeric(6,2)";
+    assert_eq!(validate_observed_schema(&wrong_format), Err(SchemaCompatibilityError::IncompatibleColumnFormat {
+        table: "car_settings", column: "usable_kwh_new",
+    }));
+    let mut wrong_nullability = complete_schema();
+    wrong_nullability.iter_mut().find(|column| column.table == "car_settings" && column.name == "usable_kwh_new").unwrap().nullable = false;
+    assert_eq!(validate_observed_schema(&wrong_nullability), Err(SchemaCompatibilityError::IncompatibleColumnNullability {
+        table: "car_settings", column: "usable_kwh_new",
+    }));
 }

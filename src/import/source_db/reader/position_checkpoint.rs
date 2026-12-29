@@ -2675,6 +2675,93 @@ async fn read_enum_fixture(client: &Client) -> SourceDbPositionCheckpoint {
 }
 
 #[cfg(test)]
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn recorder_46_checkpoint_tracks_schema_and_unpublished_setting() {
+    let (client, owner, connections) = connect_enum_fixture().await;
+    let limits = SourceDbReadLimits::default();
+
+    // Recreate the fingerprint the previous release recorded from this same
+    // catalogue, before its one new migration and column existed.
+    let mut previous = Sha256::new();
+    let migrations = client.query(MIGRATION_VERSIONS_SQL, &[]).await.unwrap();
+    assert_eq!(migrations.len(), 109);
+    let mut new_migration = 0;
+    for row in migrations {
+        let version: i64 = row.get("version");
+        if version != 20261208120000 {
+            previous.update(format!("{version:014}\n").as_bytes());
+        } else {
+            new_migration += 1;
+        }
+    }
+    assert_eq!(new_migration, 1);
+    let columns = client.query(SCHEMA_PROBE_SQL, &[]).await.unwrap();
+    let mut excluded = 0;
+    for row in columns {
+        let table: String = row.get("table_name");
+        let name: String = row.get("column_name");
+        if table == "car_settings" && name == "usable_kwh_new" {
+            excluded += 1;
+            continue;
+        }
+        let kind: String = row.get("type_name");
+        let format: String = row.get("format_type");
+        let nullable: bool = row.get("is_nullable");
+        previous.update(table.as_bytes());
+        previous.update([0]);
+        previous.update(name.as_bytes());
+        previous.update([0]);
+        previous.update(kind.as_bytes());
+        previous.update([u8::from(nullable)]);
+        previous.update(format.as_bytes());
+    }
+    assert_eq!(excluded, 1);
+    for row in client.query(ENUM_PROBE_SQL, &[]).await.unwrap() {
+        let kind: String = row.get("type_name");
+        let label: String = row.get("label");
+        previous.update(kind.as_bytes());
+        previous.update([0]);
+        previous.update(label.as_bytes());
+    }
+    let relationship = client.query_one(SETTINGS_RELATIONSHIP_SQL, &[]).await.unwrap();
+    previous.update(relationship.get::<_, i64>("settings_count").to_le_bytes());
+    previous.update(relationship.get::<_, i64>("cars_without_settings").to_le_bytes());
+    let previous = hex::encode(previous.finalize());
+    let current = validate_source_schema(&client, source_reply_deadline(limits)).await.unwrap().fingerprint;
+    assert_ne!(previous, current);
+
+    let read = || async {
+        client.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await.unwrap();
+        let mut checkpoint = read_position_ranges(&client, 101, limits).await.unwrap();
+        checkpoint.basis = Some(read_refresh_basis(&client, 101, limits, &current).await.unwrap());
+        let rows = read_car_and_car_settings_v2_2(&client, 101, limits, &mut 0).await.unwrap();
+        client.batch_execute("ROLLBACK").await.unwrap();
+        (checkpoint, serde_json::to_value(rows).unwrap())
+    };
+    let (mut stored, rows) = read().await;
+    stored.basis.as_mut().unwrap().schema = previous;
+    let (fresh, _) = read().await;
+    assert!(fresh.refresh_changes(&stored).is_none(), "an earlier schema requires a full pass");
+    assert_eq!(fresh.reusable_change_count(&stored), None, "the old archive cannot be reused");
+    assert!(read().await.0.refresh_changes(&fresh).unwrap().is_empty(), "unchanged current input can skip");
+
+    assert_eq!(owner.execute(
+        "UPDATE public.car_settings SET usable_kwh_new = CASE WHEN usable_kwh_new = 73.50 THEN 73.51 ELSE 73.50 END WHERE id = (SELECT settings_id FROM public.cars WHERE id = 101)",
+        &[],
+    ).await.unwrap(), 1);
+    let (changed, after_rows) = read().await;
+    let changes = changed.refresh_changes(&fresh).expect("same schema");
+    assert_eq!(changes.tables, vec!["car_settings".to_owned()]);
+    assert_eq!(rows, after_rows, "schema 2.2 rows exclude the new value");
+    assert!(read().await.0.refresh_changes(&changed).unwrap().is_empty(), "the new digest can skip on retry");
+
+    drop(owner);
+    drop(client);
+    for connection in connections { connection.await.unwrap().unwrap(); }
+}
+
+#[cfg(test)]
 async fn billing_type_oid(owner: &Client) -> u32 {
     owner.query_one("SELECT 'public.billing_type'::regtype::oid", &[]).await.unwrap().get::<_, u32>(0)
 }

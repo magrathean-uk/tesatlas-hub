@@ -88,6 +88,21 @@ pub(super) fn commit_captured_import(
     crate::source_db_stage::OwnedSourceDbStage,
     crate::import::source_db::seam::SeamPackPlan,
 ) {
+    commit_captured_import_with_source(fixture, root, name, history, at_ms, &updates_source())
+}
+
+fn commit_captured_import_with_source(
+    fixture: &Fixture,
+    root: &Path,
+    name: &str,
+    history: &SourceDbHistory,
+    at_ms: i64,
+    updates: &DirectUpdatesSourceV2_2,
+) -> (
+    crate::db::ImportPublicationIntent,
+    crate::source_db_stage::OwnedSourceDbStage,
+    crate::import::source_db::seam::SeamPackPlan,
+) {
     let projected = project_vehicle(history, CAR).expect("projection");
     let mut planned = plan(fixture, &projected);
     let run_id = begin_run(fixture, at_ms);
@@ -100,7 +115,7 @@ pub(super) fn commit_captured_import(
         stage.stage_mut(),
         &projected.snapshot.drives,
         &projected.snapshot.charges,
-        &updates_source(),
+        updates,
         None,
     )
     .expect("capture before the commit");
@@ -762,6 +777,74 @@ fn design_later_60_interruption_before_the_commit_drops_the_capture_and_keeps_th
         fixture.store.import_publication_intent(fixture.binding.vehicle_id).expect("intent"),
         None
     );
+}
+
+/// A committed capture from the previous reviewed source cannot be published
+/// after an upgrade. A fresh capture restores both routes and can be resumed twice.
+#[test]
+fn design_later_60_previous_pin_capture_is_refused_and_current_capture_recovers() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_physical(&fixture, history_stage(root.path(), "base", &base_history()), None)
+        .expect("base head")
+        .expect("served base");
+    let history = successor_history();
+    let previous = crate::source_db_schema::V4_5_REVIEWED_SOURCE_SET;
+    let mut updates = updates_source();
+    updates.schema.observed_migration_version = previous.newest_migration;
+    updates.schema.observed_migration_count = previous.migration_count;
+    updates.schema.minimum_supported_migration_version = previous.newest_migration;
+    updates.schema.maximum_validated_migration_version = previous.newest_migration;
+    updates.schema.pinned_source_revision = previous.source_revision;
+    updates.schema.pinned_migration_set_sha256 = previous.migration_set_sha256;
+    updates.schema.fingerprint = crate::updates_logical::hex_sha256(b"synthetic-v4-5-schema");
+    let (intent, stage, _) = commit_captured_import_with_source(
+        &fixture, root.path(), "previous-pin", &history, T + 3 * HOUR, &updates,
+    );
+    drop(stage);
+
+    let Fixture { _temporary, store, binding, car, gate, cursor_key } = fixture;
+    drop(gate);
+    drop(store);
+    let store = HubStore::initialize(_temporary.path()).expect("reopen store after upgrade");
+    let gate = store.try_acquire_publication_gate().expect("reopened gate");
+    let fixture = Fixture { _temporary, store, binding, car, gate, cursor_key };
+    let vehicle = fixture.binding.vehicle_id;
+    let updates_before = production_updates_head(&fixture.store, vehicle).expect("updates head");
+    let physical_before = fixture.store.physical_v3_current_snapshot_id(vehicle).expect("physical head");
+    let outcomes = resume(&fixture);
+    let [(refused_vehicle, ImportPublicationOutcome::Refused(reason))] = outcomes.as_slice() else {
+        panic!("the previous capture is refused: {outcomes:?}");
+    };
+    assert_eq!(*refused_vehicle, vehicle);
+    assert!(reason.contains("capture was made under another reviewed source"), "{reason}");
+    assert_eq!(production_updates_head(&fixture.store, vehicle).expect("updates head"), updates_before);
+    assert_eq!(fixture.store.physical_v3_current_snapshot_id(vehicle).expect("physical head"), physical_before);
+    assert_eq!(fixture.store.physical_v3_current_head_served(vehicle).expect("head served"), Some(false));
+    let env = paired(&fixture);
+    assert_eq!(PhysicalClient::bootstrap(&env, &fixture).err(), Some(axum::http::StatusCode::NOT_ACCEPTABLE));
+    assert!(fixture.store.import_publication_intent(vehicle).expect("intent")
+        .is_some_and(|pending| pending.committed && pending.run_id == intent.run_id));
+
+    let (intent, stage, seam) =
+        commit_captured_import(&fixture, root.path(), "current-pin", &history, T + 4 * HOUR);
+    finish_import_physical(
+        &fixture.store, &fixture.cursor_key, &fixture.gate, &intent, Some(stage), Some(&seam),
+    )
+    .expect("current publication")
+    .expect("physical head");
+    assert_routes_agree(&fixture, "after the current capture");
+    assert!(resume(&fixture).is_empty(), "the completed publication has no pending work");
+    let drives_before_repeat = client(&fixture).drives;
+    let (intent, stage, seam) =
+        commit_captured_import(&fixture, root.path(), "current-repeat", &history, T + 5 * HOUR);
+    finish_import_physical(
+        &fixture.store, &fixture.cursor_key, &fixture.gate, &intent, Some(stage), Some(&seam),
+    )
+    .expect("repeat publication");
+    assert_eq!(client(&fixture).drives, drives_before_repeat, "the repeat adds no drives");
+    assert_routes_agree(&fixture, "after the repeated capture");
+    assert!(resume(&fixture).is_empty(), "the repeat leaves nothing to resume");
 }
 
 /// A missing or damaged capture is refused clearly at the restart: the

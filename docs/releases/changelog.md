@@ -502,6 +502,18 @@ With the direct owner sign-in and always-on recording on Linux:
 
 ### Imports and history
 
+- `source-check` now prints its JSON report on its own. If you enable logging
+  with `RUST_LOG`, the messages go to standard error.
+- The recorder check now notices edits to car or global settings without
+  waiting for the next full history check.
+- When a drive ends at a position shared with a charge, the Hub rebuilds
+  the history if the live update cannot include that position. The open
+  charge stays out of the published history.
+- History import and Mac setup now require the [recorder 4.6.0
+  schema](source-schema-compatibility.md#current-contract-schema-20261208120000).
+  The Hub can still verify history it published from earlier supported releases.
+  The new battery capacity setting participates in refresh checks and stays
+  out of the existing schema 2.2 packs.
 - An import and a rebuild need much less temporary space and memory. On a tight disk the
   Hub measures its compressed copy before it writes it, and a first history is admitted
   one pack at a time.

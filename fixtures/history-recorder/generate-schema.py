@@ -51,8 +51,8 @@ for constant, table in tables.items():
 migrations = schema_tests.split("const PINNED_MIGRATION_VERSIONS:", 1)[1].split("];", 1)[0]
 versions = [int(version.replace("_", "")) for version in re.findall(r"\b(?:\d{14}|\d{2}(?:_\d{3}){4})\b", migrations)]
 version_bytes = "".join(f"{version:014}\n" for version in versions).encode()
-if len(versions) != 108 or hashlib.sha256(version_bytes).hexdigest() != (
-    "65c5af7596b2a550cccc03203be2825ef1ce892154e1dc2ed573ad0cbb9db3da"
+if len(versions) != 109 or hashlib.sha256(version_bytes).hexdigest() != (
+    "0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe"
 ):
     raise ValueError("fixture migrations do not match the reviewed PostgreSQL schema")
 print("CREATE TABLE public.schema_migrations (version bigint PRIMARY KEY);")

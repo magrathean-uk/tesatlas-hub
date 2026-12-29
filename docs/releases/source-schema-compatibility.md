@@ -6,19 +6,61 @@ enum it reads. This page records each review. The admission rules are in
 [Migration](migration.md#data-differences); the contract is
 `src/import/source_db/schema.rs`.
 
-## Current contract: schema 20261102130000
+## Current contract: schema 20261208120000
 
 | Fact | Value |
 |---|---|
-| Source application release | v4.5.0, tag revision `83652a688ef4ff2118572e9f48c49807e348453f` |
-| Newest migration | `20261102130000` |
-| Migration count | 108 |
-| Migration set SHA-256 | `65c5af7596b2a550cccc03203be2825ef1ce892154e1dc2ed573ad0cbb9db3da` |
+| Source application release | v4.6.0, annotated tag peeled revision `accf75e5c9353f7a851e6cd1951e3abc841208c7` |
+| Newest migration | `20261208120000` |
+| Migration count | 109 |
+| Migration set SHA-256 | `0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe` |
 | Refused | any newer migration, any other set, and the earlier sets below |
 
 The SHA-256 covers the sorted, newline-terminated, 14-digit migration versions.
 Several application releases can share one schema, so a match proves the
 schema, not the running release.
+
+## Review of 20261102130000 to 20261208120000
+
+On 28 December 2026 the latest stable release was 4.6.0. Its annotated tag
+`59b0a2e20be108d32c830ea70461522e570b5477` resolved to the commit above.
+Read-only catalogue probes showed 109 sorted migrations. The first 108 matched
+the 4.5.0 set exactly, and the only added migration was `20261208120000`.
+The 169 previously reviewed column shapes and all 13 enum labels were unchanged.
+The catalogue showed one new column, `car_settings.usable_kwh_new`, as nullable
+`numeric(5,2)`, with a check requiring a positive value when present. The recorder
+enforces this check. The Hub reads the value without writing to the recorder.
+
+Hub pins the new column's type and includes its nullable value in the history
+basis and checkpointing. The value is outside the published schema 2.2 rows.
+A position can now serve more than one reference at drive or charge boundaries.
+Earlier signed history and legacy tuples remain verifiable.
+
+The required release is `4.6.0`. A matching source check reports
+`v4_6_compatible_schema`. Older and newer sets report
+`older_than_v4_6_compatible_schema` and `newer_than_v4_6_compatible_schema`.
+The other relevant codes are `v4_6_version_unconfirmed` and
+`v4_6_schema_acknowledgement_required`. Only the current reviewed set is
+admitted for new reads.
+
+Mac setup also checks that `schemaSetLabel` is `0861c6d541fd`, the first twelve
+hexadecimal digits of the migration set digest. This keeps the setup report
+consistent with the Hub. The reader still checks the full set at import.
+
+## Review the next release
+
+1. Check the latest stable release and the exact release tag using public
+   release metadata. Resolve an annotated tag to its commit and record both.
+2. Use read-only catalogue probes on a database at that release. Sort the
+   14-digit migration versions, terminate each with a newline, record their
+   count and SHA-256, and compare the complete set with this review.
+3. Compare the reviewed column types, physical formats, nullability, enum
+   labels and relevant constraints. Record additions and behavioural changes,
+   including shared references and their effects on the history basis and rows.
+4. Review admission, interrupted publication, retry, restart, rollback and
+   verification of earlier signed artefacts using synthetic data. Record the
+   evidence and results before changing the pin. A later release is not
+   admitted automatically.
 
 ## Review of 20261014120000 to 20261102130000
 
@@ -30,13 +72,13 @@ file of the source application was read.
 
 - The copy's first 107 migration versions hash to the v4.4.0 set
   (`c497f904ef7426ea2468f7ed13044d6f74fe34e0c3e14e5c3360eea0ed35edea`), so
-  v4.5.0 adds exactly one migration: `20261102130000`. The release notes and
-  the public tag comparison do not mention it; the database does.
-- The schema dumps before and after differ only by the new table
+  v4.5.0 added exactly one migration, `20261102130000`. The release notes and
+  the public tag comparison did not mention it. The database did.
+- The schema dumps before and after differed only by the new table
   `terrain_elevation_queue` (`drive_id integer not null` primary key with a
   cascading foreign key to `drives(id)`, and `attempted_at timestamp`). The
   importer does not read it, and no column, type, format, nullability, enum
-  label or constraint of a relation the importer reads changed.
+  label or constraint of a relation the importer read changed.
 - Behaviour change: v4.5.0 adds missing elevation to every ended drive and
   updates its ascent and descent, including drives closed long ago and imported
   drives. A drive the Hub already imported can therefore change its ascent,
@@ -51,13 +93,14 @@ file of the source application was read.
 
 Consequences:
 
-- A source still at `20261014120000` (the v4.4-compatible set) is refused as an
-  older schema and must be upgraded to v4.5.0 first. The source check reports
+- At the time of this review, a source still at `20261014120000` (the
+  v4.4-compatible set) was refused as an older schema and had to be upgraded
+  to v4.5.0 first. The source check reported
   `older_than_v4_5_compatible_schema` with that guidance, and the Mac app's
-  guided import asks for release 4.5.0 or later before it connects. Imports and
-  published packs record the v4.5.0 revision and set hash; a successful check
-  reports `v4_5_compatible_schema` with required release `4.5.0`, which is the
-  only report the Mac app accepts for import.
+  guided import asked for release 4.5.0 or later before it connected. Imports and
+  published packs recorded the v4.5.0 revision and set hash. A successful check
+  reported `v4_5_compatible_schema` with required release `4.5.0`, which was the
+  only report the Mac app accepted for import.
 
 ## Review of 20260808090000 to 20261014120000
 
@@ -121,13 +164,15 @@ verified against the tuple of its own revision:
 
 | Revision | Release | Set SHA-256 | Count | Newest migration |
 |---|---|---|---|---|
-| `83652a688ef4ff2118572e9f48c49807e348453f` | 4.5.0 (current) | `65c5af75…b3da` | 108 | `20261102130000` |
+| `accf75e5c9353f7a851e6cd1951e3abc841208c7` | 4.6.0 (current) | `0861c6d5…4fbe` | 109 | `20261208120000` |
+| `83652a688ef4ff2118572e9f48c49807e348453f` | 4.5.0 | `65c5af75…b3da` | 108 | `20261102130000` |
 | `42d187daadd0104fc9c4509785df47a26705845a` | 4.4.0 | `c497f904…edea` | 107 | `20261014120000` |
 | `e8d24886f97f22469c2675f89be843f6d401c76a` | 4.2.0 | `ea850d1b…8868` | 105 | `20260808090000` |
 | `d6c43bc8c48784da8f0b701945b80b20911b3d1a` | 4.1.1 | `ea850d1b…8868` | 105 | `20260808090000` |
 
-A store published under the 4.2.0 set therefore still verifies after the
-upgrade, and the next import from a 4.4.0 source publishes a successor
-snapshot over it. A store published under the 4.4.0 set likewise verifies
-after the v4.5.0 pin. An unknown revision, or a known revision with another set's
-hash, count or newest migration, is refused.
+Under the v4.4.0 pin, an import from a 4.4.0 source could publish a successor
+snapshot over a store from the 4.2.0 set. A store from the 4.4.0 set remained
+verifiable after the v4.5.0 pin. A store published under an earlier reviewed
+set remains verifiable after the v4.6.0 pin. The next import must use the current reviewed source set. An
+unknown revision, or a known revision with another set's hash, count or newest
+migration, is refused.

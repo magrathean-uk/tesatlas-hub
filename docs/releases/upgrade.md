@@ -1,5 +1,31 @@
 # Upgrade and rollback
 
+## Recorder 4.6.0 history
+
+The current Hub admits the reviewed 4.6.0 recorder schema for new reads.
+Earlier signed history and legacy tuples remain verifiable. The nullable
+`car_settings.usable_kwh_new` value affects the history basis and checkpoint,
+but is outside published schema 2.2 rows. One position may serve multiple
+drive or charge boundary references. See
+[Source schema compatibility](source-schema-compatibility.md) before updating
+the recorder again.
+
+Opening the existing store keeps its exports available. After the first
+successful standalone 4.6.0 history-only migration with a changed checkpoint,
+previously filled tracks for the selected car may be pending. Drive and charge
+summaries remain available. Keep the Hub running and the recorder database
+reachable through its restricted reader so automatic history refresh and
+rebuilds can refill eligible routes in bounded passes. Export the period again
+and check `summary.txt` for drives without a `complete` track. See
+[Tracks of imported drives](../guides/cli.md#tracks-of-imported-drives) for the
+meanings and limitations of the track status.
+
+If a history publication is interrupted, preserve the existing history and
+retry the import after the Hub restarts. Keep the previous bundle or package and
+its verified backup. For rollback, restore the matching backup with the earlier
+build as described below. An earlier build may refuse the 4.6.0 source schema,
+so check its supported recorder schema before attempting another import.
+
 ## Mac history-only bundle
 
 Keep the previous bundle and verify an encrypted generation before replacing it.

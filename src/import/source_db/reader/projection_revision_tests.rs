@@ -1007,6 +1007,13 @@ const LEDGER: &[Pin] = &[
             "Linux now compiles the recording reserve as a child module. Allocation, pressure thresholds and transaction writes stay the same. No projected row changes.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "7a495d88b6c9089d3996a54b2d78cc286df46b2abf9a8b8042c5d05dcbc3aa4c",
+        decision: Decision::NoOutputChange(
+            "Polling two more settings tables only schedules the existing comparison sooner. The comparison still reads the same selected car and global settings and produces the same rows for a given snapshot.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1135,6 +1142,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "98bc8929bb2daaa1dcb943b02247acb696c67737f8b2bb2fda1d44e5d9bc8623",
     "d953209761aa33e3a70fa7dd599635715b5b5e3d9f87887c304108ad1718c2e4",
     "707c04dbedc1798dcfc907f07c7c3b85ee4bce3994aacd54aea95ede290cafa2",
+    "fa869996660fbf1ef66363302626e40303b2a6f82df5152321b111ce470bec00",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

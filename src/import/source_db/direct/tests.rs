@@ -1228,7 +1228,7 @@ async fn check_native_direct_timestamps(source: &ReadOnlySource, password: &Sour
 }
 
 #[tokio::test]
-#[ignore = "needs PostgreSQL: set TESATLAS_HUB_TEST_POSTGRES_URL and TESATLAS_HUB_TEST_POSTGRES_PASSWORD_FILE or TESATLAS_HUB_TEST_POSTGRES_CREDENTIALS_DIRECTORY (run with --ignored)"]
+#[ignore = "needs the disposable PostgreSQL fixture with the native corpus or set TESATLAS_HUB_TEST_POSTGRES_URL and TESATLAS_HUB_TEST_POSTGRES_PASSWORD_FILE or TESATLAS_HUB_TEST_POSTGRES_CREDENTIALS_DIRECTORY (run with --ignored)"]
 async fn native_complete_corpus_direct_import_projects_every_kind_when_configured() {
     let (source, password) = configured_native_postgres_source()
         .expect("set TESATLAS_HUB_TEST_POSTGRES_URL to run this ignored test");
