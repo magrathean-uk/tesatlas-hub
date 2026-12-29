@@ -1768,6 +1768,34 @@ fn a_successor_head_short_of_room_keeps_its_reason() {
     );
 }
 
+/// A restart and a hand-back that find no room to open the capture mark the
+/// refusal as one of space. The capture stays pending and finishes later.
+#[test]
+fn a_resumed_publication_short_of_room_stays_pending() {
+    use crate::source_db_stage::KEPT_DECODE_AVAILABLE;
+    for split in [false, true] {
+        let fixture = fixture();
+        let root = crate::private_tempdir().expect("stage root");
+        let (_, stage, _) =
+            commit_captured_import(&fixture, root.path(), "short", &successor_history(), T);
+        drop(stage);
+        KEPT_DECODE_AVAILABLE.set(Some(0));
+        let (fixture, outcomes) = resume_after_interruption(fixture, split);
+        KEPT_DECODE_AVAILABLE.set(None);
+        assert!(
+            matches!(outcomes.as_slice(), [(_, ImportPublicationOutcome::Refused(refusal))]
+                if refusal.short_of_room),
+            "split={split}: {outcomes:?}"
+        );
+        assert_eq!(fixture.store.import_publication_intents().expect("intents").len(), 1);
+        let (_, outcomes) = resume_after_interruption(fixture, split);
+        assert!(
+            matches!(outcomes.as_slice(), [(_, ImportPublicationOutcome::Finished(Some(_)))]),
+            "split={split}: {outcomes:?}"
+        );
+    }
+}
+
 /// Allocated bytes of one file.
 fn allocated(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;

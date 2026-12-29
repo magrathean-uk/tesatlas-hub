@@ -121,6 +121,9 @@ enum LineageFoldBeforeImport {
     /// failed or would not shrink it); nothing changed and the import
     /// decides as before.
     Kept,
+    /// The fresh base had no room to be written; nothing changed. An import
+    /// that fits without the fold goes on; one that needs it names the space.
+    ShortOfRoom { required: u64, available: u64 },
 }
 
 /// [`fold_full_lineage_before_import`] at the protocol's ceiling and the
@@ -226,6 +229,9 @@ fn fold_once_after_capacity_refusal(
             *folded = true;
             Ok(())
         }
+        LineageFoldBeforeImport::ShortOfRoom { required, available } => {
+            Err(ProjectionPackError::InsufficientFreeSpace { required, available }.into())
+        }
         LineageFoldBeforeImport::NotNeeded | LineageFoldBeforeImport::Kept => Err(refused),
     }
 }
@@ -314,6 +320,13 @@ fn fold_lineage_from(
     tracing::info!(packs = used, "the sync history is full; folding it into a fresh base before the import");
     let candidate = match store.build_v2_lineage_rebase(publication_gate, vehicle_id, cursor_key, limits, &|| false) {
         Ok(candidate) => candidate,
+        Err(StoreError::LineageRebasePack(ProjectionPackError::InsufficientFreeSpace { required, available })) => {
+            tracing::warn!(
+                reason = "insufficient_free_space",
+                "the full sync history could not be folded for lack of free space"
+            );
+            return Ok(LineageFoldBeforeImport::ShortOfRoom { required, available });
+        }
         Err(error) => {
             tracing::warn!("the full sync history could not be folded; the import decides without a fold");
             if error.refuses_lineage_rebase() {

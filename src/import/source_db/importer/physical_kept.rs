@@ -478,6 +478,42 @@ fn remove_superseded_kept_files(
     }
 }
 
+/// Why a kept base did not open. `short_of_room` holds the typed refusal when
+/// it was for lack of room.
+#[derive(Debug)]
+struct KeptOpenError {
+    text: String,
+    short_of_room: Option<crate::source_db_stage::SourceDbStageError>,
+}
+
+impl KeptOpenError {
+    fn stage(what: &str, error: crate::source_db_stage::SourceDbStageError) -> Self {
+        Self {
+            text: format!("{what}: {error}"),
+            short_of_room: matches!(error, crate::source_db_stage::SourceDbStageError::InsufficientFreeSpace { .. })
+                .then_some(error),
+        }
+    }
+}
+
+impl From<String> for KeptOpenError {
+    fn from(text: String) -> Self {
+        Self { text, short_of_room: None }
+    }
+}
+
+impl From<&str> for KeptOpenError {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl From<KeptOpenError> for String {
+    fn from(error: KeptOpenError) -> Self {
+        error.text
+    }
+}
+
 /// The working stage a changed handback plans: the kept archive decoded,
 /// bounded, into one owned sealed stage and authenticated before any edit,
 /// or for a legacy record the raw stage authenticated and copied. A legacy
@@ -487,7 +523,7 @@ fn open_kept_working(
     vehicle_id: Uuid,
     kept: &crate::db::PhysicalV3Kept,
     binding: &ProjectionBinding,
-) -> Result<(crate::source_db_stage::OwnedSourceDbStage, Option<SourceDbStage>), String> {
+) -> Result<(crate::source_db_stage::OwnedSourceDbStage, Option<SourceDbStage>), KeptOpenError> {
     if let Some(archive) = &kept.archive {
         let working = SourceDbStage::decode_kept_archive(
             physical_kept_dir(store),
@@ -500,7 +536,7 @@ fn open_kept_working(
                 decoded_bytes: archive.decoded_bytes,
             },
         )
-        .map_err(|error| format!("the kept archive: {error}"))?;
+        .map_err(|error| KeptOpenError::stage("the kept archive", error))?;
         return Ok((crate::source_db_stage::OwnedSourceDbStage::new(working), None));
     }
     // The kept stage is authenticated by its recorded logical digest and
@@ -511,11 +547,11 @@ fn open_kept_working(
     match kept_stage.sealed_logical_digest() {
         Ok(digest) if digest.to_string() == kept.stage => {}
         Ok(_) => return Err("the kept stage differs from its record".into()),
-        Err(error) => return Err(format!("the kept stage: {error}")),
+        Err(error) => return Err(format!("the kept stage: {error}").into()),
     }
     let working = kept_stage
         .copy_sealed_into(physical_kept_dir(store))
-        .map_err(|error| format!("a copy of the kept stage: {error}"))?;
+        .map_err(|error| KeptOpenError::stage("a copy of the kept stage", error))?;
     Ok((
         crate::source_db_stage::OwnedSourceDbStage::new(working),
         Some(kept_stage),
@@ -1493,13 +1529,14 @@ fn open_archived_working_in_scratch(
     archive: &crate::db::PhysicalV3KeptArchive,
     binding: &ProjectionBinding,
     scratch: &Path,
-) -> Result<crate::source_db_stage::OwnedSourceDbStage, String> {
+) -> Result<crate::source_db_stage::OwnedSourceDbStage, KeptOpenError> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let vehicle_id = binding.vehicle_id;
     let name = kept_archive_name(vehicle_id, archive.generation);
-    let copy = || -> std::io::Result<Option<(std::os::fd::OwnedFd, std::fs::File)>> {
+    let mut short_of_room = None;
+    let mut copy = || -> std::io::Result<Option<(std::os::fd::OwnedFd, std::fs::File)>> {
         let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
         let kept_dir = rustix::fs::open(
             archive_directory,
@@ -1536,7 +1573,12 @@ fn open_archived_working_in_scratch(
             .bytes
             .checked_add(archive.decoded_bytes)
             .ok_or_else(|| std::io::Error::other("kept archive size overflow"))?;
-        if crate::hub_pack::available_bytes(scratch).map_err(std::io::Error::other)? < reserve {
+        let available = crate::hub_pack::available_bytes(scratch).map_err(std::io::Error::other)?;
+        if available < reserve {
+            short_of_room = Some(crate::source_db_stage::SourceDbStageError::InsufficientFreeSpace {
+                required: reserve,
+                available,
+            });
             return Err(std::io::Error::other(
                 "insufficient working space for kept archive",
             ));
@@ -1579,7 +1621,10 @@ fn open_archived_working_in_scratch(
         });
         Ok(cleanup)
     };
-    let cleanup = copy().map_err(|error| format!("a private copy of the kept archive: {error}"))?;
+    let cleanup = copy().map_err(|error| KeptOpenError {
+        text: format!("a private copy of the kept archive: {error}"),
+        short_of_room: short_of_room.take(),
+    })?;
     let working = SourceDbStage::decode_kept_archive(
         scratch,
         &name,
@@ -1591,7 +1636,7 @@ fn open_archived_working_in_scratch(
             decoded_bytes: archive.decoded_bytes,
         },
     )
-    .map_err(|error| format!("the kept archive: {error}"))?;
+    .map_err(|error| KeptOpenError::stage("the kept archive", error))?;
     if let Some((directory, target)) = cleanup
         && let Ok(file) = rustix::fs::fstat(&target)
         && let Ok(entry) = rustix::fs::statat(
@@ -1993,7 +2038,7 @@ fn publish_vehicle_after_handback(
     drop(open_phase);
     let (working, legacy) = match opened {
         Ok(opened) => opened,
-        Err(reason) => return withheld(reason),
+        Err(reason) => return withheld(reason.into()),
     };
     let binding = source.binding.clone();
     let outcome = match publish_planned_physical_route_with_stored_rows(
@@ -2056,7 +2101,7 @@ pub(crate) fn drive_repair_dry_run_pre_rows(
     }
     let (mut working, _legacy) = match open_kept_working(store, vehicle_id, &kept, &source.binding) {
         Ok(opened) => opened,
-        Err(reason) => return Ok(Err(reason)),
+        Err(reason) => return Ok(Err(reason.into())),
     };
     let planned = if store.import_seam_present(vehicle_id)? {
         let run = store.dry_run_import_seam_ahead_of_packs(
