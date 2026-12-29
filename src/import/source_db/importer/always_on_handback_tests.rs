@@ -704,9 +704,11 @@ fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
     let journal = crate::test_log_capture::disarm();
     assert!(handed_back, "the history-only start hands the recording back");
     assert!(journal.contains("always-on recording handed back"), "{journal}");
+    assert!(journal.contains("physical 1.4 head refused: it was planned with other coverage"), "{journal}");
     assert!(!journal.contains("synthetic-private-handback-marker"), "{journal}");
     assert!(!journal.contains(&fixture.binding.vehicle_id.to_string()), "{journal}");
     assert!(!journal.contains("vehicle_id="), "{journal}");
+    assert!(!journal.contains("snapshot_id="), "{journal}");
     assert_eq!(recorder(), None, "handed back");
     assert!(
         crate::db::always_on_era_start(&fixture.store.open().unwrap()).unwrap().is_some(),
@@ -750,9 +752,11 @@ fn handback_withheld_log_omits_reason_and_vehicle_id() {
     };
     assert!(reason.contains("kept archive"), "{reason}");
     assert!(journal.contains("the 1.4 head was not planned after the handback"), "{journal}");
+    assert!(journal.contains("physical 1.4 head refused: it was planned with other coverage"), "{journal}");
     assert!(!journal.contains(&reason), "{journal}");
     assert!(!journal.contains(&vehicle.to_string()), "{journal}");
     assert!(!journal.contains("vehicle_id="), "{journal}");
+    assert!(!journal.contains("snapshot_id="), "{journal}");
 }
 
 #[test]
