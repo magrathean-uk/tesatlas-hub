@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "O comando %1$@ foi aceite para o veículo %2$@.";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Voltar";
-"hub.HubVehicleViews.102.1640" = "Liga ou desliga a climatização do habitáculo.";
-"hub.HubVehicleViews.103.1642" = "Tranca ou destranca o veículo.";
-"hub.HubVehicleViews.104.1643" = "Acordar o veículo, piscar as luzes ou buzinar.";
-"hub.HubVehicleViews.106.1645" = "Outros comandos";
-"hub.HubVehicleViews.128.1647" = "Controlos do veículo";
 "hub.HubVehicleViews.205.1653" = "Desconhecido";
 "hub.HubVehicleViews.28.1622" = "Indica se a telemetria guardada está atual, em cache ou é desconhecida.";
-"hub.HubVehicleViews.31.1623" = "Os comandos do veículo estão disponíveis quando o Hub se liga através da Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Não há veículos configurados";
 "hub.HubVehicleViews.469.1683" = "Os teus veículos configurados.";
 "hub.HubVehicleViews.500.1685" = "Liga uma conta Tesla e inicia o Hub para veres os veículos aqui.";
-"hub.HubVehicleViews.access_group" = "Acesso";
 "hub.HubVehicleViews.battery_label" = "Bateria";
-"hub.HubVehicleViews.climate_group" = "Climatização";
 "hub.HubVehicleViews.location_label" = "Localização";
 "hub.HubVehicleViews.state_label" = "Estado";
 "hub.HubVehicleViews.telemetry_label" = "Telemetria";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Este início de sessão já não pode ser retomado. Inicie sessão novamente com a Tesla.";
 
-"hub.signIn.discovery.configured" = "Carros configurados: %d";
+"hub.signIn.discovery.configured" = "Carros configurados: %1$@";
 
 "hub.signIn.reportInvalid" = "O Hub não conseguiu confirmar o início de sessão. Inicie sessão novamente com a Tesla.";
 

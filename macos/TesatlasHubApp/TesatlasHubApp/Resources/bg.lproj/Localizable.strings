@@ -304,20 +304,12 @@
 "hub.HubPresentationState.77.1529" = "Командата „%1$@“ е приета за автомобила %2$@";
 "hub.HubUtilityWindow.107.1609" = "Tesatlas Hub";
 "hub.HubUtilityWindow.24.1603" = "Назад";
-"hub.HubVehicleViews.102.1640" = "Включи или изключи климатизацията в купето.";
-"hub.HubVehicleViews.103.1642" = "Заключи или отключи автомобила си.";
-"hub.HubVehicleViews.104.1643" = "Събуди автомобила, премигни със светлините или подай звуков сигнал.";
-"hub.HubVehicleViews.106.1645" = "Други команди";
-"hub.HubVehicleViews.128.1647" = "Управление на автомобила";
 "hub.HubVehicleViews.205.1653" = "Неизвестно";
 "hub.HubVehicleViews.28.1622" = "Дали запазената телеметрия е актуална, кеширана или състоянието ѝ е неизвестно";
-"hub.HubVehicleViews.31.1623" = "Командите към автомобила са налични, когато Hub се свързва чрез Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Няма настроени автомобили";
 "hub.HubVehicleViews.469.1683" = "Твоите настроени автомобили.";
 "hub.HubVehicleViews.500.1685" = "Свържи акаунт в Tesla и стартирай Hub, за да видиш автомобилите тук.";
-"hub.HubVehicleViews.access_group" = "Достъп";
 "hub.HubVehicleViews.battery_label" = "Батерия";
-"hub.HubVehicleViews.climate_group" = "Климатизация";
 "hub.HubVehicleViews.location_label" = "Местоположение";
 "hub.HubVehicleViews.state_label" = "Състояние";
 "hub.HubVehicleViews.telemetry_label" = "Телеметрия";
@@ -817,7 +809,7 @@
 
 "hub.signIn.discovery.expired" = "Този вход вече не може да бъде продължен. Влезте отново с Tesla.";
 
-"hub.signIn.discovery.configured" = "Конфигурирани автомобили: %d";
+"hub.signIn.discovery.configured" = "Конфигурирани автомобили: %1$@";
 
 "hub.signIn.reportInvalid" = "Hub не можа да потвърди входа. Влезте отново с Tesla.";
 
