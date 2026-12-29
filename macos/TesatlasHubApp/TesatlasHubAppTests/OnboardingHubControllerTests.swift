@@ -45,7 +45,7 @@ final class OnboardingHubControllerTests: XCTestCase {
         let session = SourceServerImportSession(
             source: "postgresql://reader@127.0.0.1:55439/sourcedb", carID: "1",
             passwordFile: owner.directory.appendingPathComponent("postgres-password"),
-            sourceVersion: "4.5.0", tunnel: Process(), temporaryDirectory: owner.directory,
+            sourceVersion: "4.6.0", tunnel: Process(), temporaryDirectory: owner.directory,
             directoryOwner: owner)
         defer { session.close() }
         let labels = Mirror(reflecting: session).children.compactMap(\.label)
@@ -184,15 +184,15 @@ final class OnboardingHubControllerTests: XCTestCase {
         XCTAssertNil(HubController.parseMigrationProgress("not json"))
     }
 
-    func testSourceCompatibilityParsingAcceptsOnlyAcknowledged44CompatibleSchema() throws {
+    func testSourceCompatibilityParsingAcceptsOnlyCurrentCompatibleSchema() throws {
         let compatible = try XCTUnwrap(HubController.parseSourceCheckReport("""
         progress line
-        {"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready to import."}
+        {"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready to import."}
         """))
         XCTAssertTrue(compatible.compatible)
         XCTAssertTrue(compatible.mayImport)
-        XCTAssertEqual(compatible.reasonCode, "v4_5_compatible_schema")
-        XCTAssertEqual(compatible.requiredVersion, "4.5.0")
+        XCTAssertEqual(compatible.reasonCode, "v4_6_compatible_schema")
+        XCTAssertEqual(compatible.requiredVersion, "4.6.0")
         XCTAssertEqual(compatible.message, "Ready to import.")
 
         // A report naming the earlier reviewed set never enables import.
@@ -298,7 +298,7 @@ final class OnboardingHubControllerTests: XCTestCase {
             to: config, atomically: true, encoding: .utf8)
         let events = OnboardingEvents()
         let runner = OnboardingRunner(events: events, compatibilityResult: .success(
-            #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
+            #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
         ), preflightResults: [
             .success(Self.historyReadyPreflight), .success(Self.historyReadyPreflight),
             .failure(HubActionError.commandFailed("collection enabled"))
@@ -937,7 +937,7 @@ final class OnboardingHubControllerTests: XCTestCase {
                 return XCTFail("missing acknowledgement was accepted")
             }
             XCTAssertEqual(error.localizedDescription,
-                           "Confirm the source application's release is 4.5.0 or later before importing.")
+                           "Confirm the source application's release is 4.6.0 or later before importing.")
             rejected.fulfill()
         }
 
@@ -1139,7 +1139,7 @@ private final class OnboardingRunner: HubCommandRunning, @unchecked Sendable {
 
     init(events: OnboardingEvents? = nil,
          compatibilityResult: Result<String, Error> = .success(
-             #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
+             #"{"status":"compatible","reasonCode":"v4_6_compatible_schema","requiredVersion":"4.6.0","sourceSchemaRecognised":true,"schemaSetLabel":"0861c6d541fd","guidance":"Ready."}"#
          ),
          migrationResult: Result<String, Error> = .success(
              "{\"status\":\"imported\",\"captureMode\":\"online-snapshot\"}"

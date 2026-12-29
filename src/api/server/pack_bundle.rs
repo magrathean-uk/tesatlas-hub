@@ -117,8 +117,8 @@ fn resolve_head(
                     return stable_chunks(store, vehicle_id, manifest_id);
                 }
                 Ok(None) => return HeadLookup::Unknown,
-                Err(error) => {
-                    tracing::error!(%error, %vehicle_id, "cannot tell which manifest a bundle follows");
+                Err(_) => {
+                    tracing::error!("cannot tell which manifest a bundle follows");
                     return HeadLookup::Unavailable;
                 }
             }
@@ -138,8 +138,8 @@ fn resolve_head(
             )
         }
         Ok(_) => HeadLookup::Unknown,
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load the physical head for a pack bundle");
+        Err(_) => {
+            tracing::error!("cannot load the physical head for a pack bundle");
             HeadLookup::Unavailable
         }
     }
@@ -160,8 +160,8 @@ fn stable_chunks(store: &HubStore, vehicle_id: Uuid, manifest_id: Uuid) -> HeadL
                         admission
                     }
                     Ok(_) => return HeadLookup::Unknown,
-                    Err(error) => {
-                        tracing::error!(%error, %vehicle_id, "cannot load stable bundle head");
+                    Err(_) => {
+                        tracing::error!("cannot load stable bundle head");
                         return HeadLookup::Unavailable;
                     }
                 };
@@ -173,8 +173,8 @@ fn stable_chunks(store: &HubStore, vehicle_id: Uuid, manifest_id: Uuid) -> HeadL
             ) {
                 Ok(true) => {}
                 Ok(false) => return HeadLookup::Unknown,
-                Err(error) => {
-                    tracing::error!(%error, %vehicle_id, "cannot verify stable bundle witness");
+                Err(_) => {
+                    tracing::error!("cannot verify stable bundle witness");
                     return HeadLookup::Unavailable;
                 }
             }
@@ -195,8 +195,8 @@ fn stable_chunks(store: &HubStore, vehicle_id: Uuid, manifest_id: Uuid) -> HeadL
         }
         // The stable rows left with a rotation between the lookups.
         Ok(None) => HeadLookup::Unknown,
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load the stable chunks for a pack bundle");
+        Err(_) => {
+            tracing::error!("cannot load the stable chunks for a pack bundle");
             HeadLookup::Unavailable
         }
     }
@@ -401,7 +401,7 @@ async fn produce_frames(
 ) {
     let budget = Arc::new(tokio::sync::Semaphore::new(BUNDLE_FRAMES_IN_FLIGHT));
     let deadline = tokio::time::Instant::now() + BUNDLE_MAX_DURATION;
-    let mut reads = tokio::task::JoinSet::new();
+    let mut reads = tokio::task::JoinSet::<std::io::Result<Bytes>>::new();
     for chunk in chunks {
         // Reserve before allocating. Dequeuing a frame for authorisation or
         // handing it to HTTP must not let the reader allocate a replacement.
@@ -416,7 +416,6 @@ async fn produce_frames(
         let frame = if tokio::time::Instant::now() >= deadline {
             Err(std::io::Error::other("the bundle reached its time limit"))
         } else {
-            let digest = chunk.digest;
             let cache = Arc::clone(cache);
             let slots = Arc::clone(slots);
             // Dispatch the whole read once. A filesystem call still running
@@ -439,7 +438,7 @@ async fn produce_frames(
             match tokio::time::timeout(PACK_STREAM_IDLE_TIMEOUT, read).await {
                 Ok(Ok(frame)) => Ok(frame),
                 Ok(Err(error)) => {
-                    tracing::error!(%error, %digest, "cannot read a pack for a bundle");
+                    tracing::error!(kind = ?error.kind(), "cannot read a pack for a bundle");
                     Err(error)
                 }
                 Err(_) => Err(std::io::Error::other("reading a pack timed out")),

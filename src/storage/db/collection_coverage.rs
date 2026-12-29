@@ -407,7 +407,6 @@ fn close_open_sessions_at_handback(
                 HandbackCloseError::Store(operation, _) => operation.to_owned(),
             };
             tracing::warn!(
-                %vehicle_id,
                 error_kind = %kind,
                 "always-on hand-back deferred the vehicle's open session and seal"
             );
@@ -579,6 +578,27 @@ pub fn seal_restored_open_windows(
     connection: &Connection,
     running: Option<(i64, &str)>,
 ) -> Result<usize, CoverageError> {
+    seal_open_windows(connection, running, running.is_none())
+}
+
+/// As [`seal_restored_open_windows`], before the window `pending` of this host
+/// starts: its row, which a stop during its opening can leave open, is kept,
+/// and the drives and charges still open close all the same. That window has
+/// collected nothing, so none of them is its own.
+pub fn seal_restored_windows_before_start(
+    connection: &Connection,
+    pending: Option<(i64, &str)>,
+) -> Result<usize, CoverageError> {
+    seal_open_windows(connection, pending, true)
+}
+
+/// Seals every open window but `kept`; `close_sessions` says whether the
+/// drives and charges still open close when it seals one.
+fn seal_open_windows(
+    connection: &Connection,
+    kept: Option<(i64, &str)>,
+    close_sessions: bool,
+) -> Result<usize, CoverageError> {
     if !coverage_table_present(connection)? {
         return Ok(0);
     }
@@ -601,9 +621,7 @@ pub fn seal_restored_open_windows(
     let mut sealed = 0;
     let mut last_ends: Option<(serde_json::Map<String, Value>, i64)> = None;
     for (seq, digest, opened_ms) in open {
-        if running.is_some_and(|(running_seq, running_digest)| {
-            running_seq == seq && running_digest == digest
-        }) {
+        if kept.is_some_and(|(kept_seq, kept_digest)| kept_seq == seq && kept_digest == digest) {
             continue;
         }
         let mut ends = serde_json::Map::new();
@@ -632,7 +650,7 @@ pub fn seal_restored_open_windows(
         last_ends = Some((ends, closed_ms));
     }
     let mut charges = crate::lifecycle::ChargeLog::default();
-    if running.is_none()
+    if close_sessions
         && let Some((ends, closed_ms)) = last_ends
     {
         close_open_sessions_at_handback(

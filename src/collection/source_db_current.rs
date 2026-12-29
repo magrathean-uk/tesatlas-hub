@@ -328,8 +328,8 @@ pub(crate) async fn run<F: std::future::Future<Output = ()>>(
         }
         match store.check_current_import_source_key(&config.source_key) {
             Ok(()) => {}
-            Err(error @ crate::db::StoreError::UnmatchedCurrentImportSource { .. }) => {
-                tracing::error!(%error, "current position worker stopped");
+            Err(crate::db::StoreError::UnmatchedCurrentImportSource { .. }) => {
+                tracing::error!(code = "unmatched_import_source", "current position worker stopped");
                 return;
             }
             Err(error) => {

@@ -95,8 +95,8 @@ fn finish_selected_schema_22_publication(
     let physical_facts = physical_stage.as_mut().and_then(|stage| {
         match physical_import_report_facts(stage.stage_mut(), report_seam) {
             Ok(facts) => Some(facts),
-            Err(error) => {
-                tracing::warn!(%error, "could not read physical import report facts");
+            Err(_) => {
+                tracing::warn!("could not read physical import report facts");
                 None
             }
         }
@@ -403,11 +403,9 @@ fn publish_planned_physical_route_with_stored_rows(
         drop(plan_phase);
         match outcome {
             Ok(planned) => facts = Some(planned),
-            Err(PhysicalPlanError::Unplannable(reason)) => {
+            Err(PhysicalPlanError::Unplannable(_)) => {
                 drop(stage);
                 tracing::warn!(
-                    %vehicle_id,
-                    %reason,
                     "physical 1.4 target withheld: it cannot be planned with the import seam, \
                      so 1.4 clients are refused until an import can plan it"
                 );
@@ -424,11 +422,9 @@ fn publish_planned_physical_route_with_stored_rows(
     let layer_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "layer");
     let layer = match apply_drive_repair_layer(store, publication_gate, &binding, stage.stage_mut()) {
         Ok(layer) => layer,
-        Err(PhysicalPlanError::Unplannable(reason)) => {
+        Err(PhysicalPlanError::Unplannable(_)) => {
             drop(stage);
             tracing::warn!(
-                %vehicle_id,
-                %reason,
                 "physical 1.4 target withheld: its repair layer cannot be applied, so 1.4 \
                  clients are refused until a plan can apply it"
             );
@@ -491,12 +487,9 @@ fn publish_planned_physical_route_with_stored_rows(
             prepared,
         };
         let _phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "inputs");
-        if let Err(error) =
-            store.record_physical_v3_handback_plan(publication_gate, vehicle_id, Some(&recorded))
+        if store.record_physical_v3_handback_plan(publication_gate, vehicle_id, Some(&recorded)).is_err()
         {
             tracing::warn!(
-                %vehicle_id,
-                %error,
                 "the 1.4 head's plan inputs were not recorded; the next handback plans it again"
             );
         }
@@ -1264,7 +1257,6 @@ fn plan_physical_stage_from(
     })?;
     if omitted_samples > 0 {
         tracing::warn!(
-            vehicle_id = %binding.vehicle_id,
             omitted_samples,
             "Hub charge samples without charger power, energy added or ideal range have no \
              physical form and are left out of the 1.4 target"

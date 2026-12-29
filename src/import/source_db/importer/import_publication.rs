@@ -85,11 +85,11 @@ impl SourceDbIdentityRegistrationGuard<'_> {
 impl Drop for SourceDbIdentityRegistrationGuard<'_> {
     fn drop(&mut self) {
         if let Some(checkpoint) = self.checkpoint.take()
-            && let Err(error) = self
+            && let Err(_error) = self
                 .store
                 .rollback_source_db_identity_registration(&checkpoint)
         {
-            tracing::error!(%error, "could not roll back unproved source database identity registration");
+            tracing::error!("could not roll back unproved source database identity registration");
         }
     }
 }
@@ -132,12 +132,12 @@ impl Drop for UnpublishedDirectDeltaPacks<'_> {
             if !chunk.may_remove_unpublished_file() {
                 continue;
             }
-            if let Err(error) = self.store.remove_unretained_pack(
+            if let Err(_error) = self.store.remove_unretained_pack(
                 self.publication_gate,
                 chunk.metadata.sha256,
                 &chunk.path,
             ) {
-                tracing::warn!(path = %chunk.path.display(), %error, "could not durably remove unpublished direct source database delta pack");
+                tracing::warn!("could not durably remove unpublished direct source database delta pack");
             }
         }
     }
@@ -203,6 +203,23 @@ impl CapturedUpdatesV2_2 {
             car_settings: source.car_settings.clone(),
             updates: source.updates.clone(),
         }
+    }
+
+    /// Whether the capture names exactly one reviewed source set, and one that
+    /// this build no longer imports from.
+    fn is_from_earlier_source(&self) -> bool {
+        crate::source_db_schema::reviewed_source_set(&self.pinned_source_revision).is_some_and(|set| {
+            !set.is_current()
+                && self.minimum_supported_migration_version == set.newest_migration
+                && self.maximum_validated_migration_version == set.newest_migration
+                && u64::try_from(self.observed_migration_count).is_ok_and(|count| {
+                    set.matches(
+                        &self.pinned_migration_set_sha256,
+                        count,
+                        self.observed_migration_version,
+                    )
+                })
+        })
     }
 
     /// The captured facts, only under the reviewed source this build pins.
@@ -389,6 +406,40 @@ fn settle_interrupted_imports(
     Ok(())
 }
 
+/// Staged positions the route check decodes at a time.
+const ROUTE_CHECK_PAGE: u32 = 4_096;
+
+/// The drives whose stored route differs from the positions this import
+/// captured. Only an import without a source checkpoint asks: the others
+/// compare their checkpoint with the one the routes were read at.
+fn unproved_drive_routes(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    binding: &ProjectionBinding,
+    stage: &SourceDbStage,
+) -> Result<Vec<i64>, SourceDbImportError> {
+    let Some(mut check) = store.stored_route_check(publication_gate, binding.vehicle_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut after_id = 0;
+    loop {
+        let page = stage.page::<crate::source_db_projection::SourceDbPositionPhysicalV2_2>(
+            SourceDbStageTable::Positions, after_id, ROUTE_CHECK_PAGE,
+        )?;
+        for row in page.rows.into_iter().filter(|row| row.value.drive_id.is_some()) {
+            let position = crate::source_db_reader::compatibility_position_from_stage(row.value)?;
+            if let Some(position) = crate::source_db_projection::project_position(
+                &position, binding.selected_car_id, true,
+            )? {
+                check.observe(&position)?;
+            }
+        }
+        let Some(next) = page.next_after_id else { break };
+        after_id = next;
+    }
+    Ok(check.unproved(store)?)
+}
+
 /// Writes the import's capture durably and records its intent, before the
 /// import's first commit (issue #60). A failure leaves nothing named and the
 /// import must not commit.
@@ -405,6 +456,11 @@ fn capture_import_publication(
     position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
 ) -> Result<crate::db::ImportPublicationIntent, SourceDbImportError> {
     let vehicle_id = binding.vehicle_id;
+    let unproved_routes = if position_checkpoint.is_none() {
+        unproved_drive_routes(store, publication_gate, binding, stage)?
+    } else {
+        Vec::new()
+    };
     sweep_import_publication_files(store);
     // A run that failed after its capture had moved to the kept directory
     // left files there that no record names.
@@ -467,6 +523,7 @@ fn capture_import_publication(
                 drive_end_ms: drives.iter().map(|drive| drive.end_date_ms).max(),
                 charge_end_ms: charges.iter().filter_map(|charge| charge.end_date_ms).max(),
             }),
+            unproved_routes,
             committed: false,
             superseding: None,
         };
@@ -610,8 +667,6 @@ fn finish_import_physical(
         Ok(stage) => Some(stage),
         Err(reason) => {
             tracing::warn!(
-                %vehicle_id,
-                %reason,
                 "the import's capture was not kept; the 1.4 head stays refused until the \
                  publication is finished from the capture"
             );
@@ -675,13 +730,13 @@ pub(crate) fn resume_import_publications(
             ))?,
         };
         match &outcome {
-            ImportPublicationOutcome::Refused(reason) => tracing::warn!(
-                %vehicle_id,
-                %reason,
+            ImportPublicationOutcome::Refused(_) => tracing::warn!(
                 "an interrupted import's publication cannot be finished from its capture; the \
                  1.4 head stays refused until the next import"
             ),
-            outcome => tracing::info!(%vehicle_id, ?outcome, "an interrupted import's publication"),
+            ImportPublicationOutcome::Abandoned => tracing::info!(outcome = "abandoned", "an interrupted import's publication"),
+            ImportPublicationOutcome::Finished(None) => tracing::info!(outcome = "finished_without_physical_head", "an interrupted import's publication"),
+            ImportPublicationOutcome::Finished(Some(kind)) => tracing::info!(outcome = "finished", ?kind, "an interrupted import's publication"),
         }
         outcomes.push((vehicle_id, outcome));
     }
@@ -812,10 +867,150 @@ fn resume_import_publication(
     }
 }
 
+/// The capture's schema-2.2 facts, for the reviewed source this build pins,
+/// and its source sessions, both checked against the intent.
 fn read_import_publication_capture(
     store: &HubStore,
     intent: &crate::db::ImportPublicationIntent,
 ) -> Result<(DirectUpdatesSourceV2_2, KeptPhysicalSource), String> {
+    let (updates, source) = read_import_publication_files(store, intent)?;
+    let updates = updates
+        .into_source()
+        .map_err(|reason| format!("the captured schema-2.2 facts: {reason}"))?;
+    Ok((updates, source))
+}
+
+/// The vehicle's pending publication, when it is a committed import captured
+/// under an earlier reviewed source (issue #501). This build can never finish
+/// it, only replace it, so a full import may fold the lineage beside it. Every
+/// capture file is checked against its record first; the swap checks that the
+/// publication is still the vehicle's current import revision. The error is a
+/// fixed text for the log: it names no vehicle and no file.
+fn pending_capture_from_earlier_source(
+    store: &HubStore,
+    _publication_gate: &PublicationGate,
+    vehicle_id: Uuid,
+) -> Result<Option<crate::db::ImportPublicationIntent>, &'static str> {
+    let intent = store
+        .import_publication_intent(vehicle_id)
+        .map_err(|_| "its record could not be read")?;
+    let Some(intent) = intent.filter(|intent| intent.committed && intent.superseding.is_none()) else {
+        return Ok(None);
+    };
+    const FACTS: &str = "its source facts or sessions are missing or differ from their record";
+    const ARCHIVE: &str = "its archive could not be decoded and checked";
+    let archive = intent.kept.archive.as_ref().ok_or(FACTS)?;
+    let updates_file = fold_capture_file(store, &import_publication_updates_name(vehicle_id, archive.generation))
+        .map_err(|_| FACTS)?;
+    let source_file = fold_capture_file(store, &kept_generation_source_name(vehicle_id, archive.generation))
+        .map_err(|_| FACTS)?;
+    if updates_file.identity == source_file.identity {
+        return Err(FACTS);
+    }
+    let updates_identity = updates_file.identity;
+    let source_identity = source_file.identity;
+    let updates_bytes = updates_file.read().map_err(|_| FACTS)?;
+    if Sha256Digest::of_bytes(&updates_bytes).to_string() != intent.updates {
+        return Err(FACTS);
+    }
+    let updates: CapturedUpdatesV2_2 = serde_json::from_slice(&updates_bytes).map_err(|_| FACTS)?;
+    let source_bytes = source_file.read().map_err(|_| FACTS)?;
+    if Sha256Digest::of_bytes(&source_bytes).to_string() != intent.kept.source {
+        return Err(FACTS);
+    }
+    let source: KeptPhysicalSource = serde_json::from_slice(&source_bytes).map_err(|_| FACTS)?;
+    if source.binding != intent.binding {
+        return Err(FACTS);
+    }
+    if !updates.is_from_earlier_source() {
+        return Ok(None);
+    }
+    let name = kept_archive_name(vehicle_id, archive.generation);
+    let (directory, identity) = fold_capture_location(store, &name).map_err(|_| ARCHIVE)?;
+    if identity == updates_identity || identity == source_identity {
+        return Err(ARCHIVE);
+    }
+    // Decoding authenticates the archive's bytes, binding and rows. The copy
+    // goes to the imports folder, where the next import reclaims it if this
+    // one is killed.
+    SourceDbStage::decode_kept_archive_into_with_identity(
+        directory,
+        &name,
+        crate::source_db_stage::KeptArchiveExpected {
+            identity: kept_archive_identity(&intent.binding),
+            logical: &intent.kept.stage,
+            digest: &archive.digest,
+            bytes: archive.bytes,
+            decoded_bytes: archive.decoded_bytes,
+        },
+        Some(&store.imports_dir()),
+        Some(identity),
+    )
+    .and_then(SourceDbStage::discard)
+    .map_err(|_| "its archive could not be decoded and checked")?;
+    Ok(Some(intent))
+}
+
+/// Locate exactly one singly linked regular member across the publication folders.
+fn fold_capture_location(store: &HubStore, name: &str) -> Result<(std::path::PathBuf, (u64, u64)), ()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = None;
+    for directory in [import_publication_dir(store), physical_kept_dir(store)] {
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {},
+            Ok(_) => return Err(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(()),
+        }
+        let metadata = match std::fs::symlink_metadata(directory.join(name)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(()),
+        };
+        if found.is_some() || !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(());
+        }
+        found = Some((directory, (metadata.dev(), metadata.ino())));
+    }
+    found.ok_or(())
+}
+
+struct FoldCaptureFile {
+    file: std::fs::File,
+    identity: (u64, u64),
+}
+
+impl FoldCaptureFile {
+    fn read(mut self) -> Result<Vec<u8>, ()> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes).map_err(|_| ())?;
+        Ok(bytes)
+    }
+}
+
+fn fold_capture_file(store: &HubStore, name: &str) -> Result<FoldCaptureFile, ()> {
+    use std::os::unix::fs::MetadataExt;
+    let (directory, identity) = fold_capture_location(store, name)?;
+    let dir = rustix::fs::open(&directory,
+        rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty()).map_err(|_| ())?;
+    let file = std::fs::File::from(rustix::fs::openat(&dir, name,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty()).map_err(|_| ())?);
+    let opened = file.metadata().map_err(|_| ())?;
+    if !opened.is_file() || opened.nlink() != 1 || identity != (opened.dev(), opened.ino()) {
+        return Err(());
+    }
+    Ok(FoldCaptureFile { file, identity })
+}
+
+/// The capture's files as their intent records them, whichever reviewed
+/// source they were read from.
+fn read_import_publication_files(
+    store: &HubStore,
+    intent: &crate::db::ImportPublicationIntent,
+) -> Result<(CapturedUpdatesV2_2, KeptPhysicalSource), String> {
     let vehicle_id = intent.binding.vehicle_id;
     let archive = intent
         .kept
@@ -839,11 +1034,9 @@ fn read_import_publication_capture(
         Err(reason) => return Err(reason),
     };
     let updates = match serde_json::from_slice::<CapturedUpdatesV2_2>(&updates)
-        .map_err(|error| error.to_string())
-        .and_then(CapturedUpdatesV2_2::into_source)
     {
         Ok(updates) => updates,
-        Err(reason) => return Err(format!("the captured schema-2.2 facts: {reason}")),
+        Err(error) => return Err(format!("the captured schema-2.2 facts: {error}")),
     };
     let source = match read_capture(kept_generation_source_name(vehicle_id, archive.generation)) {
         Ok(bytes) if Sha256Digest::of_bytes(&bytes).to_string() == intent.kept.source => bytes,
@@ -1098,14 +1291,14 @@ fn resume_import_publication_in_handback(
                     store, cursor_key, physical.working.stage_mut(), &admission, now, &scratch.path,
                 )
             });
-            if !clock.stopped() && let Err(reason) = finish_prepared_month(
+            if !clock.stopped() && let Err(_reason) = finish_prepared_month(
                 store,
                 cursor_key,
                 clock,
                 &admission,
                 month.map_err(|error| error.to_string()),
             ) {
-                tracing::warn!(%vehicle, %reason, "optional prepared month is unavailable after import recovery");
+                tracing::warn!("optional prepared month is unavailable after import recovery");
             }
         }
         drop(built);
@@ -1308,8 +1501,8 @@ fn record_repair_candidates(
     let Some(index) = packs.repair_candidates.take() else {
         return;
     };
-    if let Err(error) = store.record_drive_repair_index(source_id, vehicle_id, &index, at_ms) {
-        tracing::warn!(%error, "drive repair candidate index was not recorded");
+    if let Err(_error) = store.record_drive_repair_index(source_id, vehicle_id, &index, at_ms) {
+        tracing::warn!("drive repair candidate index was not recorded");
     }
 }
 
@@ -1390,10 +1583,11 @@ async fn capture_direct_import_snapshot(
     source_id: Uuid,
     vehicle_id: Uuid,
     successor: bool,
+    fold_probe: bool,
     window_rebind: bool,
     legacy_bridge: bool,
     capture_physical: bool,
-    require_checkpoint: bool,
+    cutover_policy: CaptureCutoverPolicy<'_>,
     progress: SourceDbMigrationProgressReporter,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let writer = ProjectionPackWriter::new(store.packs_dir())
@@ -1449,9 +1643,24 @@ async fn capture_direct_import_snapshot(
             Ok(capture)
         };
     if successor {
+        let mode = match cutover_policy {
+            CaptureCutoverPolicy::HistoryRefresh { .. } => SuccessorCaptureMode::Bounded,
+            CaptureCutoverPolicy::HistorySnapshot | CaptureCutoverPolicy::HistoryRebuild { .. } => {
+                // A fold probe cannot publish its capture: unchanged history
+                // promotes the existing head, and changed history aborts before
+                // publication. The gate keeps the positive fold proof valid.
+                // Otherwise, retain the full candidate if the fence cannot be read.
+                if fold_probe || store.v2_live_delta_history(publication_gate, vehicle_id).unwrap_or(false) {
+                    SuccessorCaptureMode::Disposable
+                } else {
+                    SuccessorCaptureMode::Full
+                }
+            }
+            _ => SuccessorCaptureMode::Full,
+        };
         let position_reuse = if capture_physical && source.verifies_history_role() {
             prepare_history_position_reuse(
-                store, &binding, require_checkpoint.then_some(limits.maximum_stage_bytes),
+                store, &binding, (mode == SuccessorCaptureMode::Bounded).then_some(limits.maximum_stage_bytes),
             )
         } else {
             None
@@ -1467,7 +1676,7 @@ async fn capture_direct_import_snapshot(
             capture_range,
             stage_capture,
             position_reuse,
-            require_checkpoint,
+            mode,
             progress,
             capture_factory,
         )
@@ -1528,8 +1737,8 @@ fn prepare_history_position_reuse(
                     stage: crate::source_db_stage::OwnedSourceDbStage::new(stage),
                 })
             };
-            load().map_err(|error| {
-                tracing::warn!(%error, "verified position checkpoint stage unavailable");
+            load().map_err(|_error| {
+                tracing::warn!("verified position checkpoint stage unavailable");
             }).ok()
         };
         Ok::<_, String>(Some(crate::source_db_reader::HistoryPositionArchive {
@@ -1539,8 +1748,8 @@ fn prepare_history_position_reuse(
     };
     match load() {
         Ok(prior) => prior,
-        Err(error) => {
-            tracing::warn!(%error, "verified position checkpoint metadata unavailable");
+        Err(_error) => {
+            tracing::warn!("verified position checkpoint metadata unavailable");
             None
         }
     }
@@ -1553,10 +1762,10 @@ impl PreparedHistoryCatchup<'_> {
         cursor_key: &CursorKey,
     ) -> (ProductionUpdatesPublication, crate::physical_publication::PhysicalV3Publication) {
         let physical = self.transaction.physical.publication().clone();
-        if let Err(error) = crate::sync::prepared_map::publish_selected_month(
+        if let Err(_error) = crate::sync::prepared_map::publish_selected_month(
             store, cursor_key, self.working.stage_mut(), &physical.admission, self.now_ms,
         ) {
-            tracing::warn!(%error, "optional prepared month is unavailable after history import");
+            tracing::warn!("optional prepared month is unavailable after history import");
         }
         drop(self.working);
         drop(self.scratch);
@@ -1755,8 +1964,8 @@ fn finish_resumed_import(
         Err(ResumeImportPhysicalError::ShortOfRoom(error)) => {
             return Ok(Some(ImportPublicationOutcome::Refused(error.to_string())));
         }
-        Err(ResumeImportPhysicalError::Unplannable(reason)) => {
-            tracing::warn!(%vehicle, %reason, "the recovered import's physical 1.4 head is unplannable");
+        Err(ResumeImportPhysicalError::Unplannable(_reason)) => {
+            tracing::warn!("the recovered import's physical 1.4 head is unplannable");
             import_publication_crash_point("published");
             store.clear_import_publication_intent(gate, vehicle, Some(intent.run_id))?;
             sweep_import_publication_files(store);
@@ -1798,8 +2007,8 @@ fn finish_resumed_import(
             inputs,
             prepared: false,
         };
-        if let Err(error) = store.record_physical_v3_handback_plan(gate, vehicle, Some(&record)) {
-            tracing::warn!(%vehicle, %error, "the recovered import's head plan was not recorded");
+        if let Err(_error) = store.record_physical_v3_handback_plan(gate, vehicle, Some(&record)) {
+            tracing::warn!("the recovered import's head plan was not recorded");
         }
     }
     physical.month_for = Some(published.admission);

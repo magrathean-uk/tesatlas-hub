@@ -256,6 +256,7 @@ impl HubStore {
 
         let store = Self {
             credential_connection_taken: std::sync::Arc::default(),
+            journal_prune_cursor: std::sync::Arc::default(),
             refresh_fence: RefreshFenceCapability::default(),
             #[cfg(test)]
             fixture_vault: Arc::default(),
@@ -270,6 +271,7 @@ impl HubStore {
             immutable_snapshot: None,
             stream_audit_failed_cars: std::sync::Arc::default(),
             refresh_memory: std::sync::Arc::default(),
+            oversized_routes: OversizedRoutes::default(),
             #[cfg(target_os = "linux")]
             recording_space: None,
             #[cfg(test)]
@@ -649,6 +651,7 @@ impl HubStore {
             credential_connection_taken: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 true,
             )),
+            journal_prune_cursor: std::sync::Arc::default(),
             refresh_fence: RefreshFenceCapability::default(),
             #[cfg(test)]
             fixture_vault: Arc::default(),
@@ -663,6 +666,7 @@ impl HubStore {
             immutable_snapshot,
             stream_audit_failed_cars: std::sync::Arc::default(),
             refresh_memory: std::sync::Arc::default(),
+            oversized_routes: OversizedRoutes::default(),
             #[cfg(target_os = "linux")]
             recording_space: None,
             #[cfg(test)]

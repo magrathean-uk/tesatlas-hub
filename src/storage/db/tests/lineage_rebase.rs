@@ -822,7 +822,7 @@ fn design_later_106_c_a_crash_inside_the_swap_or_build_reopens_to_the_old_lineag
             .expect("candidate");
         // The swap runs to its last statement and does not commit.
         store
-            .rolled_back_v2_lineage_rebase(&gate, &candidate)
+            .rolled_back_v2_lineage_rebase(&gate, &candidate, None)
             .expect("the swap itself succeeds");
         // The candidate packs stay behind unreferenced, as after a crash.
         drop(candidate);

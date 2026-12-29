@@ -358,6 +358,58 @@ extension HubControllerTests {
         quiescence.childReaped()
     }
 
+    func testMigrationFailureReasonClassifiesExplicitSpaceRefusals() {
+        let pack = "insufficient_free_space: projection full snapshot needs 42 free bytes but only 7 are available"
+        let syntheticID = "00000000-0000-0000-0000-000000000000"
+        let diagnostics = [
+            "tesatlas-hub: insufficient_free_space: the import of 10 source rows needs 200 bytes free in /synthetic/hub "
+                + "and 100 are available; no store or key was created and no history was changed. Make room and run it again",
+            "tesatlas-hub: insufficient_free_space: make room on the Hub data volume and retry the import\n"
+                + "caused by: projection full snapshot needs 42 free bytes but only 7 are available",
+            "tesatlas-hub: schema-2.2 publication candidate could not be prepared: \(pack)\ncaused by: \(pack)",
+            "tesatlas-hub: legacy source database import committed for vehicle \(syntheticID) snapshot \(syntheticID), "
+                + "but schema-2.2 publication failed; retry the same selected-car import: \(pack)\ncaused by: \(pack)",
+            pack
+        ]
+        for diagnostic in diagnostics {
+            // The process executor returns its retained output as the error message.
+            let error = HubActionError.commandExited(1, diagnostic + "\n")
+            XCTAssertEqual(HubController.migrationFailureReasonCode(error), "disk_space", diagnostic)
+        }
+        let quiescence = HubChildQuiescence()
+        quiescence.childMayRun()
+        let wrapped = HubActionError.commandNotQuiescent(HubActionError.commandExited(1, diagnostics[0]), quiescence)
+        XCTAssertEqual(HubController.migrationFailureReasonCode(wrapped), "disk_space")
+        quiescence.childReaped()
+    }
+
+    func testMigrationFailureReasonPreservesOtherDiagnostics() {
+        let cases: [(String, String)] = [
+            ("no space left on device", "disk_space"),
+            ("database or disk is full", "disk_space"),
+            ("disk full", "disk_space"),
+            ("sqlite_full", "disk_space"),
+            ("storage full", "disk_space"),
+            ("ssh: connection refused", "ssh_tunnel"),
+            ("refresh token rejected", "credentials"),
+            ("schema mismatch", "schema_version"),
+            ("tesatlas-hub: could not open synthetic/insufficient_free_space: permission denied", "generic"),
+            ("tesatlas-hub: could not open: insufficient_free_space: permission denied", "generic"),
+            ("tesatlas-hub: insufficient_free_space_backup: permission denied", "generic"),
+            ("caused by: insufficient_free_space_backup: permission denied", "generic"),
+            ("caused by: could not open synthetic/insufficient_free_space: permission denied", "generic"),
+            ("ordinary text insufficient_free_space: permission denied", "generic"),
+            ("tesatlas-hub: insufficient_free_space without a delimiter", "generic"),
+            ("tesatlas-hub: insufficient free space", "generic"),
+            ("tesatlas-hub: insufficient_free_space: deadline exceeded", "timeout"),
+            ("tesatlas-hub: deadline exceeded\ncaused by: insufficient_free_space: projection full snapshot needs 200 free bytes but only 100 are available", "timeout")
+        ]
+        for (diagnostic, expected) in cases {
+            XCTAssertEqual(HubController.migrationFailureReasonCode(HubActionError.commandExited(1, diagnostic)), expected, diagnostic)
+        }
+        XCTAssertEqual(HubController.migrationFailureReasonCode(HubActionError.commandTimedOut), "timeout")
+    }
+
     // MARK: F7-1
 
     func testAHeldChildIsReleasedOnTheMainQueueWhenItIsReapedFromABackgroundQueue() throws {

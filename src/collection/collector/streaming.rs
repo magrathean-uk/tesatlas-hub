@@ -547,9 +547,8 @@ fn ensure_vehicle_stream(
     .map(|supervisor| supervisor.with_audit_store(store.clone()));
     let supervisor = match supervisor_result {
         Ok(supervisor) => supervisor,
-        Err(error) => {
-            // The log never carries a Tesla id (C3 R9).
-            tracing::warn!(error = %error, "vehicle stream unavailable");
+        Err(_) => {
+            tracing::warn!("vehicle stream unavailable");
             return false;
         }
     };
@@ -926,7 +925,6 @@ fn record_stream_stop_gap(
     {
         tracing::warn!(
             unwritten = gap.unwritten.count,
-            error = %error,
             diagnosis = "stream_stop_gap_unrecorded",
             "the stream stop gap could not be recorded"
         );
@@ -1716,7 +1714,7 @@ impl StreamPump<'_> {
             }
             Err(error) if loses_sensitive_access(&error) => return Err(error),
             Err(error) => {
-                tracing::warn!(error = %error, "a queued frame was not stored before the last commit");
+                tracing::warn!(error_class = error.class(), "a queued frame was not stored before the last commit");
             }
         }
         if lost(self) {
@@ -1898,7 +1896,6 @@ fn report_stream_outage(
     };
     tracing::info!(
         target: "collector.decision",
-        vehicle = %scheduler.hub_label(vehicle_id),
         from = outage.phase.code(),
         to = outage.phase.code(),
         reason = "stream_outage",
@@ -1932,7 +1929,6 @@ fn report_stream_recovery(
         .map_or(PollPhase::Unknown, |vehicle| vehicle.phase);
     tracing::info!(
         target: "collector.decision",
-        vehicle = %scheduler.hub_label(vehicle_id),
         from = phase.code(),
         to = phase.code(),
         reason = "stream_recovered",
@@ -2569,9 +2565,8 @@ async fn reconcile_streams(
         let short_wake_jitter = scheduler.take_wake_stream_start(vehicle.id) && !used_short_jitter;
         if scheduler.should_start_stream(vehicle.id) {
             used_short_jitter |= short_wake_jitter;
-            // Carry the existing Hub label into the stream task, never a Tesla id.
             let span =
-                tracing::info_span!(target: "collector.decision", "legacy_stream", vehicle = %scheduler.hub_label(vehicle.id));
+                tracing::info_span!(target: "collector.decision", "legacy_stream");
             let _entered = span.enter();
             ensure_vehicle_stream(
                 store,
@@ -2757,8 +2752,6 @@ struct StreamContext {
     /// When this car last logged a slow commit, and the slow commits not logged since.
     last_slow_commit_warning: Option<Instant>,
     slow_commits_suppressed: u64,
-    /// The car's Hub id as text: the only id the logs carry (C3 R9).
-    hub_label: String,
 }
 
 impl StreamContext {
@@ -2781,7 +2774,6 @@ impl StreamContext {
         self.last_slow_commit_warning = Some(at);
         let suppressed = std::mem::take(&mut self.slow_commits_suppressed);
         tracing::warn!(
-            vehicle = %self.hub_label,
             commit_ms,
             flushed,
             suppressed,
@@ -2795,7 +2787,6 @@ impl StreamContext {
             let source_gap_ms = observed_at_ms.saturating_sub(previous);
             if source_gap_ms >= STREAM_SOURCE_GAP_WARN_MS {
                 tracing::warn!(
-                    vehicle = %self.hub_label,
                     source_gap_ms,
                     previous_observed_at_ms = previous,
                     observed_at_ms,
@@ -2815,7 +2806,6 @@ impl StreamContext {
             self.queue_lagging = true;
             let longest_commit_ms = std::mem::take(&mut self.longest_commit_ms);
             tracing::warn!(
-                vehicle = %self.hub_label,
                 queue_lag_ms,
                 longest_commit_ms,
                 diagnosis = "local_stream_processing_lag",
@@ -2825,7 +2815,6 @@ impl StreamContext {
             self.queue_lagging = false;
             let longest_commit_ms = std::mem::take(&mut self.longest_commit_ms);
             tracing::info!(
-                vehicle = %self.hub_label,
                 queue_lag_ms,
                 longest_commit_ms,
                 "Tesla stream ingestion processing lag recovered"
@@ -2865,7 +2854,6 @@ fn stream_context(
         longest_commit_ms: 0,
         last_slow_commit_warning: None,
         slow_commits_suppressed: 0,
-        hub_label: registered.vehicle_id.to_string(),
     })
 }
 
@@ -2944,7 +2932,6 @@ fn persist_stream_update_with_projection(
     }
     if matches!(result, StreamObservationResult::IgnoredDuplicate) {
         tracing::debug!(
-            vehicle = %registered_vehicle_id,
             reason = "non_monotonic_timestamp",
             "stream frame rejected"
         );

@@ -316,7 +316,7 @@ impl HubStore {
                 .ok()
                 .map(|snapshot| (snapshot, generation))
         }) else {
-            tracing::info!(%vehicle_id, "pack offer refused: the selected head is no longer served");
+            tracing::info!("pack offer refused: the selected head is no longer served");
             return Ok(PackOfferRecord::HeadMoved);
         };
         // A handback can change closed coverage before the receipt moves.
@@ -335,7 +335,7 @@ impl HubStore {
             )
             .map_err(StoreError::Query)?;
         if !bound {
-            tracing::info!(%vehicle_id, "pack offer refused: the device or its grant moved");
+            tracing::info!("pack offer refused: the device or its grant moved");
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
         // Every row still in the reference set counts, expired rows inside
@@ -367,7 +367,7 @@ impl HubStore {
                 .optional()
                 .map_err(StoreError::Query)?;
             let Some(bytes) = bytes.filter(|bytes| (1..=16_777_216).contains(bytes)) else {
-                tracing::info!(%vehicle_id, "pack offer refused: the object left the catalogue");
+                tracing::info!("pack offer refused: the object left the catalogue");
                 return Err(StoreError::PhysicalV3AdmissionConflict);
             };
             let held =
@@ -424,7 +424,7 @@ impl HubStore {
             )
             .map_err(StoreError::Query)?;
         if device_count > MAX_PACK_OFFERS_PER_DEVICE || store_count > MAX_PACK_OFFERS_PER_STORE {
-            tracing::warn!(%vehicle_id, "pack offer refused: the offer lease cap is reached");
+            tracing::warn!("pack offer refused: the offer lease cap is reached");
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
         if let Some(shape) = choice {
@@ -456,7 +456,6 @@ impl HubStore {
         drop(guard);
         if unleased > 0 {
             tracing::info!(
-                %vehicle_id,
                 unleased,
                 "offered objects past the lease byte budget get no lease"
             );

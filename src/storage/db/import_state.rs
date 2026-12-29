@@ -597,8 +597,8 @@ fn finish_source_db_projection_state_transfer<T>(
     match (result, detach) {
         (Err(error), _) => Err(error),
         (Ok(value), Ok(())) => Ok(value),
-        (Ok(value), Err(error)) => {
-            tracing::warn!(%error, "could not detach committed source database projection-state spool; closing connection releases attachment");
+        (Ok(value), Err(_)) => {
+            tracing::warn!("could not detach committed source database projection-state spool; closing connection releases attachment");
             Ok(value)
         }
     }

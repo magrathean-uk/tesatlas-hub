@@ -334,6 +334,7 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
             route_append: None,
             position_checkpoint: None,
             completed_dates: None,
+            unproved_routes: Vec::new(),
             committed: false,
             superseding: None,
         };
