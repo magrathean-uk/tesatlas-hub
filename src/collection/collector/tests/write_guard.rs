@@ -183,8 +183,7 @@ fn guard_bed_pack_files(store: &HubStore) -> Vec<String> {
 impl GuardBed {
     /// A bed over a store of its own (the directory stays with the returned guard).
     fn new() -> (tempfile::TempDir, Self) {
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("store");
+        let (temporary, store) = migrated_store();
         let bed = Self::over(&store, temporary.path());
         (temporary, bed)
     }
@@ -1041,8 +1040,7 @@ impl ExportRig {
 
     /// Car 9 stored, not published: the outbox row is pending and the car has no base.
     fn without_base() -> Self {
-        let temporary = crate::private_tempdir().expect("temporary store");
-        let store = HubStore::initialize(temporary.path()).expect("store");
+        let (temporary, store) = migrated_store();
         let vehicle = Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online");
         let now = 1_800_000_000_000_i64;
         let collection = Self::collection(&vehicle, now);
@@ -1159,16 +1157,20 @@ fn p3bf2_export_delta(point: &'static str) {
 
 #[test]
 fn p3bf2_the_export_replay_of_a_delta_writes_nothing_after_the_fence() {
-    for point in [
-        "export-claim",
-        "export-sync-claim",
-        "export-delta-pack",
-        "export-delta-commit",
-        "export-complete",
-        "export-failure-delta",
-    ] {
-        p3bf2_export_delta(point);
-    }
+    // Each boundary has its own store and guard, so the cases run side by side; a
+    // case that panics fails the test when the scope ends.
+    std::thread::scope(|scope| {
+        for point in [
+            "export-claim",
+            "export-sync-claim",
+            "export-delta-pack",
+            "export-delta-commit",
+            "export-complete",
+            "export-failure-delta",
+        ] {
+            scope.spawn(move || p3bf2_export_delta(point));
+        }
+    });
 }
 
 fn p3bf2_export_release(point: &'static str) {
@@ -1942,7 +1944,6 @@ fn p3bf2_terrain_rig(
 const P3BF2_TERRAIN_LOOKUP_BUDGET: Duration = Duration::from_secs(300);
 
 fn p3bf2_terrain_pass(point: &'static str, nth: usize, tiles: bool) {
-    let _pass_serial = TERRAIN_PASS_TEST_SERIAL.blocking_lock();
     let _serial = TERRAIN_CACHE_TEST_SERIAL.blocking_lock();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

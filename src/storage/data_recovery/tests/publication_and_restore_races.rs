@@ -29,7 +29,6 @@ use crate::{
         encrypted_backup::{HookAction, clear_hook, set_hook, write_test_archive},
         restore_encrypted_backup, space_seam, verify_encrypted_backup,
     },
-    hub_pack::{ProjectionPackRequestV2_2, ProjectionPackWriter},
     runtime::{
         backup_schedule::{BackupJob, BackupRunner, BackupScheduler, BackupSettings, refusal_from},
         operator::admission::OperatorRefusal,
@@ -327,44 +326,94 @@ fn data_recovery_m06_t15_plaintext_backup_above_the_listed_bound_verifies_and_re
 
 // REV-CX-M06-T10 finding 3 ---------------------------------------------------
 
-/// Publish one current schema 2.2 snapshot and its no-op for each of `count`
-/// new vehicles, through the shipped publication path.
-fn publish_schema_22_vehicles(store: &HubStore, count: usize) {
+/// Catalogue one current schema 2.2 snapshot with its pack and no-op for each
+/// of `count` new vehicles, beside the one `publish_schema_22_fixture` published
+/// through the shipped path, whose manifest and no-op file mode they copy. They
+/// are written directly, in one transaction and without flushes: thousands of
+/// shipped publications take minutes, and the check is the backup of the result.
+fn catalogue_schema_22_vehicles(store: &HubStore, count: usize) {
     let data = store.database_path().parent().expect("fixture data root");
     let cursor_key = crate::legacy_owner_credentials::load_or_create_cursor_key(data)
         .expect("fixture cursor key");
-    let snapshot = crate::updates_delivery::updates_snapshot_v2_2(Vec::new());
-    for _ in 0..count {
+    let packs = store.packs_dir().join("sha256");
+    let noops = store.packs_dir().join("noop");
+    let noop_mode = fs::read_dir(&noops)
+        .expect("no-op directory")
+        .next()
+        .expect("the fixture no-op")
+        .expect("no-op entry")
+        .metadata()
+        .expect("no-op metadata")
+        .permissions();
+    let connection = Connection::open(store.database_path()).expect("live catalogue");
+    let payload: Vec<u8> = connection
+        .query_row("SELECT manifest_json FROM sync_manifests", [], |row| row.get(0))
+        .expect("the fixture manifest");
+    let template: SyncManifest = serde_json::from_slice(&payload).expect("fixture manifest");
+    let transaction = connection.unchecked_transaction().expect("transaction");
+    for index in 0..count {
+        let bytes = format!("m06-t15 vehicle pack {index:0>100}").into_bytes();
+        let digest = Sha256Digest::of_bytes(&bytes);
+        let path = packs.join(format!("{digest}.sqlite.zst"));
+        fs::write(&path, &bytes).expect("vehicle pack");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("pack mode");
+
         let mut binding = crate::updates_delivery::pinned_updates_binding();
         binding.vehicle_id = Uuid::new_v4();
-        let request = ProjectionPackRequestV2_2 {
-            pack_id: Uuid::new_v4(),
-            snapshot_id: Uuid::new_v4(),
-            ordinal: 0,
-            binding,
-            sequence: SequenceRange {
-                from_exclusive: 0,
-                to_inclusive: 0,
-            },
-            snapshot: &snapshot,
-        };
-        let built = ProjectionPackWriter::new(store.packs_dir())
-            .write_full_snapshot_2_2(&request)
-            .expect("vehicle pack");
-        let manifest =
-            crate::updates_delivery::sign_updates_schema_22_manifest(&request, &built, &cursor_key)
-                .expect("vehicle manifest");
+        let mut manifest = template.clone();
+        manifest.vehicle_id = binding.vehicle_id;
+        manifest.snapshot_id = Uuid::new_v4();
+        let pack = &mut manifest.chunks[0];
+        pack.pack_id = Uuid::new_v4();
+        pack.snapshot_id = manifest.snapshot_id;
+        pack.sha256 = digest;
+        pack.relative_path = TransportPack::canonical_relative_path(digest);
+        pack.compressed_bytes = bytes.len() as u64;
+        pack.uncompressed_bytes = bytes.len() as u64;
+        manifest.total_compressed_bytes = bytes.len() as u64;
+        manifest.total_uncompressed_bytes = bytes.len() as u64;
         let noop = crate::updates_delivery::sign_updates_schema_22_noop(
-            &request.binding,
-            request.snapshot_id,
+            &binding,
+            manifest.snapshot_id,
             0,
-            &built.metadata.sha256.to_string(),
+            &digest.to_string(),
             &cursor_key,
         )
         .expect("vehicle no-op");
-        crate::updates_delivery::publish_updates_schema_22(store, &manifest, &noop)
-            .expect("vehicle publication");
+        manifest.terminal_cursor = noop.terminal_cursor.clone();
+        manifest.validate().expect("vehicle manifest");
+
+        let path = noops.join(format!("{}.{}.json", manifest.vehicle_id, manifest.snapshot_id));
+        fs::write(&path, serde_json::to_vec(&noop).expect("no-op body")).expect("vehicle no-op file");
+        fs::set_permissions(&path, noop_mode.clone()).expect("no-op mode");
+        transaction
+            .execute(
+                "INSERT INTO sync_manifests(snapshot_id, vehicle_id, head_sequence, manifest_json)
+                 VALUES (?1, ?2, 0, ?3)",
+                rusqlite::params![
+                    manifest.snapshot_id.to_string(),
+                    manifest.vehicle_id.to_string(),
+                    serde_json::to_vec(&manifest).expect("vehicle manifest body")
+                ],
+            )
+            .expect("vehicle manifest row");
+        let pack = &manifest.chunks[0];
+        transaction
+            .execute(
+                "INSERT INTO sync_packs(sha256, snapshot_id, ordinal, relative_path,
+                     compressed_bytes, uncompressed_bytes)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5)",
+                rusqlite::params![
+                    digest.to_string(),
+                    manifest.snapshot_id.to_string(),
+                    pack.relative_path,
+                    bytes.len() as i64,
+                    pack.uncompressed_bytes as i64
+                ],
+            )
+            .expect("vehicle pack row");
     }
+    transaction.commit().expect("vehicle catalogue");
 }
 
 /// Finding 3: a bundle the producer accepts with more no-op members than
@@ -372,7 +421,7 @@ fn publish_schema_22_vehicles(store: &HubStore, count: usize) {
 #[test]
 fn data_recovery_m06_t15_more_noops_than_the_old_directory_ceiling_restore() {
     let hub = hub(VolumeTrust::Posix);
-    publish_schema_22_vehicles(&hub.store, 4_112);
+    catalogue_schema_22_vehicles(&hub.store, 4_112);
     let created = hub.backup(None).expect("the producer accepts the no-ops");
     verify_encrypted_backup(&created.path, PASSWORD).expect("verify");
     let restored_path = hub.restores().join("restored");
@@ -1244,7 +1293,8 @@ fn reference_large_pack(store: &HubStore, bytes: usize) -> String {
 /// generation restores.
 #[test]
 fn data_recovery_m06_t15_a_volume_filling_partway_fails_encrypted_runs_safely() {
-    const LARGE: usize = 8 * 1024 * 1024;
+    // Two stream buffers, so room can run out between two writes of the member.
+    const LARGE: usize = 2 * 1024 * 1024;
     let hub = hub(VolumeTrust::Posix);
     let large = reference_large_pack(&hub.store, LARGE);
     let good = hub.backup(Some(1)).expect("the good generation");

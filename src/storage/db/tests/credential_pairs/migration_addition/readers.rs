@@ -9,9 +9,16 @@ pub(super) fn run_local_readers_are_bounded() {
     floor_presence_64_masks();
     at_rung_presence_64_masks_for_each_drop_flag();
     sanitised_and_mapped_history();
-    fence_tables_100000_each();
-    bindings_total_100000();
+    assert_eq!(CREDENTIAL_PRE_UPGRADE_LIMIT, 100_000, "READER-CAPACITY-00 shipped limit");
+    CREDENTIAL_PRE_UPGRADE_TEST_LIMIT.set(HISTORY_TEST_LIMIT);
+    fence_tables_at_the_limit_each();
+    bindings_total_at_the_limit();
+    CREDENTIAL_PRE_UPGRADE_TEST_LIMIT.set(CREDENTIAL_PRE_UPGRADE_LIMIT);
 }
+
+/// The history limit the capacity cases run under: small, yet each half is
+/// still beyond the ordinary 10,000-row query limit.
+const HISTORY_TEST_LIMIT: i64 = 20_002;
 
 fn case_variant_predecessors() {
     for all_names in [false, true] {
@@ -519,6 +526,8 @@ fn floor_presence_64_masks() {
             let temporary = crate::private_tempdir().unwrap();
             let db = Connection::open(temporary.path().join("floor.sqlite")).unwrap();
             configure_test_memory_temp_store(&db);
+            // A throwaway file per case: nothing here needs to reach the drive.
+            db.pragma_update(None, "synchronous", "OFF").unwrap();
             db.execute_batch(
                 "PRAGMA user_version=78; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;
                  CREATE TABLE outbound_request_receipts(
@@ -613,9 +622,11 @@ fn floor_presence_64_masks() {
 
 fn at_rung_presence_64_masks_for_each_drop_flag() {
     for dropped in [false, true] {
+        // One store for every mask: each case sets the state it needs and
+        // removes its tables and receipts afterwards.
+        let mut f = fixture_with_memory_temp_store();
         for occupied in [false, true] {
             for mask in 0u8..64 {
-                let mut f = fixture_with_memory_temp_store();
                 f.conn
                     .test_connection()
                     .execute_batch("BEGIN IMMEDIATE")
@@ -701,6 +712,18 @@ fn at_rung_presence_64_masks_for_each_drop_flag() {
                     before,
                     "PRESENCE-AT-07 every matrix read/refusal leaves source untouched"
                 );
+                for (index, table) in PREDECESSOR_TABLES.iter().enumerate() {
+                    if mask & (1 << index) != 0 {
+                        f.conn
+                            .test_connection()
+                            .execute_batch(&format!("DROP TABLE {table}"))
+                            .unwrap();
+                    }
+                }
+                f.conn
+                    .test_connection()
+                    .execute("DELETE FROM outbound_request_receipts", [])
+                    .unwrap();
             }
         }
     }
@@ -747,16 +770,19 @@ fn sanitised_and_mapped_history() {
     );
 }
 
-fn fence_tables_100000_each() {
+fn fence_tables_at_the_limit_each() {
+    let limit = HISTORY_TEST_LIMIT;
+    let rows_each = usize::try_from(limit).unwrap();
+    let last = u128::try_from(limit).unwrap();
     let mut f = migration_fixture(false, false, true);
     for (table, offset) in [
         ("legacy_refresh_input_fences", 0),
-        ("fleet_refresh_input_fences", 100_000),
+        ("fleet_refresh_input_fences", limit),
     ] {
         f.conn
             .test_connection()
             .execute_batch(&format!(
-                "WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<100000)
+                "WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<{limit})
              INSERT INTO {table} SELECT printf('00000000-0000-4000-8000-%012x',v+{offset}) FROM n;"
             ))
             .unwrap();
@@ -777,25 +803,25 @@ fn fence_tables_100000_each() {
         .unwrap();
     assert_eq!(
         (owner.len(), fleet.len()),
-        (100_000, 100_000),
-        "READER-CAPACITY-01 fence_tables_100000_each returns full independent 200000 source union"
+        (rows_each, rows_each),
+        "READER-CAPACITY-01 fence tables at the limit each return the full independent union"
     );
     assert!(
-        owner.contains(&generation(100_000)) && fleet.contains(&generation(200_000)),
+        owner.contains(&generation(last)) && fleet.contains(&generation(2 * last)),
         "READER-CAPACITY-02 history_over_10000_complete includes each last source generation"
     );
     f.conn
         .test_connection()
         .execute(
             "INSERT INTO legacy_refresh_input_fences VALUES(?1)",
-            [generation(200_001).to_string()],
+            [generation(2 * last + 1).to_string()],
         )
         .unwrap();
     let before = snapshot(&f);
     credential_pre_upgrade_reset_decode_visits();
     assert_readers_invalid(
         &mut f,
-        "READER-CAPACITY-03 source_100001_refused with no truncated vector",
+        "READER-CAPACITY-03 source one over the limit refused with no truncated vector",
     );
     assert_eq!(
         credential_pre_upgrade_decode_visits(),
@@ -809,26 +835,29 @@ fn fence_tables_100000_each() {
     );
 }
 
-fn bindings_total_100000() {
+fn bindings_total_at_the_limit() {
+    let limit = HISTORY_TEST_LIMIT;
+    let half = limit / 2;
+    let rows_each = usize::try_from(half).unwrap();
     let mut f = migration_fixture(false, false, true);
     f.conn
         .test_connection()
         .execute_batch(&format!(
-            "WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<100000)
+            "WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<{limit})
          INSERT INTO outbound_request_receipts(id,correlation_id,started_at_ms,completed_at_ms,
          duration_ms,vehicle_tesla_id,transport,operation,safety_class,precondition,outcome,
          http_status,retry_after_seconds)
          SELECT v,printf('10000000-0000-4000-8000-%012x',v),{T0_MS}+v,NULL,NULL,NULL,
-          CASE WHEN v<=50000 THEN 'legacy_auth' ELSE 'fleet_api' END,'token_refresh',
+          CASE WHEN v<={half} THEN 'legacy_auth' ELSE 'fleet_api' END,'token_refresh',
           'non_wake_endpoint','not_required','started',NULL,NULL FROM n;
          INSERT INTO legacy_refresh_receipt_bindings SELECT id,
           printf('20000000-0000-4000-8000-%012x',id),
           '00000000-0000-4000-8000-000000000065',NULL
-          FROM outbound_request_receipts WHERE id<=50000;
+          FROM outbound_request_receipts WHERE id<={half};
          INSERT INTO fleet_refresh_receipt_bindings SELECT id,
           printf('20000000-0000-4000-8000-%012x',id),
           '00000000-0000-4000-8000-000000000065',NULL
-          FROM outbound_request_receipts WHERE id>50000;"
+          FROM outbound_request_receipts WHERE id>{half};"
         ))
         .unwrap();
     let owner = f
@@ -841,38 +870,38 @@ fn bindings_total_100000() {
         .unwrap();
     assert_eq!(
         (owner.len(), fleet.len()),
-        (50_000, 50_000),
-        "READER-CAPACITY-05 bindings_total_100000 returns both complete histories"
+        (rows_each, rows_each),
+        "READER-CAPACITY-05 bindings at the limit return both complete histories"
     );
     assert!(
         owner
             .iter()
-            .any(|row| row.receipt_id.0 == 50_000 && row.started_at_ms == T0_MS + 50_000),
+            .any(|row| row.receipt_id.0 == half && row.started_at_ms == T0_MS + half),
         "READER-CAPACITY-06 Owner history beyond ordinary query limit retains exact receipt start"
     );
     assert!(
         fleet
             .iter()
-            .any(|row| row.receipt_id.0 == 100_000 && row.started_at_ms == T0_MS + 100_000),
+            .any(|row| row.receipt_id.0 == limit && row.started_at_ms == T0_MS + limit),
         "READER-CAPACITY-07 Fleet history beyond ordinary query limit retains last row"
     );
     seed_receipt(
         f.conn.test_connection(),
-        100_001,
+        limit + 1,
         CredentialSlot::OwnerApi,
         T0_MS,
         false,
     );
     seed_binding(
         f.conn.test_connection(),
-        100_001,
+        limit + 1,
         CredentialSlot::OwnerApi,
         None,
     );
     credential_pre_upgrade_reset_decode_visits();
     assert_readers_invalid(
         &mut f,
-        "READER-CAPACITY-08 bindings_total_100001_refused atomically",
+        "READER-CAPACITY-08 bindings one over the limit refused atomically",
     );
     assert_eq!(
         credential_pre_upgrade_decode_visits(),

@@ -57,6 +57,24 @@ fn seed_journey_import(store: &HubStore) {
     .expect("seed selected imported car");
 }
 
+/// The journey's cadence: every interval of the restart tests' one second shortened to
+/// 200 ms, so each phase's few lists and reads take well under a second. `T_gap`
+/// (`offline_drive_timeout`) stays one second.
+fn journey_cadence() -> CollectorCadence {
+    let interval = Duration::from_millis(200);
+    CollectorCadence {
+        driving: interval,
+        driving_stream: interval,
+        charging: interval,
+        online: interval,
+        sleeping: interval,
+        suspended: interval,
+        updating: interval,
+        inventory: interval,
+        ..supervised_restart_test_cadence()
+    }
+}
+
 /// One run of the supervised Owner loop against the fake, ready to be shut down.
 struct JourneyRun {
     task: JoinHandle<Result<(), CollectorError>>,
@@ -101,7 +119,7 @@ impl JourneyRun {
             run_supervised_with_access(
                 &task_store,
                 &config,
-                supervised_restart_test_cadence(),
+                journey_cadence(),
                 client,
                 auth,
                 stream_endpoint,
@@ -136,8 +154,7 @@ async fn ct33_the_canonical_scenario_with_a_restart_never_wakes_the_car() {
 
 
     crate::crypto::install_default_provider();
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
+    let (temporary, store) = migrated_store();
     seed_journey_import(&store);
     let initial =
         OwnerTokens::from_secret_parts("journey-access".to_owned(), "journey-refresh".to_owned())
@@ -251,8 +268,7 @@ async fn the_loop_closes_an_open_drive_when_the_car_falls_silent() {
 
 
     crate::crypto::install_default_provider();
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
+    let (temporary, store) = migrated_store();
     seed_journey_import(&store);
     let initial =
         OwnerTokens::from_secret_parts("journey-access".to_owned(), "journey-refresh".to_owned())

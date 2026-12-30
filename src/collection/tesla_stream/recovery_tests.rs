@@ -21,6 +21,8 @@ use std::{
 use serde_json::json;
 use tokio::time::{Instant, sleep};
 
+use crate::db::HubStore;
+
 use super::{
     CHINA_STREAM_ENDPOINT, GLOBAL_STREAM_ENDPOINT, StreamEvent, StreamPowerGate, StreamRegion,
     TeslaStreamSupervisor, parse_data_update, test_peer::*, validate_endpoint_override,
@@ -1732,9 +1734,17 @@ async fn collector_m04_t12_normal_disconnects_recover_within_thirty_seconds() {
     }
 }
 
+/// One audit store for all the cases of a test: a new store runs every schema step.
+fn m04_t12_store() -> (HubStore, tempfile::TempDir) {
+    let dir = crate::private_tempdir().expect("temporary directory");
+    let store = HubStore::initialize(dir.path()).expect("store");
+    (store, dir)
+}
+
 /// Replay messages at the existing Tesla stub boundary, with a fresh connection
 /// delivering valid data after the first end. No real Tesla endpoint is used.
 async fn m04_t12_reason_case(
+    store: &HubStore,
     messages: Vec<tokio_tungstenite::tungstenite::Message>,
     expected: StreamEvent,
     reason: &str,
@@ -1763,14 +1773,17 @@ async fn m04_t12_reason_case(
         }
     })
     .await;
-    let (rig, _dir) = Rig::for_peer(&peer, Creds::offline("private-test-token")).with_store();
-    let store = rig.store.clone().expect("store");
+    let mut rig = Rig::for_peer(&peer, Creds::offline("private-test-token"));
+    rig.store = Some(store.clone());
+    // The cases of one test share a store; only this case's rows are read.
+    let earlier = request_outcomes(store).len();
     let mut run = rig.start();
     assert_eq!(run.event().await, expected, "{reason}");
     assert_eq!(run.event().await, StreamEvent::Healthy, "{reason}");
     run.shut_down().await.expect("shutdown");
-    let subscribe = request_outcomes(&store)
+    let subscribe = request_outcomes(store)
         .into_iter()
+        .skip(earlier)
         .find(|(operation, _)| operation == "stream_subscribe")
         .expect("subscribe");
     assert_eq!(
@@ -1796,6 +1809,7 @@ async fn m04_t12_reason_case(
 #[tokio::test(start_paused = true)]
 async fn collector_m04_t12_protocol_conditions_have_fixed_private_reasons() {
     use tokio_tungstenite::tungstenite::Message;
+    let (store, _dir) = m04_t12_store();
     let malformed = |value: serde_json::Value| Message::text(value.to_string());
     let cases = vec![
         (vec![Message::binary(vec![0xff]); 3], "invalid_utf8"),
@@ -1854,11 +1868,12 @@ async fn collector_m04_t12_protocol_conditions_have_fixed_private_reasons() {
         ),
     ];
     for (messages, reason) in cases {
-        m04_t12_reason_case(messages, StreamEvent::ProtocolViolation, reason).await;
+        m04_t12_reason_case(&store, messages, StreamEvent::ProtocolViolation, reason).await;
     }
     // The decisive third rejection can differ from the first two. It is named
     // exactly, and the rejected-streak rule still applies across conditions.
     m04_t12_reason_case(
+        &store,
         vec![
             Message::text("[]"),
             Message::text("{}"),
@@ -1876,7 +1891,9 @@ async fn collector_m04_t12_service_ends_are_not_protocol_violations() {
         Message,
         protocol::{CloseFrame, frame::coding::CloseCode},
     };
+    let (store, _dir) = m04_t12_store();
     m04_t12_reason_case(
+        &store,
         Vec::new(),
         StreamEvent::TransportUnavailable,
         "connection_reset",
@@ -1884,6 +1901,7 @@ async fn collector_m04_t12_service_ends_are_not_protocol_violations() {
     .await;
     for code in [1000, 1001, 1002, 1008, 1011, 1013] {
         m04_t12_reason_case(
+            &store,
             vec![Message::Close(Some(CloseFrame {
                 code: CloseCode::from(code),
                 reason: "private-payload".into(),
@@ -1898,6 +1916,7 @@ async fn collector_m04_t12_service_ends_are_not_protocol_violations() {
         .await;
     }
     m04_t12_reason_case(
+        &store,
         vec![Message::Close(None)],
         StreamEvent::TransportUnavailable,
         "server_close",
@@ -1931,6 +1950,7 @@ async fn collector_m04_t12_service_ends_are_not_protocol_violations() {
         ),
     ] {
         m04_t12_reason_case(
+            &store,
             vec![Message::text(error_frame(token, "private-payload"))],
             expected,
             reason,
@@ -1939,6 +1959,7 @@ async fn collector_m04_t12_service_ends_are_not_protocol_violations() {
     }
     for code in [400, 503] {
         m04_t12_reason_case(
+            &store,
             vec![Message::text(hello_frame(Some(code), None))],
             StreamEvent::TransportUnavailable,
             if code == 503 {
@@ -1960,9 +1981,11 @@ async fn collector_m04_t12_bad_websocket_frames_are_real_violations() {
             coding::{Data, OpCode},
         },
     };
+    let (store, _dir) = m04_t12_store();
     // An unsolicited continuation is an RFC 6455 framing error, not a service
     // Close or a network disconnection. The stub writes a raw WebSocket frame.
     m04_t12_reason_case(
+        &store,
         vec![Message::Frame(Frame::message(
             vec![1, 2, 3],
             OpCode::Data(Data::Continue),
@@ -1974,6 +1997,7 @@ async fn collector_m04_t12_bad_websocket_frames_are_real_violations() {
     .await;
     // A text frame with invalid UTF-8 is rejected by tungstenite before JSON.
     m04_t12_reason_case(
+        &store,
         vec![Message::Frame(Frame::message(
             vec![0xff],
             OpCode::Data(Data::Text),

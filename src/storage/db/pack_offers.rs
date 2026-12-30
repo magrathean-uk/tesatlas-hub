@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS device_pack_offers_expiry ON device_pack_offers(expir
 /// changed set 64, so this covers several rotations a day; a new offer past
 /// it is refused before its signed response is sent, never by evicting an
 /// unexpired lease.
-const MAX_PACK_OFFERS_PER_DEVICE: i64 = 8_192;
+pub(crate) const MAX_PACK_OFFERS_PER_DEVICE: i64 = 8_192;
 /// Live leases across the store.
 const MAX_PACK_OFFERS_PER_STORE: i64 = 65_536;
 

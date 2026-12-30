@@ -38,12 +38,15 @@ const TEST_KDF: KdfParams = KdfParams {
     lanes: 1,
 };
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
-/// The large run's catalogue: comfortably above the in-memory cap.
-const LARGE_CATALOGUE_TARGET_BYTES: u64 = MAX_CATALOGUE_IMAGE_BYTES + 48 * 1024 * 1024;
+/// The large run takes the scratch path from here on. The production threshold of
+/// 192 MiB is checked below; three passes of the cipher over a catalogue above it
+/// take minutes in an unoptimised build.
+const LARGE_RUN_SCRATCH_ABOVE_BYTES: u64 = 64 * 1024 * 1024;
+const LARGE_CATALOGUE_TARGET_BYTES: u64 = 104 * 1024 * 1024;
 /// The large run's memory limit: below a single copy of its catalogue, so a
 /// run that held the catalogue in memory (the in-memory path holds it twice)
-/// cannot pass, while the Hub's 1 GiB peak holds with room to spare.
-const LARGE_RUN_MEMORY_LIMIT_BYTES: u64 = MAX_CATALOGUE_IMAGE_BYTES;
+/// cannot pass, while the scratch path's caches and buffers hold with room to spare.
+const LARGE_RUN_MEMORY_LIMIT_BYTES: u64 = 96 * 1024 * 1024;
 const CHILD_ENV: &str = "TESATLAS_HUB_M06_T07_LARGE_RUN_REPORT";
 
 struct Hub {
@@ -116,8 +119,7 @@ fn file_holds(path: &Path, needles: &[&[u8]]) -> Vec<usize> {
         };
         let filled = carried + read;
         for (index, needle) in needles.iter().enumerate() {
-            if !found[index] && window[..filled].windows(needle.len()).any(|bytes| bytes == *needle)
-            {
+            if !found[index] && crate::test_bytes::contains(&window[..filled], needle) {
                 found[index] = true;
             }
         }
@@ -203,8 +205,9 @@ fn backup_large_catalogue_scratch_phase_fits_the_hub_peak() {
     assert!(SERVICE_RESERVE_BYTES + scratch_phase + 16 * 1024 * 1024 <= HUB_PEAK_MEMORY_BYTES);
     // The volume is prepared below the cap, so growth before the gate still
     // fits the in-memory path's refusal margin.
+    const { assert!(SCRATCH_THRESHOLD_BYTES == 192 * 1024 * 1024) };
     const { assert!(SCRATCH_THRESHOLD_BYTES < MAX_CATALOGUE_IMAGE_BYTES) };
-    const { assert!(LARGE_CATALOGUE_TARGET_BYTES > MAX_CATALOGUE_IMAGE_BYTES) };
+    const { assert!(LARGE_CATALOGUE_TARGET_BYTES > LARGE_RUN_SCRATCH_ABOVE_BYTES) };
     const { assert!(LARGE_RUN_MEMORY_LIMIT_BYTES < LARGE_CATALOGUE_TARGET_BYTES) };
 }
 
@@ -302,15 +305,11 @@ fn backup_large_catalogue_sealed_copies_carry_no_pins_or_deleted_bytes() {
 
         let plaintext = archive_plaintext(&report.path, PASSWORD).expect("archive plaintext");
         assert!(
-            !plaintext
-                .windows(deleted.len())
-                .any(|window| window == deleted.as_bytes()),
+            !crate::test_bytes::contains(&plaintext, deleted.as_bytes()),
             "deleted bytes reached the archive (scratch: {scratch:?})"
         );
         assert!(
-            !plaintext
-                .windows(foreign_pin.len())
-                .any(|window| window == foreign_pin.as_bytes()),
+            !crate::test_bytes::contains(&plaintext, foreign_pin.as_bytes()),
             "a pin row reached the archive (scratch: {scratch:?})"
         );
         // The restore target stands for a private folder on a volume that
@@ -449,12 +448,12 @@ fn backup_large_catalogue_stale_scratch_of_a_killed_run_is_removed() {
     assert!(!live_root.exists() && !attached(&live_mount));
 }
 
-/// Back up and restore a catalogue above the in-memory cap in a process of its
-/// own, under a memory limit below one copy of that catalogue, scanning the
+/// Back up and restore a catalogue on the scratch path in a process of its own,
+/// under a memory limit below one copy of that catalogue, scanning the
 /// disk while the run holds the copy.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_limit() {
+fn backup_large_catalogue_backs_up_and_restores_on_scratch_under_a_memory_limit() {
     let work = tempfile::tempdir().expect("work folder");
     let report = work.path().join("report.txt");
     let module = module_path!()
@@ -510,8 +509,8 @@ fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_lim
         number("archive_bytes")
     );
     assert!(
-        number("catalogue_bytes") > MAX_CATALOGUE_IMAGE_BYTES,
-        "the catalogue is above the in-memory cap"
+        number("catalogue_bytes") > LARGE_RUN_MEMORY_LIMIT_BYTES,
+        "one copy of the catalogue is above the memory limit"
     );
     assert!(
         peak < LARGE_RUN_MEMORY_LIMIT_BYTES,
@@ -525,7 +524,7 @@ fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_lim
 
 /// The large run, started by the test above in its own process.
 #[test]
-#[ignore = "run in its own process by backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_limit"]
+#[ignore = "run in its own process by backup_large_catalogue_backs_up_and_restores_on_scratch_under_a_memory_limit"]
 fn backup_large_catalogue_child_run() {
     let Some(report_path) = std::env::var_os(CHILD_ENV) else {
         return;
@@ -655,6 +654,7 @@ fn backup_large_catalogue_child_run() {
         }
         HookAction::Continue
     });
+    force_scratch_above(Some(LARGE_RUN_SCRATCH_ABOVE_BYTES));
     let mut request = EncryptedBackupRequest::new(&hub.destination, PASSWORD);
     request.kdf = TEST_KDF;
     let report: EncryptedBackupReport =

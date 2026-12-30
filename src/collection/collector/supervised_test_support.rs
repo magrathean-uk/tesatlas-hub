@@ -154,8 +154,81 @@ fn supervised_test_scoped<F: Future>(future: F) -> impl Future<Output = F::Outpu
     }
 }
 
+/// The renewal interval of the lease a test selects to see, without sitting through
+/// the production one, that nothing renews it any more.
+#[cfg(test)]
+const SHORT_HEARTBEAT: Duration = Duration::from_millis(200);
+
+/// The renewal interval of a supervised run's lease.
+#[cfg(not(test))]
+fn supervised_heartbeat_interval() -> Duration {
+    SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL
+}
+
+/// As above, or the one a test selected.
+#[cfg(test)]
+fn supervised_heartbeat_interval() -> Duration {
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .try_with(|seam| *seam.heartbeat_interval.lock().expect("heartbeat interval"))
+        .ok()
+        .flatten()
+        .unwrap_or(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL)
+}
+
+/// How long the orderly stop waits for a stream task before it aborts it.
+#[cfg(not(test))]
+fn stream_shutdown_timeout() -> Duration {
+    STREAM_SHUTDOWN_TIMEOUT
+}
+
+/// As above, or the limit a test selected.
+#[cfg(test)]
+fn stream_shutdown_timeout() -> Duration {
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .try_with(|seam| *seam.stream_shutdown_timeout.lock().expect("stream shutdown"))
+        .ok()
+        .flatten()
+        .unwrap_or(STREAM_SHUTDOWN_TIMEOUT)
+}
+
+/// The time between two settings refreshes of a supervised loop.
+#[cfg(not(test))]
+fn settings_refresh_interval() -> Duration {
+    CONTROL_SETTINGS_REFRESH
+}
+
+/// As above, or the one a test selected.
+#[cfg(test)]
+fn settings_refresh_interval() -> Duration {
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .try_with(|seam| *seam.settings_refresh_interval.lock().expect("settings refresh"))
+        .ok()
+        .flatten()
+        .unwrap_or(CONTROL_SETTINGS_REFRESH)
+}
+
 #[cfg(test)]
 impl SupervisedCollectorTestSeam {
+    /// Refresh the settings, and read the owner's actions, every 200 ms.
+    fn select_short_settings_refresh(&self) {
+        assert_eq!(CONTROL_SETTINGS_REFRESH, Duration::from_secs(5));
+        *self.settings_refresh_interval.lock().expect("settings refresh") =
+            Some(Duration::from_millis(200));
+    }
+
+    /// Wait only 200 ms for a stopping stream task.
+    fn select_short_stream_shutdown(&self) {
+        assert_eq!(STREAM_SHUTDOWN_TIMEOUT, Duration::from_secs(5));
+        *self.stream_shutdown_timeout.lock().expect("stream shutdown") =
+            Some(Duration::from_millis(200));
+    }
+
+    /// Renew the lease every [`SHORT_HEARTBEAT`].
+    fn select_short_heartbeat(&self) {
+        assert_eq!(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL, Duration::from_secs(5));
+        *self.heartbeat_interval.lock().expect("heartbeat interval") = Some(SHORT_HEARTBEAT);
+    }
+
     /// Arm `point`: from now on a task that reaches it waits for the returned gate.
     fn arm_gate(&self, point: &'static str) -> Arc<TestGate> {
         Arc::clone(

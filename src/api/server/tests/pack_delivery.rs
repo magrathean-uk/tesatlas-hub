@@ -67,17 +67,22 @@ pub(super) fn bulk_head(chunks: u32, rows_per_chunk: u32) -> BulkHead {
     )
     .expect("stage");
     seed_roots(&mut stage);
-    for id in 10..10 + i32::try_from(updates).expect("update count") {
-        let update = SourceDbUpdatePhysicalV2_2 {
-            id,
-            car_id: 1,
-            start_date_pg_us: i64::from(id) * 1_000_000,
-            end_date_pg_us: None,
-            version: Some(noise_hex(u64::try_from(id).expect("id"))),
-        };
+    // One page is one durable write; a write for each row is slow.
+    let ids: Vec<i32> = (10..10 + i32::try_from(updates).expect("update count")).collect();
+    for page in ids.chunks(10_000) {
+        let rows = page.iter().map(|&id| {
+            let update = SourceDbUpdatePhysicalV2_2 {
+                id,
+                car_id: 1,
+                start_date_pg_us: i64::from(id) * 1_000_000,
+                end_date_pg_us: None,
+                version: Some(noise_hex(u64::try_from(id).expect("id"))),
+            };
+            (i64::from(id), update)
+        });
         stage
-            .insert(SourceDbStageTable::Updates, i64::from(id), &update)
-            .expect("update");
+            .insert_page(SourceDbStageTable::Updates, rows)
+            .expect("updates");
     }
     stage.seal().expect("sealed stage");
     let candidate = write_staged_physical_updates_snapshot_v3_with_limits(

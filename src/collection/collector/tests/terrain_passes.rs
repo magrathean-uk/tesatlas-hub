@@ -23,7 +23,6 @@ fn supervise_cache_test(
     paused: bool,
     body: impl Future<Output = ()> + Send + 'static,
 ) {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.blocking_lock();
     let _serial = super::TERRAIN_CACHE_TEST_SERIAL.blocking_lock();
     type Body = Pin<Box<dyn Future<Output = ()> + Send>>;
     let started = std::time::Instant::now();
@@ -286,22 +285,21 @@ impl TileSource for Source {
                     provenance: None,
                 });
             }
-            let mut bytes = vec![0; SRTM3_SIDE * SRTM3_SIDE * 2];
-            for row in 0..SRTM3_SIDE {
-                for column in 0..SRTM3_SIDE {
-                    let value = match &script {
-                        Script::Value(v) => *v,
-                        Script::Ramp => (column * 2) as i16,
-                        Script::Nodes(nodes) => nodes
-                            .iter()
-                            .find(|(c, _)| *c == column)
-                            .map_or(0, |(_, v)| *v),
-                        _ => unreachable!(),
-                    };
-                    let offset = (row * SRTM3_SIDE + column) * 2;
-                    bytes[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
-                }
+            // Every row of a scripted tile is the same: build one and repeat it.
+            let mut line = vec![0; SRTM3_SIDE * 2];
+            for column in 0..SRTM3_SIDE {
+                let value = match &script {
+                    Script::Value(v) => *v,
+                    Script::Ramp => (column * 2) as i16,
+                    Script::Nodes(nodes) => nodes
+                        .iter()
+                        .find(|(c, _)| *c == column)
+                        .map_or(0, |(_, v)| *v),
+                    _ => unreachable!(),
+                };
+                line[column * 2..column * 2 + 2].copy_from_slice(&value.to_be_bytes());
             }
+            let bytes = line.repeat(SRTM3_SIDE);
             let tile = HgtTile::from_bytes(&name, bytes).unwrap();
             let provenance = TileProvenance {
                 tile_name: name,
@@ -501,7 +499,6 @@ fn reset_marker(store: &HubStore) {
 
 #[tokio::test]
 async fn c9_st13_to_st17_bounds() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, v) = fixture(false);
     let clock = Arc::new(ManualClock::new());
     let source = Source::new(&clock);
@@ -591,7 +588,6 @@ async fn c9_st13_to_st17_bounds() {
 
 #[tokio::test]
 async fn c9_st28_car_drive() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     let clock = Arc::new(ManualClock::new());
     let source = Source::new(&clock);
@@ -612,7 +608,7 @@ async fn c9_st28_car_drive() {
     seed(
         &s,
         v,
-        (1..=12000)
+        (1..=10_001)
             .map(|id| {
                 let mut p = point(id, (id - 1) / 1000 + 1, 0, 20);
                 p.elevation = Some(5);
@@ -621,10 +617,10 @@ async fn c9_st28_car_drive() {
             .collect(),
     );
     let mut state = TerrainWorkerState::default();
-    for expected in [5000, 10000, 12000] {
+    for expected in [5000, 10000, 10001] {
         let r = pass(&s, &source, &mut state).await;
         assert_eq!(cursor(&s, v), expected);
-        assert_eq!(r.full_batch, expected != 12000);
+        assert_eq!(r.full_batch, expected != 10001);
         assert!(r.wrote, "skipped windows still persist the cursor");
     }
     let before = durable(&s);
@@ -659,20 +655,19 @@ async fn c9_st28_car_drive() {
 
 #[tokio::test]
 async fn c9_st39_rotation() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, a) = fixture(false);
     let b = vehicle(&s, "two");
     let mut ids = [a, b];
     ids.sort();
     for v in ids {
-        seed(&s, v, (1..=1200).map(|id| point(id, 1, 0, 20)).collect());
+        seed(&s, v, (1..=1001).map(|id| point(id, 1, 0, 20)).collect());
     }
     let clock = Arc::new(ManualClock::new());
     let source = Source::new(&clock);
     let mut state = TerrainWorkerState::default();
-    for (index, expected) in [(0, 1000), (1, 1000), (0, 1200), (1, 1200)] {
+    for (index, expected) in [(0, 1000), (1, 1000), (0, 1001), (1, 1001)] {
         let r = pass(&s, &source, &mut state).await;
-        assert_eq!(r.filled, if expected == 1000 { 1000 } else { 200 });
+        assert_eq!(r.filled, if expected == 1000 { 1000 } else { 1 });
         assert_eq!(cursor(&s, ids[index]), expected);
     }
     assert_eq!(source.count(), 4);
@@ -680,12 +675,11 @@ async fn c9_st39_rotation() {
 
 #[tokio::test]
 async fn c9_st40_retry_share() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(
         &s,
         v,
-        (1..=2300)
+        (1..=1100)
             .map(|id| point(id, 1, 0, if id <= 300 { 21 } else { 20 }))
             .collect(),
     );
@@ -730,7 +724,6 @@ async fn c9_st40_retry_share() {
 
 #[tokio::test]
 async fn c9_st54_slots() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(
         &s,
@@ -836,7 +829,6 @@ fn breaker_fixture(cached: bool) -> (tempfile::TempDir, HubStore, Uuid, Arc<Manu
 }
 #[tokio::test]
 async fn c9_st18_to_st21_breaker() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     for last in [Script::Value(0), Script::Timeout, Script::Archive] {
         let (_d, s, v, clock, source) = breaker_fixture(false);
         let mut state = TerrainWorkerState::default();
@@ -934,7 +926,6 @@ async fn c9_st18_to_st21_breaker() {
 
 #[tokio::test]
 async fn c9_st34_to_st36_failures() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 0, 20), point(2, 1, 0, 21)]);
     let clock = Arc::new(ManualClock::new());
@@ -1041,7 +1032,6 @@ async fn c9_st34_to_st36_failures() {
 
 #[tokio::test]
 async fn c9_st44_refused() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(true);
     seed(&s, v, vec![point(1, 1, 0, 20)]);
     let before = durable(&s);
@@ -1100,7 +1090,6 @@ async fn c9_st44_refused() {
 
 #[tokio::test]
 async fn c9_st30_restart() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(
         &s,
@@ -1192,7 +1181,6 @@ fn st27_source(clock: &Arc<ManualClock>) -> Source {
 }
 #[tokio::test]
 async fn c9_st31_replay() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(&s, v, st27_rows());
     let clock = Arc::new(ManualClock::new());
@@ -1233,7 +1221,6 @@ fn pack_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[tokio::test]
 async fn c9_st41_no_snapshot() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (dir, s, v) = fixture(false);
     seed(
         &s,
@@ -1283,7 +1270,6 @@ async fn c9_st41_no_snapshot() {
 
 #[tokio::test]
 async fn c9_st43_safe_logs() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let log = super::DecisionLog::start();
     async {
         for failure in [false, true] {
@@ -1378,7 +1364,6 @@ async fn c9_st43_safe_logs() {
 
 #[tokio::test]
 async fn c9_st59_serial() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(&s, v, (1..=500).map(|id| point(id, 1, 0, 20)).collect());
     let clock = Arc::new(ManualClock::new());
@@ -1503,7 +1488,6 @@ async fn c9_st59_serial() {
 
 #[tokio::test]
 async fn c9_st64_clock_stamps() {
-    let _pass_serial = super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(
         &s,

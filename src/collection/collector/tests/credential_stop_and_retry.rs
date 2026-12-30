@@ -42,8 +42,7 @@ impl RunningLoop {
 impl StopBed {
     async fn new() -> Self {
         crate::crypto::install_default_provider();
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let (temporary, store) = migrated_store();
         seed_supervised_restart_import(&store);
         let (fake, base, client, server) = auth_fake().await;
         Self {
@@ -97,7 +96,10 @@ impl StopBed {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let task_store = self.store.clone();
         let client = self.client.clone();
-        let mut task = tokio::spawn(async move {
+        // An owner's action is read within a pass, not after the production refresh.
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        seam.select_short_settings_refresh();
+        let mut task = tokio::spawn(SUPERVISED_COLLECTOR_TEST_SEAM.scope(seam, async move {
             run_supervised_with_access(
                 &task_store,
                 &config,
@@ -113,7 +115,7 @@ impl StopBed {
                 },
             )
             .await
-        });
+        }));
         let _cursor =
             wait_for_supervised_signal_or_abort("collector readiness", &mut task, ready_rx).await;
         RunningLoop {
@@ -1497,6 +1499,11 @@ async fn assert_the_late_fleet_denial(case: Option<RenewalEndsFirst>, restored: 
         true,
         Duration::from_secs(120),
         |seam| {
+            // The cases with an order hold the renewal at its gate, so the short
+            // interval changes nothing about who meets the denial first.
+            if case.is_some() {
+                seam.select_short_heartbeat();
+            }
             gates = case.map(|first| {
                 (
                     seam.arm_gate("renewal-candidate"),
@@ -1581,7 +1588,12 @@ async fn assert_the_late_fleet_denial(case: Option<RenewalEndsFirst>, restored: 
         .expect("the lease")
         .heartbeat_at_ms;
     let rows_after_join = collector_rows_stamp(&bed.store);
-    sleep(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL + Duration::from_millis(300)).await;
+    let interval = if case.is_some() {
+        SHORT_HEARTBEAT
+    } else {
+        SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL
+    };
+    sleep(interval + Duration::from_millis(300)).await;
     assert_eq!(
         bed.store
             .supervised_collector_lease_status()
@@ -1675,8 +1687,11 @@ async fn b2_a_restored_admission_after_an_observed_loss_persists_nothing_in_the_
     // R-P3bF-1: the loss is observed while the held answer is out (by the supervisor's
     // watch, and by the renewal first), the admission passes again, and the released
     // answer is still neither encrypted nor written.
-    assert_the_late_fleet_denial(Some(RenewalEndsFirst::Supervisor), true).await;
-    assert_the_late_fleet_denial(Some(RenewalEndsFirst::Renewal), true).await;
+    // Each case has its own store, server and loop, so the two run together.
+    tokio::join!(
+        Box::pin(assert_the_late_fleet_denial(Some(RenewalEndsFirst::Supervisor), true)),
+        Box::pin(assert_the_late_fleet_denial(Some(RenewalEndsFirst::Renewal), true)),
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

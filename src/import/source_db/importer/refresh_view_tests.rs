@@ -488,7 +488,7 @@ async fn incremental_view_refresh_reads_and_writes_only_an_appended_drive_and_ch
 /// and the sessions that start, end or charge inside it, and rewrites only the
 /// drive whose projection it changes.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn incremental_view_refresh_reprojects_only_the_drive_of_an_edited_old_position() {
     let fixture = view_fixture("view-edit").await;
     // Drive 1010500's last position (scale ids: drive * 120 + 119).

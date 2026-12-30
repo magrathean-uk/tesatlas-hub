@@ -89,7 +89,7 @@ fn direct_projection_state_limits(
         DirectCaptureMode::SuccessorDiff { .. } => {
             let wanted = state_rows
                 .saturating_mul(DIRECT_SUCCESSOR_CHANGED_BYTES_PER_ROW)
-                .max(DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+                .max(successor_payload_floor());
             let payload = successor_payload_bytes(room, wanted).max(1);
             let file = payload
                 .saturating_mul(DIRECT_SUCCESSOR_PAGE_FACTOR)
@@ -98,7 +98,7 @@ fn direct_projection_state_limits(
             (payload, file)
         }
         DirectCaptureMode::WindowRebind => {
-            let payload = room.clamp(1, DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+            let payload = room.clamp(1, successor_payload_floor());
             (payload, payload)
         }
         DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => (1, 0),
@@ -140,7 +140,7 @@ fn direct_state_row_bytes(state_rows: u64, capture_mode: DirectCaptureMode) -> O
 fn successor_payload_bytes(room: u64, wanted: u64) -> u64 {
     wanted
         .min(room / DIRECT_SUCCESSOR_PAGE_FACTOR)
-        .max(room.min(DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES))
+        .max(room.min(successor_payload_floor()))
 }
 
 /// The scratch room one capture admits for its state: the spool and, for a

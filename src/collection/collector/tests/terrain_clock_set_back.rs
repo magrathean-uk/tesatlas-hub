@@ -10,7 +10,6 @@ const LONGEST_RETRY_MS: i64 = 30 * 86_400_000;
 
 #[tokio::test]
 async fn a_failure_recorded_while_the_clock_was_ahead_is_retried_once_it_is_right() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, vehicle) = fixture(false);
     seed(&store, vehicle, vec![point(1, 1, 0, 20)]);
     let clock = Arc::new(ManualClock::new());
@@ -33,7 +32,6 @@ async fn a_failure_recorded_while_the_clock_was_ahead_is_retried_once_it_is_righ
 
 #[tokio::test]
 async fn only_a_retry_beyond_every_schedule_is_brought_forward() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     for (due, filled) in [(T1 + LONGEST_RETRY_MS, 0), (T1 + LONGEST_RETRY_MS + 1, 1)] {
         let (_dir, store, vehicle) = fixture(false);
         seed(&store, vehicle, vec![point(1, 1, 0, 20)]);

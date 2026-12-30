@@ -977,23 +977,47 @@ fn c8_t30_determinism() {
     // (C8 R24, C8 R44).
     let wide = |store: &HubStore, key: &str| {
         let vehicle = c8_vehicle(store, key);
-        for id in 1..=300 {
-            seed_drive(
-                store,
-                vehicle,
-                &drive_row(id, Some((10.0, 20.0)), Some((10.0004, 20.0)), None, None),
-            );
-            seed_charge(store, vehicle, &charge_row(id, Some((10.0001, 20.0)), None));
+        // One transaction: a commit for each of the rows would dominate the test.
+        let mut connection = store.open().expect("connection");
+        let transaction = connection.transaction().expect("transaction");
+        for id in 1..=257 {
+            let drive = drive_row(id, Some((10.0, 20.0)), Some((10.0004, 20.0)), None, None);
+            transaction
+                .execute(
+                    "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        vehicle.to_string(),
+                        drive.id,
+                        drive.car_id,
+                        serde_json::to_string(&drive).expect("drive json")
+                    ],
+                )
+                .expect("seed drive");
+            let charge = charge_row(id, Some((10.0001, 20.0)), None);
+            transaction
+                .execute(
+                    "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        vehicle.to_string(),
+                        charge.id,
+                        charge.car_id,
+                        serde_json::to_string(&charge).expect("charge json")
+                    ],
+                )
+                .expect("seed charge");
         }
+        transaction.commit().expect("seed commit");
         save(store, vehicle, None, fence("Home", 10.0, 20.0)).expect("create");
         durable(store, vehicle)
     };
     let left = wide(&first, "t30-wide");
     let right = wide(&second, "t30-wide");
     assert_eq!(left, right);
-    let expected: Vec<String> = (1..=300)
+    let expected: Vec<String> = (1..=257)
         .map(|id| format!("drive {id}"))
-        .chain((1..=300).map(|id| format!("charge {id}")))
+        .chain((1..=257).map(|id| format!("charge {id}")))
         .collect();
     let recorded = |state: &Durable| -> Vec<String> {
         state

@@ -2613,7 +2613,6 @@ class NativeTests(unittest.TestCase):
             hub.secrets['expired grace'] = inputs['expired_grace_bearer']
         descriptor = {'endpoint': self.ENDPOINT, 'certificate_path': str(certificate), 'tls_pin': None, 'inputs': inputs}
         stop = threading.Event()
-        self.addCleanup(stop.set)
 
         def harness():
             request, receipt = Path(inputs.get('update_request_path', root / 'x')), root / 'update-receipt'
@@ -2638,8 +2637,13 @@ class NativeTests(unittest.TestCase):
 
         thread = threading.Thread(target=harness, daemon=True)
         thread.start()
-        self.addCleanup(thread.join, 2)
-        self.addCleanup(stop.set)
+
+        def stop_harness():
+            stop.set()
+            thread.join(2)
+
+        self.stop_harness = stop_harness
+        self.addCleanup(stop_harness)
         return descriptor
 
     def start(self, hub, *, drop=(), timeout=None, clock=time.monotonic, receipt_mode='atomic', overrides=None):
@@ -2653,6 +2657,7 @@ class NativeTests(unittest.TestCase):
         run = self.start(hub, **options)
         for case_id in case_ids:
             run.execute(case_id)
+        self.stop_harness()  # a test of many runs would otherwise keep one polling thread for each of them
         return run.results
 
     def assert_clean(self, hub, results):

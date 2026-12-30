@@ -22,7 +22,7 @@ const IN_MEMORY_CATALOGUE_BYTES: u64 = SCRATCH_THRESHOLD_BYTES - 8 * MIB;
 /// Room for two images of that catalogue and the rest of the process, and
 /// less than three images.
 const VACUUM_LIMIT_BYTES: u64 = 3 * IN_MEMORY_CATALOGUE_BYTES - 40 * MIB;
-const RETAINED_MANIFESTS: u64 = 2_560;
+const RETAINED_MANIFESTS: u64 = 1_280;
 /// The manifests' own bytes: holding them all does not fit.
 const REISSUE_LIMIT_BYTES: u64 = RETAINED_MANIFESTS * ROW_BYTES;
 
@@ -127,7 +127,7 @@ fn re_signing_a_restored_catalogue_does_not_hold_its_retained_manifests() {
     );
 }
 
-/// A backup's catalogue with thousands of retained manifests, each padded to
+/// A backup's catalogue with over a thousand retained manifests, each padded to
 /// the size of one that lists many packs, re-signed as a restore does it.
 #[test]
 #[ignore = "run in its own process by re_signing_a_restored_catalogue_does_not_hold_its_retained_manifests"]

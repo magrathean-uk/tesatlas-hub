@@ -7,7 +7,6 @@ use super::*;
 
 #[tokio::test]
 async fn c9_st56_st76_refills() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(&s, v, st27_rows());
     let clock = Arc::new(ManualClock::new());
@@ -112,7 +111,6 @@ async fn c9_st56_st76_refills() {
 
 #[tokio::test]
 async fn c9_r7_shared_memo_and_stale_cursor() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(&s, v, (1..=600).map(|id| point(id, 1, 0, 20)).collect());
     for id in 1..=10 {
@@ -183,7 +181,6 @@ async fn c9_r7_shared_memo_and_stale_cursor() {
 
 #[tokio::test]
 async fn c9_runtime_fence_before_commit() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 0, 20)]);
     let clock = Arc::new(ManualClock::new());

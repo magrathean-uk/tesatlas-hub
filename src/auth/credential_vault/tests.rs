@@ -1194,7 +1194,7 @@ fn refused_purge_stored_fleet_fixture() -> (tempfile::TempDir, Uuid) {
 }
 
 fn refused_purge_contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty() && crate::test_bytes::contains(haystack, needle)
 }
 
 fn refused_purge_table_present(data: &Path, table: &str) -> bool {

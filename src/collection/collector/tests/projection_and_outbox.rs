@@ -5,7 +5,6 @@ fn position_counts_match_stored_rows_for_atomic_and_two_step_batches() {
     for atomic in [false, true] {
         for split in [false, true] {
             for kept in [false, true] {
-                let temp = crate::private_tempdir().expect("temporary store");
                 let t0 = 1_800_000_500_000_i64;
                 let vehicle = Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online");
                 let moving = VehicleData::for_test(9, json!({
@@ -39,7 +38,7 @@ fn position_counts_match_stored_rows_for_atomic_and_two_step_batches() {
                             .expect("materialise collection").positions_materialised
                     }
                 };
-                let store = HubStore::initialize(temp.path()).expect("store");
+                let (temp, store) = migrated_store();
                 let count = if split {
                     let first_count = apply(&store, &first, t0);
                     let first_rows: i64 = store.open().expect("database")
@@ -1865,12 +1864,17 @@ async fn drain_without_collector_publishes_v2_vehicles_and_skips_others() {
 
 #[tokio::test]
 async fn drain_without_collector_continues_after_a_full_page() {
-    let temp = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temp.path()).expect("store");
+    let (_temp, store) = migrated_store();
     let key = CursorKey::from_bytes([33; 32]);
     // More vehicles without a base than one page holds, all ordered before the
-    // eligible ones: skipped vehicles must not hide later eligible work.
-    let skipped = crate::db::EXPORT_OUTBOX_VEHICLE_PAGE + 4;
+    // eligible ones: skipped vehicles must not hide later eligible work. The pass
+    // takes its page size from the configuration, so a small page is enough.
+    assert_eq!(drain_config().page_limit, crate::db::EXPORT_OUTBOX_VEHICLE_PAGE);
+    let config = PublicationDrainConfig {
+        page_limit: 4,
+        ..drain_config()
+    };
+    let skipped = config.page_limit + 2;
     for index in 0..skipped {
         drain_registered_without_base(
             &store,
@@ -1883,10 +1887,10 @@ async fn drain_without_collector_continues_after_a_full_page() {
     v2_base_with_pending_work(&store, &key, 9, DRAIN_VIN, Some(late), DRAIN_AT);
     v2_base_with_pending_work(&store, &key, 10, "5YJ3E1EA7KF000002", Some(later), DRAIN_AT);
     assert!(drain_unpublished(&store, late) > 0 && drain_unpublished(&store, later) > 0);
-    assert!(drain_outbox(&store).len() > crate::db::EXPORT_OUTBOX_VEHICLE_PAGE);
+    assert!(drain_outbox(&store).len() > config.page_limit);
 
     let (_stop, mut stopped) = watch::channel(false);
-    let pass = drain_pending_publication_pass(&store, &key, None, &mut stopped, &drain_config())
+    let pass = drain_pending_publication_pass(&store, &key, None, &mut stopped, &config)
         .await
         .expect("pass");
     assert_eq!(pass.skipped_without_base, skipped);

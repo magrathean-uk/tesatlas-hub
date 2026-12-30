@@ -88,7 +88,9 @@ fn a_full_service_answers_busy_and_the_command_says_so() {
         // lock, so entering is what fills a place.
         entered.recv_timeout(TIMEOUT).expect("a held request");
     }
-    for _ in 0..20 {
+    // One refusal more than there are places. Each waits out the service's wait
+    // for a place, so more of them only add time.
+    for _ in 0..=MAX_ACTIVE_REQUESTS {
         let refused = forward(root.path(), &OperatorRequest::WindowStatus, TIMEOUT).unwrap_err();
         assert_eq!(refused.code, CHANNEL_BUSY, "{}", refused.message);
     }

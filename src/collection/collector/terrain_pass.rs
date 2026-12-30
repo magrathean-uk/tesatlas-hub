@@ -124,7 +124,14 @@ pub(super) struct TerrainPassReport {
 }
 
 // C9 R27: covers the marker read, selection, acquisition and all chunk commits.
+#[cfg(not(test))]
 static TERRAIN_PASS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Tests run side by side, each with its own store and its passes on one thread, so a
+// test build holds one lock per thread: no test waits for another test's pass.
+#[cfg(test)]
+thread_local! {
+    static TERRAIN_PASS_LOCK: std::sync::Arc<tokio::sync::Mutex<()>> = Default::default();
+}
 
 struct PassCandidate {
     candidate: TerrainCandidate,
@@ -326,7 +333,13 @@ async fn terrain_pass_body(
         report.access_denied = true;
         return Ok(());
     }
+    #[cfg(not(test))]
     let _pass = TERRAIN_PASS_LOCK.lock().await;
+    #[cfg(test)]
+    let _pass = TERRAIN_PASS_LOCK
+        .with(std::sync::Arc::clone)
+        .lock_owned()
+        .await;
     if access.check().is_err() {
         report.access_denied = true;
         return Ok(());

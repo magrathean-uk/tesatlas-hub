@@ -349,6 +349,16 @@ impl Report {
             self.failures.push(failure());
         }
     }
+
+    fn merge(&mut self, branch: Report) {
+        self.sequences += branch.sequences;
+        self.differing += branch.differing;
+        for (class, (count, example)) in branch.classes {
+            self.classes.entry(class).or_insert_with(|| (0, example)).0 += count;
+        }
+        self.failures.extend(branch.failures);
+        self.failures.truncate(8);
+    }
 }
 
 fn judge(node: &Node, path: &[Reading], report: &mut Report) {
@@ -417,18 +427,23 @@ fn judge(node: &Node, path: &[Reading], report: &mut Report) {
 
 fn walk(node: &Node, alphabet: &[Reading], depth: usize, path: &mut Vec<Reading>, report: &mut Report) {
     for &reading in alphabet {
-        let next = advance(node, reading);
-        path.push(reading);
-        judge(&next, path, report);
-        if depth > 1 {
-            walk(&next, alphabet, depth - 1, path, report);
-        }
-        path.pop();
+        visit(node, reading, alphabet, depth, path, report);
     }
 }
 
+fn visit(node: &Node, reading: Reading, alphabet: &[Reading], depth: usize, path: &mut Vec<Reading>, report: &mut Report) {
+    let next = advance(node, reading);
+    path.push(reading);
+    judge(&next, path, report);
+    if depth > 1 {
+        walk(&next, alphabet, depth - 1, path, report);
+    }
+    path.pop();
+}
+
 /// Every sequence of up to `depth` readings after a first `Charging` one at
-/// `first_kwh`.
+/// `first_kwh`. Each reading of the alphabet starts its own thread; the reports
+/// are merged in the order of the alphabet, as one walk would fill them.
 fn sweep(first_kwh: f64, alphabet: &[Reading], depth: usize) -> Report {
     let side = Side {
         state: OpenSessionState::new(),
@@ -450,7 +465,25 @@ fn sweep(first_kwh: f64, alphabet: &[Reading], depth: usize) -> Report {
     };
     let start = advance(&start, Reading::Car("Charging", Counter::Same, Gap::Normal));
     let mut report = Report::default();
-    walk(&start, alphabet, depth, &mut Vec::new(), &mut report);
+    std::thread::scope(|scope| {
+        let start = &start;
+        let branches: Vec<_> = alphabet
+            .iter()
+            .map(|&reading| {
+                scope.spawn(move || {
+                    let mut branch = Report::default();
+                    visit(start, reading, alphabet, depth, &mut Vec::new(), &mut branch);
+                    branch
+                })
+            })
+            .collect();
+        for branch in branches {
+            match branch.join() {
+                Ok(branch) => report.merge(branch),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
     for (class, (count, example)) in &report.classes {
         println!("{count} x {class}\n  e.g. {example}");
     }

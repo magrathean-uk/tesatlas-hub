@@ -1237,17 +1237,20 @@ mod tests {
         .unwrap();
         seed_roots(&mut stage);
         let base = month.from_ms + 3_600_000;
-        for id in 30..=158 {
+        // Rows go in by the page: a durable write for each row is slow.
+        let drives = (30..=158).map(|id| {
             let drive: SourceDbDrivePhysicalV2_2 = serde_json::from_value(json!({
                 "id": id, "car_id": 1,
                 "start_date_pg_us": source_us(if id == 158 { base + 60_000 } else { month.from_ms }),
                 "end_date_pg_us": source_us(if id == 158 { base + 10_001 * 60_000 } else { month.from_ms + 120_000 }),
             }))
             .unwrap();
-            stage
-                .insert(SourceDbStageTable::Drives, i64::from(id), &drive)
-                .unwrap();
-        }
+            (i64::from(id), drive)
+        });
+        stage
+            .insert_page(SourceDbStageTable::Drives, drives)
+            .unwrap();
+        let mut positions = Vec::new();
         let mut insert = |id: i32, drive_id: i32, date_ms: i64, latitude: i64| {
             let position: SourceDbPositionPhysicalV2_2 = serde_json::from_value(json!({
                 "id": id, "car_id": 1, "drive_id": drive_id,
@@ -1256,9 +1259,7 @@ mod tests {
                 "longitude_e6": {"Finite": -100_000}, "speed": 0,
             }))
             .unwrap();
-            stage
-                .insert(SourceDbStageTable::Positions, i64::from(id), &position)
-                .unwrap();
+            positions.push((i64::from(id), position));
         };
         // Three stationary rows clean to one point. They interleave source IDs
         // with the main drive, but each remains a distinct complete Drive.
@@ -1300,6 +1301,11 @@ mod tests {
         } else {
             insert(10_001, 158, base + 60_000, 51_000_000);
             insert(10_002, 158, base + 10_001 * 60_000, 51_010_000);
+        }
+        for page in positions.chunks(10_000) {
+            stage
+                .insert_page(SourceDbStageTable::Positions, page.iter().cloned())
+                .unwrap();
         }
         stage.seal().unwrap();
         stage

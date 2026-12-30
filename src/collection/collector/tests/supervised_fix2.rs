@@ -454,6 +454,8 @@ async fn p05_f05_streams_go_quiet_before_the_credential_wait() {
     let runs = Arc::new(HungRuns::default());
     let mut bed = DrainBed::start_with_admission(1, true, |_, seam| {
         seam.inject_stream_runs(runs.factory());
+        // The run ignores its stop, so the last step waits for its limit and aborts it.
+        seam.select_short_stream_shutdown();
     })
     .await;
     let seam = Arc::clone(&bed.seam);
@@ -501,72 +503,78 @@ async fn b2_a_renewal_denial_during_the_final_stream_stop_survives_the_admission
     // is aborted and joined, the result is the sensitive failure and the lease is
     // retained with its heartbeat unchanged. A second case never releases the drain:
     // the fence alone must drop the held stop.
-    for released in [true, false] {
-        let runs = Arc::new(HungRuns::default());
-        let mut held = None;
-        let mut bed = DrainBed::start_with_admission(1, true, |_, seam| {
-            seam.inject_stream_runs(runs.factory());
-            held = Some((seam.arm_gate("stop-drain"), seam.arm_gate("renewal-candidate")));
-        })
-        .await;
-        let (drain, renewal) = held.expect("gates");
-        let seam = Arc::clone(&bed.seam);
-        bed.wait_for("the stream run", || seam.stream_admissions() >= 1).await;
-        bed.wait_for("the loop's iterations", || seam.loop_iterations() >= 3).await;
-        renewal.arrived("the renewal's candidate", 1).await;
-        let initial = bed
-            .store
-            .supervised_collector_lease_status()
-            .expect("lease query")
-            .expect("active lease");
-        let _ = bed.shutdown.take().expect("shutdown").send(());
-        drain.arrived("the final stop's drain", 1).await;
-        // The run's own acknowledgement of the signal it was sent (it resumes on its
-        // own schedule, so the drain's arrival does not imply it).
-        runs.acknowledged("the final stop", 1).await;
-        assert_eq!(signals_sent(&seam), 1, "the final stop is waiting for the run");
-        let base_ms = current_epoch_millis().expect("clock") - 60_000;
-        let final_frame_ms = base_ms + 11_000;
-        runs.enqueue(base_ms, 11_000).await;
-        swap_the_admission_lock_away(bed.temporary.path());
-        renewal.release(1);
-        bed.wait_for("the renewal's own denial", || {
-            seam.loop_log().contains(&LoopEvent::RenewalDenied)
-        })
-        .await;
-        restore_the_admission_lock(bed.temporary.path());
-        let admission = bed.admission.clone().expect("the retained admission");
-        assert!(
-            assert_runtime_sensitive_access(Some(&*admission)).is_ok(),
-            "the admission passes again"
-        );
-        if released {
-            drain.open();
-        } else {
-            // Never released: the fence alone ends the held stop (the wait is dropped).
-            drain.cancelled_at_least("the final stop's drain", 1).await;
-        }
-        let mut task = bed.task.take().expect("task");
-        let result = join_supervised_restart_task("the supervisor ends", &mut task).await;
-        bed.server.abort();
-        assert!(
-            matches!(result, Err(CollectorError::SensitiveAccessUnavailable)),
-            "{result:?}"
-        );
-        assert_eq!(
-            commits_of_the_frame(&seam, final_frame_ms),
-            0,
-            "no frame is committed after the denial"
-        );
-        assert!(runs.ended.load(Ordering::SeqCst), "the run was joined");
-        let retained = bed
-            .store
-            .supervised_collector_lease_status()
-            .expect("lease query")
-            .expect("the lease is retained to expire");
-        assert_eq!(retained.instance_id, initial.instance_id);
-        assert_eq!(retained.heartbeat_at_ms, initial.heartbeat_at_ms, "nothing renewed it");
+    // Each case has its own store, server and loop, so the two run together.
+    tokio::join!(
+        Box::pin(assert_renewal_denial_during_the_final_stop(true)),
+        Box::pin(assert_renewal_denial_during_the_final_stop(false)),
+    );
+}
+
+async fn assert_renewal_denial_during_the_final_stop(released: bool) {
+    let runs = Arc::new(HungRuns::default());
+    let mut held = None;
+    let mut bed = DrainBed::start_with_admission(1, true, |_, seam| {
+        seam.inject_stream_runs(runs.factory());
+        held = Some((seam.arm_gate("stop-drain"), seam.arm_gate("renewal-candidate")));
+    })
+    .await;
+    let (drain, renewal) = held.expect("gates");
+    let seam = Arc::clone(&bed.seam);
+    bed.wait_for("the stream run", || seam.stream_admissions() >= 1).await;
+    bed.wait_for("the loop's iterations", || seam.loop_iterations() >= 3).await;
+    renewal.arrived("the renewal's candidate", 1).await;
+    let initial = bed
+        .store
+        .supervised_collector_lease_status()
+        .expect("lease query")
+        .expect("active lease");
+    let _ = bed.shutdown.take().expect("shutdown").send(());
+    drain.arrived("the final stop's drain", 1).await;
+    // The run's own acknowledgement of the signal it was sent (it resumes on its
+    // own schedule, so the drain's arrival does not imply it).
+    runs.acknowledged("the final stop", 1).await;
+    assert_eq!(signals_sent(&seam), 1, "the final stop is waiting for the run");
+    let base_ms = current_epoch_millis().expect("clock") - 60_000;
+    let final_frame_ms = base_ms + 11_000;
+    runs.enqueue(base_ms, 11_000).await;
+    swap_the_admission_lock_away(bed.temporary.path());
+    renewal.release(1);
+    bed.wait_for("the renewal's own denial", || {
+        seam.loop_log().contains(&LoopEvent::RenewalDenied)
+    })
+    .await;
+    restore_the_admission_lock(bed.temporary.path());
+    let admission = bed.admission.clone().expect("the retained admission");
+    assert!(
+        assert_runtime_sensitive_access(Some(&*admission)).is_ok(),
+        "the admission passes again"
+    );
+    if released {
+        drain.open();
+    } else {
+        // Never released: the fence alone ends the held stop (the wait is dropped).
+        drain.cancelled_at_least("the final stop's drain", 1).await;
     }
+    let mut task = bed.task.take().expect("task");
+    let result = join_supervised_restart_task("the supervisor ends", &mut task).await;
+    bed.server.abort();
+    assert!(
+        matches!(result, Err(CollectorError::SensitiveAccessUnavailable)),
+        "{result:?}"
+    );
+    assert_eq!(
+        commits_of_the_frame(&seam, final_frame_ms),
+        0,
+        "no frame is committed after the denial"
+    );
+    assert!(runs.ended.load(Ordering::SeqCst), "the run was joined");
+    let retained = bed
+        .store
+        .supervised_collector_lease_status()
+        .expect("lease query")
+        .expect("the lease is retained to expire");
+    assert_eq!(retained.instance_id, initial.instance_id);
+    assert_eq!(retained.heartbeat_at_ms, initial.heartbeat_at_ms, "nothing renewed it");
 }
 
 #[tokio::test(start_paused = true)]

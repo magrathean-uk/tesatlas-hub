@@ -34,6 +34,8 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 
 - The Rust source is not formatted with rustfmt, and `cargo fmt --check` fails on more than 250 files. Match the code around your change and never reformat a whole file.
 - Read how many tests ran: a filter that matches nothing still passes.
+- The whole library suite takes minutes on Linux with `TMPDIR=$XDG_RUNTIME_DIR` and a thread for each core. On a disk the tests wait for its flushes.
+- A test that needs a large limit lowers it on its own thread with `test_limit!` (`src/lib.rs`) and asserts the real value once.
 - Many PostgreSQL tests are marked `#[ignore]`. `scripts/test-history-postgres.sh [NAME_PART]` runs the import and refresh ones against a throwaway server. Say so when a change to `import` rests on tests you did not run.
 - `scripts/gate.sh --dry-run quick` (or `full`) prints the maintainer's list of checks and what this machine cannot run. Run the gate as `scripts/gate.sh quick`: it takes its build lock and toolchain settings from `scripts/`.
 

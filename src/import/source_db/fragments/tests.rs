@@ -1295,7 +1295,11 @@ fn adapts_a_snapshot_that_would_exceed_the_legacy_chunk_ceiling() {
         tpms_pressure_rl: None,
         tpms_pressure_rr: None,
     };
-    for id in 21..=1060 {
+    // With the ceiling lowered to 16 fragments, 40 loose positions are too
+    // many at three rows a fragment and fit at six.
+    assert_eq!(ProtocolLimits::default().max_chunks, 512);
+    crate::protocol::TEST_DEFAULT_MAX_CHUNKS.set(16);
+    for id in 21..=60 {
         let mut position = base_position.clone();
         position.id = id;
         position.drive_id = None;
@@ -1339,7 +1343,7 @@ fn adapts_a_snapshot_that_would_exceed_the_legacy_chunk_ceiling() {
     )
     .unwrap();
 
-    assert!(built.chunks.len() < ProtocolLimits::default().max_chunks);
+    assert!(built.chunks.len() <= 16);
     assert!(
         capture_paths.len() > 1,
         "the original small fragment target must retry with a fresh capture"
@@ -1357,7 +1361,7 @@ fn adapts_a_snapshot_that_would_exceed_the_legacy_chunk_ceiling() {
         .take()
         .expect("successful staged candidate retains its final capture");
     capture.seal().expect("seal final retry capture");
-    assert!(capture.stats().row_count > 1_000);
+    assert!(capture.stats().row_count > 40);
     drop(capture);
     assert!(
         !final_capture_path.exists(),

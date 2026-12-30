@@ -115,6 +115,8 @@ security-framework = { version = "3.7.0", default-features = false }
 [dev-dependencies]
 tesatlas-hub = { path = ".", features = ["journey-doubles"] }
 http-body-util = "0.1"
+# Searches whole files for a secret in the tests. Already in the tree.
+memchr = "2"
 tempfile = "3"
 # Decodes the pairing QR back to its link in the pairing tests.
 rqrr = { version = "0.11", default-features = false }
@@ -123,3 +125,9 @@ rqrr = { version = "0.11", default-features = false }
 tracing-log = "0.2"
 # Paused virtual time for the collector's timing tests (C3 section 9 notation).
 tokio = { version = "1.55.0", features = ["test-util"] }
+
+# SQLite, the compression and the cryptography in an unoptimised build make up most of
+# the time of a test run. The Hub's own code keeps the default, for short builds.
+# Debug assertions and overflow checks stay on everywhere.
+[profile.dev.package."*"]
+opt-level = 3

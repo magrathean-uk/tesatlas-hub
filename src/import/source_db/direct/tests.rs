@@ -748,7 +748,7 @@ fn fingerprint_test_charge(id: i64, text: &str) -> ProjectionCharge {
 fn logical_fingerprint_for_empty_charge_fragments(
     limits: SourceDbFragmentLimits,
 ) -> (Sha256Digest, u64) {
-    const CHARGE_COUNT: i64 = 300;
+    const CHARGE_COUNT: i64 = 20;
 
     let car = fingerprint_test_car();
     let state = crate::hub_pack::ProjectionState {
@@ -885,14 +885,21 @@ fn direct_logical_fingerprint_ignores_fragment_limit_retry_layout() {
         .expect("the default direct target has the dense retry target");
     assert_eq!(retry_limits, DENSE_DIRECT_FRAGMENT_LIMITS);
 
+    // The same doubling at a smaller size: a charge here is some 64 KiB.
+    let small_limits = SourceDbFragmentLimits {
+        max_rows_per_fragment: 100,
+        max_projected_json_bytes: 256 * 1024,
+    };
+    let small_retry = next_fragment_limits(small_limits).expect("a small target doubles");
+
     let (default_fingerprint, default_fragments) =
-        logical_fingerprint_for_empty_charge_fragments(default_limits);
+        logical_fingerprint_for_empty_charge_fragments(small_limits);
     let (retry_fingerprint, retry_fragments) =
-        logical_fingerprint_for_empty_charge_fragments(retry_limits);
+        logical_fingerprint_for_empty_charge_fragments(small_retry);
 
     assert_ne!(
         default_fragments, retry_fragments,
-        "the fixture must exercise distinct 50k/8MiB and 100k/16MiB layouts"
+        "the fixture must exercise distinct 256KiB and 512KiB layouts"
     );
     assert_eq!(
         default_fingerprint, retry_fingerprint,
@@ -1146,14 +1153,19 @@ fn a_rebind_has_room_for_the_rows_inside_the_hubs_windows() {
     );
 }
 
-/// More changed rows than 256 MiB of JSON holds, all of them new.
+/// More changed rows than the offered floor of JSON holds, all of them new.
+/// The real floor is 256 MiB, which takes some 400,000 rows to pass, so the
+/// limits for that many are only worked out, and the rows are written above a
+/// floor of 1 MiB.
 #[test]
 fn a_successor_has_room_for_every_row_changing_at_once() {
-    const ROWS: i64 = 420_000;
-    let counts = SourceDbCounts {
+    const FLOOR: u64 = 1024 * 1024;
+    const ROWS: u64 = 2_000;
+    const MANY_ROWS: u64 = 420_000;
+    let counts = |positions| SourceDbCounts {
         cars: 0,
         drives: 0,
-        positions: ROWS as u64,
+        positions,
         charging_processes: 0,
         charges: 0,
         states: 0,
@@ -1162,16 +1174,21 @@ fn a_successor_has_room_for_every_row_changing_at_once() {
         updates: 0,
     };
     let read_limits = SourceDbReadLimits { minimum_free_bytes: 0, ..SourceDbReadLimits::default() };
-    let limits = direct_projection_state_limits(
-        counts,
-        read_limits,
-        DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Full },
-    )
-    .expect("limits");
+    let mode = DirectCaptureMode::SuccessorDiff { mode: SuccessorCaptureMode::Full };
     let temporary = crate::private_tempdir().expect("state directory");
+
+    let many = direct_projection_state_limits(counts(MANY_ROWS), read_limits, mode).expect("limits");
+    assert_eq!(many.max_changed_payload_bytes, MANY_ROWS * 1024);
+    assert!(many.max_changed_payload_bytes > DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+    assert_eq!(many.max_state_bytes, MANY_ROWS * 192 + 32 * 1024 + 2 * MANY_ROWS * 1024);
+    drop(SourceDbProjectionState::create(temporary.path(), many).expect("state of that size"));
+
+    TEST_SUCCESSOR_PAYLOAD_FLOOR.set(FLOOR);
+    let limits = direct_projection_state_limits(counts(ROWS), read_limits, mode).expect("limits");
+    assert_eq!(limits.max_changed_payload_bytes, ROWS * 1024);
     let mut state = SourceDbProjectionState::create(temporary.path(), limits).expect("state");
     let note = "x".repeat(660);
-    for id in 1..=ROWS {
+    for id in 1..=ROWS as i64 {
         state
             .record_changed(
                 SourceDbProjectionStateEntity::Position,
@@ -1182,8 +1199,8 @@ fn a_successor_has_room_for_every_row_changing_at_once() {
             .expect("changed row");
     }
     let stats = state.seal().expect("seal");
-    assert_eq!(stats.changed_row_count, ROWS as u64);
-    assert!(stats.changed_payload_bytes > DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES);
+    assert_eq!(stats.changed_row_count, ROWS);
+    assert!(stats.changed_payload_bytes > FLOOR);
 }
 
 #[test]

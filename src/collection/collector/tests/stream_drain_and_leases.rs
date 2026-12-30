@@ -18,8 +18,7 @@ struct PumpBed {
 
 impl PumpBed {
     fn new() -> Self {
-        let directory = crate::private_tempdir().expect("temporary store");
-        let store = HubStore::initialize(directory.path()).expect("store");
+        let (directory, store) = migrated_store();
         let t0 = Instant::now();
         let mut scheduler = VehicleScheduler::new_with(
             core_cadence(),
@@ -1211,11 +1210,19 @@ fn assert_an_unrecorded_stop_recovers_with_one_downtime_gap(store: &HubStore, mo
     assert_eq!(hub_down(store), vec![(heartbeat, Some(start_ms))], "one [H, S] gap");
 }
 
+/// A Fleet loop over an asleep car whose lease is renewed every [`SHORT_HEARTBEAT`].
+async fn start_short_heartbeat_fleet_bed() -> FleetLoopBed {
+    FleetLoopBed::start_with_seam("asleep", false, false, Duration::from_secs(2), |seam| {
+        seam.select_short_heartbeat();
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b2_an_unrecorded_stop_preserves_the_actual_lease_heartbeat() {
     // A failed stop: the transaction that records it is made to abort, as a store
     // fault would. The run still ends and joins its renewal, and the lease is kept.
-    let mut bed = FleetLoopBed::start("asleep", false, false).await;
+    let mut bed = start_short_heartbeat_fleet_bed().await;
     let lists_seen = Arc::clone(&bed.fake.lists);
     bed.wait_for("the first lists", || lists_seen.load(Ordering::SeqCst) >= 2).await;
     bed.store
@@ -1257,7 +1264,7 @@ async fn b2_an_unrecorded_stop_preserves_the_actual_lease_heartbeat() {
         .expect("the lease is retained");
     assert_eq!(retained.instance_id, instance);
     // The renewal was joined: a whole heartbeat period later nothing has renewed it.
-    sleep(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL + Duration::from_millis(500)).await;
+    sleep(SHORT_HEARTBEAT + Duration::from_millis(500)).await;
     let later = bed.store.supervised_collector_lease_status().expect("lease").expect("lease");
     assert_eq!(later.heartbeat_at_ms, retained.heartbeat_at_ms, "joined heartbeat");
     // Rolled back: no stop gap and no row of the stop transaction.
@@ -1284,9 +1291,13 @@ async fn b2_an_unrecorded_stop_preserves_the_actual_lease_heartbeat() {
 async fn b2_a_skipped_stop_preserves_the_actual_lease_heartbeat() {
     // A skipped stop: the retained admission is invalidated, so the run records
     // nothing at all. The same retention and recovery follow.
-    let mut bed = FleetLoopBed::start("asleep", false, false).await;
+    let mut bed = start_short_heartbeat_fleet_bed().await;
     let lists_seen = Arc::clone(&bed.fake.lists);
     bed.wait_for("the first lists", || lists_seen.load(Ordering::SeqCst) >= 2).await;
+    // The renewal is held before its next write, so the supervisor's one-second
+    // admission watch is the first to meet the denial, whatever the interval.
+    let renewal = bed.seam.arm_gate("renewal-candidate");
+    renewal.arrived("the next renewal candidate", 1).await;
     invalidate_the_retained_admission(bed.temporary.path());
     let mut task = bed.task.take().expect("task");
     let result = timeout(Duration::from_secs(10), &mut task)
@@ -1299,7 +1310,8 @@ async fn b2_a_skipped_stop_preserves_the_actual_lease_heartbeat() {
         .supervised_collector_lease_status()
         .expect("lease")
         .expect("the lease is retained");
-    sleep(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL + Duration::from_millis(500)).await;
+    renewal.open();
+    sleep(SHORT_HEARTBEAT + Duration::from_millis(500)).await;
     let later = bed.store.collection_gaps(50).expect("gaps");
     assert!(later.iter().all(|gap| gap.kind != "hub_stopped"), "{later:?}");
     assert_eq!(
@@ -1736,8 +1748,10 @@ async fn collect_gate_a_held_gate_puts_off_the_export_replay_and_the_owner_loop_
     commit_a_newer_export_revision(&store, true);
     let (revision, _) = export_outbox_row(&store).expect("the outbox has work");
     let polled = lists.load(Ordering::SeqCst);
-    bed.wait_for("three more polls while the gate is held", || {
-        lists.load(Ordering::SeqCst) >= polled + 3
+    // A loop that waited for the gate would send one more poll at most: the one its
+    // present iteration has still to make.
+    bed.wait_for("two more polls while the gate is held", || {
+        lists.load(Ordering::SeqCst) >= polled + 2
     })
     .await;
     let (waiting, claimed_until) = export_outbox_row(&store).expect("the work waits");
@@ -2089,23 +2103,39 @@ async fn park_tick(
 #[tokio::test(start_paused = true)]
 async fn a_stored_motion_frame_overtakes_an_undated_park_read() {
     use ParkCase::*;
-    for case in [
-        NoFrame,
-        Overtaken,
-        FreshSibling,
-        NullGear,
-        Held,
+    assert_stored_motion_against_a_park_read(&[NoFrame, Overtaken, FreshSibling, NullGear, Held])
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_motion_frame_overtakes_an_undated_park_read_by_frame_time() {
+    use ParkCase::*;
+    assert_stored_motion_against_a_park_read(&[
         FrameBeforeRead,
         StationaryFrame,
         OtherCar,
         DatedPark,
+        LaterParkFrame,
+    ])
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_motion_frame_overtakes_an_undated_park_read_by_charge_time() {
+    use ParkCase::*;
+    assert_stored_motion_against_a_park_read(&[
         UndatedCharging,
         UndatedComplete,
         OlderComplete,
         NewerCharging,
-        LaterParkFrame,
         LateMotionAfterPark,
-    ] {
+    ])
+    .await;
+}
+
+async fn assert_stored_motion_against_a_park_read(cases: &[ParkCase]) {
+    use ParkCase::*;
+    for &case in cases {
         let mut bed = PumpBed::new();
         let (sender, receiver) = mpsc::channel(8);
         let car = if case == OtherCar { 2 } else { 1 };

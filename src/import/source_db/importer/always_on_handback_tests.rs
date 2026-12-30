@@ -425,8 +425,12 @@ fn always_on_a_day_of_collection_reaches_clients_without_losing_a_row() {
     let mut charges = Vec::new();
     let mut samples = Vec::new();
     let mut publications = 0;
-    for minute in 1..=24 * 60_i64 {
-        clock.advance(60);
+    let mut elapsed = 0;
+    // A tick every ten minutes, and one at minute 4 for the inherited drive's
+    // close: every session, charge and phone request falls on one of them.
+    for minute in std::iter::once(4).chain((10..=24 * 60_i64).step_by(10)) {
+        clock.advance(u64::try_from((minute - elapsed) * 60).expect("forward"));
+        elapsed = minute;
         let now = T + minute * MINUTE;
         if minute == 4 {
             let (a, b) = (take(), take());

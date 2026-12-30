@@ -326,6 +326,15 @@ struct SupervisedCollectorTestSeam {
     /// Run as part of every stream frame's commit call, after the writer's
     /// transaction (M04-T11: the time a commit takes).
     stream_commit_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The renewal interval of the run's lease instead of the production one, when a
+    /// test selects one.
+    heartbeat_interval: std::sync::Mutex<Option<Duration>>,
+    /// How long the orderly stop waits for a stream task instead of
+    /// [`STREAM_SHUTDOWN_TIMEOUT`], when a test selects it.
+    stream_shutdown_timeout: std::sync::Mutex<Option<Duration>>,
+    /// The time between two settings refreshes instead of
+    /// [`CONTROL_SETTINGS_REFRESH`], when a test selects it.
+    settings_refresh_interval: std::sync::Mutex<Option<Duration>>,
 }
 
 /// A tick of a supervised loop that has completed, as the loop saw it then (B2 fix

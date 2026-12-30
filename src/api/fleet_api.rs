@@ -255,12 +255,28 @@ impl FleetAuthApi {
         request_timeout: Duration,
         allow_insecure_loopback: bool,
     ) -> Result<Self, FleetApiConfigError> {
+        Self::build_capped(
+            endpoint,
+            connect_timeout,
+            request_timeout,
+            FLEET_TOKEN_REQUEST_MAX_TIMEOUT,
+            allow_insecure_loopback,
+        )
+    }
+
+    fn build_capped(
+        endpoint: Url,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+        maximum_timeout: Duration,
+        allow_insecure_loopback: bool,
+    ) -> Result<Self, FleetApiConfigError> {
         if request_timeout.is_zero() {
             return Err(FleetApiConfigError::ZeroTimeout);
         }
         // One bound for the token request, headers and body: shadow the binding
         // once, so the client and the recorded value cannot disagree.
-        let request_timeout = request_timeout.min(FLEET_TOKEN_REQUEST_MAX_TIMEOUT);
+        let request_timeout = request_timeout.min(maximum_timeout);
         if endpoint.scheme() != "https" && !(allow_insecure_loopback && is_loopback_http(&endpoint))
         {
             return Err(FleetApiConfigError::HttpsRequired);
@@ -356,6 +372,23 @@ impl FleetAuthApi {
         request_timeout: Duration,
     ) -> Result<Self, FleetApiConfigError> {
         Self::build(endpoint, AUTH_CONNECT_TIMEOUT, request_timeout, true)
+    }
+
+    /// [`Self::for_fake_http`] with the cap given as well, so a test can cross
+    /// it without waiting a minute.
+    #[cfg(test)]
+    pub(crate) fn for_fake_http_with_cap(
+        endpoint: Url,
+        request_timeout: Duration,
+        maximum_timeout: Duration,
+    ) -> Result<Self, FleetApiConfigError> {
+        Self::build_capped(
+            endpoint,
+            AUTH_CONNECT_TIMEOUT,
+            request_timeout,
+            maximum_timeout,
+            true,
+        )
     }
 
     /// [`Self::for_fake_http`] with the connect timeout given as well, so a test

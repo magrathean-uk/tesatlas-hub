@@ -291,15 +291,20 @@ async fn a_revoked_device_or_a_removed_grant_ends_an_open_wait() {
 
     let revoked = pair_phone(&f.store, "revoked");
     let waiting = start_wait(&f.app, f.vehicle_id, &query, &revoked);
+    held(&f.live, 1).await;
     settle().await;
-    let revoked_at = StdInstant::now();
+    // The rechecks are timers: a paused clock runs to them at once. It stands
+    // still while a blocking read of the store is under way.
+    tokio::time::pause();
+    let revoked_at = tokio::time::Instant::now();
     f.store.revoke_device(revoked.device_id).expect("revoke");
-    let (response, ended) = waiting.await.unwrap();
+    let (response, _) = waiting.await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(ended.duration_since(revoked_at) < Duration::from_secs(9), "ended {:?} after the revocation", ended.duration_since(revoked_at));
+    assert!(revoked_at.elapsed() < Duration::from_secs(9), "ended {:?} after the revocation", revoked_at.elapsed());
 
     let degranted = pair_phone(&f.store, "degranted");
     let waiting = start_wait(&f.app, f.vehicle_id, &query, &degranted);
+    held(&f.live, 1).await;
     settle().await;
     f.store
         .open()
@@ -422,7 +427,9 @@ async fn a_wait_outlives_the_handler_timeout_of_the_other_routes() {
     let f = fixture();
     let phone = pair_phone(&f.store, "phone");
     let current = f.live.state(f.vehicle_id).live_sequence;
-    let started = StdInstant::now();
+    // Both time limits are tokio timers, so their order holds on a paused clock.
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
     let response = f
         .app
         .clone()

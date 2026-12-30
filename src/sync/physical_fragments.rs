@@ -819,6 +819,13 @@ fn snapshot_with_roots(roots: Option<&PhysicalRoots>) -> ProjectionSnapshotV2_2 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lowers the compressed pack bound of this thread's head-bound builds.
+    static TEST_MAX_COMPRESSED_PACK_BYTES: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn flush_chunk(
     writer: &ProjectionPackWriter,
     binding: &ProjectionBinding,
@@ -859,7 +866,13 @@ fn flush_chunk(
         "physical candidate chunk: ordinal={ordinal}, compressed_bytes={}, profile_limit_bytes={}",
         built.metadata.compressed_bytes, profile_limits.max_compressed_pack_bytes
     );
-    if built.metadata.compressed_bytes > profile_limits.max_compressed_pack_bytes {
+    #[cfg(not(test))]
+    let max_compressed_bytes = profile_limits.max_compressed_pack_bytes;
+    #[cfg(test)]
+    let max_compressed_bytes = TEST_MAX_COMPRESSED_PACK_BYTES
+        .with(std::cell::Cell::get)
+        .unwrap_or(profile_limits.max_compressed_pack_bytes);
+    if built.metadata.compressed_bytes > max_compressed_bytes {
         let mut rejected = vec![built];
         cleanup_chunks(&mut rejected);
         return Err(SourceDbPhysicalFragmentError::PackExceedsProfileLimit);

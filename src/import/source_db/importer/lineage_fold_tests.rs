@@ -626,25 +626,28 @@ fn earlier_capture_interrupted_after_adoption_or_publication_allows_fold() {
 #[test]
 fn earlier_adopted_capture_swap_rejects_changed_metadata_and_duplicate_intent() {
     for point in ["adopted", "published"] {
+        // The interrupted publication is built once per point; each change
+        // is made to its own copy.
+        let root = crate::private_tempdir().expect("stage root");
+        let start = fixture();
+        let vehicle = start.binding.vehicle_id;
+        publish_physical(&start, history_stage(root.path(), "base", &base_history()), None)
+            .expect("base head").expect("served base");
+        collect(&start);
+        let (intent, stage, seam) =
+            commit_captured_import(&start, root.path(), point, &successor_history(), T + 3 * HOUR);
+        IMPORT_PUBLICATION_CRASH_AT.with(|at| at.set(Some(point)));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finish_import_physical(&start.store, &start.cursor_key, &start.gate, &intent, Some(stage), Some(&seam))
+        })).is_err(), "{point}: interruption");
+        let held = client_of(&start.store, vehicle);
+        let served = start.store.physical_v3_current_head_served(vehicle).expect("physical head");
+        repin_capture(&start.store, vehicle, &earlier_source_set());
+        assert_eq!(start.store.physical_v3_kept(vehicle).expect("kept"), Some(intent.kept.clone()));
+        assert_eq!(client_of(&start.store, vehicle), held, "{point}: repinning preserves history");
+        assert_eq!(start.store.physical_v3_current_head_served(vehicle).expect("physical head"), served);
         for change in ["unadopted", "generation", "kept", "head", "duplicate"] {
-            let root = crate::private_tempdir().expect("stage root");
-            let fixture = fixture();
-            let vehicle = fixture.binding.vehicle_id;
-            publish_physical(&fixture, history_stage(root.path(), "base", &base_history()), None)
-                .expect("base head").expect("served base");
-            collect(&fixture);
-            let (intent, stage, seam) =
-                commit_captured_import(&fixture, root.path(), point, &successor_history(), T + 3 * HOUR);
-            IMPORT_PUBLICATION_CRASH_AT.with(|at| at.set(Some(point)));
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                finish_import_physical(&fixture.store, &fixture.cursor_key, &fixture.gate, &intent, Some(stage), Some(&seam))
-            })).is_err(), "{point}: interruption");
-            let held = client_of(&fixture.store, vehicle);
-            let served = fixture.store.physical_v3_current_head_served(vehicle).expect("physical head");
-            repin_capture(&fixture.store, vehicle, &earlier_source_set());
-            assert_eq!(fixture.store.physical_v3_kept(vehicle).expect("kept"), Some(intent.kept.clone()));
-            assert_eq!(client_of(&fixture.store, vehicle), held, "{point}: repinning preserves history");
-            assert_eq!(fixture.store.physical_v3_current_head_served(vehicle).expect("physical head"), served);
+            let fixture = copied_fixture(&start);
             let intent = pending_intent(&fixture);
             assert_eq!(pending_capture_from_earlier_source(&fixture.store, &fixture.gate, vehicle).expect("capture"),
                 Some(intent.clone()), "{point}: valid capture");
@@ -822,9 +825,11 @@ fn only_a_verified_current_capture_from_an_earlier_source_lets_the_lineage_fold(
             );
         }),
     ];
+    // The interrupted import is built once; each case changes its own copy.
+    let root = crate::private_tempdir().expect("stage root");
+    let start = interrupted_under_an_earlier_source(root.path());
     for (name, unverified, change) in cases {
-        let root = crate::private_tempdir().expect("stage root");
-        let fixture = interrupted_under_an_earlier_source(root.path());
+        let fixture = copied_fixture(&start);
         let vehicle_id = fixture.binding.vehicle_id;
         change(&fixture);
         let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage");
@@ -872,11 +877,14 @@ fn earlier_capture_guard_rejects_mismatched_version_bounds_with_matching_digest(
 
 #[test]
 fn earlier_capture_guard_rejects_duplicate_or_linked_capture_files() {
+    // The interrupted import is built once; each case changes its own copy.
+    let root = crate::private_tempdir().expect("stage root");
+    let start = interrupted_under_an_earlier_source(root.path());
     for moved in [false, true] {
         for index in 0..3 {
             for linked in [false, true] {
-                let root = crate::private_tempdir().expect("stage root");
-                let fixture = interrupted_under_an_earlier_source(root.path());
+                let fixture = copied_fixture(&start);
+                let outside = crate::private_tempdir().expect("link target directory");
                 let vehicle = fixture.binding.vehicle_id;
                 let intent = pending_intent(&fixture);
                 let generation = intent.kept.archive.as_ref().expect("archive").generation;
@@ -901,7 +909,7 @@ fn earlier_capture_guard_rejects_duplicate_or_linked_capture_files() {
                 let (source, other) = if moved { (&kept, &captured) } else { (&captured, &kept) };
                 let path = source.join(&names[index]);
                 if linked {
-                    let target = root.path().join("synthetic-capture-file");
+                    let target = outside.path().join("synthetic-capture-file");
                     std::fs::rename(&path, &target).expect("move synthetic file");
                     std::os::unix::fs::symlink(&target, &path).expect("link synthetic file");
                 } else {

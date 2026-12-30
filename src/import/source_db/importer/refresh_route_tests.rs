@@ -3,7 +3,7 @@
 // H2: the drive routes of the read model against the disposable two-car
 // PostgreSQL fixture (the one the view refresh tests use). Tests marked
 // "scale" need the fixture with the scale history (1,040 drives of 120
-// positions for car 101).
+// positions for car 101), or with its sparse variant (79 of those drives).
 
 impl ViewFixture {
     /// A known drive with no route yet is retryable. Never allow a reader
@@ -467,7 +467,7 @@ async fn a_route_backfill_yields_to_routes_dropped_ahead_of_a_full_import() {
 /// closed drive) gets its route in the same commit, without any backfill or
 /// pack rebuild.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_drive_added_by_the_tail_path_has_its_route_in_the_same_commit() {
     let fixture = view_fixture("route-tail").await;
     fixture.backfill_all().await;
@@ -500,7 +500,7 @@ async fn a_drive_added_by_the_tail_path_has_its_route_in_the_same_commit() {
 /// change goes down the full path instead, the route is dropped (never served
 /// stale) and the backfill reads the new one.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_edited_route_is_replaced_and_a_full_path_change_drops_it_until_the_backfill() {
     let fixture = view_fixture("route-edit").await;
     fixture.backfill_all().await;
@@ -1092,7 +1092,7 @@ async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_ow
 /// change on the full path then drops it, the backfill reads that drive in its
 /// ordinary place, not after every other drive without a route.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_corrected_drive_stored_by_the_refresh_is_no_longer_left_for_last() {
     let fixture = view_fixture("route-oversized-corrected").await;
     fixture.backfill_all().await;
@@ -1312,25 +1312,28 @@ async fn an_interrupted_ordinary_import_drops_a_corrected_route_only_with_its_co
 }
 
 /// #534: a repeat import of 400,000 new positions outgrew the working file and
-/// failed as a full disk, on every retry.
+/// failed as a full disk, on every retry. Its changed rows held more than the
+/// 256 MiB that a fixed limit offered; here the floor is 4 MiB and 20,000 new
+/// positions hold some 14 MiB.
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
-async fn a_repeat_import_takes_in_400000_new_positions() {
-    const NEWEST: i64 = 9040;
+async fn a_repeat_import_takes_in_more_new_positions_than_the_floor_offers() {
+    const NEWEST: i64 = 9002;
+    crate::source_db_direct::TEST_SUCCESSOR_PAYLOAD_FLOOR.set(4 * 1024 * 1024);
     let mut fixture = view_fixture("large-catch-up").await;
     fixture
         .change(
-            "400,000 new positions",
+            "20,000 new positions",
             "INSERT INTO public.drives (id, car_id, start_date, end_date, start_km, end_km, distance, duration_min)
              SELECT 9000 + n, 101, timestamp '2026-12-02' + n * interval '6 hours',
                     timestamp '2026-12-02' + n * interval '6 hours' + interval '9999 seconds',
                     1000 + n * 100, 1000 + n * 100 + 99, 99, 167
-               FROM generate_series(1, 40) AS n;
+               FROM generate_series(1, 2) AS n;
              INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
              SELECT 1000000 + n * 10000 + point, 101, 9000 + n,
                     timestamp '2026-12-02' + n * interval '6 hours' + point * interval '1 second',
                     -38.012 + point * 0.000001, -15.003 - point * 0.000001, 1000 + n * 100 + point * 0.0099
-               FROM generate_series(1, 40) AS n, generate_series(0, 9999) AS point",
+               FROM generate_series(1, 2) AS n, generate_series(0, 9999) AS point",
         )
         .await;
     let limits = SourceDbReadLimits { maximum_stage_bytes: 16 * 1024 * 1024 * 1024, ..view_import_limits() };

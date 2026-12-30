@@ -1345,19 +1345,20 @@ where
     Work: FnOnce(CancellationToken, PriorityReport) -> Fut + Send + 'static,
     Fut: Future<Output = T> + Send + 'static,
 {
-    run_at_low_priority_within(super::shutdown::ShutdownBudget::process(), stop, work).await
+    run_at_low_priority_within(super::shutdown::ShutdownBudget::process(), STOP_GRACE, stop, work).await
 }
 
-/// Ends [`STOP_GRACE`] after `process` has begun to stop.
-async fn process_stop_grace(process: Arc<super::shutdown::ShutdownBudget>) {
+/// Ends `grace` after `process` has begun to stop.
+async fn process_stop_grace(process: Arc<super::shutdown::ShutdownBudget>, grace: Duration) {
     while !process.is_stopping() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tokio::time::sleep(STOP_GRACE).await;
+    tokio::time::sleep(grace).await;
 }
 
 async fn run_at_low_priority_within<T, Work, Fut>(
     process: Arc<super::shutdown::ShutdownBudget>,
+    grace: Duration,
     stop: CancellationToken,
     work: Work,
 ) -> LowPriorityRun<T>
@@ -1394,11 +1395,11 @@ where
         let (run, left) = runtime.block_on(async {
             let process_ends = async {
                 stop.cancelled().await;
-                process_stop_grace(process).await;
+                process_stop_grace(process, grace).await;
             };
             tokio::select! {
                 biased;
-                joined = &mut task => (joined.unwrap_or(LowPriorityRun::Lost), STOP_GRACE),
+                joined = &mut task => (joined.unwrap_or(LowPriorityRun::Lost), grace),
                 () = process_ends => (LowPriorityRun::Stopped, Duration::ZERO),
             }
         });
@@ -2640,6 +2641,9 @@ mod tests {
         );
     }
 
+    /// Stands in for [`STOP_GRACE`], so that a test need not sit through it.
+    const SHORT_GRACE: Duration = Duration::from_millis(200);
+
     /// A rebuild that gives way to a backup still holds the publication gate
     /// while it computes: the turn is free only when it has ended.
     #[tokio::test]
@@ -2647,8 +2651,9 @@ mod tests {
         let stop = CancellationToken::new();
         let ended = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ended);
-        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), move |_, _| async move {
-            std::thread::sleep(STOP_GRACE + Duration::from_secs(1));
+        let process = Arc::new(crate::runtime::shutdown::ShutdownBudget::system());
+        let waiting = tokio::spawn(run_at_low_priority_within(process, SHORT_GRACE, stop.clone(), move |_, _| async move {
+            std::thread::sleep(SHORT_GRACE + Duration::from_secs(1));
             flag.store(true, Ordering::SeqCst);
             std::future::pending::<()>().await;
         }));
@@ -2714,7 +2719,8 @@ mod tests {
         let process = Arc::new(crate::runtime::shutdown::ShutdownBudget::system());
         process.begin();
         let started = std::time::Instant::now();
-        let waiting = tokio::spawn(run_at_low_priority_within(process, stop.clone(), |_, _| async {
+        assert_eq!(STOP_GRACE, Duration::from_secs(5));
+        let waiting = tokio::spawn(run_at_low_priority_within(process, SHORT_GRACE, stop.clone(), |_, _| async {
             // A long synchronous stretch, as a page of projection is.
             std::thread::sleep(Duration::from_secs(20));
         }));
@@ -2722,7 +2728,7 @@ mod tests {
         stop.cancel();
         assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
         assert!(
-            started.elapsed() < Duration::from_secs(12),
+            started.elapsed() < Duration::from_secs(4),
             "the stop waited for the computation: {:?}",
             started.elapsed()
         );

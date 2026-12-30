@@ -21,6 +21,7 @@ RUN --mount=type=tmpfs,target=/tmp/tesatlas-buildkit-required \
 
 # Keep dependency resolution bound to Cargo.lock and outside the runtime layer.
 COPY Cargo.toml Cargo.lock build.rs source_identity.rs ./
+COPY .cargo/config.toml ./.cargo/config.toml
 COPY compute ./compute
 COPY LICENSE NOTICE ./
 COPY src ./src

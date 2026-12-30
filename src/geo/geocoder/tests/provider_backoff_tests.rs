@@ -208,6 +208,12 @@ fn geocoder_for(endpoint: &str) -> Geocoder {
     geocoder_with_limiter(endpoint, 2).0
 }
 
+/// Free the geocoder's private slot, so its next request does not sit out the
+/// spacing of C7 R4. For scenarios that claim nothing about spacing.
+fn free_slot(geocoder: &Geocoder) {
+    *geocoder.limiter.lock().expect("limiter") = None;
+}
+
 fn store_in(temporary: &tempfile::TempDir) -> HubStore {
     HubStore::initialize(temporary.path()).expect("store")
 }
@@ -613,6 +619,7 @@ async fn answer_after_refusal(second: Answer) -> (GeocoderError, usize, Option<V
         .expect_err("a refusal");
     assert!(matches!(error, GeocoderError::HttpStatus(429)), "{error:?}");
     assert!(record(&store).is_some());
+    free_slot(&geocoder);
     let error = geocoder
         .reverse_cached(&store, point(52.42, -1.52), 61_000)
         .await
@@ -661,6 +668,7 @@ async fn c7_t70_other_answers() {
             .expect_err("a refusal");
         assert!(matches!(error, GeocoderError::HttpStatus(429)), "{error:?}");
         assert!(record(&store).is_some());
+        free_slot(&geocoder);
         let error = geocoder
             .reverse_cached(&store, point(52.42, -1.52), 61_000)
             .await
@@ -695,6 +703,7 @@ async fn c7_t70_other_answers() {
             61_000,
         ));
         assert_eq!(record(&store), expected);
+        free_slot(&geocoder);
         let error = geocoder
             .reverse_cached(&store, point(52.42, -1.52), 61_000)
             .await
@@ -727,6 +736,7 @@ async fn c7_t70_other_answers() {
             .set_geocoder_provider_state(Some(&written))
             .expect("record");
         let guard = CountingGuard::permitting_first(2);
+        free_slot(&geocoder);
         let error = geocoder
             .reverse_cached_with_egress_guard(&store, point(52.42, -1.52), 61_000, &guard)
             .await
@@ -824,6 +834,7 @@ async fn c7_t70_other_answers() {
                  BEGIN SELECT RAISE(ABORT, 'store refused'); END"
             ))
             .expect("trigger");
+        free_slot(&geocoder);
         let lookup_store = store.clone();
         let lookup_geocoder = geocoder.clone();
         let mut lookup = tokio::spawn(async move {

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[env]
+# SQLite counts its memory use behind one lock for the whole process, so threads
+# that work on different databases wait for each other at every allocation. The Hub
+# reads none of those counters. Without them the tests of this crate run side by
+# side; https://www.sqlite.org/compile.html names both options.
+LIBSQLITE3_FLAGS = "SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_DISABLE_PAGECACHE_OVERFLOW_STATS"

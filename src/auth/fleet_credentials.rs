@@ -1403,7 +1403,7 @@ mod fleet_partner_service_tests {
         fs::read_dir(dir).unwrap().flatten().any(|entry| {
             let path = entry.path();
             if path.is_dir() { files_hold(&path, needle) } else {
-                fs::read(&path).is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+                fs::read(&path).is_ok_and(|bytes| crate::test_bytes::contains(&bytes, needle.as_bytes()))
             }
         })
     }

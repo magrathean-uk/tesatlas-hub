@@ -16,7 +16,6 @@ use std::sync::atomic::AtomicUsize;
 
 const T0: i64 = 1_760_000_000_000;
 const NOW: i64 = T0 + 60_000_000;
-use super::TERRAIN_PASS_TEST_SERIAL as SERIAL;
 
 struct TokioOffsetClock {
     start: Instant,
@@ -119,10 +118,7 @@ impl TileSource for Source {
             if self.defer_after_acquire.load(Ordering::SeqCst) {
                 self.pending.store(true, Ordering::SeqCst);
             }
-            let mut bytes = Vec::with_capacity(SRTM3_SIDE * SRTM3_SIDE * 2);
-            for _ in 0..SRTM3_SIDE * SRTM3_SIDE {
-                bytes.extend_from_slice(&100_i16.to_be_bytes());
-            }
+            let bytes = 100_i16.to_be_bytes().repeat(SRTM3_SIDE * SRTM3_SIDE);
             let hash = Sha256Digest::of_bytes(&bytes).to_string();
             Ok(AcquiredTile {
                 tile: HgtTile::from_bytes(&tile.name(), bytes).unwrap(),
@@ -380,7 +376,6 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<TerrainStatus>) -> Vec<TerrainStatus> 
 
 #[tokio::test(start_paused = true)]
 async fn c9_st32_stop() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -420,7 +415,6 @@ async fn c9_st32_stop() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_st37_conditions() {
-    let _serial = SERIAL.lock().await;
     for untrusted in [false, true] {
         let (d, s, _) = fixture(false);
         let c = s.open().unwrap();
@@ -627,7 +621,6 @@ async fn c9_st37_conditions() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_st38_disabled() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -677,7 +670,6 @@ async fn c9_st38_disabled() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_st60_cadence() {
-    let _serial = SERIAL.lock().await;
     // C9 ST60 (a): the empty-store backstop is measured from the first pass start.
     let (d, s, _) = fixture(false);
     let clock = Arc::new(TokioOffsetClock::new());
@@ -872,7 +864,6 @@ async fn c9_st60_cadence() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_st61_wake() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -916,7 +907,6 @@ async fn c9_st61_wake() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_st66_status() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -1088,7 +1078,6 @@ fn layout69() -> (tempfile::TempDir, HubStore, Uuid) {
 }
 #[tokio::test(start_paused = true)]
 async fn c9_st70_disabled_tidy() {
-    let _serial = SERIAL.lock().await;
     // C9 ST70 (b): a completed marker is observed with no durable writes.
     let (d, s, _) = fixture(false);
     let c = s.open().unwrap();
@@ -1232,7 +1221,6 @@ async fn c9_st70_disabled_tidy() {
 }
 #[tokio::test(start_paused = true)]
 async fn c9_st74_disabled_rearm() {
-    let _serial = SERIAL.lock().await;
     for wake in [true, false] {
         let (d, s, v) = fixture(false);
         let imported = import_source(&s);
@@ -1443,7 +1431,6 @@ pub(crate) async fn fill_diagnostic_fixture(store: &HubStore) {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_local_deferral() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -1526,7 +1513,6 @@ async fn c9_worker_local_deferral() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_open_without_deferred_group() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -1569,7 +1555,6 @@ async fn c9_worker_open_without_deferred_group() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_refresh_after_partial_store_error() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -1642,7 +1627,6 @@ async fn c9_worker_refresh_after_partial_store_error() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_backoff_schedule() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     let source = Source::new();
@@ -1725,7 +1709,6 @@ async fn c9_worker_backoff_schedule() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_stop_at_waits() {
-    let _serial = SERIAL.lock().await;
     for stage in [
         "start",
         "idle",
@@ -1853,7 +1836,6 @@ async fn c9_worker_stop_at_waits() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_clock_after_commit() {
-    let _serial = SERIAL.lock().await;
     struct ClockAfterWrite {
         store: HubStore,
         offset: TokioOffsetClock,
@@ -1922,7 +1904,6 @@ async fn c9_worker_clock_after_commit() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_retry_minimum() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
     plant(&s, v, 1, 1, None, "failed", NOW + 5_000);
@@ -1963,7 +1944,6 @@ async fn c9_worker_retry_minimum() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_continuation_after_pass_end() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(
         &s,
@@ -2020,7 +2000,6 @@ async fn c9_worker_continuation_after_pass_end() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_status_count_cap() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(
         &s,
@@ -2056,7 +2035,6 @@ async fn c9_worker_status_count_cap() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_scheduling_condition_backoff() {
-    let _serial = SERIAL.lock().await;
     struct ScheduleClock {
         offset: TokioOffsetClock,
         status: Mutex<Option<watch::Receiver<TerrainStatus>>>,
@@ -2116,7 +2094,6 @@ async fn c9_worker_scheduling_condition_backoff() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_phase_logging() {
-    let _serial = SERIAL.lock().await;
     let log = super::DecisionLog::start();
     let (d, s, v) = fixture(false);
     seed(&s, v, vec![point(1, 1, 20.5, None)]);
@@ -2171,7 +2148,6 @@ async fn c9_worker_phase_logging() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_open_breaker_full_batch() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     // C9 R3: five untouched tiles retain a cut window after both failures.
     seed(
@@ -2259,7 +2235,6 @@ async fn c9_worker_open_breaker_full_batch() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_open_breaker_due_retries() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     let mut positions: Vec<_> = (1..=251).map(|id| point(id, 1, 20.5, None)).collect();
     positions.extend([point(252, 2, 21.5, None), point(253, 2, 22.5, None)]);
@@ -2312,7 +2287,6 @@ async fn c9_worker_open_breaker_due_retries() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_expired_breaker_deferral() {
-    let _serial = SERIAL.lock().await;
     struct CrossingSource {
         source: Arc<Source>,
         delay: AtomicBool,
@@ -2442,19 +2416,16 @@ async fn disabled_condition(test: &str, code: &str) {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_disabled_store_condition() {
-    let _serial = SERIAL.lock().await;
     disabled_condition("c9_worker_disabled_store_condition", "store").await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_disabled_clock_condition() {
-    let _serial = SERIAL.lock().await;
     disabled_condition("c9_worker_disabled_clock_condition", "clock").await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_disabled_refused_access() {
-    let _serial = SERIAL.lock().await;
     for wake in [true, false] {
         let (d, s, _) = layout69();
         let allowed = access();
@@ -2509,7 +2480,6 @@ async fn c9_worker_disabled_refused_access() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_full_local_continuation() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(
         &s,
@@ -2556,7 +2526,6 @@ async fn c9_worker_full_local_continuation() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_full_local_no_progress_backoff() {
-    let _serial = SERIAL.lock().await;
     let (d, s, v) = fixture(false);
     seed(
         &s,
@@ -2604,7 +2573,6 @@ async fn c9_worker_full_local_no_progress_backoff() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_invalid_config_with_failed_spawn_clock() {
-    let _serial = SERIAL.lock().await;
     let (d, s, _) = fixture(false);
     let clock = Arc::new(TokioOffsetClock::new());
     clock.failure.store(true, Ordering::SeqCst);
@@ -2634,7 +2602,6 @@ async fn c9_worker_invalid_config_with_failed_spawn_clock() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_rearmed_tidy_with_open_breaker() {
-    let _serial = SERIAL.lock().await;
     struct RearmSource {
         source: Arc<Source>,
         cached: AtomicBool,
@@ -2746,7 +2713,6 @@ async fn c9_worker_rearmed_tidy_with_open_breaker() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_startup_clock_recovery() {
-    let _serial = SERIAL.lock().await;
     let (d, s, _) = fixture(false);
     std::os::unix::fs::symlink(d.path(), d.path().join("cache")).unwrap();
     let clock = Arc::new(TokioOffsetClock::new());
@@ -2779,7 +2745,6 @@ async fn c9_worker_startup_clock_recovery() {
 
 #[tokio::test(start_paused = true)]
 async fn c9_worker_marker_failure_after_start() {
-    let _serial = SERIAL.lock().await;
     let (d, s, _) = fixture(false);
     s.open()
         .unwrap()
@@ -2893,7 +2858,6 @@ async fn c9_worker_phase_log_error_dedup() {
 
 #[tokio::test(start_paused = true)]
 async fn short_terrain_batches_rotate_without_waiting_for_another_wake() {
-    let _serial = SERIAL.lock().await;
     let (d, s, first) = fixture(false);
     let other = s
         .register_source(&SourceDescriptor::new("owner_api_compat", "c9-other"), T0)

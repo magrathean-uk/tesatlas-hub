@@ -190,16 +190,44 @@ fn earlier_values(catalogue: &serde_json::Value) -> Vec<(String, Vec<u8>)> {
 fn scan_for_earlier(env: &Env, values: &[(String, Vec<u8>)]) -> Vec<String> {
     let mut found = BTreeSet::new();
     for (path, bytes) in env.all_files() {
-        for (label, value) in values {
-            if contains(&bytes, value) || has_16_byte_run(&bytes, value) {
-                found.insert(format!(
-                    "{label} in {}",
-                    path.file_name().unwrap().to_string_lossy()
-                ));
-            }
+        for label in labels_in(&bytes, values) {
+            found.insert(format!(
+                "{label} in {}",
+                path.file_name().unwrap().to_string_lossy()
+            ));
         }
     }
     found.into_iter().collect()
+}
+
+/// The labels of the values that leave any 16-byte run in `bytes` (CT58's scan); a
+/// shorter value counts only whole. The file is read once for all runs together,
+/// because a search for each of the thousands of runs takes minutes.
+fn labels_in<'a>(bytes: &[u8], values: &'a [(String, Vec<u8>)]) -> BTreeSet<&'a str> {
+    let start = |run: &[u8]| usize::from(u16::from_le_bytes([run[0], run[1]]));
+    let mut found = BTreeSet::new();
+    let mut starts = vec![false; 1 << 16];
+    let mut runs: std::collections::BTreeMap<&[u8], Vec<&str>> = Default::default();
+    for (label, value) in values {
+        if value.len() < 16 {
+            if contains(bytes, value) {
+                found.insert(label.as_str());
+            }
+            continue;
+        }
+        for run in value.windows(16) {
+            starts[start(run)] = true;
+            runs.entry(run).or_default().push(label);
+        }
+    }
+    for window in bytes.windows(16) {
+        if starts[start(window)]
+            && let Some(labels) = runs.get(window)
+        {
+            found.extend(labels.iter().copied());
+        }
+    }
+    found
 }
 
 // ---------------------------------------------------------------- CT93, CT101
@@ -368,7 +396,7 @@ fn refused(result: Result<crate::data_recovery::DataRecoveryReport, DataRecovery
 }
 
 #[test]
-pub(in crate::auth) fn ct062_data_backup() {
+fn ct062_data_backup() {
     // Case constants (R53): the exposed classification.
     assert_eq!(
         CAR_CONTROL_SECRET_TABLES,
@@ -834,6 +862,13 @@ pub(in crate::auth) fn ct062_data_backup() {
     }
     assert_eq!(env.predecessors_present(), 0, "CT62.f old tables dropped");
     let floor_values = earlier_values(&catalogue_vector("floor"));
+    let (label, value) = &floor_values[0];
+    let planted = [b"before".as_slice(), &value[value.len() - 16..], b"after"].concat();
+    assert_eq!(
+        labels_in(&planted, &floor_values),
+        BTreeSet::from([label.as_str()]),
+        "CT62.f CT58's scan finds a planted 16-byte run"
+    );
     assert!(
         scan_for_earlier(&env, &floor_values).is_empty(),
         "CT62.f CT58's scan of the new data directory passes"

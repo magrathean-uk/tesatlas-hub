@@ -8,7 +8,6 @@ use crate::test_assertions::LabelledResult;
 
 #[tokio::test]
 async fn c9_waiting_pass_rechecks_access_before_marker() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     for tidy_only in [false, true] {
         let (_dir, store, vehicle) = fixture(false);
         seed(&store, vehicle, vec![point(1, 1, 0, 20)]);
@@ -210,37 +209,31 @@ async fn check_fenced_mutation(test: &str, path: &str, denied_at: usize) {
 
 #[tokio::test]
 async fn c9_fence_tidy() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     check_fenced_mutation("c9_fence_tidy", "tidy", 3).await;
 }
 
 #[tokio::test]
 async fn c9_fence_boundary() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     check_fenced_mutation("c9_fence_boundary", "boundary", 3).await;
 }
 
 #[tokio::test]
 async fn c9_fence_retire() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     check_fenced_mutation("c9_fence_retire", "retire", 3).await;
 }
 
 #[tokio::test]
 async fn c9_fence_cursor() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     check_fenced_mutation("c9_fence_cursor", "cursor", 3).await;
 }
 
 #[tokio::test]
 async fn c9_fence_outcomes() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     check_fenced_mutation("c9_fence_outcomes", "outcomes", 4).await;
 }
 
 #[tokio::test]
 async fn c9_mixed_groups_retry_ties_and_sample_order() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, a) = fixture(false);
     let b = vehicle(&store, "two");
     let mut vehicles = [a, b];
@@ -306,7 +299,6 @@ async fn c9_mixed_groups_retry_ties_and_sample_order() {
 
 #[tokio::test]
 async fn c9_cursor_waits_for_the_later_group() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, vehicle) = fixture(false);
     seed(
         &store,
@@ -352,7 +344,6 @@ async fn c9_cursor_waits_for_the_later_group() {
 
 #[tokio::test]
 async fn c9_clock_errors_never_write_prepared_work() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     struct FailingClock {
         calls: AtomicUsize,
         fail_at: usize,
@@ -407,7 +398,6 @@ async fn c9_clock_errors_never_write_prepared_work() {
 
 #[tokio::test]
 async fn c9_drive_memo_is_cleared_between_passes() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, vehicle) = fixture(false);
     seed(
         &store,
@@ -442,7 +432,6 @@ async fn c9_drive_memo_is_cleared_between_passes() {
 
 #[tokio::test]
 async fn c9_breaker_eligibility_uses_pass_start() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     struct AdvancingClock(AtomicI64);
     impl TerrainClock for AdvancingClock {
         fn now_ms(&self) -> Result<i64, CollectorError> {
@@ -954,7 +943,6 @@ fn c9_detached_cached_probe_never_repairs_the_store() {
 
 #[tokio::test]
 async fn c9_window_cut_requires_rows_beyond_upper() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, v) = fixture(false);
     seed(&store, v, (1..=2).map(|id| point(id, 1, 0, 20)).collect());
     let vehicle = store.terrain_vehicles().unwrap().remove(0);
@@ -1007,7 +995,6 @@ fn c9_window_remains_uses_a_primary_key_probe() {
 
 #[tokio::test]
 async fn c9_wrote_tracks_boundary_retirement_and_outcomes() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let (_dir, store, v) = fixture(false);
     let imported = import_source(&store);
     watermark(&store, imported, v, 0, T0);
@@ -1122,7 +1109,6 @@ async fn c9_wrote_tracks_boundary_retirement_and_outcomes() {
 
 #[tokio::test]
 async fn c9_every_early_exit_logs_once() {
-    let _pass_serial = super::super::TERRAIN_PASS_TEST_SERIAL.lock().await;
     let log = super::super::DecisionLog::start();
     let (_dir, store, _) = fixture(true);
     let clock = ManualClock::new();

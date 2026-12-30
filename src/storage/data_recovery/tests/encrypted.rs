@@ -403,9 +403,7 @@ fn files_holding(
             {
                 continue;
             }
-            if fs::read(&path)
-                .is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
-            {
+            if fs::read(&path).is_ok_and(|bytes| crate::test_bytes::contains(&bytes, needle)) {
                 found.push(path);
             }
         }
@@ -466,7 +464,7 @@ fn backup_no_plaintext_staging() {
                     ("pack", pack_probe.as_slice()),
                     ("canary", needle.as_bytes()),
                 ] {
-                    if bytes.windows(probe.len()).any(|window| window == probe) {
+                    if crate::test_bytes::contains(&bytes, probe) {
                         leaked.borrow_mut().push(format!("{label} found in {name}"));
                     }
                 }
@@ -524,7 +522,7 @@ fn backup_no_plaintext_staging() {
     let archive = fs::read(&report.path).expect("archive bytes");
     for needle in [b"SQLite format 3\0".as_slice(), canary.as_bytes()] {
         assert!(
-            !archive.windows(needle.len()).any(|window| window == needle),
+            !crate::test_bytes::contains(&archive, needle),
             "the archive holds plaintext"
         );
     }

@@ -163,25 +163,25 @@ impl RlBed {
         self.wire.list_status.store(status, Ordering::SeqCst);
     }
 
-    /// Run the loop until `minutes` after the refusal and return that tick. It
-    /// goes ten minutes at a time, so that the real-time watchdog of one traversal
-    /// does not end a long one on a busy machine.
+    /// Run the loop until `minutes` after the refusal and return that tick. The
+    /// held clock first jumps to a minute before that, past ticks that have nothing
+    /// to do: a list wrongly due in the skipped stretch is still overdue at the
+    /// next tick, so it is sent and counted.
     async fn run_until(&mut self, minutes: u64) -> TickCheckpoint {
         let until = self.origin + Duration::from_secs(minutes * 60);
-        loop {
-            let (clock, origin) = (Arc::clone(&self.clock), self.origin);
-            let next = until.min(clock.mono_now() + Duration::from_secs(10 * 60));
-            let tick = step_the_controlled_loop_to_a_tick_within(
-                &self.control,
-                origin,
-                next - origin + 4 * CONTROL_SETTINGS_REFRESH,
-                |_| clock.mono_now() >= next,
-            )
-            .await;
-            if next == until {
-                return tick;
-            }
+        let near = until - Duration::from_secs(60);
+        let now = self.clock.mono_now();
+        if near > now {
+            self.clock.advance(near - now);
         }
+        let clock = Arc::clone(&self.clock);
+        step_the_controlled_loop_to_a_tick_within(
+            &self.control,
+            self.origin,
+            until - self.origin + 4 * CONTROL_SETTINGS_REFRESH,
+            |_| clock.mono_now() >= until,
+        )
+        .await
     }
 
     async fn stop(mut self) {
@@ -203,6 +203,7 @@ async fn a_probe_that_was_sent_and_answered_401_waits_the_whole_period() {
     bed.answer_lists_with(401);
     bed.run_until(8).await;
     assert_eq!(bed.lists(), 1, "nothing before ten minutes");
+    bed.run_until(11).await;
     bed.run_until(15).await;
     assert_eq!(bed.lists(), 2, "the first probe");
     bed.run_until(30).await;
@@ -214,8 +215,11 @@ async fn a_probe_that_was_sent_and_answered_401_waits_the_whole_period() {
             bed.clock.wall_now_ms().expect("clock"),
         )
         .expect("owner retry");
+    // The loop reads the retry now, well within the hour of the list.
+    bed.run_until(31).await;
     bed.run_until(65).await;
     assert_eq!(bed.lists(), 2, "no retry within the hour of a list");
+    bed.run_until(71).await;
     bed.run_until(80).await;
     assert_eq!(bed.lists(), 3, "the second probe, an hour after the first");
     let tick = bed.run_until(7 * 60).await;
@@ -232,12 +236,13 @@ async fn a_probe_that_was_sent_and_answered_401_waits_the_whole_period() {
 async fn a_failed_tick_commit_after_a_refusal_probe_keeps_the_probe_period() {
     let mut bed = RlBed::refused(503, "").await;
     bed.answer_lists_with(503);
-    // Both short steps, each with a failed commit: (before, after, lists then).
-    for (before, after, lists) in [(8, 15, 2), (65, 80, 3)] {
+    // Both short steps, each with a failed commit: (before, due, after, lists then).
+    for (before, due, after, lists) in [(8, 11, 15, 2), (65, 71, 80, 3)] {
         bed.run_until(before).await;
         assert_eq!(bed.lists(), lists - 1, "no probe at the end of the store's wait");
         bed.seam.set_tick_commit_fault(true);
         let attempts = bed.seam.tick_commit_attempts.load(Ordering::SeqCst);
+        bed.run_until(due).await;
         bed.run_until(after).await;
         assert_eq!(bed.lists(), lists, "one probe");
         assert!(

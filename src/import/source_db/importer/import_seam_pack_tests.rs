@@ -271,6 +271,41 @@ fn fixture_with_history(source_history: &SourceDbHistory) -> Fixture {
     fixture
 }
 
+/// Copies a directory tree with its permissions.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("directory");
+    for entry in std::fs::read_dir(from).expect("read") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type().expect("type");
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target).expect("copy");
+        }
+    }
+    std::fs::set_permissions(to, std::fs::metadata(from).expect("mode").permissions())
+        .expect("mode");
+}
+
+/// A copy of `fixture`'s store in a data directory of its own, opened as after
+/// a restart, so that a table of cases builds its common start once. Nothing
+/// may be writing to `fixture` while it is copied.
+fn copied_fixture(fixture: &Fixture) -> Fixture {
+    let temporary = crate::private_tempdir().expect("copy");
+    copy_tree(fixture._temporary.path(), temporary.path());
+    let store = HubStore::initialize(temporary.path()).expect("copied store");
+    let gate = store.try_acquire_publication_gate().expect("copied gate");
+    Fixture {
+        _temporary: temporary,
+        store,
+        binding: fixture.binding.clone(),
+        car: fixture.car.clone(),
+        gate,
+        cursor_key: fixture.cursor_key.clone(),
+    }
+}
+
 /// The Hub's window `[T, T + 1 h)`, handed back, with its drives and
 /// positions as the collector stores and journals them, published to
 /// clients as live sync: drive H1 is the source's drive 11, drive H2 the

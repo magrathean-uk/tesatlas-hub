@@ -41,7 +41,7 @@ BEGIN
 END;";
 
 /// The 1.3.0 bound on the chunks of one manifest.
-const MAX_STABLE_CHUNKS: usize = 1771;
+pub(crate) const MAX_STABLE_CHUNKS: usize = 1771;
 
 /// One chunk of a head's stable manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

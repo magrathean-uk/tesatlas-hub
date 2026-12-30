@@ -12,7 +12,7 @@ coordinates are invented, and there is no address, account or token.
 | `native-corpus.sql` | Separate single-car seed for both `native_complete_corpus` tests. Drive 1101 has two positions. Position 1303 belongs to open drive 1102 and remains in the lifecycle through restore. |
 | `two-car-advance.sql` | The recorder moves on: the open drives close and each car gets charge 1202 or 2202. |
 | `two-car-advance-2.sql` | One more completed drive and charge per car (1103 and 1203, 2103 and 2203). |
-| `scale.sql` | Optional scale data, generated inside the database (`generate_series`), so the file stays tiny: 1,040 drives and 124,800 positions per car, 125,849 rows in all with the baseline. |
+| `scale.sql` | Optional scale data, generated inside the database (`generate_series`), so the file stays tiny: 1,040 drives and 124,800 positions per car, 125,849 rows in all with the baseline. With `-v sparse=yes` it keeps 79 of the drives per car, over the same dates and up to the same last drive. |
 | `reader-role.sql` | The `SELECT`-only role `tesatlas_reader`: twelve history tables and nothing else. The same statements are in the [Debian guide](../../docs/guides/install-debian.md#prepare-the-recorders-reader-role). |
 | `up.sh` | One command: start a `postgres` container, load the fixture, create the reader and print the Hub's `source-check` JSON. |
 
@@ -68,8 +68,8 @@ scripts/test-history-postgres.sh native_complete_corpus # both native corpus tes
 scripts/test-history-postgres.sh physical_v3_capture_uses_one_exported_snapshot
 ```
 
-The script gives each test a fresh database. It uses the two-car or scale
-fixture for the reader `fixture_reader`. The native tests use a separate empty
+The script gives each test a fresh database. It uses the two-car, scale or
+sparse scale fixture for the reader `fixture_reader`. The native tests use a separate empty
 schema seeded with `native-corpus.sql`. A native-only run does not load the
 two-car or scale data. Bounded reads use an empty schema. The broken-drive test
 uses the native corpus with an additional synthetic broken drive. The physical

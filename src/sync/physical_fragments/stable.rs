@@ -189,7 +189,13 @@ impl ChunkFlush for StableFlusher<'_> {
         accumulator: &mut PhysicalChunkAccumulator,
     ) -> Result<(), SourceDbPhysicalFragmentError> {
         let profile_limits = ProtocolLimits::hub_sync_v1_1_3_schema_2_2();
-        if self.built.len() >= profile_limits.max_chunks {
+        #[cfg(not(test))]
+        let max_chunks = profile_limits.max_chunks;
+        #[cfg(test)]
+        let max_chunks = crate::sync::physical_publication::TEST_STABLE_CHUNK_LIMIT
+            .with(std::cell::Cell::get)
+            .unwrap_or(profile_limits.max_chunks);
+        if self.built.len() >= max_chunks {
             return Err(SourceDbPhysicalFragmentError::TooManyChunks);
         }
         let (month, stream) = self.group;

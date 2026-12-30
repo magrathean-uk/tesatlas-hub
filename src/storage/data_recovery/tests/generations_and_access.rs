@@ -97,7 +97,7 @@ fn tick() {
 }
 
 fn holds(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    crate::test_bytes::contains(haystack, needle)
 }
 
 /// Whether the live catalogue's current image (checkpointed into the file)

@@ -128,8 +128,7 @@ impl LoopBed {
         setup: impl FnOnce(&SupervisedCollectorTestSeam),
     ) -> Self {
         crate::crypto::install_default_provider();
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let (temporary, store) = migrated_store();
         seed_supervised_restart_import(&store);
         let initial =
             OwnerTokens::from_secret_parts("loop-access".to_owned(), "loop-refresh".to_owned())
@@ -931,8 +930,7 @@ impl FleetLoopBed {
         setup: impl FnOnce(&SupervisedCollectorTestSeam),
     ) -> Self {
         crate::crypto::install_default_provider();
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let (temporary, store) = migrated_store();
         let cursor_key =
             crate::legacy_owner_credentials::load_or_create_cursor_key(temporary.path())
                 .expect("cursor key");
@@ -2034,8 +2032,23 @@ async fn wake_settle() {
 }
 
 /// Move the clock by at most `limit`, in small steps, until `condition` holds.
-async fn wake_advance_until(limit: Duration, label: &str, mut condition: impl FnMut() -> bool) {
-    let step = Duration::from_millis(50);
+async fn wake_advance_until(limit: Duration, label: &str, condition: impl FnMut() -> bool) {
+    wake_advance_in_steps(Duration::from_millis(50), limit, label, condition).await;
+}
+
+/// [`wake_advance_until`] in larger steps, for a wait whose length on the clock proves
+/// nothing (the start of a run, the end of the loop): each step costs the same real
+/// time for the loopback I/O, whatever it moves.
+async fn wake_run_until(limit: Duration, label: &str, condition: impl FnMut() -> bool) {
+    wake_advance_in_steps(Duration::from_millis(250), limit, label, condition).await;
+}
+
+async fn wake_advance_in_steps(
+    step: Duration,
+    limit: Duration,
+    label: &str,
+    mut condition: impl FnMut() -> bool,
+) {
     let mut moved = Duration::ZERO;
     loop {
         for _ in 0..50 {
@@ -2075,8 +2088,7 @@ impl WakeBed {
             let _ = held.recv();
         });
         tokio::time::pause();
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let (temporary, store) = migrated_store();
         let cursor_key = CursorKey::from_bytes([0x5E; 32]);
         finish_collection_for_provider(
             &store,
@@ -2140,7 +2152,7 @@ impl WakeBed {
 
     async fn stop(self) {
         let _ = self.shutdown.send(());
-        wake_advance_until(Duration::from_secs(60), "the loop ends", || self.task.is_finished())
+        wake_run_until(Duration::from_secs(60), "the loop ends", || self.task.is_finished())
             .await;
         self.task.await.expect("join").expect("orderly stop");
         self.server.abort();
@@ -2188,7 +2200,7 @@ async fn wake_wait_is_two_seconds_in_all_across_another_cars_slow_read() {
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     let runs = held_signal_runs(&seam);
     let bed = WakeBed::start(3, Some(2), "ws://127.0.0.1:9/streaming/".to_owned(), seam).await;
-    wake_advance_until(Duration::from_secs(30), "the first stream starts", || {
+    wake_run_until(Duration::from_secs(30), "the first stream starts", || {
         runs.lock().expect("runs").contains_key(&1)
     })
     .await;
@@ -2230,7 +2242,7 @@ async fn wake_wait_ends_when_the_stream_task_dies() {
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     let runs = held_signal_runs(&seam);
     let bed = WakeBed::start(2, None, "ws://127.0.0.1:9/streaming/".to_owned(), seam).await;
-    wake_advance_until(Duration::from_secs(30), "the first stream starts", || {
+    wake_run_until(Duration::from_secs(30), "the first stream starts", || {
         runs.lock().expect("runs").contains_key(&1)
     })
     .await;
@@ -2275,7 +2287,7 @@ async fn real_supervisor_releases_the_wake_wait(subscribes: bool) {
     });
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     let bed = WakeBed::start(2, None, endpoint, seam).await;
-    wake_advance_until(Duration::from_secs(30), "the first read is sent", || !bed.reads().is_empty())
+    wake_run_until(Duration::from_secs(30), "the first read is sent", || !bed.reads().is_empty())
         .await;
     wake_settle().await;
     // Past the longest start delay of a stream (1 s).

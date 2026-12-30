@@ -360,7 +360,7 @@ where
                         &auth,
                     )
                     .await?;
-                    sleep(wait).await;
+                    cadence_sleep(wait).await;
                     continue;
                 }
                 // Read on every pass, before anything of it can write: the store refuses
@@ -1520,7 +1520,7 @@ fn refresh_status_inputs(
     if now < *next_status_refresh {
         return;
     }
-    *next_status_refresh = now + CONTROL_SETTINGS_REFRESH;
+    *next_status_refresh = now + settings_refresh_interval();
     supervised_settings_refresh();
     match store.collection_gap_counts() {
         Ok((_, unnotified)) => scheduler.set_alert_gap_count(unnotified),
@@ -1578,13 +1578,14 @@ impl RunWorkers {
     ) {
         let (state, state_rx) = watch::channel(SupervisedCollectorState::Active);
         let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
+        let heartbeat_interval = supervised_heartbeat_interval();
         let heartbeat_task = tokio::spawn(supervised_test_scoped(
             run_supervised_collector_heartbeat_with(
                 store.clone(),
                 lease,
                 state_rx,
                 heartbeat_stop,
-                SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL,
+                heartbeat_interval,
                 Arc::new(SystemCollectorClock),
                 write_guard.admission.clone(),
                 write_guard.fence.clone(),
@@ -2140,6 +2141,16 @@ async fn replay_export_outbox_guarded(
     }
 }
 
+test_limit!(replay_lineage_max_chunks, REPLAY_LINEAGE_MAX_CHUNKS: usize = ProtocolLimits::default().max_chunks);
+
+/// The limits the export replay holds a car's 1.x compatibility lineage to.
+fn replay_lineage_limits() -> ProtocolLimits {
+    ProtocolLimits {
+        max_chunks: replay_lineage_max_chunks(),
+        ..ProtocolLimits::default()
+    }
+}
+
 fn replay_export_outbox_blocking(
     store: &HubStore,
     publication_gate: &crate::db::PublicationGate,
@@ -2162,7 +2173,7 @@ fn replay_export_outbox_blocking(
         supervised_test_replay_claimed();
         if defer_live_compaction && store.vehicle_has_v2_base(claim.vehicle_id)? {
             let pack_count = store.v2_lineage_pack_count(claim.vehicle_id)?;
-            if live_delta_compaction_required(pack_count, ProtocolLimits::default()) {
+            if live_delta_compaction_required(pack_count, replay_lineage_limits()) {
                 tracing::info!(
                     pack_count,
                     "deferred derived lineage compaction until active streams stop"
@@ -2406,7 +2417,7 @@ fn compact_v2_lineage_if_needed_guarded(
         publication_gate,
         cursor_key,
         vehicle_id,
-        ProtocolLimits::default(),
+        replay_lineage_limits(),
         guard,
     )
 }

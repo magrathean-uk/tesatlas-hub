@@ -10,13 +10,14 @@ use super::pack_delivery::{Phone, authorised_get, body as bundle_body, pack_path
 use super::*;
 use crate::{
     hub_pack::{ProjectionFixedNumericV2_2, ProjectionFloat64BitsV2_2},
+    protocol::ProtocolLimits,
     source_db_stage::{SourceDbStage, SourceDbStageLimits, SourceDbStageTable},
     sync::physical_fragments::tests::{
         physical_drive, physical_position, registered_admission_binding, seed_roots, seed_updates,
     },
     sync::physical_publication::{
         PhysicalV3Publication, PhysicalV3PublicationKind, SourceDbPhysicalPublicationError,
-        TEST_STABLE_CHUNKS, publish_sealed_physical_v3_stage,
+        TEST_STABLE_CHUNK_LIMIT, TEST_STABLE_CHUNKS, publish_sealed_physical_v3_stage,
     },
 };
 
@@ -36,6 +37,7 @@ impl StableChunksOn {
 impl Drop for StableChunksOn {
     fn drop(&mut self) {
         TEST_STABLE_CHUNKS.with(|cell| cell.set(None));
+        TEST_STABLE_CHUNK_LIMIT.with(|cell| cell.set(None));
     }
 }
 
@@ -264,6 +266,16 @@ const SMALL: History = History {
     extra_day: false,
 };
 
+/// Two months, for the tests that need only a last month that changes and an
+/// earlier one that does not.
+const TINY: History = History {
+    months: 2,
+    positions_per_month: 60,
+    drives_per_month: 2,
+    revised_month: None,
+    extra_day: false,
+};
+
 #[tokio::test]
 async fn a_1_9_client_gets_the_stable_manifest_and_its_chunks() {
     let _stable = StableChunksOn::new();
@@ -433,13 +445,7 @@ fn reused(before: &[(Sha256Digest, u64)], after: &[(Sha256Digest, u64)]) -> (u64
 async fn a_revision_rebuild_reuses_the_stable_chunks_of_unchanged_months() {
     let _stable = StableChunksOn::new();
     let hub = hub();
-    let history = History {
-        months: 36,
-        positions_per_month: 2_000,
-        drives_per_month: 20,
-        revised_month: None,
-        extra_day: false,
-    };
+    let history = SMALL;
     let first = hub.publish("first", history).await;
     let stable_first = chunk_list(&serde_json::from_slice(&bytes_of(hub.selected(STABLE).await).await).unwrap());
     let signing = ManifestSigning::from_cursor_key(&hub.key);
@@ -463,18 +469,21 @@ async fn a_revision_rebuild_reuses_the_stable_chunks_of_unchanged_months() {
 
     let (stable_reused, stable_total) = reused(&stable_first, &stable_second);
     let (bound_reused, bound_total) = reused(&bound_first, &bound_second);
-    let percent = stable_reused as f64 * 100.0 / stable_total as f64;
     eprintln!(
-        "revision rebuild: stable {} chunks, reuses {stable_reused} of {stable_total} bytes ({percent:.2} %); head-bound {} chunks, reuses {bound_reused} of {bound_total} bytes",
+        "revision rebuild: stable {} chunks, reuses {stable_reused} of {stable_total} bytes; head-bound {} chunks, reuses {bound_reused} of {bound_total} bytes",
         stable_second.len(),
         bound_second.len(),
     );
     assert_eq!(bound_reused, 0, "a head-bound pack is never the pack of the next head");
-    assert!(percent >= 95.0, "stable chunks reuse {percent:.2} % of the bytes");
+    // The new day is in the last month: only its drive chunk and its position
+    // chunk are new, and every other chunk is the same object as before.
+    assert_eq!(stable_second.len(), stable_first.len());
+    let added = stable_second.iter().filter(|chunk| !stable_first.contains(chunk)).count();
+    assert_eq!(added, 2, "{added} chunks changed");
 
     // A revision that changed the rows of one month changes only its chunks.
     let third = hub
-        .publish("revised", History { extra_day: true, revised_month: Some(10), ..history })
+        .publish("revised", History { extra_day: true, revised_month: Some(3), ..history })
         .await;
     assert_ne!(third.snapshot_id, second.snapshot_id);
     let stable_third = chunk_list(&serde_json::from_slice(&bytes_of(hub.selected(STABLE).await).await).unwrap());
@@ -789,10 +798,30 @@ async fn both_readers_can_select_the_same_verified_roots_only_stage() {
 #[tokio::test]
 async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflow() {
     let _stable = StableChunksOn::new();
+    // The limit of a product build, in the builder and in the catalogue.
+    let limit = ProtocolLimits::hub_sync_v1_1_3_schema_2_2().max_chunks;
+    assert_eq!(limit, 1771);
+    assert_eq!(crate::db::MAX_STABLE_CHUNKS, limit);
+    const { assert!(crate::db::MAX_PACK_OFFERS_PER_DEVICE >= 1771) };
+    // The builder is held to 12 chunks here, so a few months cross it.
+    TEST_STABLE_CHUNK_LIMIT.with(|cell| cell.set(Some(12)));
     let hub = hub();
+    // The catalogue takes the last ordinal of a full head and none beyond it.
+    let database = hub.store.open().unwrap();
+    let row = |ordinal: i64| {
+        database.execute(
+            "INSERT INTO physical_v3_stable_chunks(vehicle_id, snapshot_id, ordinal, sha256, compressed_bytes)
+             VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![hub.vehicle_id.to_string(), Uuid::nil().to_string(), ordinal, "0".repeat(64)],
+        )
+    };
+    assert_eq!(row(1770).unwrap(), 1);
+    assert!(row(1771).is_err());
+    database.execute("DELETE FROM physical_v3_stable_chunks", []).unwrap();
+    drop(database);
     // One roots chunk, one update, and one drive chunk per UTC month.
     let history = History {
-        months: 1769,
+        months: 10,
         drives_per_month: 1,
         positions_per_month: 0,
         ..SMALL
@@ -801,7 +830,12 @@ async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflo
     let response = hub.selected(STABLE).await;
     assert_eq!(response.status(), StatusCode::OK);
     let chunks = chunk_list(&serde_json::from_slice(&bytes_of(response).await).unwrap());
-    assert_eq!(chunks.len(), 1771);
+    assert_eq!(chunks.len(), 12);
+    // A full head's manifest stays inside the control response limit.
+    let manifest = bytes_of(hub.selected(STABLE).await).await;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let entry = serde_json::to_vec(&manifest["chunks"][11]).unwrap().len();
+    assert!((entry + 16) * limit + 4096 < MAX_SYNC_CONTROL_RESPONSE_BYTES);
     let uri = format!(
         "/v1/vehicles/{}/sync/bundle?manifest_id={}",
         hub.vehicle_id, head.snapshot_id
@@ -822,7 +856,7 @@ async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflo
         .publish(
             "over-limit",
             History {
-                months: 1770,
+                months: 11,
                 ..history
             },
         )
@@ -967,16 +1001,13 @@ async fn rotation_discards_only_unowned_delivery_objects() {
                 .join("sha256")
                 .join(format!("{digest}.sqlite.zst"))
         };
-        let a = hub.publish("a", SMALL).await;
+        let a = hub.publish("a", TINY).await;
         let stable_a = chunks(a.snapshot_id);
         if offered {
             assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
         }
 
-        let revised = History {
-            extra_day: true,
-            ..SMALL
-        };
+        let revised = REVISED;
         let b = hub.publish("b", revised).await;
         let stable_b = chunks(b.snapshot_id);
         let old = stable_a
@@ -1046,7 +1077,7 @@ async fn rotation_discards_only_unowned_delivery_objects() {
 
 const REVISED: History = History {
     extra_day: true,
-    ..SMALL
+    ..TINY
 };
 const NEXT: History = History {
     revised_month: Some(0),
@@ -1102,7 +1133,7 @@ async fn offered_rotation(
     Vec<Sha256Digest>,
     Vec<Sha256Digest>,
 ) {
-    hub.publish("a", SMALL).await;
+    hub.publish("a", TINY).await;
     let b = hub.publish("b", REVISED).await;
     let stable = hub
         .store

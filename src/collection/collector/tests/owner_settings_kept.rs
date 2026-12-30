@@ -219,8 +219,10 @@ fn an_export_replay_keeps_the_settings_the_owner_stored_after_it_was_planned() {
 async fn a_pause_during_a_request_stops_the_reads() {
     // The real loop has read the car's settings and waits for Tesla's list when the owner
     // pauses the car. The pass that is under way may still end; no later one reads the car.
-    let mut bed = DrainBed::start_holding(1, |wire, _| {
+    let mut bed = DrainBed::start_holding(1, |wire, seam| {
         wire.list_hold.store(true, Ordering::SeqCst);
+        // Every pass refreshes the settings, so two later passes see two refreshes.
+        seam.select_short_settings_refresh();
     })
     .await;
     let requests = Arc::clone(&bed.wire.list_requests);
@@ -243,7 +245,12 @@ async fn a_pause_during_a_request_stops_the_reads() {
     })
     .await;
     let reads = bed.wire.reads.load(Ordering::SeqCst);
-    bed.wait_for("later passes", || seam.loop_iterations() >= paused_at + 12).await;
+    let refreshed = seam.settings_refreshes_completed();
+    bed.wait_for("later passes", || {
+        seam.loop_iterations() >= paused_at + 5
+            && seam.settings_refreshes_completed() >= refreshed + 2
+    })
+    .await;
     assert!(
         !bed.store.load_car_settings(car).expect("settings").enabled,
         "the collector undid the pause"

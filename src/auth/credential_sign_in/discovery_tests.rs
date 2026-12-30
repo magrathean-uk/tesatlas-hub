@@ -240,9 +240,10 @@ async fn owner_discovery_error_or_malformed_list_leaves_the_pair_and_no_car() {
         ("no_cars", Reply::Json(200, r#"{"response":[],"count":0}"#.to_owned()), DISCOVERY_NO_VEHICLES),
     ];
     let window = TestWindow::open(600);
+    // One Hub for all the cases: each must leave its pair and no car for the next.
+    let hub = hub();
+    let generation = hub.seed_own_pair();
     for (case, reply, code) in cases {
-        let hub = hub();
-        let generation = hub.seed_own_pair();
         let stub = Stub::spawn(reply).await;
         let _route = window.route(&stub.url);
         let error = hub.discover(&stub, OwnerCarSelection::Vehicle(7001)).await.unwrap_err();
