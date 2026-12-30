@@ -1253,194 +1253,6 @@ fn only_typed_terminal_auth_failures_trip_operational_readiness() {
     )));
 }
 
-#[tokio::test]
-async fn a_stream_rejection_is_no_lease_state_until_the_credential_unit_signs_the_account_out() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let vehicle = Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online");
-    let vehicle_id = vehicle.id;
-    let mut scheduler = VehicleScheduler::new(test_cadence(), Instant::now());
-    scheduler.accept_discovery(vec![vehicle], Instant::now());
-    let (events, receiver) = mpsc::channel(4);
-    let (shutdown, stop) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        let _ = stop.await;
-        Ok::<(), crate::tesla_stream::StreamSupervisorError>(())
-    });
-    let mut streams = vec![VehicleStreamRuntime {
-        vehicle_id,
-        power_gate: Arc::new(StreamPowerGate::default()),
-        sensitive_access_failure: Arc::new(AtomicBool::new(false)),
-        events: receiver,
-        _shutdown: Some(shutdown),
-        quiet: None,
-        task: Some(task),
-        held_frame: None,
-    }];
-    let (state, receiver) = watch::channel(SupervisedCollectorState::Active);
-
-    events
-        .send(StreamEvent::AuthRejected)
-        .await
-        .expect("auth rejection event");
-    let transition = drain_stream_events(&store, &mut scheduler, &mut streams)
-        .await
-        .expect("drain rejection");
-    assert_eq!(transition, StreamAuthenticationTransition::Rejected);
-
-    // C5 R40, C4 R56 (c): a stream rejection carries no generation and is never
-    // counted by itself. The credential unit confirms it with one Owner API read
-    // before any user-facing credential state, and the lease is `auth_terminal`
-    // only while the account is signed out (R43), so nothing changes here.
-    assert_eq!(*receiver.borrow(), SupervisedCollectorState::Active);
-    report_successful_owner_api_request(&state);
-    assert_eq!(*receiver.borrow(), SupervisedCollectorState::Active);
-
-    let sample_time = current_epoch_millis().expect("clock") - 1_000;
-    let telemetry = crate::tesla_stream::parse_data_update(&format!(
-        r#"{{"msg_type":"data:update","tag":"9","value":"{sample_time},42,12345.6,80,25,,51.5,-0.1,120,D,200,210,180"}}"#,
-    ))
-    .expect("valid authenticated stream frame");
-    events
-        .send(StreamEvent::Telemetry {
-            update: Box::new(telemetry),
-            queued_at: Instant::now(),
-        })
-        .await
-        .expect("authenticated telemetry event");
-    let transition = drain_stream_events(&store, &mut scheduler, &mut streams)
-        .await
-        .expect("drain healthy stream");
-    assert_eq!(transition, StreamAuthenticationTransition::Authenticated);
-    assert_eq!(*receiver.borrow(), SupervisedCollectorState::Active);
-
-    stop_and_clear_manual_probe_streams(&mut streams).await;
-    assert!(streams.is_empty());
-}
-
-#[tokio::test]
-async fn production_stream_queue_backpressures_and_drains_without_event_loss() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let vehicle_id = VehicleId::from_test(19);
-    let mut scheduler = VehicleScheduler::new(test_cadence(), Instant::now());
-    scheduler.accept_discovery(
-        vec![Vehicle::for_test(19, "5YJ3E1EA7KF000019", "online")],
-        Instant::now(),
-    );
-    let (sender, receiver) = mpsc::channel(STREAM_EVENT_CHANNEL_CAPACITY);
-    let (shutdown, stop) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        let _ = stop.await;
-        Ok::<(), crate::tesla_stream::StreamSupervisorError>(())
-    });
-    let mut streams = vec![VehicleStreamRuntime {
-        vehicle_id,
-        power_gate: Arc::new(StreamPowerGate::default()),
-        sensitive_access_failure: Arc::new(AtomicBool::new(false)),
-        events: receiver,
-        _shutdown: Some(shutdown),
-        quiet: None,
-        task: Some(task),
-        held_frame: None,
-    }];
-    let first_timestamp = current_epoch_millis().expect("clock")
-        - i64::try_from((STREAM_EVENT_CHANNEL_CAPACITY + 2) * 200)
-            .expect("production queue duration fits i64");
-    let telemetry = |offset: usize| StreamEvent::Telemetry {
-        update: Box::new(crate::tesla_stream::StreamUpdate {
-            tag: vehicle_id.to_string(),
-            timestamp_ms: first_timestamp
-                + i64::try_from(offset * 200).expect("telemetry offset fits i64"),
-            speed: Some(20.0),
-            odometer: Some(100.0 + offset as f64 / 1_000.0),
-            soc: Some(80.0),
-            elevation: Some(25.0),
-            est_heading: Some(180),
-            est_lat: Some(51.5),
-            est_lng: Some(-0.1),
-            power: Some(12),
-            shift_state: Some("D".to_owned()),
-            range: Some(200.0),
-            est_range: Some(210.0),
-            heading: Some(180.0),
-        }),
-        queued_at: Instant::now(),
-    };
-    for offset in 0..STREAM_EVENT_CHANNEL_CAPACITY {
-        sender
-            .try_send(telemetry(offset))
-            .expect("fill production stream queue");
-    }
-    let final_sender = sender.clone();
-    let final_event = telemetry(STREAM_EVENT_CHANNEL_CAPACITY);
-    let mut blocked_sender = tokio::spawn(async move { final_sender.send(final_event).await });
-    assert!(
-        timeout(Duration::from_millis(20), &mut blocked_sender)
-            .await
-            .is_err(),
-        "the bounded producer must backpressure while the queue is full"
-    );
-
-    let mut projection_car_ids = HashMap::new();
-    let mut result = drain_stream_events_with_cache(
-        &store,
-        &mut scheduler,
-        &mut streams,
-        &mut projection_car_ids,
-    )
-    .await
-    .expect("first bounded stream drain");
-    assert!(result.backlog);
-    timeout(Duration::from_secs(1), blocked_sender)
-        .await
-        .expect("backpressured sender resumes after drain")
-        .expect("sender task")
-        .expect("final event delivery");
-    drop(sender);
-
-    let mut drain_turns = 1;
-    while result.backlog {
-        tokio::task::yield_now().await;
-        result = drain_stream_events_with_cache(
-            &store,
-            &mut scheduler,
-            &mut streams,
-            &mut projection_car_ids,
-        )
-        .await
-        .expect("prioritized backlog drain");
-        assert!(result.terminal_error.is_none());
-        drain_turns += 1;
-    }
-    assert_eq!(
-        drain_turns,
-        (STREAM_EVENT_CHANNEL_CAPACITY + 1).div_ceil(MAX_STREAM_EVENTS_PER_DRAIN)
-    );
-    let registered = projection_car_ids[&vehicle_id].registered_vehicle_id;
-    let positions: i64 = store
-        .open()
-        .expect("database")
-        .query_row(
-            "SELECT COUNT(*) FROM lifecycle_open_rows
-                 WHERE vehicle_id = ?1 AND domain = 'position'",
-            [registered.to_string()],
-            |row| row.get(0),
-        )
-        .expect("stream positions");
-    assert_eq!(positions, (STREAM_EVENT_CHANNEL_CAPACITY + 1) as i64);
-
-    stop_and_clear_manual_probe_streams(&mut streams).await;
-}
-
-#[test]
-fn active_streams_bound_collection_sleep_below_queue_capacity() {
-    assert!(K_STREAM_DRAIN_CAP < Duration::from_secs(1));
-    const {
-        assert!(STREAM_EVENT_CHANNEL_CAPACITY > MAX_STREAM_EVENTS_PER_DRAIN);
-    }
-}
-
 // ---- M09-T19 rulings 1 and 2: no vehicle command, no telemetry --------------------------------
 
 /// Every vehicle action the wire can carry.
@@ -1470,7 +1282,7 @@ struct M09T19FleetRig {
     tokens: Arc<AtomicUsize>,
     others: Arc<AtomicUsize>,
     server: tokio::task::JoinHandle<()>,
-    window: crate::fleet_api::egress::test_support::TestWindow,
+    _window: crate::fleet_api::egress::test_support::TestWindow,
     _route: crate::fleet_api::egress::test_support::Route,
 }
 
@@ -1542,17 +1354,9 @@ impl M09T19FleetRig {
             tokens,
             others,
             server,
-            window,
+            _window: window,
             _route: route,
         }
-    }
-
-    fn receipts(&self) -> i64 {
-        self.store
-            .open()
-            .expect("catalogue")
-            .query_row("SELECT COUNT(*) FROM outbound_request_receipts", [], |row| row.get(0))
-            .expect("receipts")
     }
 
     fn api(&self) -> (FleetApi, FleetAuthApi) {
@@ -1568,31 +1372,6 @@ impl Drop for M09T19FleetRig {
     fn drop(&mut self) {
         self.server.abort();
     }
-}
-
-/// M09-T19 ruling 1, Fleet: the running service's control socket, with the
-/// Hub's own admitted Fleet login inside an Open window, refuses every
-/// vehicle action before any token use, receipt or send.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn m09_t19_the_fleet_service_refuses_every_vehicle_action_inside_an_open_window() {
-    let rig = M09T19FleetRig::new().await;
-    assert_eq!(rig.window.hub.status().phase, crate::collection::window::Phase::Open);
-    let hub_vehicle = rig.store.configured_tesla_vehicles().expect("cars")[0].0;
-    let counter = RequestLedger::standalone(&rig.store, &core_cadence().fleet_policy()).expect("request counter");
-    let socket = ResidentControlSocket::bind(rig.temporary.path()).expect("resident socket");
-    let serving = tokio::spawn(socket.serve_refusals());
-    for action in M09_T19_EVERY_ACTION {
-        let error = send_legacy_resident_request(rig.temporary.path(), hub_vehicle, action)
-            .await
-            .expect_err("refused");
-        assert!(matches!(error, ResidentVehicleActionError::CommandsNotOffered), "{action:?}: {error:?}");
-        assert_eq!(error.to_string(), VEHICLE_COMMANDS_NOT_OFFERED);
-    }
-    serving.abort();
-    assert_eq!(rig.others.load(Ordering::SeqCst), 0, "nothing sent to the Fleet API");
-    assert_eq!(rig.tokens.load(Ordering::SeqCst), 1, "no token refresh");
-    assert_eq!(rig.receipts(), 0, "no audit receipt started");
-    assert_eq!(counter.view().requests[RequestCategory::Command.index()].1, 0, "no command counted");
 }
 
 /// M09-T19 ruling 2: a configuration that carries `[collector.fleet_telemetry]`

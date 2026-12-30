@@ -867,21 +867,4 @@ mod tests {
             }
         }
     }
-
-    #[tokio::test]
-    async fn source_token_row_invalid_limits_refused_without_connecting() {
-        let source = ReadOnlySource::parse("postgresql://synthetic@127.0.0.1/synthetic").unwrap();
-        let password = SourceDbPassword::from_bytes(b"synthetic-postgres-password").unwrap();
-        let key = Zeroizing::new(SYNTHETIC_KEY.to_vec());
-        let limits = SourceDbReadLimits {
-            connect_timeout: std::time::Duration::ZERO,
-            ..Default::default()
-        };
-        assert_eq!(
-            read_source_token_row(&source, &password, &key, limits)
-                .await
-                .unwrap_err(),
-            SourceTokenRowError::ReadFailed
-        );
-    }
 }

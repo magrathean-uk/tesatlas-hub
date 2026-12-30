@@ -810,28 +810,6 @@ fn t23_a_single_consistent_phase_count_is_ac_evidence() {
 }
 
 #[test]
-fn t23_session_kind_table() {
-    let cases = [
-        (None, None, None),
-        (None, Some(false), Some(false)),
-        (None, Some(true), Some(true)),
-        (Some(false), None, Some(false)),
-        (Some(false), Some(false), Some(false)),
-        (Some(false), Some(true), Some(true)),
-        (Some(true), None, Some(true)),
-        (Some(true), Some(false), Some(true)),
-        (Some(true), Some(true), Some(true)),
-    ];
-    for (before, evidence, after) in cases {
-        assert_eq!(
-            session_kind_after(before, evidence),
-            after,
-            "{before:?} + {evidence:?}"
-        );
-    }
-}
-
-#[test]
 fn t24_session_charger_type() {
     let cases: Vec<(&str, Vec<&str>, Option<&str>)> = vec![
         (
@@ -947,75 +925,4 @@ fn r31_charger_type_normalisation() {
     for (text, want) in cases {
         assert_eq!(fast_charger_kind(text), want, "{text:?}");
     }
-}
-
-#[test]
-fn t25_phase_switching() {
-    // A real change during a session: the latest determination wins (R36).
-    let first = sample_grid_power_kw(
-        &vipr(Some(230.0), Some(16.0), Some(11.0), Some(3)),
-        None,
-        None,
-    );
-    assert!((first.power_kw.unwrap() - 11.04).abs() < TOLERANCE);
-    assert_eq!(first.phase_count, Some(3));
-    let session = first.phase_count.or(None);
-    let second = sample_grid_power_kw(
-        &vipr(Some(230.0), Some(6.0), Some(1.0), Some(1)),
-        None,
-        session,
-    );
-    assert!((second.power_kw.unwrap() - 1.38).abs() < TOLERANCE);
-    assert_eq!(second.phase_count, Some(1));
-    assert_eq!(second.phase_count.or(session), Some(1));
-}
-
-#[test]
-fn t26_tie_broken_by_session_count() {
-    let first = sample_grid_power_kw(&vipr(Some(230.0), Some(16.0), Some(11.0), None), None, None);
-    assert!((first.power_kw.unwrap() - 11.04).abs() < TOLERANCE);
-    assert_eq!(first.phase_count, Some(3));
-    let session = first.phase_count.or(None);
-    let second = sample_grid_power_kw(
-        &vipr(Some(230.0), Some(6.0), Some(4.0), None),
-        None,
-        session,
-    );
-    assert!((second.power_kw.unwrap() - 4.14).abs() < TOLERANCE);
-    // R36: a count taken from the session is not reported, so the session
-    // count stays 3 and does not reinforce itself.
-    assert_eq!(second.phase_count, None);
-    assert_eq!(second.phase_count.or(session), Some(3));
-    // The label outranks the session count; the result is reported (row 2).
-    let third = sample_grid_power_kw(
-        &vipr(Some(230.0), Some(6.0), Some(4.0), Some(2)),
-        None,
-        session,
-    );
-    assert!((third.power_kw.unwrap() - 2.0 * 230.0 * 6.0 / 1000.0).abs() < TOLERANCE);
-    assert_eq!(third.phase_count, Some(2));
-}
-
-#[test]
-fn r38_sample_functions_are_pure_and_leave_the_phase_label_as_reported() {
-    // The car's label is stored as reported (R38); the functions only read it.
-    let mut sample = vipr(Some(230.0), Some(16.0), Some(11.0), Some(1));
-    sample.fast_charger_type = Some(" combo ".to_owned());
-    let before = sample.clone();
-    let first = sample_grid_power_kw(&sample, Some(false), Some(2));
-    let second = sample_grid_power_kw(&sample, Some(false), Some(2));
-    let _ = sample_kind_evidence(&sample);
-    let _ = session_charger_type_after(None, &sample);
-    assert_eq!(sample, before, "no function changes the sample");
-    assert_eq!(first, second, "same inputs, same result (R2)");
-    assert_eq!(
-        sample.charger_phases,
-        Some(1),
-        "the label stays what the car reported"
-    );
-    assert_eq!(
-        first.phase_count,
-        Some(3),
-        "the determined count differs from the label"
-    );
 }

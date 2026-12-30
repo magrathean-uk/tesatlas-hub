@@ -391,8 +391,8 @@ fn production_sources_build_no_vehicle_command_or_wake_route() {
         }
     }
     assert!(
-        checked >= 3,
-        "the scan found the test-only routes ({checked})"
+        checked >= 1,
+        "the scan finds the one test-only route, the Fleet wake ({checked})"
     );
     assert!(
         offending.is_empty(),

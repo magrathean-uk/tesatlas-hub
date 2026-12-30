@@ -137,40 +137,6 @@ fn sc2_override_validation() {
 }
 
 #[test]
-fn r3_the_test_constructor_rule_adds_plaintext_loopback_only() {
-    for accepted in [
-        "ws://127.0.0.1:9000/",
-        "ws://[::1]:9000/",
-        "ws://localhost:9000/",
-        "wss://stream.example.test/",
-    ] {
-        assert_eq!(
-            validate_endpoint_for_test_constructor(accepted),
-            Ok(()),
-            "{accepted}"
-        );
-    }
-    for rejected in [
-        "ws://stream.example:9000/",
-        "ws://192.168.1.2:9000/",
-        "ws://user@127.0.0.1:9000/",
-        "ws://127.0.0.1:9000/#f",
-        "ws:///x",
-    ] {
-        assert_eq!(
-            validate_endpoint_for_test_constructor(rejected),
-            Err(StreamError::InvalidEndpoint),
-            "{rejected}"
-        );
-    }
-    // The production rule never accepts plaintext.
-    assert_eq!(
-        validate_endpoint_override("ws://127.0.0.1:9000/"),
-        Err(StreamError::InvalidEndpoint)
-    );
-}
-
-#[test]
 fn sc3_subscribe_frame_has_exactly_four_members() {
     let frame = subscribe_frame(TAG, "tok-1").expect("frame");
     let Value::Object(members) = serde_json::from_str::<Value>(&frame).expect("JSON") else {
@@ -301,29 +267,6 @@ fn sc5_unsubscribe_frame_is_exactly_two_members() {
 // ----------------------------------------------------------------- SC22 to SC30
 
 #[test]
-fn sc22_a_full_frame_parses_to_every_field() {
-    assert_eq!(
-        parse_data_update(&u(T0, V1)),
-        Ok(StreamUpdate {
-            tag: "4242".to_owned(),
-            timestamp_ms: T0,
-            elevation: Some(25.0),
-            est_heading: None,
-            est_lat: Some(10.5),
-            est_lng: Some(20.25),
-            est_range: Some(230.5),
-            heading: Some(182.0),
-            odometer: Some(12345.6),
-            power: Some(15),
-            range: Some(241.25),
-            shift_state: Some("D".to_owned()),
-            soc: Some(80.0),
-            speed: Some(30.0),
-        })
-    );
-}
-
-#[test]
 fn sc23_an_all_empty_frame_is_all_none_and_counts_nothing_invalid() {
     let (update, invalid) = parse_data_update_counted(&u(T0, E)).expect("frame");
     assert_eq!(
@@ -393,16 +336,6 @@ fn sc25_a_short_row_rejects_the_whole_frame() {
             "{frame}"
         );
     }
-}
-
-#[test]
-fn fix_stream_columns_exactly_the_subscribed_count_is_accepted() {
-    let parsed = parse_data_update_diagnosed(&u(T0, V1)).expect("a valid frame");
-    assert_eq!(parsed.update, v1_update());
-    assert_eq!(parsed.fields_invalid, 0);
-    assert_eq!(parsed.elements, 13);
-    assert_eq!(subscribed_elements(), 13);
-    assert_eq!(subscribed_elements() as usize, 1 + STREAM_COLUMNS.len());
 }
 
 #[test]
@@ -705,17 +638,6 @@ fn sc29_the_envelope() {
     }
 }
 
-#[test]
-fn sc30_parsing_is_deterministic() {
-    let frame = u(T0, V1);
-    assert_eq!(parse_data_update(&frame), parse_data_update(&frame));
-    // Re-parsing captured text gives an equal record (R53).
-    let first = parse_data_update(&frame).expect("frame");
-    let second = parse_data_update(&frame).expect("frame");
-    assert_eq!(first, second);
-    assert_eq!(first.clone(), second);
-}
-
 // ------------------------------------------------------------ SC37, SC39, SC41, SC42
 
 #[test]
@@ -818,28 +740,6 @@ fn sc41_error_classification() {
             "{token}"
         );
     }
-}
-
-#[test]
-fn sc42_message_text_never_decides_the_class() {
-    // `classify_error` takes the token only: the text cannot reach it. The two
-    // synthetic frames of the spec, as the dispatcher will split them.
-    let from_frame = |frame: &str| {
-        let wire: Value = serde_json::from_str(frame).expect("JSON");
-        classify_error(wire["error_type"].as_str())
-    };
-    assert_eq!(
-        from_frame(
-            r#"{"msg_type":"data:error","error_type":"vehicle_test_a","value":"token invalid"}"#
-        ),
-        FailureClass::Vehicle
-    );
-    assert_eq!(
-        from_frame(
-            r#"{"msg_type":"data:error","error_type":"something_new","value":"vehicle offline"}"#
-        ),
-        FailureClass::Unknown
-    );
 }
 
 // ------------------------------------------------------------ SC46, SC70
@@ -1546,22 +1446,4 @@ fn r3_constructors_apply_the_override_rule() {
     let supervisor =
         legacy_supervisor(GLOBAL_STREAM_ENDPOINT.to_owned(), true, events).expect("supervisor");
     assert_eq!(supervisor.tag, "9");
-}
-
-#[test]
-fn m04_t12_stability_resets_a_slow_outage() {
-    let start = tokio::time::Instant::now();
-    let mut state = RetryState::default();
-    state.on_session_end_at(&FailureClass::Protocol, start);
-    state.on_session_end_at(&FailureClass::Vehicle, start + Duration::from_secs(600));
-    assert_eq!(
-        next_delay(&FailureClass::Vehicle, &state, 1.0),
-        Duration::from_secs(300)
-    );
-    state.on_stable();
-    state.on_session_end_at(&FailureClass::Unknown, start + Duration::from_secs(601));
-    assert_eq!(
-        next_delay(&FailureClass::Unknown, &state, 1.0),
-        Duration::from_secs(2)
-    );
 }

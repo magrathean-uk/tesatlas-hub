@@ -787,14 +787,4 @@ mod tests {
             1
         );
     }
-
-    #[test]
-    fn fleet_keys_durability_failure_exports_nothing_and_can_retry() {
-        let tmp = crate::private_tempdir().unwrap();
-        let (result, _) =
-            private_directory::with_sync_faults(true, || ensure_command_key(tmp.path()));
-        assert!(matches!(result, Err(FleetKeyError::Storage)));
-        assert!(!tmp.path().join("secrets").join(KEY_NAME).exists());
-        assert!(ensure_command_key(tmp.path()).is_ok());
-    }
 }

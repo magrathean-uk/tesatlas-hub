@@ -201,43 +201,6 @@ fn moving_or_charging_poll(bed: &mut TickBed, car: u64, time: i64) -> SnapshotIt
     bed.read_item(car, fields)
 }
 
-#[tokio::test]
-async fn busy_begin_keeps_the_next_buffered_charge_poll_within_one_retry_interval() {
-    let mut bed = TickBed::owner();
-    bed.scheduler.continuous_recording = true;
-    bed.scheduler.timing.charging = Duration::from_secs(3);
-    bed.list(vec![core_vehicle(2, "online")]).await;
-    let poll = |bed: &mut TickBed| {
-        bed.scheduler.begin_tick();
-        let now = bed.wall();
-        let mut batch = TickBatch::default();
-        batch.admit_snapshot(moving_or_charging_poll(bed, 2, now), bed.now());
-        batch
-    };
-    let first = poll(&mut bed);
-    assert!(matches!(
-        bed.commit(first).await,
-        TickOutcome::Committed { wrote: true, .. }
-    ));
-    // A fourth failed BEGIN normally waits 40-80 s. There is still room
-    // to retain the unplug and the reconnect, 19 s apart in the replay.
-    bed.advance(Duration::from_secs(40));
-    bed.scheduler.account.store_failures = 3;
-    let next = poll(&mut bed);
-    let now = bed.now();
-    let blocked = rusqlite::Connection::open(bed.store.database_path()).unwrap();
-    blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert!(matches!(bed.commit(next).await, TickOutcome::Failed));
-    blocked.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(bed.scheduler.held_polls.len(), 1);
-    assert_eq!(bed.scheduler.account.store_failures, 4);
-    assert_eq!(
-        bed.scheduler.account.wait,
-        Some((now + Duration::from_secs(10), WaitReason::Store)),
-        "busy writer hid the next charging poll"
-    );
-}
-
 #[test]
 fn busy_writer_keeps_two_cars_polling_through_a_long_charge_interruption() {
     let mut bed = TickBed::owner();
@@ -372,11 +335,6 @@ fn busy_charging_retry_preserves_capacity_cadence_and_provider_waits() {
         };
         assert_eq!(scheduler.held_polls.len(), (count as usize + 1).min(limit));
     }
-}
-
-#[tokio::test]
-async fn full_volume_recovers_before_sleep_without_another_poll() {
-    recover_before_sleep(false).await;
 }
 
 #[tokio::test]

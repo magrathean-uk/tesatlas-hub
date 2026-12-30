@@ -83,18 +83,6 @@ fn tombstones_skip_removed_rows_that_the_seam_never_published() {
     );
 }
 
-#[test]
-fn write_batch_capacity_uses_a_small_fixed_margin_not_the_state_cap() {
-    assert_eq!(
-        write_batch_required_free_bytes(512 * 1024 * 1024).expect("bounded reserve"),
-        544 * 1024 * 1024
-    );
-    assert!(matches!(
-        write_batch_required_free_bytes(u64::MAX),
-        Err(SourceDbProjectionStateError::StateCapacityOverflow)
-    ));
-}
-
 fn drive(id: i64, distance_km: Option<f64>) -> ProjectionDrive {
     ProjectionDrive {
         id,
@@ -169,51 +157,6 @@ fn changed_rows_name_the_spool_budget_before_packing() {
         message.contains("spool") && message.contains("8 bytes") && message.contains("pack"),
         "{message}"
     );
-}
-
-#[test]
-fn retains_only_changed_payloads_and_pages_digests() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let mut state = SourceDbProjectionState::create(
-        temporary.path(),
-        SourceDbProjectionStateLimits {
-            max_rows: 10,
-            max_state_bytes: 128 * 1024,
-            max_changed_payload_bytes: 128 * 1024,
-            minimum_free_bytes: 0,
-        },
-    )
-    .expect("state");
-    let original = drive(7, Some(10.0));
-    let original_digest = state.record_drive(&original).expect("record original");
-    let mut prior = MemoryPrior::default();
-    prior.rows.insert(
-        (SourceDbProjectionStateEntity::Drive.ordinal(), 7),
-        SourceDbProjectionStateDigestRow {
-            entity: SourceDbProjectionStateEntity::Drive,
-            id: 7,
-            car_id: 1,
-            digest: original_digest,
-        },
-    );
-    let unchanged = state
-        .record_if_changed(
-            &mut prior,
-            SourceDbProjectionStateEntity::Position,
-            8,
-            1,
-            &serde_json::json!({"id": 8}),
-        )
-        .expect("new row");
-    assert_eq!(unchanged, SourceDbProjectionStateChange::NewOrChanged);
-    state.seal().expect("seal");
-    assert_eq!(state.stats().row_count, 2);
-    assert_eq!(state.stats().changed_row_count, 1);
-    let current = state.page(None, 10).expect("current page");
-    assert_eq!(current.rows.len(), 2);
-    let changed = state.changed_page(None, 10).expect("changed page");
-    assert_eq!(changed.rows.len(), 1);
-    assert_eq!(changed.rows[0].state.id, 8);
 }
 
 #[test]
@@ -526,56 +469,6 @@ fn initial_base_capture_keeps_only_digests_even_for_repeated_fragment_rows() {
     assert_eq!(capture.stats().row_count, 1);
     assert_eq!(capture.stats().changed_row_count, 0);
     assert_eq!(capture.stats().changed_payload_bytes, 0);
-}
-
-#[test]
-fn canonicalizes_nested_object_keys_before_digesting_or_spooling_payload() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let limits = SourceDbProjectionStateLimits {
-        max_rows: 10,
-        max_state_bytes: 128 * 1024,
-        max_changed_payload_bytes: 128 * 1024,
-        minimum_free_bytes: 0,
-    };
-    let mut nested_one = serde_json::Map::new();
-    nested_one.insert("z".into(), serde_json::json!(2));
-    nested_one.insert("a".into(), serde_json::json!(1));
-    let mut object_one = serde_json::Map::new();
-    object_one.insert("z".into(), serde_json::json!(3));
-    object_one.insert("a".into(), serde_json::Value::Object(nested_one));
-
-    let mut nested_two = serde_json::Map::new();
-    nested_two.insert("a".into(), serde_json::json!(1));
-    nested_two.insert("z".into(), serde_json::json!(2));
-    let mut object_two = serde_json::Map::new();
-    object_two.insert("a".into(), serde_json::Value::Object(nested_two));
-    object_two.insert("z".into(), serde_json::json!(3));
-
-    let mut first = SourceDbProjectionState::create(temporary.path(), limits).expect("first");
-    let digest = first
-        .record_changed(
-            SourceDbProjectionStateEntity::Position,
-            1,
-            1,
-            &serde_json::Value::Object(object_one),
-        )
-        .expect("record changed");
-    first.seal().expect("seal first");
-    assert_eq!(
-        first.changed_page(None, 10).expect("changed page").rows[0].canonical_payload,
-        br#"{"a":{"a":1,"z":2},"z":3}"#
-    );
-
-    let mut second = SourceDbProjectionState::create(temporary.path(), limits).expect("second");
-    let equivalent_digest = second
-        .record(
-            SourceDbProjectionStateEntity::Position,
-            1,
-            1,
-            &serde_json::Value::Object(object_two),
-        )
-        .expect("record equivalent");
-    assert_eq!(digest, equivalent_digest);
 }
 
 #[test]

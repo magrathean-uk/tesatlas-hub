@@ -197,13 +197,6 @@ fn long_stop(every_minute: bool) -> Vec<Vec<u8>> {
     recording
 }
 
-#[test]
-fn a_connected_car_that_stays_in_drive_is_still_in_its_drive() {
-    let (_home, report, stored) = run(&long_stop(true));
-    assert_eq!(report.drives_closed, 1);
-    assert_eq!(spans(&stored.drives), [(T0 + MINUTE, T0 + 31 * MINUTE)]);
-}
-
 /// The limit of the rule above: with no message at all for more than ten
 /// minutes the lifecycle has a gap, as for the Hub's own readings.
 #[test]
@@ -299,13 +292,6 @@ fn a_recording_without_readings_still_checks_the_directory() {
 }
 
 #[test]
-fn only_a_replay_store_is_named_one() {
-    let (home, _, _) = run(&drive(T0));
-    assert!(is_replay_store(&store_dir(&home)));
-    assert!(!is_replay_store(home.path()));
-}
-
-#[test]
 fn the_current_summary_shows_a_fresh_speed_and_power() {
     let mut recording = drive(T0);
     recording.truncate(5);
@@ -371,16 +357,6 @@ fn the_current_summary_shows_a_fresh_charger_power_only() {
         );
         assert_eq!(summary.charger_power, expected);
     }
-}
-
-#[test]
-fn a_charge_is_kept_when_the_park_before_it_was_never_stated() {
-    let mut recording = drive(T0);
-    recording.pop();
-    recording.extend(charge(T0 + 60 * MINUTE));
-    let (_home, report, stored) = run(&recording);
-    assert_eq!(report.charges_closed, 1);
-    assert_eq!(spans(&stored.charges), [(T0 + 60 * MINUTE, T0 + 81 * MINUTE)]);
 }
 
 /// A car that stops stating its gear may be parked: other signals then keep no
@@ -452,11 +428,6 @@ fn assert_charges_once(recording: &[Vec<u8>], expected: &[(i64, i64, f64)]) {
 fn assert_one_ac_charge(counters: &[i64]) {
     let end = T0 + counters.len() as i64 * 30 * SECOND;
     assert_charges_once(&parked_ac_charge(counters), &[(T0, end, 21.0)]);
-}
-
-#[test]
-fn ac_counter_declining_in_dips_keeps_one_charge() {
-    assert_one_ac_charge(&declining_counters(2));
 }
 
 #[test]

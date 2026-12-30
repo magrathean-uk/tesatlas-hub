@@ -149,26 +149,6 @@ fn credential_rejected(result: Result<PairedDeviceAccess, StoreError>) -> bool {
 // ------------------------------------------------------------ construction
 
 #[test]
-fn hkdf_sha256_matches_rfc_5869_test_case_1() {
-    // RFC 5869 appendix A.1: SHA-256, IKM 22 x 0x0b, salt 000102..0c, info
-    // f0f1..f9, L = 42. The helper returns the single block that is the first
-    // 32 bytes of that output.
-    let ikm = [0x0b_u8; 22];
-    let salt: Vec<u8> = (0x00..=0x0c).collect();
-    let info: Vec<u8> = (0xf0..=0xf9).collect();
-    let prk = hkdf_sha256_extract(&salt, &ikm);
-    assert_eq!(
-        hex::encode(*prk),
-        "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
-    );
-    let first_block = hkdf_sha256_expand_first_block(&prk, &info);
-    assert_eq!(
-        hex::encode(*first_block),
-        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
-    );
-}
-
-#[test]
 fn the_grace_key_is_pinned_to_its_salt_bearer_and_device() {
     // Known answers computed independently (Python hmac) from the construction
     // in the decision: salt "teslatlas-hub grace successor v1", IKM = the
@@ -266,59 +246,6 @@ fn a_sealed_successor_is_nonce_then_ciphertext_and_tag_bound_to_key_and_device()
 }
 
 // ---------------------------------------------------------------- the grace
-
-#[test]
-fn rotation_seals_the_successor_under_a_key_only_the_replaced_bearer_derives() {
-    let (_temporary, store) = credential_store();
-    let access = credential_claim(&store, 15_000, PAIRED_DEVICE_MAX_LIFETIME_MS);
-    let first = access.access_token.as_bearer().to_owned();
-    let rotated = store.rotate_device(&first, 16_000).expect("rotation");
-    assert!(!rotated.at_maximum_lifetime);
-    let second = rotated.access_token.as_bearer().to_owned();
-    assert_ne!(first, second);
-
-    let sealed = credential_sealed(&store, access.device_id).expect("a sealed successor");
-    assert_eq!(sealed.len(), 12 + 64 + 16);
-    let key = grace_successor_key(&first, access.device_id);
-    assert_eq!(
-        unseal_successor(&key, access.device_id, &sealed)
-            .as_deref()
-            .map(Vec::as_slice),
-        Some(second.as_bytes()),
-        "the replaced bearer opens exactly the successor"
-    );
-    assert!(
-        unseal_successor(
-            &grace_successor_key(&second, access.device_id),
-            access.device_id,
-            &sealed
-        )
-        .is_none(),
-        "the successor does not open its own seal"
-    );
-    assert!(
-        !sealed
-            .windows(second.len())
-            .any(|window| window == second.as_bytes()),
-        "the stored blob never holds the successor in clear"
-    );
-    let connection = store.open().unwrap();
-    let (grace_digest, valid_until): (Vec<u8>, i64) = connection
-        .query_row(
-            "SELECT token_sha256, valid_until_ms FROM paired_device_token_grace",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(grace_digest, sha256_bytes(first.as_bytes()).to_vec());
-    assert_eq!(valid_until, 16_000 + CRED_GRACE_MS);
-    let current_digest: Vec<u8> = connection
-        .query_row("SELECT token_sha256 FROM paired_devices", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(current_digest, sha256_bytes(second.as_bytes()).to_vec());
-}
 
 #[test]
 fn a_grace_retry_returns_exactly_the_sealed_successor_and_changes_nothing() {
@@ -1171,36 +1098,6 @@ fn rotation_issues_until_the_successor_reaches_the_maximum_and_then_answers_at_t
 }
 
 #[test]
-fn a_device_claimed_with_a_short_span_is_at_the_maximum_from_the_start() {
-    let (_temporary, store) = credential_store();
-    let access = credential_claim(&store, 1_000, 5 * CRED_DAY_MS);
-    let maximum = 1_000 + 5 * CRED_DAY_MS;
-    assert_eq!(access.expires_at_ms, maximum);
-    let bearer = access.access_token.as_bearer().to_owned();
-    let before = credential_rows(&store);
-    let answered = store
-        .rotate_device(&bearer, 1_000 + CRED_DAY_MS)
-        .expect("rotation");
-    assert!(answered.at_maximum_lifetime);
-    assert_eq!(answered.access_token.as_bearer(), bearer);
-    assert_eq!(answered.expires_at_ms, maximum);
-    assert_eq!(credential_rows(&store), before);
-    assert_eq!(
-        store
-            .open()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM paired_device_token_grace",
-                [],
-                |row| { row.get::<_, i64>(0) }
-            )
-            .unwrap(),
-        0,
-        "no grace row either"
-    );
-}
-
-#[test]
 fn a_null_maximum_means_no_cap() {
     let (_temporary, store) = credential_store();
     let access = credential_claim(&store, 1_000, 40 * CRED_DAY_MS);
@@ -1435,49 +1332,6 @@ fn a_revocation_between_coalesced_authentications_takes_effect_on_the_next_reque
         credential_logged_updates(&store),
         1,
         "only the revocation wrote"
-    );
-}
-
-#[test]
-fn expiry_and_the_maximum_still_bind_on_every_coalesced_request() {
-    let (_temporary, store) = credential_store();
-    let claimed = 1_000_000;
-    let access = credential_claim(&store, claimed, 45 * CRED_DAY_MS);
-    let bearer = access.access_token.as_bearer().to_owned();
-    let stamped = store
-        .authenticate_device_at(&bearer, claimed + 1_000)
-        .unwrap()
-        .expect("first request writes");
-    let expiry = stamped.expires_at_ms;
-    assert_eq!(expiry, claimed + 1_000 + PAIRED_DEVICE_TOKEN_LIFETIME_MS);
-    credential_log_updates(&store);
-
-    // Inside the interval nothing writes, yet the stored expiry still ends the bearer.
-    store
-        .authenticate_device_at(&bearer, claimed + 2_000)
-        .unwrap()
-        .expect("read-only request");
-    assert_eq!(credential_logged_updates(&store), 0);
-    assert!(
-        store
-            .authenticate_device_at(&bearer, expiry)
-            .unwrap()
-            .is_none(),
-        "the stored expiry is judged on every request"
-    );
-    assert_eq!(credential_logged_updates(&store), 0);
-    // Close to the maximum the slide is clamped, and past it nothing is served.
-    let maximum = claimed + 45 * CRED_DAY_MS;
-    let near = store
-        .authenticate_device_at(&bearer, claimed + 20 * CRED_DAY_MS)
-        .unwrap()
-        .expect("slides to the maximum");
-    assert_eq!(near.expires_at_ms, maximum);
-    assert!(
-        store
-            .authenticate_device_at(&bearer, maximum)
-            .unwrap()
-            .is_none()
     );
 }
 

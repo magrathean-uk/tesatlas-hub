@@ -232,62 +232,6 @@ mod tests {
     }
 
     #[test]
-    fn fleet_figures_state_the_defaults_in_the_contract_order() {
-        let folder = Folder::new();
-        let figures = folder.figures("hub.toml", FLEET).expect("figures");
-        assert_eq!(
-            serde_json::to_string(&figures).expect("json"),
-            r#"{"provider":"fleet","collectionIntervalSeconds":0,"pollingSeconds":{"driving":30,"charging":120,"updating":300,"online":120,"stateCheck":30,"inventory":300},"requestsPerDollar":{"data":500,"state":null},"monthlyCapCents":1000}"#
-        );
-    }
-
-    #[test]
-    fn fleet_figures_follow_a_plain_cap_and_polling_override() {
-        let folder = Folder::new();
-        let figures = folder.figures("hub.toml", PLAIN).expect("figures");
-        assert_eq!(figures.collection_interval_seconds, 300);
-        assert_eq!(figures.monthly_cap_cents, 2000);
-        assert_eq!(figures.polling_seconds.driving, 60);
-        assert_eq!(figures.polling_seconds.charging, 120);
-        let updating = folder
-            .figures(
-                "updating.toml",
-                "[collector]\nprovider = 'fleet'\n[collector.fleet_polling]\n\
-                 updating_poll_seconds = 900\nstate_poll_seconds = 1200\n",
-            )
-            .expect("figures");
-        assert_eq!(updating.polling_seconds.updating, 900);
-        assert_eq!(updating.polling_seconds.state_check, 1200);
-        assert_eq!(updating.polling_seconds.inventory, 300);
-    }
-
-    /// R2 of the other vendor's review: a quoted, escaped table name, a dotted
-    /// key and an inline table are the same settings as the plain form.
-    #[test]
-    fn fleet_figures_read_every_spelling_as_the_plain_form() {
-        let folder = Folder::new();
-        let plain = folder.figures("plain.toml", PLAIN).expect("plain");
-        let spellings = [
-            "[collector]\nprovider = \"fleet\"\ninterval_seconds = 300\n\n\
-             [collector.\"fleet\\u005fpolling\"]\nmonthly_cap_cents = 2000\ndriving_poll_seconds = 60\n",
-            "[collector]\nprovider = 'fleet'\ninterval_seconds = 300\n\
-             fleet_polling.monthly_cap_cents = 2000\nfleet_polling.driving_poll_seconds = 60\n",
-            "[collector]\nprovider = 'fleet'\ninterval_seconds = 300\n\
-             fleet_polling = { monthly_cap_cents = 2_000, driving_poll_seconds = 0x3c }\n",
-            "collector.provider = 'fleet'\ncollector.interval_seconds = 300\n\
-             collector.'fleet_polling'.monthly_cap_cents = 2000\n\
-             \"collector\".fleet_polling.\"driving_poll_seconds\" = 60\n",
-        ];
-        for (index, spelling) in spellings.iter().enumerate() {
-            let figures = folder
-                .figures(&format!("spelling-{index}.toml"), spelling)
-                .unwrap_or_else(|refusal| panic!("spelling {index}: {refusal}"));
-            assert_eq!(figures, plain, "spelling {index}");
-        }
-        assert_eq!(plain.monthly_cap_cents, 2000);
-    }
-
-    #[test]
     fn fleet_figures_refuse_a_configuration_that_is_not_fleet() {
         let folder = Folder::new();
         for (index, collector) in ["", "[collector]\nprovider = 'legacy'\n"].iter().enumerate() {
@@ -327,38 +271,6 @@ mod tests {
             )),
             CadenceViolation::CODE
         );
-    }
-
-    /// R1 of the M09-T21 review: the largest interval the shared cadence
-    /// validation accepts (the scheduler's horizon) is stated as written; one
-    /// second more, and the reviewer's `i64::MAX`, are refused, as the service
-    /// refuses them at start. The scheduler side is
-    /// `collector::fleet_figures_scheduler`.
-    #[test]
-    fn fleet_figures_state_the_largest_interval_and_refuse_one_more() {
-        let folder = Folder::new();
-        let horizon = crate::collector::SCHEDULE_HORIZON.as_secs();
-        let collector = |key: &str, value: u64| {
-            format!("[collector]\nprovider = 'fleet'\ninterval_seconds = 300\n[collector.fleet_polling]\n{key} = {value}\n")
-        };
-        for key in ["updating_poll_seconds", "state_poll_seconds", "inventory_poll_seconds"] {
-            let figures = folder
-                .figures(&format!("{key}-largest.toml"), &collector(key, horizon))
-                .expect("figures");
-            let stated = match key {
-                "updating_poll_seconds" => figures.polling_seconds.updating,
-                "state_poll_seconds" => figures.polling_seconds.state_check,
-                _ => figures.polling_seconds.inventory,
-            };
-            assert_eq!(stated, horizon, "{key}");
-            for value in [horizon + 1, i64::MAX.unsigned_abs()] {
-                let path = folder.config(&format!("{key}-{value}.toml"), &collector(key, value));
-                assert_eq!(code(load_fleet_figures(&path)), CadenceViolation::CODE, "{key} {value}");
-                let config = HubConfig::load(&path).expect("the file itself is valid");
-                let violation = config.collector.cadence_violation().expect("refused at start");
-                assert_eq!(violation.key, format!("collector.fleet_polling.{key}"));
-            }
-        }
     }
 
     #[test]

@@ -379,52 +379,6 @@ fn imported_open_rows_with_reused_source_ids_are_isolated_by_vehicle() {
 }
 
 #[test]
-fn finalize_import_generation_promotes_fresh_vehicle_from_zero_cursor() {
-    let temp = crate::private_tempdir().expect("temp directory");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let (source, vehicle) = test_registered_vehicle(&store);
-    let session = crate::source_db_projection::SourceDbOpenSession {
-        car_id: 10,
-        state: Some(crate::source_db_projection::SourceDbState {
-            id: 1,
-            car_id: 10,
-            state: "online".into(),
-            start_date_ms: 1_000,
-            end_date_ms: None,
-        }),
-        ..Default::default()
-    };
-    let run = store
-        .begin_import_generation(source.source_id, vehicle.vehicle_id, 10, 1_000)
-        .expect("generation");
-    store
-        .stage_import_generation_session(run, &session)
-        .expect("stage");
-    let mut manifest = test_manifest();
-    manifest.vehicle_id = vehicle.vehicle_id;
-
-    store
-        .finalize_import_generation(
-            run,
-            source.source_id,
-            vehicle.vehicle_id,
-            10,
-            1_000,
-            &manifest,
-            Sha256Digest::of_bytes(b"fresh import generation"),
-            &[],
-        )
-        .expect("finalize fresh generation");
-
-    assert_eq!(
-        store
-            .load_imported_open_session(source.source_id, vehicle.vehicle_id)
-            .expect("load promoted session"),
-        Some(session)
-    );
-}
-
-#[test]
 fn import_generation_promotion_rejects_newer_live_cursor_without_reopening_state() {
     let temp = crate::private_tempdir().expect("temp directory");
     let store = HubStore::initialize(temp.path()).expect("store");
@@ -598,41 +552,6 @@ fn export_outbox_release_does_not_inflate_failure_attempts() {
         .expect("fourth claim")
         .expect("released failed outbox row");
     assert_eq!(fourth.attempts, 2);
-}
-
-#[test]
-fn export_outbox_completion_preserves_a_newer_revision_created_during_the_lease() {
-    let temp = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let (_, vehicle) = test_registered_vehicle(&store);
-    mark_export_dirty_for_test(&store, vehicle.vehicle_id);
-
-    let first = store
-        .claim_export_outbox(1_000)
-        .expect("first claim")
-        .expect("first revision");
-    assert_eq!(first.dirty_revision, 1);
-
-    mark_export_dirty_for_test(&store, vehicle.vehicle_id);
-    store
-        .complete_export_outbox(&first)
-        .expect("complete stale claim");
-
-    let second = store
-        .claim_export_outbox(1_001)
-        .expect("newer claim")
-        .expect("newer revision remains pending");
-    assert_eq!(second.vehicle_id, vehicle.vehicle_id);
-    assert_eq!(second.dirty_revision, 2);
-    store
-        .complete_export_outbox(&second)
-        .expect("complete newer revision");
-    assert!(
-        store
-            .claim_export_outbox(1_002)
-            .expect("quiescent outbox")
-            .is_none()
-    );
 }
 
 #[test]

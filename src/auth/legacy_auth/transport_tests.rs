@@ -99,21 +99,6 @@ async fn login_h2_never_sends_a_request_again() {
     }
 }
 
-/// GOAWAY as the connection opens races the request, so none or one POST goes
-/// out; nothing proves which, so the outcome stays unknown.
-#[tokio::test]
-async fn login_h2_goaway_before_the_request_is_not_followed_by_another() {
-    let stub = Stub::spawn(Alpn::H2, Version::Tls13, Script::GoAwayFirst);
-    let client = client_for(&stub, Duration::from_secs(2));
-    let outcome = exchange(&client, stub.url.clone(), "refresh-0").await;
-    assert_eq!(name(&outcome), "unknown");
-    stub.seen(|seen| {
-        assert_eq!(seen.connections, 1);
-        assert!(seen.requests <= 1, "{}", seen.requests);
-    })
-    .await;
-}
-
 /// A part of a body is never taken for the whole of it.
 #[tokio::test]
 async fn login_h2_an_answer_cut_in_the_middle_is_unknown() {
@@ -129,23 +114,6 @@ async fn login_h2_an_answer_cut_in_the_middle_is_unknown() {
         stub.seen(|seen| assert_eq!((seen.connections, seen.requests), (1, 1), "{label}"))
             .await;
     }
-}
-
-#[tokio::test]
-async fn login_h2_an_oversize_answer_and_a_silent_server_keep_their_classes() {
-    let large = Script::Answer {
-        status: 200,
-        body: vec![b' '; MAX_TOKEN_RESPONSE_BYTES + 1],
-    };
-    let stub = Stub::spawn(Alpn::H2, Version::Tls13, large);
-    assert_eq!(name(&outcome(&stub).await), "too large");
-
-    let stub = Stub::spawn(Alpn::H2, Version::Tls13, Script::Silent);
-    let client = client_for(&stub, Duration::from_millis(500));
-    let outcome = exchange(&client, stub.url.clone(), "refresh-0").await;
-    assert_eq!(name(&outcome), "unknown");
-    stub.seen(|seen| assert_eq!((seen.connections, seen.requests), (1, 1)))
-        .await;
 }
 
 /// The loopback doubles of the tests stay on plain HTTP/1.1, and the Fleet

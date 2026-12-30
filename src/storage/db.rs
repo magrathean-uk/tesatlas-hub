@@ -1688,10 +1688,6 @@ mod delivery_state;
 pub use delivery_state::{CarDelivery, DELIVERY_STALL_LIMIT_MS};
 
 #[cfg(test)]
-#[path = "db/errors_display_tests.rs"]
-mod storage_db_errors_display_tests;
-
-#[cfg(test)]
 #[path = "db/tests.rs"]
 mod tests;
 

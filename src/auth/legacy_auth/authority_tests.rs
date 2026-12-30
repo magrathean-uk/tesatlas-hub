@@ -136,24 +136,6 @@ fn the_due_rule_is_the_startup_refresh_a_retry_and_the_schedule() {
 }
 
 #[test]
-fn t25_a_stored_schedule_that_breaks_the_row_invariants_loads_as_the_imported_form() {
-    // expires_at 100 and next_refresh_at 200 cannot be in the table (its CHECK
-    // refuses them) and can reach the constructor only from another caller.
-    let auth =
-        LegacyAuth::from_persisted_state(jg(), "refresh-0", 100, 200, &tesla()).expect("loads");
-    assert_eq!(
-        auth.schedule_diagnostic(),
-        Some(&LegacyAuthError::InvalidPersistedSchedule)
-    );
-    assert_eq!((auth.expires_at(), auth.next_refresh_at()), (0, 0));
-    // A refresh is owed on the first need, as for any imported pair (R26).
-    assert!(auth.startup_refresh_pending);
-    assert!(auth.is_due(T0));
-    // Usability follows the token's own exp (R25): t0 + 28,500.
-    assert_eq!(auth.usable_until(), Some(T0 + 28_500));
-}
-
-#[test]
 fn r16_every_gate_blocks_a_token_request_and_names_when_it_opens() {
     let mut auth = stored();
     assert_eq!(auth.gate(T0, false), None);

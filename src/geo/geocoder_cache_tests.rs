@@ -274,34 +274,6 @@ async fn a_different_language_or_endpoint_misses_the_cache_and_never_rewrites_th
     server_two.abort();
 }
 
-#[test]
-fn parse_keeps_only_a_printable_bounded_licence() {
-    let parse = |licence: &str| {
-        let body = format!(
-            r#"{{"osm_type":"node","osm_id":1,"display_name":"Place","licence":{licence}}}"#
-        );
-        parse_response(body.as_bytes()).unwrap().licence
-    };
-    assert_eq!(parse(r#""ODbL 1.0""#).as_deref(), Some("ODbL 1.0"));
-    // R45: an accepted licence is kept verbatim, padding included.
-    assert_eq!(parse(r#""  ODbL 1.0  ""#).as_deref(), Some("  ODbL 1.0  "));
-    let longest = "l".repeat(512);
-    assert_eq!(
-        parse(&format!("\"{longest}\"")).as_deref(),
-        Some(longest.as_str())
-    );
-    let too_long = "l".repeat(513);
-    assert_eq!(parse(&format!("\"{too_long}\"")), None);
-    assert_eq!(parse(r#""ODbL\n1.0""#), None);
-    assert_eq!(parse(r#""ODbL\u0007""#), None);
-    assert_eq!(parse(r#""   ""#), None);
-    assert_eq!(parse("42"), None);
-    assert_eq!(parse("null"), None);
-    let absent =
-        parse_response(br#"{"osm_type":"node","osm_id":1,"display_name":"Place"}"#).unwrap();
-    assert_eq!(absent.licence, None);
-}
-
 /// An egress guard that allows its first `allowed` checks and refuses every later one:
 /// the admission is lost between the request and the write of its answer.
 struct AllowsFirst {

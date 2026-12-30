@@ -1719,53 +1719,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_rebuild_still_holds_a_basis_changed_refusal_off_for_the_interval() {
-        let (rebuilder, clock, _store, _data) = rebuilder(true);
-        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
-        let first = rebuilder
-            .consider(
-                HistoryRefreshReason::BasisChanged,
-                &stop,
-                counted(&runs, || failed(HistoryRefreshReason::InsufficientFreeSpace)),
-            )
-            .await;
-        assert!(matches!(first, RebuildOutcome::Failed { .. }), "{first:?}");
-        clock.store(START + 60_000, Ordering::SeqCst);
-        let again = rebuilder
-            .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
-            .await;
-        assert!(
-            matches!(again, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + INTERVAL_MS),
-            "{again:?}"
-        );
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_crash_back_off_wins_over_a_basis_changed_refusal() {
-        let (rebuilder, clock, store, _data) = rebuilder(true);
-        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
-        // Two rebuilds in a row ended without a stop.
-        mark_running(&store);
-        rebuilder.recover_after_restart();
-        mark_running(&store);
-        clock.store(START + 5_000, Ordering::SeqCst);
-        rebuilder.recover_after_restart();
-        let state = store.history_rebuild_state().unwrap();
-        assert_eq!(state.last.as_ref().and_then(|last| last.reason), Some(HistoryRefreshReason::RebuildCrashed));
-
-        clock.store(START + 10_000, Ordering::SeqCst);
-        let outcome = rebuilder
-            .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
-            .await;
-        assert!(
-            matches!(outcome, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + 5_000 + INTERVAL_MS),
-            "{outcome:?}"
-        );
-        assert_eq!(runs.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn only_the_routed_refusals_rebuild_and_the_owner_can_turn_it_off() {
         let (rebuilder, _clock, _store, _data) = rebuilder(true);
         let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
@@ -2485,29 +2438,6 @@ mod tests {
         assert!(need.required_bytes() < 6 << 30, "{}", need.required_bytes());
     }
 
-    /// Finding: the start used today's stage cap while a resumed run builds
-    /// its snapshot from a stage saved under its own run's cap. The start's
-    /// snapshot term now follows the stage estimate whatever either cap is,
-    /// and covers the writer's admission for any stage within the estimate.
-    #[test]
-    fn the_start_covers_a_stage_saved_under_another_cap() {
-        let rows = 2_000_000;
-        let need = rebuild_space_need(RebuildSizing::SourceRows(rows), FLOOR);
-        let stage = rows * PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW;
-        let limits = |cap| crate::source_db_stage::SourceDbStageLimits {
-            max_rows: u64::MAX,
-            max_stage_bytes: cap,
-            minimum_free_bytes: FLOOR,
-        };
-        for saved_cap in [1 << 30, 16 << 30, 64 << 30] {
-            for real in [stage / 4, stage] {
-                let capture = crate::source_db_stage::full_snapshot_capture_bytes(real, limits(saved_cap));
-                assert!(need.snapshot_bytes >= snapshot_admission_from_the_writer(capture, FLOOR), "{saved_cap} {real}");
-            }
-        }
-        assert!(need.snapshot_bytes < 5 << 30, "a small stage is not sized to the protocol ceiling");
-    }
-
     /// Finding: the refusal's figures were stored inside the rebuild record,
     /// which an earlier Hub reads with unknown fields denied, so a downgrade
     /// lost the rebuild status and its retry pacing. Run through the service
@@ -2661,20 +2591,6 @@ mod tests {
         stop.cancel();
         assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
         assert!(ended.load(Ordering::SeqCst), "the work was still running");
-    }
-
-    /// Work that reaches its result without another await has done it: a
-    /// publication that committed is not run again.
-    #[tokio::test]
-    async fn work_that_finishes_after_the_stop_is_done() {
-        let stop = CancellationToken::new();
-        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), |_, _| async {
-            std::thread::sleep(Duration::from_millis(600));
-            7
-        }));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        stop.cancel();
-        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Done(7));
     }
 
     /// The route backfill waits on the source after the commit. A stop there

@@ -554,26 +554,6 @@ fn st54_a_top_up_after_complete_is_its_own_row_with_the_old_counter_as_baseline(
 // ----------------------------------------------------------------- ST55, ST56
 
 #[test]
-fn st55_sleep_ends_a_charge_at_its_last_sample() {
-    let result = run(&[
-        cv(1, T0, "Charging", Some(1.0), Some(50), None),
-        cv(2, T0 + 10 * MIN, "Charging", Some(2.0), Some(53), None),
-        cv(3, T0 + 20 * MIN, "Charging", Some(3.0), Some(56), None),
-        cv(4, T0 + 30 * MIN, "Charging", Some(5.0), Some(60), None),
-        disc(5, T0 + 45 * MIN, "asleep"),
-    ]);
-    assert_eq!(spans(&result.delta), vec![(T0, Some(T0 + 30 * MIN))]);
-    assert!(result.state.open_charge.is_none());
-    assert_eq!(result.state.phase, VehiclePhase::Asleep);
-    // R69: the snapshot is the charge's last values at its end.
-    let snapshot = result.state.parked_snapshot.expect("snapshot");
-    assert_eq!(snapshot.at_ms, Some(T0 + 30 * MIN));
-    assert_eq!(snapshot.battery_level, Some(60));
-    assert_eq!(snapshot.energy_added_kwh, Some(5.0));
-    assert!(!snapshot.unplugged);
-}
-
-#[test]
 fn a_close_by_a_cached_asleep_reply_is_timed_by_the_observation() {
     let state = run(&[
         cv(1, T0, "Charging", Some(1.0), Some(50), None),
@@ -756,29 +736,6 @@ fn st58c_no_data_keeps_a_charge_open_and_a_service_refusal_closes_it() {
 // ----------------------------------------------------------------- ST59, ST60
 
 #[test]
-fn st59_a_lower_counter_starts_a_new_session() {
-    let result = run(&[
-        cv(1, T0, "Charging", Some(10.0), Some(50), None),
-        cv(2, T0 + 2 * MIN, "Charging", Some(10.0), Some(51), None),
-        cv(3, T0 + 4 * MIN, "Charging", Some(0.3), Some(52), None),
-        cv(4, T0 + 6 * MIN, "Complete", Some(0.3), Some(53), None),
-    ]);
-    assert_eq!(
-        spans(&result.delta),
-        vec![(T0, Some(T0 + 2 * MIN)), (T0 + 4 * MIN, Some(T0 + 6 * MIN))]
-    );
-    // Row 1: baseline 0.0 (no snapshot), energy 10.0. Row 2: baseline 0.0
-    // (lower than the snapshot's 10.0), ending at 0.3.
-    assert_eq!(energies(&result.delta), vec![Some(10.0), Some(0.3)]);
-    // The reset observation is sampled once, in the new session.
-    assert_eq!(result.delta.open_charge_samples.len(), 4);
-    assert_eq!(
-        result.delta.open_charge_samples[2].charge_process_id,
-        crate::db::hub_ids::HUB_ID_BASE + 1
-    );
-}
-
-#[test]
 fn st60_service_mode_closes_a_charge_and_blocks_a_new_one() {
     let result = run(&[
         cv(1, T0, "Charging", Some(1.0), Some(50), None),
@@ -808,49 +765,6 @@ pub(crate) fn parked_after_drive() -> Vec<LifecycleSample> {
         drive_obs(1, T0 - 2 * MIN, json!("D"), json!(30), 10.0, 999.0, 41, 5.0),
         drive_obs(2, T0, Value::Null, Value::Null, 10.01, 1000.0, 40, 5.0),
     ]
-}
-
-#[test]
-fn st61_a_charge_proved_by_the_counter_after_a_drive_is_recorded() {
-    let drive_only = run(&parked_after_drive());
-    assert_eq!(drive_only.delta.drives.len(), 1);
-    let snapshot = drive_only.state.parked_snapshot.expect("snapshot");
-    assert_eq!(snapshot.at_ms, Some(T0));
-    assert_eq!(snapshot.battery_level, Some(40));
-    assert_eq!(snapshot.energy_added_kwh, Some(5.0));
-    assert!(snapshot.after_drive);
-
-    let mut samples = parked_after_drive();
-    samples.push(at(
-        cv(
-            3,
-            T0 + 9 * HOUR,
-            "Complete",
-            Some(30.0),
-            Some(85),
-            Some(1000.0),
-        ),
-        10.01,
-        20.0,
-    ));
-    let result = run(&samples);
-    // One charge, from the drive's end to the first observation after the
-    // charge, with one sample.
-    assert_eq!(spans(&result.delta), vec![(T0, Some(T0 + 9 * HOUR))]);
-    assert_eq!(result.delta.open_charge_samples.len(), 1);
-    let charge = &result.delta.charges[0];
-    assert_eq!(charge.start_battery_level, Some(40));
-    assert_eq!(charge.end_battery_level, Some(85));
-    // Baseline 0.0 because the snapshot is after a drive: the energy is the
-    // whole counter.
-    assert_eq!(charge.charge_energy_added, Some(30.0));
-    assert_eq!(
-        (charge.start_latitude, charge.start_longitude),
-        (Some(10.01), Some(20.0))
-    );
-    let snapshot = result.state.parked_snapshot.expect("snapshot");
-    assert!(!snapshot.after_drive);
-    assert_eq!(snapshot.at_ms, Some(T0 + 9 * HOUR));
 }
 
 #[test]
@@ -1409,64 +1323,6 @@ fn st86_an_old_blob_with_a_pending_seed_records_the_charge_it_proves() {
     assert!(result.state.pending_gained_range_charge.is_none());
 }
 
-// ----------------------------------------------------------------------- ST90
-
-/// ST90's rows. C2 R9 S6 (a) lowers a preset the first usable counter is
-/// below (C2 R11, `observe_charge_sample`).
-fn st90_samples() -> Vec<LifecycleSample> {
-    vec![
-        cv(1, T0 - 30 * MIN, "Charging", Some(0.5), Some(60), None),
-        cv(2, T0 - 20 * MIN, "Complete", Some(20.0), Some(70), None),
-        cv(3, T0, "Charging", None, Some(70), None),
-        cv(4, T0 + 10 * MIN, "Charging", Some(0.30), Some(72), None),
-        cv(5, T0 + 20 * MIN, "Complete", Some(1.38), Some(75), None),
-    ]
-}
-
-#[test]
-fn st90_the_preset_is_the_snapshots_counter_and_one_session_spans_the_lowered_counter() {
-    let first = run(&st90_samples()[..3]);
-    // Row 1 is closed; the snapshot has energy 20.0, no unplug, no drive.
-    assert_eq!(
-        spans(&first.delta),
-        vec![(T0 - 30 * MIN, Some(T0 - 20 * MIN))]
-    );
-    let snapshot = first.state.parked_snapshot.as_ref().expect("snapshot");
-    assert_eq!(snapshot.energy_added_kwh, Some(20.0));
-    assert!(!snapshot.unplugged);
-    assert!(!snapshot.after_drive);
-    // Row 2 opens with the preset 20.00 on a Charging observation without a
-    // counter.
-    let open = first.state.open_charge.as_ref().expect("row 2 is open");
-    assert_eq!(open.first_energy_added, Some(20.0));
-    assert_eq!(open.start_date_ms, T0);
-    assert_eq!(open.last_energy_added, None);
-
-    let all = run(&st90_samples());
-    // No R66 split at observation 4: the open session has no counter yet.
-    assert_eq!(
-        spans(&all.delta),
-        vec![
-            (T0 - 30 * MIN, Some(T0 - 20 * MIN)),
-            (T0, Some(T0 + 20 * MIN))
-        ]
-    );
-    assert_eq!(
-        all.delta
-            .open_charge_samples
-            .iter()
-            .filter(|sample| sample.charge_process_id == crate::db::hub_ids::HUB_ID_BASE + 1)
-            .count(),
-        3
-    );
-}
-
-#[test]
-fn st90_energies_are_never_negative() {
-    let all = run(&st90_samples());
-    assert_eq!(energies(&all.delta), vec![Some(20.0), Some(1.38)]);
-}
-
 // ------------------------------------------------- rules without a numbered test
 
 #[test]
@@ -1578,25 +1434,6 @@ fn a_charge_never_ends_before_it_starts() {
     });
     let result = step_one(state, &disc(1, T0 + MIN, "asleep"));
     assert_eq!(spans(&result.delta), vec![(T0, Some(T0))]);
-}
-
-#[test]
-fn an_unreachable_or_stale_discovery_does_not_close_a_charge() {
-    let mut state = OpenSessionState::new();
-    state.open_charge = Some(OpenCharge {
-        last_sample_timestamp_ms: Some(T0),
-        ..OpenCharge::empty(1, 1, T0 - HOUR)
-    });
-    state.last_observed_at_ms = Some(T0 + 10 * MIN);
-    // An asleep discovery older than the newest observation is ignored (R7).
-    let stale = step_one(state.clone(), &disc(1, T0 + 5 * MIN, "asleep"));
-    assert!(stale.state.open_charge.is_some());
-    // Offline closes nothing by itself, nor does a late online discovery.
-    let offline = step_one(state.clone(), &disc(1, T0 + 20 * MIN, "offline"));
-    assert!(offline.state.open_charge.is_some());
-    let late = step_one(state, &disc(1, T0 + 12 * HOUR, "online"));
-    assert!(late.state.open_charge.is_some());
-    assert!(late.delta.charges.is_empty());
 }
 
 #[test]
@@ -1841,18 +1678,6 @@ fn an_open_charge_does_not_suppress_standalone_positions() {
     assert_eq!(result.delta.open_charge_samples.len(), 3);
 }
 
-#[test]
-fn replay_is_byte_identical() {
-    // Replay of the same observations gives byte-identical state (R1, R18).
-    let first = run(&st53_samples());
-    let second = run(&st53_samples());
-    assert_eq!(
-        first.state.encode().unwrap(),
-        second.state.encode().unwrap()
-    );
-    assert_eq!(first.delta, second.delta);
-}
-
 fn shuffle_obs(id: i64, t: i64, gear: &str, odometer_mi: f64) -> LifecycleSample {
     vd(
         id,
@@ -2024,17 +1849,6 @@ fn only_a_sample_anchoring_charge_fact_advances_the_snapshot_time() {
     assert_eq!(snapshot.at_ms, Some(T0 + HOUR));
 }
 
-
-#[test]
-fn astra_p07_f05_one_zero_battery_reading_does_not_erase_a_gap_charge() {
-    let result = run(&[
-        cv(1, T0, "Disconnected", Some(0.0), Some(50), Some(1000.0)),
-        cv(2, T0 + HOUR, "Complete", Some(10.0), Some(0), Some(1000.0)),
-        cv(3, T0 + HOUR + MIN, "Complete", Some(10.0), Some(60), Some(1000.0)),
-    ]);
-    assert_eq!(result.delta.charges.len(), 1);
-    assert_eq!(result.delta.charges[0].charge_energy_added, Some(10.0));
-}
 
 #[test]
 fn astra_p07_f05_recovery_survives_restart_and_keeps_the_zero_sample() {

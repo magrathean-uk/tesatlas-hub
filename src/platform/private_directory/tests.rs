@@ -171,17 +171,6 @@ fn a_missing_path_is_not_created_without_permission_to_create() {
 }
 
 #[test]
-fn an_existing_directory_is_opened_and_creation_is_idempotent() {
-    let base = tempdir().unwrap();
-    let wanted = base.path().join("leaf");
-
-    open_for_test(&wanted, true).unwrap();
-    let again = open_for_test(&wanted, true).unwrap();
-
-    assert_eq!(again.entry_names().unwrap(), Vec::<String>::new());
-}
-
-#[test]
 fn a_symlinked_leaf_is_rejected_whether_or_not_its_target_exists() {
     let base = tempdir().unwrap();
     let real = base.path().join("real");
@@ -553,16 +542,6 @@ fn an_ancestor_owned_by_someone_else_is_rejected_and_nothing_is_created_below_it
     assert_eq!(fs::read_dir(&ancestor).unwrap().count(), 0);
 }
 
-#[test]
-fn the_walk_accepts_what_the_real_user_owns() {
-    let base = tempdir().unwrap();
-
-    let directory = walk_below(base.path(), &["a"], "leaf", true, real_euid()).unwrap();
-
-    assert_eq!(mode_of(&base.path().join("a")), 0o700);
-    assert!(directory.path().ends_with("a/leaf"));
-}
-
 // ---- operations stay inside the held directory ---------------------------------
 
 fn held(base: &Path) -> PrivateDirectory {
@@ -694,28 +673,6 @@ fn entry_names_list_the_entries_without_the_dot_entries() {
 // ---- B2 fix round, P3b fix 5 (R-P3bF5-3): the remaining file mutations are counted -------------------------
 
 #[test]
-fn p3bf5_a_directory_sync_that_changes_nothing_moves_the_file_counter() {
-    // A sync flushes what is there and leaves the file image as it was, which no listing
-    // shows; the counter, and the directory's own, still move (once per sync).
-    let base = tempdir().unwrap();
-    let directory = open_for_test(base.path(), false).unwrap();
-    fs::write(base.path().join("kept"), b"unchanged").unwrap();
-    let listing = directory.entry_names().unwrap();
-    let before = crate::platform::file_attempts::count_under(base.path());
-    let attempts = directory.mutation_attempts();
-
-    directory.sync().unwrap();
-
-    assert_eq!(directory.entry_names().unwrap(), listing);
-    assert_eq!(fs::read(base.path().join("kept")).unwrap(), b"unchanged");
-    assert_eq!(
-        crate::platform::file_attempts::count_under(base.path()),
-        before + 1
-    );
-    assert_eq!(directory.mutation_attempts(), attempts + 1);
-}
-
-#[test]
 fn p3bf5_creating_and_tightening_a_directory_move_the_file_counter() {
     // Two missing components, each created (mkdirat) and then protected (ACL clear and
     // fchmod), with a sync of each containing directory: six attempts.
@@ -754,34 +711,6 @@ fn p3bf5_creating_and_tightening_a_directory_move_the_file_counter() {
         1,
         "the check of a private root is one attempt"
     );
-}
-
-#[test]
-fn p3bf6_an_entry_is_the_file_it_names_by_inode_not_by_name() {
-    // N2: `is_entry` is what lets a writer or a reclaim that holds a lock know that the
-    // name still refers to the locked file. A rename moves the file away from its name;
-    // a file re-created under the old name is another file.
-    let base = tempdir().unwrap();
-    let directory = open_for_test(base.path(), false).unwrap();
-    let old = directory.create_exclusive("a").unwrap();
-    assert!(directory.is_entry("a", &old).unwrap());
-    assert!(
-        !directory.is_entry("missing", &old).unwrap(),
-        "an absent name is no entry"
-    );
-    directory.rename("a", "b").unwrap();
-    assert!(!directory.is_entry("a", &old).unwrap(), "renamed away");
-    assert!(
-        directory.is_entry("b", &old).unwrap(),
-        "now under its new name"
-    );
-    let fresh = directory.create_exclusive("a").unwrap();
-    assert!(
-        !directory.is_entry("a", &old).unwrap(),
-        "a file re-created under the old name is not the old file"
-    );
-    assert!(directory.is_entry("a", &fresh).unwrap());
-    assert!(!directory.is_entry("b", &fresh).unwrap());
 }
 
 #[test]

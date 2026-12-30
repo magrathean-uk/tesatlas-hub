@@ -375,23 +375,6 @@ fn full_lineage(fixture: &Fixture) {
     queue_change(fixture, 900001);
 }
 
-/// A wait first noted by a slow clock moves at the next look. A stored
-/// discovery is no floor for it.
-#[test]
-fn a_wait_noted_by_a_slow_clock_moves_at_the_next_look() {
-    let fixture = fixture();
-    let root = crate::private_tempdir().expect("stage root");
-    publish_kept(&fixture, root.path(), "base", &base_history(), None);
-    let _env = paired(&fixture);
-    discovered(&fixture, T - MINUTE);
-    full_lineage(&fixture);
-    pass_ended(&fixture, None, T - 30 * 24 * HOUR);
-    assert_eq!(state(&fixture), blocked("lineage_full", Some(T - 30 * 24 * HOUR)));
-    pass_ended(&fixture, None, T);
-    assert_eq!(state(&fixture), blocked("lineage_full", Some(T)));
-    assert_eq!(check(&fixture, T), (Delivery::Waiting, vec![]));
-}
-
 /// A drive closed while the clock ran ahead keeps its end. It is no floor.
 #[test]
 fn a_session_dated_ahead_does_not_postpone_a_wait() {

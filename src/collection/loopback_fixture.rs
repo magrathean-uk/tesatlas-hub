@@ -35,11 +35,9 @@ pub(crate) struct RequestObservation {
 #[derive(Clone)]
 pub(crate) struct StreamObservation {
     pub(crate) event: StreamAuditEvent,
-    pub(crate) accepted: bool,
 }
 pub(crate) struct SessionObservation {
     pub(crate) active_sessions: usize,
-    pub(crate) max_concurrent_sessions: usize,
     pub(crate) connection_attempts: usize,
 }
 pub(crate) struct FakeTeslaSource {
@@ -53,7 +51,7 @@ struct FixtureState {
     step: Mutex<ScenarioStep>, base_ms: AtomicI64, sample: AtomicI64,
     streams: AtomicBool, owner: AtomicBool, refreshes: AtomicUsize,
     requests: Mutex<Vec<RequestObservation>>, events: Mutex<Vec<StreamObservation>>,
-    active: AtomicUsize, maximum: AtomicUsize, attempts: AtomicUsize,
+    active: AtomicUsize, attempts: AtomicUsize,
 }
 impl std::fmt::Debug for FakeTeslaSource {
     fn fmt(&self,f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("FakeTeslaSource([loopback])") }
@@ -61,7 +59,7 @@ impl std::fmt::Debug for FakeTeslaSource {
 impl FakeTeslaSource {
     pub(crate) async fn spawn_canonical() -> Result<Self, std::io::Error> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-        let state = Arc::new(FixtureState { step: Mutex::new(ScenarioStep::AsleepDiscovery),base_ms: AtomicI64::new(now-60_000),sample: AtomicI64::new(0),streams: AtomicBool::new(true),owner: AtomicBool::new(true),refreshes: AtomicUsize::new(0),requests: Mutex::new(Vec::new()),events: Mutex::new(Vec::new()),active: AtomicUsize::new(0),maximum: AtomicUsize::new(0),attempts: AtomicUsize::new(0) });
+        let state = Arc::new(FixtureState { step: Mutex::new(ScenarioStep::AsleepDiscovery),base_ms: AtomicI64::new(now-60_000),sample: AtomicI64::new(0),streams: AtomicBool::new(true),owner: AtomicBool::new(true),refreshes: AtomicUsize::new(0),requests: Mutex::new(Vec::new()),events: Mutex::new(Vec::new()),active: AtomicUsize::new(0),attempts: AtomicUsize::new(0) });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = url::Url::parse(&format!("http://{}/",listener.local_addr()?)).expect("loopback URL");
         let router = axum::Router::new().fallback(fixture_http).with_state(Arc::clone(&state));
@@ -99,7 +97,7 @@ impl FakeTeslaSource {
         self.state.events.lock().unwrap().clone()
     }
     pub(crate) fn stream_session_stats(&self) -> SessionObservation {
-        SessionObservation { active_sessions: self.state.active.load(Ordering::SeqCst),max_concurrent_sessions: self.state.maximum.load(Ordering::SeqCst),connection_attempts: self.state.attempts.load(Ordering::SeqCst) }
+        SessionObservation { active_sessions: self.state.active.load(Ordering::SeqCst),connection_attempts: self.state.attempts.load(Ordering::SeqCst) }
     }
     pub(crate) fn set_step(&self, step: ScenarioStep) {
         *self.state.step.lock().unwrap() = step; self.state.sample.store(0,Ordering::SeqCst);
@@ -165,7 +163,7 @@ async fn fixture_stream(socket: tokio::net::TcpStream, state: Arc<FixtureState>)
     let Ok(mut socket) = tokio_tungstenite::accept_async(socket).await else { return; };
     struct Active(Arc<FixtureState>);
     impl Drop for Active { fn drop(&mut self) { self.0.active.fetch_sub(1,Ordering::SeqCst); } }
-    let active = state.active.fetch_add(1,Ordering::SeqCst)+1; state.maximum.fetch_max(active,Ordering::SeqCst); let _active = Active(Arc::clone(&state));
+    state.active.fetch_add(1,Ordering::SeqCst); let _active = Active(Arc::clone(&state));
     use tokio_tungstenite::tungstenite::Message;
     if socket.send(Message::Text(json!({"msg_type":"control:hello","code":0,"connection_timeout":30000}).to_string().into())).await.is_err() { return; }
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
@@ -178,7 +176,7 @@ async fn fixture_stream(socket: tokio::net::TcpStream, state: Arc<FixtureState>)
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { continue; };
                 let kind = value["msg_type"].as_str().unwrap_or_default();
                 if kind.starts_with("data:subscribe") {
-                    state.events.lock().unwrap().push(StreamObservation {event:StreamAuditEvent::Subscribe,accepted:true});
+                    state.events.lock().unwrap().push(StreamObservation {event:StreamAuditEvent::Subscribe});
                     let tag = value["tag"].as_str().unwrap_or("4242");
                     for index in 0..8 {
                         let timestamp = state.base_ms.load(Ordering::SeqCst)+index*1000;
@@ -186,7 +184,7 @@ async fn fixture_stream(socket: tokio::net::TcpStream, state: Arc<FixtureState>)
                         if socket.send(Message::Text(frame.to_string().into())).await.is_err() { return; }
                     }
                 } else if kind == "data:unsubscribe" {
-                    state.events.lock().unwrap().push(StreamObservation {event:StreamAuditEvent::Unsubscribe,accepted:true}); let _ = socket.close(None).await; break;
+                    state.events.lock().unwrap().push(StreamObservation {event:StreamAuditEvent::Unsubscribe}); let _ = socket.close(None).await; break;
                 }
             }
         }

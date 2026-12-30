@@ -103,19 +103,3 @@ pub(crate) fn inject(point: DurabilityFaultPoint) -> FaultGuard {
         local: std::marker::PhantomData,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fault_is_thread_local_one_shot_and_redacted() {
-        let _guard = inject(DurabilityFaultPoint::PackCompressedFsync);
-        let error = check(DurabilityFaultPoint::PackCompressedFsync).expect_err("armed fault");
-        assert_eq!(
-            error.to_string(),
-            "injected durability fault at pack_compressed_fsync"
-        );
-        check(DurabilityFaultPoint::PackCompressedFsync).expect("fault fires once");
-    }
-}

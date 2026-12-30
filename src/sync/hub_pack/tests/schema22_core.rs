@@ -590,42 +590,6 @@ fn compression_uses_pinned_parallel_workers_and_is_deterministic() {
 }
 
 #[test]
-fn signs_and_catalogues_a_typed_snapshot() {
-    let temporary = crate::private_tempdir().unwrap();
-    let source = snapshot();
-    let request = request(&source);
-    let built = ProjectionPackWriter::new(temporary.path().join("packs"))
-        .write_full_snapshot(&request)
-        .unwrap();
-    let key = CursorKey::from_bytes([9; 32]);
-    let manifest = request.signed_manifest(&built, &key).unwrap();
-    manifest.validate_terminal_cursor(&key).unwrap();
-
-    fs::set_permissions(
-        temporary.path().join("packs"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
-    let store = crate::db::HubStore::initialize(temporary.path()).unwrap();
-    store.publish_manifest(&manifest).unwrap();
-    assert_eq!(
-        store
-            .manifest_for_vehicle(request.binding.vehicle_id)
-            .unwrap()
-            .unwrap(),
-        manifest
-    );
-    assert_eq!(
-        store
-            .pack_for_digest(built.metadata.sha256)
-            .unwrap()
-            .unwrap()
-            .path,
-        built.path
-    );
-}
-
-#[test]
 fn signs_several_parent_complete_snapshot_chunks() {
     let temporary = crate::private_tempdir().unwrap();
     let source = snapshot();

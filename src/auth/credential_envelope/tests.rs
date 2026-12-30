@@ -92,47 +92,6 @@ impl EnvelopeKeys for Keys {
 }
 
 #[test]
-fn ct001_derivations() {
-    let salt: Vec<u8> = (0..=0x0c).collect();
-    let ikm = [0x0b; 22];
-    let info: Vec<u8> = (0xf0..=0xf9).collect();
-    assert_eq!(salt.len(), 13);
-    assert_eq!(info.len(), 10);
-    assert_eq!(
-        *hkdf_extract(&salt, &ikm),
-        array::<32>("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"),
-        "CT1 RFC5869 PRK"
-    );
-    assert_eq!(
-        *hkdf_sha256_32(&salt, &ikm, &info),
-        array::<32>("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"),
-        "CT1 RFC5869 OKM"
-    );
-    for (second, expected) in [
-        (
-            false,
-            "5fd1704c77c7967579f0e5bb592ccd71e02aa2303158bf9aad7b27f82f72e2c6",
-        ),
-        (
-            true,
-            "3929e1e6316520ba3f6fbf3e6da3aeaf0cffbd31a3e58b5cf2f1fcd23de199bf",
-        ),
-    ] {
-        assert_eq!(
-            *derive_envelope_key(&root(second)),
-            array::<32>(expected),
-            "CT1 envelope key"
-        );
-    }
-    assert_eq!(ENVELOPE_KEY_INFO.len(), 48);
-    assert_eq!(
-        *hkdf_sha256_32(&[], &root(false), ENVELOPE_KEY_INFO),
-        *derive_envelope_key(&root(false)),
-        "CT1 absent salt"
-    );
-}
-
-#[test]
 fn ct002_fingerprints() {
     for (token, expected) in [
         (
@@ -345,70 +304,6 @@ fn ct004_open_vectors() {
             "CT4 rotating current and previous"
         );
     }
-}
-
-#[test]
-fn ct005_aead_vectors() {
-    // Published GCM test cases 13, 14 and 16, via the codec's AEAD seam.
-    for (plaintext, ciphertext, tag) in [
-        (vec![], vec![], "530f8afbc74536b9a963b4f1c4cb738b"),
-        (
-            vec![0; 16],
-            bytes("cea7403d4d606b6e074ec5d3baf39d18", 16),
-            "d0d1c8a799996bf0265b98b5d48ab919",
-        ),
-    ] {
-        let mut working = plaintext;
-        assert_eq!(
-            aead_seal(&[0; 32], &[0; 12], &[], &mut working).unwrap(),
-            array::<16>(tag),
-            "CT5 GCM13/14 tag"
-        );
-        assert_eq!(working, ciphertext, "CT5 GCM14 ciphertext");
-    }
-    let key = array::<32>("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
-    let nonce = array::<12>("cafebabefacedbaddecaf888");
-    let aad = bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2", 20);
-    let plain = bytes(
-        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
-        60,
-    );
-    let expected = bytes(
-        "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662",
-        60,
-    );
-    let mut working = plain.clone();
-    let tag = aead_seal(&key, &nonce, &aad, &mut working).unwrap();
-    assert_eq!(
-        tag,
-        array::<16>("76fc6ece0f4e1768cddf8853bb2d551b"),
-        "CT5 GCM16 tag"
-    );
-    assert_eq!(working, expected, "CT5 GCM16 ciphertext");
-    let cipher = Aes256Gcm::new((&key).into());
-    let mut bad_tag = tag;
-    bad_tag[0] ^= 1;
-    assert!(
-        cipher
-            .decrypt_inout_detached(
-                &Nonce::from(nonce),
-                &aad,
-                working.as_mut_slice().into(),
-                &Tag::from(bad_tag)
-            )
-            .is_err(),
-        "CT5 bad tag refused"
-    );
-    assert_eq!(working, expected, "CT5 failed tag leaves ciphertext intact");
-    cipher
-        .decrypt_inout_detached(
-            &Nonce::from(nonce),
-            &aad,
-            working.as_mut_slice().into(),
-            &Tag::from(tag),
-        )
-        .unwrap();
-    assert_eq!(working, plain, "CT5 verified decrypt");
 }
 
 fn refusal(

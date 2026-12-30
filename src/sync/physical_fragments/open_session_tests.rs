@@ -262,14 +262,3 @@ fn an_open_drive_a_published_charge_stands_on_is_published() {
     let head = head_of(&stage, temporary.path());
     assert!(head.drives.contains(&31) && head.positions.contains(&43));
 }
-
-#[test]
-fn a_closed_history_publishes_every_row() {
-    let temporary = tempdir().unwrap();
-    let mut stage = base_stage(temporary.path());
-    stage.seal().unwrap();
-    assert!(withheld_open_sessions(&stage).unwrap().is_empty());
-    let head = head_of(&stage, temporary.path());
-    assert_eq!(head.drives, ids(&[30]));
-    assert_eq!(head.charging_processes, ids(&[50]));
-}

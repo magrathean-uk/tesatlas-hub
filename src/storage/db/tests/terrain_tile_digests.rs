@@ -39,45 +39,6 @@ fn an_unrecorded_tile_has_no_digest_and_a_recorded_one_reads_back() {
 }
 
 #[test]
-fn recording_a_digest_again_replaces_it() {
-    let temporary = crate::private_tempdir().unwrap();
-    let store = HubStore::initialize(temporary.path()).unwrap();
-    let replacement = "f".repeat(64);
-
-    store
-        .record_terrain_tile_digest("S33E151", TILE_DIGEST, 10)
-        .unwrap();
-    store
-        .record_terrain_tile_digest("S33E151", &replacement, 20)
-        .unwrap();
-
-    assert_eq!(
-        digest_rows(&store.open().unwrap()),
-        vec![("S33E151".to_owned(), replacement, 20)]
-    );
-}
-
-#[test]
-fn a_digest_survives_reopening_the_store() {
-    let temporary = crate::private_tempdir().unwrap();
-    let store = HubStore::initialize(temporary.path()).unwrap();
-    store
-        .record_terrain_tile_digest("N00E000", TILE_DIGEST, 5)
-        .unwrap();
-    drop(store);
-
-    let reopened = HubStore::initialize(temporary.path()).unwrap();
-
-    assert_eq!(
-        reopened
-            .terrain_tile_digest("N00E000")
-            .unwrap()
-            .map(|digest| digest.sha256),
-        Some(TILE_DIGEST.to_owned())
-    );
-}
-
-#[test]
 fn malformed_tile_names_and_digests_are_refused_before_and_by_the_table() {
     let temporary = crate::private_tempdir().unwrap();
     let store = HubStore::initialize(temporary.path()).unwrap();

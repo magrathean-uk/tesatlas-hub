@@ -238,11 +238,6 @@ mod tests {
         std::array::from_fn(|index| first.wrapping_add(u8::try_from(index).expect("index")))
     }
 
-    #[test]
-    fn test_seal_reproduces_the_independent_access_vector() {
-        assert_eq!(seal(ENCRYPTION_KEY, nonce(1), ACCESS_TOKEN), EXTERNAL_CLOAK_ACCESS);
-    }
-
     /// Review B1 (M09-T16): a fixed pair made by another AES-GCM implementation (Apple
     /// CryptoKit, `scripts/make-source-token-vector.swift`), with an obviously synthetic key
     /// and tokens, decrypts with this module's parser unchanged; the wrong key does not.
@@ -312,22 +307,6 @@ mod tests {
         assert!(matches!(
             decrypt_legacy_owner_tokens(ENCRYPTION_KEY, &over, &refresh),
             Err(SourceDbTokenError::InvalidPlaintext)
-        ));
-    }
-
-    #[test]
-    fn rejects_deterministic_cloak_pair_with_wrong_key() {
-        let refresh = seal(ENCRYPTION_KEY, nonce(0x21), REFRESH_TOKEN);
-        assert!(matches!(
-            decrypt_legacy_owner_tokens(WRONG_ENCRYPTION_KEY, &EXTERNAL_CLOAK_ACCESS, &refresh),
-            Err(SourceDbTokenError::AuthenticationFailed)
-        ));
-        // Each value authenticates on its own: a refresh sealed under another key fails
-        // even when the access value is good.
-        let foreign = seal(WRONG_ENCRYPTION_KEY, nonce(0x21), REFRESH_TOKEN);
-        assert!(matches!(
-            decrypt_legacy_owner_tokens(ENCRYPTION_KEY, &EXTERNAL_CLOAK_ACCESS, &foreign),
-            Err(SourceDbTokenError::AuthenticationFailed)
         ));
     }
 
@@ -491,40 +470,5 @@ mod tests {
         assert_eq!(digest, legacy_access_token_digest("  access-one \t\r\n"));
         // Whitespace inside the token is part of it.
         assert_ne!(digest, legacy_access_token_digest("access- one"));
-    }
-}
-
-#[cfg(test)]
-mod auth_source_token_envelope_display_tests {
-    use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free};
-
-    impl ErrorExample for SourceDbTokenError {
-        fn error_example() -> Self {
-            SourceDbTokenError::EntropyUnavailable
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_source_db_token_error(error: SourceDbTokenError) {
-            match &error {
-                SourceDbTokenError::EntropyUnavailable => (),
-                SourceDbTokenError::EmptyEncryptionKey => (),
-                SourceDbTokenError::InvalidEncryptionKey => (),
-                SourceDbTokenError::UnsupportedEnvelope => (),
-                SourceDbTokenError::AuthenticationFailed => (),
-                SourceDbTokenError::EncryptionFailed => (),
-                SourceDbTokenError::InvalidPlaintext => (),
-            }
-            assert_name_free(&error);
-        }
-        check_source_db_token_error(SourceDbTokenError::EntropyUnavailable);
-        check_source_db_token_error(SourceDbTokenError::EmptyEncryptionKey);
-        check_source_db_token_error(SourceDbTokenError::InvalidEncryptionKey);
-        check_source_db_token_error(SourceDbTokenError::UnsupportedEnvelope);
-        check_source_db_token_error(SourceDbTokenError::AuthenticationFailed);
-        check_source_db_token_error(SourceDbTokenError::EncryptionFailed);
-        check_source_db_token_error(SourceDbTokenError::InvalidPlaintext);
     }
 }

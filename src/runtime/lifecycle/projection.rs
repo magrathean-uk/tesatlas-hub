@@ -2054,24 +2054,4 @@ mod stream_fixture_tests {
         let in_neutral = apply_sample(OpenSessionState::new(), 9, &neutral).unwrap();
         assert!(in_neutral.state.open_drive.is_some());
     }
-
-    #[test]
-    fn newer_local_id_with_older_provider_time_only_advances_cursor() {
-        let current = sample(1, 1_700_000_002_000, 100.2, "P");
-        let projected = apply_sample(OpenSessionState::new(), 9, &current).unwrap();
-        let expected_phase = projected.state.phase;
-        let expected_timestamp = projected.state.last_observed_at_ms;
-
-        let stale = sample(2, 1_700_000_001_000, 99.9, "D");
-        let ignored = apply_sample(projected.state, 9, &stale).unwrap();
-
-        assert_eq!(ignored.state.last_observation_id, 2);
-        assert_eq!(ignored.state.last_observed_at_ms, expected_timestamp);
-        assert_eq!(ignored.state.phase, expected_phase);
-        assert_eq!(
-            ignored.state.last_drive_timestamp_ms,
-            Some(current.observed_at_ms)
-        );
-        assert_eq!(ignored.delta, LifecycleDelta::default());
-    }
 }

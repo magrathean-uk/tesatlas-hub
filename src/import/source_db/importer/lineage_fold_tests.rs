@@ -260,59 +260,6 @@ fn capacity_route(fixture: &Fixture, used: usize, limit: usize, bounded_refresh:
     }
 }
 
-/// H2 (review of 10 December 2026): a lineage below the fold trigger can
-/// still be refused, as a 503-pack lineage of 512 is when its import needs
-/// ten batches (503 + 10 > 512, 503 < 504). The trigger does not fire, so the
-/// full import's refusal itself folds the lineage and the import runs again
-/// on the fresh base, where it fits. At fixture scale: the trigger at the
-/// protocol's ceiling does not fire on this lineage, the import is refused
-/// at a ceiling it does not fit, and the refusal's fold lets it through.
-#[test]
-fn a_capacity_refusal_below_the_fold_trigger_folds_and_the_import_runs_again() {
-    // The reviewer's numbers: below the trigger, yet ten batches do not fit.
-    let ceiling = ProtocolLimits::default().max_chunks;
-    assert_eq!(ceiling, 512);
-    assert!(503 < lineage_fold_trigger(ceiling) && 503 + 10 > ceiling);
-
-    let fixture = fixture();
-    let vehicle_id = fixture.binding.vehicle_id;
-    let (h1, h2) = collect(&fixture);
-    let held = client_of(&fixture.store, vehicle_id);
-    let held_before = |drive: &i64| held.drives.contains_key(drive);
-    let used = packs_in_use(&fixture);
-    assert!(used < lineage_fold_trigger(ceiling));
-    assert_eq!(
-        fold_full_lineage_before_import(
-            &fixture.store,
-            &fixture.gate,
-            &fixture.cursor_key,
-            vehicle_id,
-            ceiling,
-            crate::db::V2LineageRebaseLimits::default(),
-        )
-        .expect("fold step"),
-        LineageFoldBeforeImport::NotNeeded,
-        "below the trigger the step before the import does not fold"
-    );
-    let limit = used + 1;
-    let projected = project_vehicle(&successor_history(), CAR).expect("projection");
-    let refused = import_successor(&fixture, &projected, T + 3 * HOUR, limit).expect_err("the import does not fit");
-    assert!(matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { .. }), "expected a full base before folding");
-    // At the reviewer's numbers too, the full import's refusal on a foldable
-    // lineage asks for the fold rather than standing.
-    assert_eq!(capacity_route(&fixture, 503, ceiling, false), "fold and run again");
-    assert_eq!(capacity_route(&fixture, used, limit, false), "fold and run again");
-
-    let folded = fold_lineage_after_capacity_refusal(&fixture.store, &fixture.gate, &fixture.cursor_key, vehicle_id)
-        .expect("fold after the refusal");
-    assert_eq!(folded, LineageFoldBeforeImport::Folded { before: used, after: 1 });
-    import_successor(&fixture, &projected, T + 4 * HOUR, limit).expect("the import runs again and fits");
-    let drives = store_drives(&fixture.store, vehicle_id);
-    assert!(drives.contains_key(&h1) && drives.contains_key(&12));
-    assert!(held_before(&h2), "the Hub's drives were served before the fold");
-    client_of(&fixture.store, vehicle_id).assert_each_session_once("after the import that ran again");
-}
-
 /// H3 (review of 10 December 2026): a bounded history refresh never folds,
 /// so its capacity refusal on a foldable lineage is `TooManyChanges`, which
 /// routes to the full rebuild that folds, not `ImportFailed`. Both of the

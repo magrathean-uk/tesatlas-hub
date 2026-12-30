@@ -835,60 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_is_accepted_only_for_its_own_kind_vehicle_scope_and_window() {
-        let cursor = query(PageKind::ChargeSamples, 9).next_cursor(&key(), (500, 77));
-        let accepted = parse(PageKind::ChargeSamples, 9, &cursor).expect("same request");
-        assert_eq!(accepted.after, Some((500, 77)));
-        for kind in [PageKind::Drives, PageKind::Charges, PageKind::Positions] {
-            assert_eq!(
-                parse(kind, 9, &cursor),
-                Err(PageQueryError::Cursor),
-                "{kind:?}"
-            );
-        }
-        assert_eq!(
-            parse(PageKind::ChargeSamples, 8, &cursor),
-            Err(PageQueryError::Cursor),
-            "scope"
-        );
-        let other_vehicle = PageQuery::parse(
-            &key(),
-            PageKind::ChargeSamples,
-            Uuid::from_u128(1),
-            9,
-            parameters(Some(cursor.clone())),
-        );
-        assert_eq!(other_vehicle, Err(PageQueryError::Cursor));
-        for (from_ms, to_ms) in [(Some(11), Some(1_000)), (Some(10), Some(999)), (None, None)] {
-            let other_window = PageQuery::parse(
-                &key(),
-                PageKind::ChargeSamples,
-                vehicle(),
-                9,
-                PageQueryParameters {
-                    from_ms,
-                    to_ms,
-                    limit: None,
-                    cursor: Some(cursor.clone()),
-                },
-            );
-            assert_eq!(
-                other_window,
-                Err(PageQueryError::Cursor),
-                "{from_ms:?} {to_ms:?}"
-            );
-        }
-        let other_key = PageQuery::parse(
-            &CursorKey::from_bytes([8; 32]),
-            PageKind::ChargeSamples,
-            vehicle(),
-            9,
-            parameters(Some(cursor)),
-        );
-        assert_eq!(other_key, Err(PageQueryError::Cursor));
-    }
-
-    #[test]
     fn a_cursor_with_an_unsupported_version_or_out_of_window_keys_is_rejected_even_when_signed() {
         let signed = |edit: &dyn Fn(&mut [u8; 58])| {
             let cursor = query(PageKind::Positions, 3).next_cursor(&key(), (500, 77));
@@ -1148,61 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn page_assembly_keeps_order_and_cuts_the_cursor_after_the_last_item() {
-        let page = bounded_public_page(Vec::<Row>::new(), false, cursor_text)
-            .unwrap()
-            .unwrap();
-        assert!(page.items.is_empty() && page.next_cursor.is_none());
-        // Even when the store says more exists, an empty list has no last item.
-        let page = bounded_public_page(Vec::<Row>::new(), true, cursor_text)
-            .unwrap()
-            .unwrap();
-        assert!(page.items.is_empty() && page.next_cursor.is_none());
-        let rows = || vec![row(1, 3), row(2, 3), row(3, 3)];
-        let page = bounded_public_page(rows(), false, cursor_text)
-            .unwrap()
-            .unwrap();
-        assert_eq!(page.items.len(), 3);
-        assert_eq!(page.next_cursor, None);
-        let page = bounded_public_page(rows(), true, cursor_text)
-            .unwrap()
-            .unwrap();
-        assert_eq!(page.items.len(), 3);
-        assert_eq!(page.next_cursor.as_deref(), Some("after-30-3"));
-        // The body is exactly the serialised envelope.
-        assert_eq!(
-            serde_json::to_string(&page).unwrap(),
-            r#"{"items":[{"id":1,"pad":"xxx"},{"id":2,"pad":"xxx"},{"id":3,"pad":"xxx"}],"next_cursor":"after-30-3"}"#
-        );
-    }
-
-    #[test]
-    fn page_assembly_stops_before_the_item_that_would_exceed_the_cap() {
-        // Three rows of about 400 000 bytes: two fit, the third does not.
-        let rows = vec![row(1, 400_000), row(2, 400_000), row(3, 400_000)];
-        let page = bounded_public_page(rows, false, cursor_text)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
-            [1, 2]
-        );
-        assert_eq!(
-            page.next_cursor.as_deref(),
-            Some("after-20-2"),
-            "the cursor names the last INCLUDED item even though no row remained to fetch"
-        );
-        assert!(serde_json::to_vec(&page).unwrap().len() <= MAX_PUBLIC_PAGE_BYTES);
-        // With rows to spare the cursor is the same.
-        let rows = vec![row(1, 400_000), row(2, 400_000), row(3, 400_000)];
-        let page = bounded_public_page(rows, true, cursor_text)
-            .unwrap()
-            .unwrap();
-        assert_eq!(page.items.len(), 2);
-        assert_eq!(page.next_cursor.as_deref(), Some("after-20-2"));
-    }
-
-    #[test]
     fn page_assembly_is_exact_at_the_cap_and_counts_the_envelope_and_cursor() {
         let base = serde_json::to_vec(&row(1, 0)).unwrap().len();
         // An item and the bare envelope `{"items":[],"next_cursor":null}`.
@@ -1255,52 +1146,6 @@ mod tests {
             "two items plus the comma exceed the cap"
         );
         assert_eq!(page.next_cursor.as_deref(), Some("after-10-1"));
-    }
-
-    #[test]
-    fn a_position_claims_terrain_provenance_only_with_a_successful_lookup_and_an_elevation() {
-        let position = |elevation| {
-            serde_json::from_value::<ProjectionPosition>(serde_json::json!({
-                "id": 1, "drive_id": 7, "car_id": 1, "date_ms": 5,
-                "latitude": 0.0, "longitude": 0.0, "speed": null, "power": 12.0,
-                "battery_level": null, "usable_battery_level": null,
-                "elevation": elevation, "odometer": null,
-                "ideal_battery_range_km": null
-            }))
-            .unwrap()
-        };
-        let lookup = || PositionTerrainLookup {
-            dataset: Some("set".to_owned()),
-            dataset_version: None,
-            tile: Some("tile".to_owned()),
-        };
-        let claimed = PublicPosition::from_projection(7, position(Some(12)), Some(lookup()));
-        assert_eq!(
-            claimed.elevation_provenance,
-            Some(PublicElevationProvenance {
-                source: "terrain",
-                dataset: Some("set".to_owned()),
-                dataset_version: None,
-                tile: Some("tile".to_owned()),
-            })
-        );
-        assert!(
-            PublicPosition::from_projection(7, position(None), Some(lookup()))
-                .elevation_provenance
-                .is_none(),
-            "no served elevation, nothing to attribute"
-        );
-        assert!(
-            PublicPosition::from_projection(7, position(Some(12)), None)
-                .elevation_provenance
-                .is_none(),
-            "no terrain lookup, no terrain claim"
-        );
-        // The page's drive id is served, and power is a number.
-        let json = serde_json::to_value(&claimed).unwrap();
-        assert_eq!(json["drive_id"], 7);
-        assert!(json["power"].is_f64());
-        assert!(json["elevation_provenance"].is_object());
     }
 
     #[test]

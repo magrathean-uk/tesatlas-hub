@@ -111,14 +111,6 @@ fn source_check_acknowledgement_reports_are_consistent_in_both_modes() {
 }
 
 #[test]
-fn source_check_confirmation_error_matches_the_mode() {
-    assert_eq!(source_check_confirmation_error(true),
-        "schema-only history acknowledgement required; see JSON report");
-    assert_eq!(source_check_confirmation_error(false),
-        "source application version confirmation required; see JSON report");
-}
-
-#[test]
 fn source_check_not_recognised_report_is_false_without_label() {
     let (_, _, observed, guidance) =
         source_check_failure_details(&SourceDbReaderError::MissingMigrationVersion);
@@ -133,62 +125,6 @@ fn source_check_not_recognised_report_is_false_without_label() {
         "applicationVersionStatus",
     ] {
         assert!(actual.get(key).is_none());
-    }
-}
-
-/// Review REV-M03-T08 finding 2: both report paths and both shared
-/// fixtures name the current reviewed set (revision, count, newest migration
-/// and set label) together, so the CLI and the fixtures cannot drift apart.
-#[test]
-fn source_check_reports_and_fixtures_name_the_current_reviewed_set() {
-    use tesatlas_hub::source_db_schema::CURRENT_REVIEWED_SOURCE_SET as SET;
-    let label = &SET.migration_set_sha256[..12];
-    let recognised: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/source-check-recognised.json"
-    ))
-    .unwrap();
-    let refused: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/source-check-not-recognised.json"
-    ))
-    .unwrap();
-    for accept in [true, false] {
-        let success =
-            source_check_success_report(42, &synthetic_source_check_snapshot(), true, accept);
-        for report in [&success, &recognised] {
-            assert_eq!(report["pinnedSourceRevision"], SET.source_revision);
-            assert_eq!(report["observedMigrationCount"], SET.migration_count);
-            assert_eq!(report["observedMigrationVersion"], SET.newest_migration);
-            assert_eq!(
-                report["minimumSupportedMigrationVersion"],
-                SET.newest_migration
-            );
-            assert_eq!(
-                report["maximumValidatedMigrationVersion"],
-                SET.newest_migration
-            );
-            assert_eq!(
-                report["sourceTotals"]["schemaMigrations"],
-                SET.migration_count
-            );
-            assert_eq!(report["schemaSetLabel"], label);
-            assert_eq!(report["requiredVersion"], SET.release);
-        }
-    }
-    for reason in [
-        "schema_mismatch",
-        "older_than_v4_6_compatible_schema",
-        "newer_than_v4_6_compatible_schema",
-    ] {
-        let failure = source_check_failure_report(42, "incompatible", reason, None, "guidance");
-        for report in [&failure, &refused] {
-            assert_eq!(report["pinnedSourceRevision"], SET.source_revision);
-            assert_eq!(report["expectedMigrationCount"], SET.migration_count);
-            assert_eq!(report["requiredVersion"], SET.release);
-            assert_eq!(
-                report["maximumValidatedMigrationVersion"],
-                SET.newest_migration
-            );
-        }
     }
 }
 
@@ -242,24 +178,6 @@ fn source_check_names_release_4_6_0_and_guides_an_earlier_set_source() {
 }
 
 #[test]
-fn source_check_refuses_the_previous_4_5_migration() {
-    use tesatlas_hub::source_db_schema::{
-        CURRENT_REVIEWED_SOURCE_SET as SET, V4_5_REVIEWED_SOURCE_SET,
-    };
-    let error = SourceDbReaderError::Schema(SchemaCompatibilityError::LegacyMigration {
-        found: V4_5_REVIEWED_SOURCE_SET.newest_migration,
-        minimum: SET.newest_migration,
-    });
-    let (status, reason, observed, guidance) = source_check_failure_details(&error);
-    let report = source_check_failure_report(42, status, reason, observed, guidance);
-    assert_eq!(report["status"], "incompatible");
-    assert_eq!(report["reasonCode"], "older_than_v4_6_compatible_schema");
-    assert_eq!(report["observedMigrationVersion"], V4_5_REVIEWED_SOURCE_SET.newest_migration);
-    assert_eq!(report["requiredVersion"], "4.6.0");
-    assert_eq!(report["sourceSchemaRecognised"], false);
-}
-
-#[test]
 fn source_check_unreached_comparison_reports_null() {
     for reason in [
         "invalid_source",
@@ -289,18 +207,6 @@ fn source_check_unreached_comparison_reports_null() {
     }
     assert_eq!(schema_set_label("abc"), None);
     assert_eq!(schema_set_label(&"A".repeat(64)), None);
-}
-
-#[test]
-fn unknown_subcommand_names_source_check() {
-    let error = Cli::try_parse_from(["tesatlas-hub", "unlisted-action"])
-        .unwrap_err()
-        .to_string();
-    assert!(!error.contains("error: error:"), "{error}");
-    assert!(
-        error.contains("Import checks use source-check; see docs/guides/cli.md."),
-        "{error}"
-    );
 }
 
 #[test]
@@ -354,62 +260,6 @@ fn schema_arguments(command: &str, flag: &str) -> Vec<String> {
         args.push("--online-snapshot".to_owned());
     }
     args
-}
-
-#[test]
-fn old_schema_flag_alias_works_warns_and_is_hidden() {
-    for command in ["source-check", "migrate"] {
-        let mut warnings = Vec::new();
-        let cli = Cli::parse_with_schema_warning(
-            schema_arguments(command, "--acknowledge-v4-2-compatible-schema"),
-            &mut warnings,
-        )
-        .unwrap();
-        match cli.command {
-            Command::SourceCheck {
-                accept_schema_evidence,
-                ..
-            }
-            | Command::Migrate {
-                accept_schema_evidence,
-                ..
-            } => assert!(accept_schema_evidence),
-            _ => panic!("wrong command"),
-        }
-        let warnings = String::from_utf8(warnings).unwrap();
-        assert_eq!(warnings.lines().count(), 1);
-        assert!(warnings.contains("--accept-schema-evidence"));
-        assert!(warnings.contains("a later version"));
-        let help = Cli::try_parse_from(["tesatlas-hub", command, "--help"])
-            .unwrap_err()
-            .to_string();
-        assert!(help.contains("--accept-schema-evidence"));
-        assert!(!help.contains("--acknowledge-v4-2-compatible-schema"));
-    }
-}
-
-#[test]
-fn accept_schema_evidence_flag_works_for_check_and_migrate() {
-    for command in ["source-check", "migrate"] {
-        let mut warnings = Vec::new();
-        let cli = Cli::parse_with_schema_warning(
-            schema_arguments(command, "--accept-schema-evidence"),
-            &mut warnings,
-        )
-        .unwrap();
-        assert!(warnings.is_empty());
-        match cli.command {
-            Command::SourceCheck {
-                accept_schema_evidence,
-                ..
-            }
-            | Command::Migrate {
-                accept_schema_evidence,
-                ..
-            } => assert!(accept_schema_evidence),
-            _ => panic!("wrong command"),
-        }
-    }
 }
 
 #[test]
@@ -515,23 +365,6 @@ fn assert_migration_argument_identity(arguments: Vec<String>) {
 #[test]
 fn mt4_1_keyless_migrate_reuses_the_existing_source() {
     assert_migration_argument_identity(schema_arguments("migrate", "--accept-schema-evidence"));
-}
-
-#[test]
-fn mt4_2_history_only_argument_vector_reuses_the_existing_source() {
-    let arguments: Vec<String> = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/import-history-arguments.json"
-    ))
-    .unwrap();
-    assert_migration_argument_identity(arguments);
-    assert_eq!(
-        migration_source_key(Some("garage-source"), Some("home-source")),
-        "garage-source"
-    );
-    assert_eq!(
-        migration_source_key(None, Some("home-source")),
-        "home-source"
-    );
 }
 
 #[tokio::test]

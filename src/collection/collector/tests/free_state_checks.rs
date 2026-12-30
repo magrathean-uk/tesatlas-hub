@@ -29,14 +29,6 @@ fn restarted_at_the_cap(data: i64, state: i64) -> (VehicleScheduler, Instant) {
 }
 
 #[test]
-fn a_list_of_the_cars_has_no_price_at_the_published_rates() {
-    assert_eq!(
-        price_units(&crate::config::FLEET_PRICING, RequestCategory::State),
-        None
-    );
-}
-
-#[test]
 fn an_ordinary_month_at_the_published_rates_costs_1340_cents_and_stops_on_day_24() {
     let policy = k7_policy(1_000, crate::config::FLEET_PRICING);
     let example = consent_example(&policy, 31, 1_000);

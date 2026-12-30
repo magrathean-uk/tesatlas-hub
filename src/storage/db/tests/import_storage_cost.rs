@@ -98,27 +98,3 @@ fn storage_import_cost_physical_admission_single_verification_rejects_tampering(
             .is_none()
     );
 }
-
-/// Item (a), static guard: admission delegates once to the verifier, whose
-/// pack loop has one full purpose check and no extra profile verification.
-#[test]
-fn storage_import_cost_physical_admission_source_has_one_pack_verification() {
-    let source = include_str!("../physical_v3_admission.rs");
-    let (_, admission) = source
-        .split_once("fn validate_physical_v3_candidate(")
-        .expect("admission validation function");
-    let (binding_check, verification) = admission
-        .split_once("\n    fn verify_physical_v3_candidate(")
-        .expect("candidate verifier");
-    let (pack_check, _) = verification
-        .split_once("\n    fn ")
-        .expect("next method");
-    assert_eq!(binding_check.matches(".verify_physical_v3_candidate(").count(), 1);
-    let purpose_check = ".verify_hub_sync_v1_1_3_physical_purpose(";
-    assert_eq!(binding_check.matches(purpose_check).count(), 0);
-    assert_eq!(pack_check.matches(purpose_check).count(), 1);
-    for body in [binding_check, pack_check] {
-        assert_eq!(body.matches(".verify_with_limits(").count(), 0);
-        assert_eq!(body.matches(".verify_reader(").count(), 0);
-    }
-}

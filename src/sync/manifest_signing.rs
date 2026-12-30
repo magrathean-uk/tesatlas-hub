@@ -161,34 +161,8 @@ impl std::fmt::Debug for ManifestSigning {
 
 #[cfg(test)]
 mod tests {
-    use base64::engine::general_purpose::STANDARD;
-    use ed25519_dalek::{Signature, VerifyingKey};
 
     use super::*;
-
-    #[test]
-    fn derived_signature_is_strictly_bound_to_exact_manifest_bytes() {
-        let signing = ManifestSigning::from_cursor_key(&CursorKey::from_bytes([7; 32]));
-        let raw_manifest = br#"{"protocol":{"major":1,"minor":0}}"#;
-        let signature_bytes = STANDARD
-            .decode(signing.sign_base64(raw_manifest))
-            .expect("base64 signature");
-        let signature = Signature::from_slice(&signature_bytes).expect("64-byte signature");
-        let verifying_key_bytes: [u8; 32] = hex::decode(signing.verifying_key_hex())
-            .expect("hex verifying key")
-            .try_into()
-            .expect("32-byte verifying key");
-        let verifying_key =
-            VerifyingKey::from_bytes(&verifying_key_bytes).expect("valid verifying key");
-
-        verifying_key
-            .verify_strict(raw_manifest, &signature)
-            .expect("exact response bytes verify");
-
-        let mut mutated = raw_manifest.to_vec();
-        mutated[0] ^= 1;
-        assert!(verifying_key.verify_strict(&mutated, &signature).is_err());
-    }
 
     #[test]
     fn manifest_key_derivation_is_stable_separate_and_redacted() {

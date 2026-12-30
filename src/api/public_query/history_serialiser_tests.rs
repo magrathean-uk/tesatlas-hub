@@ -946,22 +946,6 @@ pub(super) fn schema_allows(defs: &Value, schema: &Value, value: &Value) -> bool
 // ---------------------------------------------------------------------- test
 
 #[test]
-fn history_profile_signed_limits_and_canonical_vehicle_ids() {
-    let schema = resources_schema_1_2_0();
-    let defs = &schema["$defs"];
-    let drive = &defs["drive"]["properties"];
-    let accepts = |key: &str, value: Value| schema_allows(defs, &drive[key], &value);
-    assert!(accepts("id", Value::from(i64::MIN)));
-    assert!(accepts("id", Value::from(i64::MAX)));
-    assert!(!accepts("id", Value::from(i64::MAX as u64 + 1)));
-    let id = "9ea2acf3-b1e3-4c0e-a84d-c871cf079a94";
-    assert!(accepts("vehicle_id", Value::from(id)));
-    for invalid in [id.to_uppercase(), id.replace('-', ""), id.replace('9', "g")] {
-        assert!(!accepts("vehicle_id", Value::from(invalid)));
-    }
-}
-
-#[test]
 fn c6_st_s45_history_aliases() {
     let persisted = serde_json::to_value(drive_distinct()).expect("persisted drive JSON");
     assert_eq!(

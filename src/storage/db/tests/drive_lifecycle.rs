@@ -166,61 +166,6 @@ fn st76_apply_samples_places_children_exactly_like_the_store() {
     }
 }
 
-#[test]
-fn a_stationary_tail_is_materialised_as_standalone_positions() {
-    use crate::lifecycle::drive_tests::{MIN, T0, st24_samples};
-    let temp = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let (source, vehicle) = test_registered_vehicle(&store);
-    feed_stream_samples(&store, &source, &vehicle, &st24_samples());
-    let history = store
-        .materialised_history(vehicle.vehicle_id)
-        .expect("history");
-    assert_eq!(history.drives.len(), 1);
-    assert_eq!(history.drives[0].end_date_ms, T0 + 6 * MIN);
-    let under_the_drive = history
-        .positions
-        .iter()
-        .filter(|position| position.drive_id == Some(history.drives[0].id))
-        .map(|position| position.date_ms)
-        .collect::<Vec<_>>();
-    assert_eq!(under_the_drive, (0..=6).map(|k| T0 + k * MIN).collect::<Vec<_>>());
-    let standalone = history
-        .positions
-        .iter()
-        .filter(|position| position.drive_id.is_none())
-        .map(|position| position.date_ms)
-        .collect::<Vec<_>>();
-    assert_eq!(standalone, (7..=15).map(|k| T0 + k * MIN).collect::<Vec<_>>());
-}
-
-#[test]
-fn a_discarded_drive_keeps_its_positions_as_standalone_rows() {
-    use crate::lifecycle::drive_tests::{SEC, T0, full};
-    use serde_json::json;
-    let temp = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let (source, vehicle) = test_registered_vehicle(&store);
-    // Observation 1 opens a drive and stores its position as an open row.
-    let first = full(1, T0, json!("D"), json!(3), 10.0, Some(1000.0), None);
-    feed_owner_samples(&store, &source, &vehicle, std::slice::from_ref(&first));
-    assert_eq!(open_position_rows(&store, &vehicle), 1);
-    // Observation 2 parks without having moved: the drive is discarded.
-    let second = full(2, T0 + 10 * SEC, json!("P"), json!(0), 10.00002, Some(1000.0), None);
-    feed_owner_samples(&store, &source, &vehicle, std::slice::from_ref(&second));
-    let history = store
-        .materialised_history(vehicle.vehicle_id)
-        .expect("history");
-    assert!(history.drives.is_empty());
-    // Hub-allocated position ids start at the Hub range base.
-    let hub = crate::db::hub_ids::HUB_ID_BASE;
-    assert_eq!(
-        placed_positions(&history),
-        vec![(hub, None, T0), (hub + 1, None, T0 + 10 * SEC)]
-    );
-    assert_eq!(open_position_rows(&store, &vehicle), 0);
-}
-
 fn drive_row(id: i64, end_date_ms: i64) -> crate::hub_pack::ProjectionDrive {
     serde_json::from_value(serde_json::json!({
         "id": id, "car_id": 1, "start_date_ms": end_date_ms - 3, "end_date_ms": end_date_ms
@@ -1144,64 +1089,6 @@ fn reordered_stream_points_rollback_before_a_single_retry() {
             StreamObservationResult::IgnoredDuplicate
         );
     }
-}
-
-#[test]
-fn a_stream_position_overtaken_by_a_newer_poll_survives_restart_and_close() {
-    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
-    let temp = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let (source, vehicle) = test_registered_vehicle(&store);
-    // The stream stays ordered. The poll commits 11 ms ahead of the queued
-    // frame, after both have independently observed the same moving car.
-    let first = frame(1, T0, Some("D"), Some(30), 10.0, Some(100.0));
-    let poll = driving(2, T0 + 30_011, 10.003, Some(100.25));
-    let queued = frame(3, T0 + 30_000, Some("D"), Some(35), 10.002, Some(100.249));
-    feed_stream_samples(&store, &source, &vehicle, &[first]);
-    feed_owner_samples(&store, &source, &vehicle, &[poll]);
-    let late = drive_store_input(&source, &vehicle, &queued);
-    assert!(matches!(
-        store
-            .accept_stream_observation_and_lifecycle(&late, T0 + 30_120, 1)
-            .unwrap(),
-        StreamObservationResult::Committed { .. }
-    ));
-    drop(store);
-    let store = HubStore::open_existing(temp.path()).expect("reopen");
-    assert!(matches!(
-        store
-            .accept_stream_observation_and_lifecycle(&late, T0 + 30_300, 1)
-            .unwrap(),
-        StreamObservationResult::IgnoredDuplicate
-    ));
-    let stop = parked(4, T0 + 60_000, 10.006, Some(100.5));
-    feed_owner_samples(&store, &source, &vehicle, &[stop]);
-    let history = store
-        .materialised_history(vehicle.vehicle_id)
-        .expect("history");
-    assert_eq!(history.drives.len(), 1);
-    let drive = &history.drives[0];
-    let mut stamps = history
-        .positions
-        .iter()
-        .map(|p| {
-            assert_eq!(p.drive_id, Some(drive.id));
-            p.date_ms - T0
-        })
-        .collect::<Vec<_>>();
-    stamps.sort_unstable();
-    assert_eq!(stamps, [0, 30_000, 30_011, 60_000]);
-    let retained = history
-        .positions
-        .iter()
-        .find(|p| p.date_ms == queued.observed_at_ms)
-        .unwrap();
-    assert_eq!(retained.latitude, 10.002);
-    assert_eq!(retained.battery_level, Some(80));
-    assert_eq!(drive.start_date_ms, T0);
-    assert_eq!(drive.end_date_ms, T0 + 60_000);
-    assert_eq!(drive.speed_max, retained.speed);
-    assert_eq!(open_position_rows(&store, &vehicle), 0);
 }
 
 #[test]

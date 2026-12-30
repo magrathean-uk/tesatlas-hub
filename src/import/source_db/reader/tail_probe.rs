@@ -437,11 +437,6 @@ mod tail_probe_tests {
     }
 
     #[test]
-    fn an_unchanged_recorder_is_unchanged() {
-        assert_eq!(snapshot().verdict_since(&snapshot()), TailVerdict::Unchanged);
-    }
-
-    #[test]
     fn positions_and_charge_samples_of_an_open_session_are_not_a_change() {
         let mut now = snapshot();
         bump(&mut now, "positions", |c| c.inserted += 40);

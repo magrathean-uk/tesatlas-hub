@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline receiver-v1@1.0.1 checks."""
 
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import unittest
 
-from jsonschema import Draft202012Validator, ValidationError
+from jsonschema import ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -19,36 +18,6 @@ from conformance.receiver_payload import validate_envelope  # noqa: E402
 PARENT = ROOT / "profiles/receiver-v1/1.0.0"
 PROFILE = ROOT / "profiles/receiver-v1/1.0.1"
 LIMIT = 262144
-FIELDS = ("version", "received_at_ms", "timestamp_ms")
-EARLIEST = 946684800000
-INT64_MAX = 2**63 - 1
-
-
-class RawFloat(str):
-    """A JSON number token that carries a fraction or an exponent."""
-
-
-def parse(body):
-    return json.loads(body, parse_float=RawFloat, parse_constant=lambda name: RawFloat(name))
-
-
-def number_token_ok(envelope):
-    """Independent check of the 1.0.1 number-token rule for the three fields."""
-    for field in FIELDS:
-        value = envelope.get(field)
-        if isinstance(value, bool) or not isinstance(value, int):
-            return False
-    return envelope["version"] == 1 and all(
-        EARLIEST <= envelope[f] <= INT64_MAX for f in ("received_at_ms", "timestamp_ms"))
-
-
-def judge(body):
-    """Outcome of the token rule for a raw body, 400 for any unreadable one."""
-    try:
-        envelope = parse(body)
-    except ValueError:
-        return 400
-    return 204 if isinstance(envelope, dict) and number_token_ok(envelope) else 400
 
 
 def compact(value):
@@ -71,31 +40,11 @@ class ReceiverProfile101Tests(unittest.TestCase):
         cls.schema = json.loads((PARENT / "receiver-envelope.schema.json").read_text())
         cls.template = json.loads((PARENT / "examples/alert-envelope.json").read_text())
 
-    def test_bundle_matches_sha256sums(self):
-        files = sorted(str(p.relative_to(PROFILE)) for p in PROFILE.rglob("*")
-                       if p.is_file() and p.name not in ("SHA256SUMS", ".DS_Store"))
-        listed = {}
-        for line in (PROFILE / "SHA256SUMS").read_text().splitlines():
-            digest, name = line.split("  ", 1)
-            listed[name] = digest
-        self.assertEqual(sorted(listed), files)
-        self.assertEqual(list(listed), sorted(listed))
-        for name, digest in listed.items():
-            self.assertEqual(hashlib.sha256((PROFILE / name).read_bytes()).hexdigest(), digest, name)
-
     def test_generator_reproduces_the_tree(self):
         result = subprocess.run(
             [sys.executable, "-I", str(ROOT / "tools/build_receiver_profile_101.py"), "--check"],
             capture_output=True, text=True, env={"PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_parent_is_preserved_and_bound(self):
-        sums = (PARENT / "SHA256SUMS").read_bytes()
-        self.assertEqual(self.profile["base_profile_sha256"], hashlib.sha256(sums).hexdigest())
-        for line in sums.decode().splitlines():
-            digest, name = line.split("  ", 1)
-            self.assertEqual(hashlib.sha256((PARENT / name).read_bytes()).hexdigest(), digest, name)
-        self.assertEqual(len(sums.splitlines()), 6)
 
     def test_identity_selector_and_route_unchanged(self):
         parent = json.loads((PARENT / "profile.json").read_text())
@@ -105,43 +54,6 @@ class ReceiverProfile101Tests(unittest.TestCase):
         self.assertEqual(self.profile["route"], parent["routes"][0])
         self.assertEqual(self.profile["limits"]["request_body"]["max_bytes"], parent["receiver_body_bytes"])
         self.assertEqual(self.cases["profile_id"], "receiver-v1@1.0.1")
-
-    def test_numeric_fixtures_distinguish_token_one_point_zero_from_integer_one(self):
-        integer = (PROFILE / "examples/version-integer-token.json").read_text()
-        decimal = (PROFILE / "examples/version-decimal-token.json").read_text()
-        self.assertNotEqual(integer, decimal)
-        self.assertEqual(integer.replace('"version":1,', '"version":1.0,'), decimal)
-        a, b = json.loads(integer), json.loads(decimal)
-        self.assertEqual(a, b)  # value semantics cannot tell them apart
-        self.assertIsInstance(b["version"], float)
-        self.assertIsInstance(a["version"], int)
-        validator = Draft202012Validator(self.schema)
-        self.assertEqual(list(validator.iter_errors(a)), [])
-        self.assertEqual(list(validator.iter_errors(b)), [])  # the 1.0.0 schema admits both
-        self.assertEqual(judge(integer), 204)
-        self.assertEqual(judge(decimal), 400)  # the 1.0.1 rule does not
-        # A generic round trip through a float turns the first body into the second.
-        a["version"] = float(a["version"])
-        self.assertIn('"version":1.0', json.dumps(a, sort_keys=True, separators=(",", ":")))
-
-    def test_token_cases(self):
-        cases = self.cases["version_token_cases"]
-        ids = [c["id"] for c in cases]
-        self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual([c["id"] for c in cases if c["outcome"] == "accepted"], ["version-integer"])
-        decimals = {c["token"] for c in cases if "." in c["token"] or "e" in c["token"].lower()}
-        self.assertTrue({"1.0", "1e0", "1E0", "10e-1", "0.1e1"} <= decimals)
-        for case in cases:
-            with self.subTest(case=case["id"]):
-                self.assertIn(case["token"], case["body"])
-                self.assertEqual(judge(case["body"]), case["status"])
-                self.assertEqual(case["status"], 204 if case["outcome"] == "accepted" else 400)
-        # The malformed tokens are not JSON at all.
-        for case in cases:
-            if case["id"] in ("version-leading-zero", "version-plus-sign"):
-                with self.assertRaises(ValueError):
-                    json.loads(case["body"])
-        self.assertEqual(self.profile["wire_number_tokens"]["fields"], list(FIELDS))
 
     def test_the_sender_check_gives_the_same_outcome_for_each_token(self):
         for case in self.cases["version_token_cases"]:

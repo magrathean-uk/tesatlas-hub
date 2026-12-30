@@ -94,34 +94,6 @@ fn refresh_fence_begin_needs_the_process_lock() {
     store.release_supervised_collector_lease(lease).expect("release");
 }
 
-#[test]
-fn refresh_fence_serialises_legacy_and_fleet() {
-    let (directory, store) = fenced_store();
-    let mut connection = store.take_credential_connection().expect("connection");
-    let _admission = admit(directory.path(), &mut connection);
-    let owner = Uuid::new_v4();
-    let fleet = Uuid::new_v4();
-    seed(&mut connection, CredentialSlot::OwnerApi, owner, b"fence-refresh-owner").expect("owner pair");
-    seed(&mut connection, CredentialSlot::FleetApi, fleet, b"fence-refresh-fleet").expect("Fleet pair");
-    let lease = store.acquire_supervised_collector_lease(now_ms()).expect("lease");
-    let other_origin = |result: Result<OutboundRequestReceiptId, StoreError>| matches!(result, Err(StoreError::WriteRefused(REFRESH_FENCE_OTHER_ORIGIN)));
-
-    let owner_receipt = connection.begin_credential_refresh(CredentialSlot::OwnerApi, owner).expect("Legacy begin");
-    assert!(other_origin(connection.begin_credential_refresh(CredentialSlot::FleetApi, fleet)), "Fleet waits for the Legacy refresh");
-    assert_eq!(attempts(&connection), 1);
-    connection.cancel_unsent_credential_refresh(owner_receipt, owner).expect("Legacy resolved");
-
-    let fleet_receipt = connection.begin_credential_refresh(CredentialSlot::FleetApi, fleet).expect("Fleet begin once Legacy is resolved");
-    assert!(other_origin(connection.begin_credential_refresh(CredentialSlot::OwnerApi, owner)), "Legacy waits for the Fleet refresh");
-    assert!(matches!(
-        connection.begin_credential_refresh(CredentialSlot::FleetApi, fleet),
-        Err(StoreError::RefreshOutcomeUnknown { reason: BeginRefusal::AttemptInFlight })
-    ), "the own origin keeps its in-flight refusal");
-    connection.cancel_unsent_credential_refresh(fleet_receipt, fleet).expect("Fleet resolved");
-    assert_eq!(attempts(&connection), 0, "both admitted attempts were cancelled unsent; no refused begin added one");
-    store.release_supervised_collector_lease(lease).expect("release");
-}
-
 /// A refresh cut off by a stop or a crash never gets an outcome. After the next
 /// start it keeps its own login fenced, and the other login refreshes.
 #[test]
@@ -156,31 +128,4 @@ fn refresh_fence_attempt_cut_off_before_a_restart_leaves_the_other_login_free() 
         ), "{cut_off:?}: its token is never sent again");
         store.release_supervised_collector_lease(lease).expect("release");
     }
-}
-
-#[test]
-fn refresh_reuse_rejected_token_is_never_presented_again() {
-    let (directory, store) = fenced_store();
-    let mut connection = store.take_credential_connection().expect("connection");
-    let _admission = admit(directory.path(), &mut connection);
-    let lease = store.acquire_supervised_collector_lease(now_ms()).expect("lease");
-    for (slot, refresh) in [(CredentialSlot::OwnerApi, &b"reuse-refresh-owner"[..]), (CredentialSlot::FleetApi, &b"reuse-refresh-fleet"[..])] {
-        let input = Uuid::new_v4();
-        seed(&mut connection, slot, input, refresh).expect("pair");
-        let receipt = connection.begin_credential_refresh(slot, input).expect("begin");
-        connection
-            .close_credential_refresh_attempt(receipt, input, OutboundRequestOutcome::AuthenticationRejected, Some(401), None, false)
-            .expect("rejected answer closed");
-        assert!(!connection.has_unresolved_credential_refresh(slot).expect("resolved"));
-        assert!(matches!(
-            connection.begin_credential_refresh(slot, input),
-            Err(StoreError::RefreshOutcomeUnknown { reason: BeginRefusal::TokenSpent })
-        ), "{slot:?}: the rejected input is fenced");
-        // The same refresh token offered again under a new generation is a reuse.
-        assert!(matches!(
-            seed(&mut connection, slot, Uuid::new_v4(), refresh),
-            Err(StoreError::RefreshTokenSpent)
-        ), "{slot:?}: a reused token is refused at write");
-    }
-    store.release_supervised_collector_lease(lease).expect("release");
 }

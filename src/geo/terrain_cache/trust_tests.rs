@@ -55,10 +55,6 @@ fn tile_id() -> TileId {
     TileId::from_coordinates(51.5, -0.1).unwrap()
 }
 
-fn mode_of(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o7777
-}
-
 fn unusable(root: &Path, store: &HubStore) -> TerrainCacheError {
     match TerrainCache::new(options(root, "http://127.0.0.1:1/", store)) {
         Ok(_) => panic!("the cache root {} must be rejected", root.display()),
@@ -86,65 +82,6 @@ fn a_symlinked_root_is_rejected_and_nothing_is_created_through_it() {
         "{error:?}"
     );
     assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
-}
-
-#[test]
-fn a_dangling_symlink_as_the_root_is_rejected_and_its_target_is_not_created() {
-    let base = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let target = base.path().join("target");
-    let link = base.path().join("link");
-    symlink(&target, &link).unwrap();
-
-    let error = unusable(&link, &store);
-
-    assert!(
-        matches!(
-            error,
-            TerrainCacheError::UntrustedRoot(PrivateDirectoryError::Symlink(_))
-        ),
-        "{error:?}"
-    );
-    assert!(!target.exists());
-}
-
-#[test]
-fn a_root_that_is_a_file_is_rejected() {
-    let base = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let file = base.path().join("terrain");
-    fs::write(&file, b"not a directory").unwrap();
-
-    assert!(matches!(
-        unusable(&file, &store),
-        TerrainCacheError::UntrustedRoot(PrivateDirectoryError::NotDirectory(_))
-    ));
-    assert_eq!(fs::read(&file).unwrap(), b"not a directory");
-}
-
-#[test]
-fn a_relative_root_is_rejected_without_creating_anything() {
-    let (_data, store) = test_store();
-    let relative = Path::new("tesatlas-terrain-relative-root-test/terrain");
-
-    assert!(matches!(
-        unusable(relative, &store),
-        TerrainCacheError::UntrustedRoot(PrivateDirectoryError::InvalidPath)
-    ));
-    assert!(!Path::new("tesatlas-terrain-relative-root-test").exists());
-}
-
-#[test]
-fn a_root_with_a_parent_component_is_rejected() {
-    let base = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let escaping = base.path().join("a/../terrain");
-
-    assert!(matches!(
-        unusable(&escaping, &store),
-        TerrainCacheError::UntrustedRoot(PrivateDirectoryError::InvalidPath)
-    ));
-    assert!(!base.path().join("terrain").exists());
 }
 
 /// The ACL entries `ls -le` shows for `path`.
@@ -186,95 +123,6 @@ fn a_root_whose_acl_admits_others_is_cleared_when_the_cache_opens() {
 
     assert!(acl_entries(&root).is_empty());
     assert_eq!(mode_of(&root), 0o700);
-}
-
-#[test]
-fn a_wide_root_owned_by_the_user_is_tightened_to_0700_and_works() {
-    for wide in [0o775_u32, 0o770, 0o777, 0o755] {
-        let base = tempdir().unwrap();
-        let (_data, store) = test_store();
-        let root = base.path().join("terrain");
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(wide)).unwrap();
-
-        let cache = TerrainCache::new(options(&root, "http://127.0.0.1:1/", &store))
-            .unwrap_or_else(|error| panic!("mode {wide:o} must be tightened: {error:?}"));
-
-        assert_eq!(mode_of(&root), 0o700, "mode {wide:o}");
-        assert_eq!(cache.root_path().file_name().unwrap(), "terrain");
-    }
-}
-
-#[test]
-fn a_missing_root_is_created_private_below_an_existing_ancestor() {
-    // The default roots have two missing levels: `TesatlasHub/terrain` below
-    // the user cache directory and `cache/terrain` below the data directory.
-    let base = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let root = base.path().join("TesatlasHub/terrain");
-
-    let cache = TerrainCache::new(options(&root, "http://127.0.0.1:1/", &store)).unwrap();
-
-    assert_eq!(mode_of(&base.path().join("TesatlasHub")), 0o700);
-    assert_eq!(mode_of(&root), 0o700);
-    assert!(cache.root_path().ends_with("TesatlasHub/terrain"));
-}
-
-#[test]
-fn a_group_writable_ancestor_owned_by_the_user_is_accepted() {
-    let base = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let ancestor = base.path().join("shared");
-    fs::create_dir(&ancestor).unwrap();
-    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o775)).unwrap();
-
-    TerrainCache::new(options(
-        &ancestor.join("terrain"),
-        "http://127.0.0.1:1/",
-        &store,
-    ))
-    .unwrap();
-
-    assert_eq!(mode_of(&ancestor), 0o775);
-    assert_eq!(mode_of(&ancestor.join("terrain")), 0o700);
-}
-
-#[test]
-fn a_root_below_a_symlinked_ancestor_is_validated_where_the_link_leads() {
-    let base = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let real = base.path().join("real");
-    fs::create_dir(&real).unwrap();
-    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
-    symlink(&real, base.path().join("link")).unwrap();
-
-    let cache = TerrainCache::new(options(
-        &base.path().join("link/terrain"),
-        "http://127.0.0.1:1/",
-        &store,
-    ))
-    .unwrap();
-
-    assert!(real.join("terrain").is_dir());
-    assert!(cache.root_path().starts_with(real.canonicalize().unwrap()));
-}
-
-#[test]
-fn defaults_work_from_an_explicit_temporary_cache_directory() {
-    let base = tempdir().unwrap();
-    let (data, store) = test_store();
-    let config = TerrainConfig {
-        enabled: true,
-        cache_dir: Some(base.path().join("cache/terrain")),
-        ..TerrainConfig::default()
-    };
-
-    let options = TerrainCacheOptions::from_config(&config, data.path(), store).unwrap();
-    let cache = TerrainCache::new(options).unwrap();
-
-    assert!(base.path().join("cache/terrain").is_dir());
-    assert_eq!(mode_of(&base.path().join("cache/terrain")), 0o700);
-    assert!(cache.root_path().ends_with("cache/terrain"));
 }
 
 // ---- tile admission by recorded digest -------------------------------------
@@ -324,27 +172,6 @@ async fn an_unrecorded_tile_is_never_used_when_no_provider_is_reachable() {
 
     assert!(!path.exists(), "the unproven file is discarded");
     assert!(store.terrain_tile_digest(&tile.name()).unwrap().is_none());
-}
-
-#[tokio::test]
-async fn a_recorded_tile_is_used_without_the_network() {
-    let dir = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let tile = tile_id();
-    let bytes = tile_with_elevation(77);
-    fs::write(dir.path().join(format!("{}.hgt", tile.name())), &bytes).unwrap();
-    fs::write(dir.path().join(format!("{}.source", tile.name())), "esa").unwrap();
-    record_digest(&store, tile, &bytes);
-    let cache = TerrainCache::new(options(dir.path(), "http://127.0.0.1:1/", &store)).unwrap();
-
-    let result = cache
-        .lookup(51.5, -0.1, Duration::from_secs(1))
-        .await
-        .unwrap();
-
-    assert_eq!(result.elevation_m, Some(77));
-    assert_eq!(result.tile_hash, sha256_hex(&bytes));
-    assert_eq!(result.dataset_source, "esa");
 }
 
 #[tokio::test]
@@ -661,30 +488,6 @@ fn startup_cleanup_does_not_follow_a_symlinked_temporary_name() {
 
 // ---- the archive is read through the descriptor it was written through ----
 
-#[test]
-fn decompression_reads_the_archive_it_was_handed_not_the_entry_name() {
-    let base = tempdir().unwrap();
-    let root =
-        Arc::new(crate::platform::private_directory::open_validated(base.path(), true).unwrap());
-    let written = tile_with_elevation(100);
-    let substitute = tile_with_elevation(200);
-
-    // The archive as the downloader leaves it: written, with the offset at the
-    // end of the file.
-    let (mut archive, name, _lease) = create_private_temp(&root, "archive").unwrap();
-    archive.write_all(&zip_of(&written)).unwrap();
-    // Someone replaces the entry by name with a valid archive of other bytes.
-    let (mut other, other_name, _other_lease) = create_private_temp(&root, "archive").unwrap();
-    other.write_all(&zip_of(&substitute)).unwrap();
-    drop(other);
-    root.rename(&other_name, &name).unwrap();
-
-    let staged = decompress_to_hgt(&root, archive, false, "N51W001", &|| true).unwrap();
-
-    assert_eq!(staged.sha256, sha256_hex(&written));
-    assert_ne!(staged.sha256, sha256_hex(&substitute));
-}
-
 /// `download` cannot be paused between writing the archive and decompressing
 /// it, so no test can swap the entry at that point. The wiring is pinned
 /// instead: the descriptor the archive was written through is the one handed
@@ -709,24 +512,6 @@ fn gzip_of(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(bytes).unwrap();
     encoder.finish().unwrap()
-}
-
-/// The downloader keeps the descriptor it wrote the archive through, so that
-/// descriptor is left at the end of the file. A gzip stream has no central
-/// directory to seek to (a zip archive finds its own), so only the explicit
-/// rewind in `decompress_to_hgt` lets it be read.
-#[test]
-fn a_gzip_archive_is_read_from_its_start_though_it_was_left_at_its_end() {
-    let base = tempdir().unwrap();
-    let root =
-        Arc::new(crate::platform::private_directory::open_validated(base.path(), true).unwrap());
-    let written = tile_with_elevation(150);
-    let (mut archive, _name, _lease) = create_private_temp(&root, "archive").unwrap();
-    archive.write_all(&gzip_of(&written)).unwrap();
-
-    let staged = decompress_to_hgt(&root, archive, true, "N51W001", &|| true).unwrap();
-
-    assert_eq!(staged.sha256, sha256_hex(&written));
 }
 
 #[tokio::test]

@@ -41,27 +41,20 @@ pub(crate) const REJECTION_PAUSE_SECONDS: i64 = 300;
 /// faster than each other.
 pub(crate) const CONFIRMATION_SPACING_SECONDS: i64 = 60;
 
-/// What the rejected request was (R40): the account-wide read, one car's read or
-/// probe, or one car's resident action.
+/// What the rejected request was (R40): the account-wide read, or one car's read or
+/// probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RequestScope {
     /// The vehicle list, the account-wide read of R41a.
     Account,
     /// A read, probe or state request about one car.
     Vehicle(VehicleId),
-    /// A resident action for one car. It is never re-sent (a repeated
-    /// mutation after an ambiguous answer would be unsafe), so every action that
-    /// would re-send it fails with `AuthUnavailable` instead.
-    #[cfg(test)]
-    Action(VehicleId),
 }
 
 impl RequestScope {
     pub(crate) const fn may_resend(self) -> bool {
         match self {
             Self::Account | Self::Vehicle(_) => true,
-            #[cfg(test)]
-            Self::Action(_) => false,
         }
     }
 
@@ -70,8 +63,6 @@ impl RequestScope {
         match self {
             Self::Account => None,
             Self::Vehicle(vehicle) => Some(vehicle),
-            #[cfg(test)]
-            Self::Action(vehicle) => Some(vehicle),
         }
     }
 }

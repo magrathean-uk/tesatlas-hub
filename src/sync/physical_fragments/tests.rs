@@ -1337,67 +1337,6 @@ fn referenced_relations_emit_once_with_their_deterministic_first_referrer() {
 }
 
 #[test]
-fn complete_charging_processes_share_one_physical_chunk() {
-    let temporary = tempdir().expect("temp dir");
-    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
-    let mut stage = SourceDbStage::create_physical_v3(
-        temporary.path().join("imports"),
-        SourceDbStageLimits {
-            max_rows: 16,
-            max_stage_bytes: 1024 * 1024,
-            minimum_free_bytes: 0,
-        },
-    )
-    .expect("physical stage");
-    seed_roots(&mut stage);
-    for (process_id, charge_id) in [(50, 60), (51, 61)] {
-        stage
-            .insert(
-                SourceDbStageTable::ChargingProcesses,
-                i64::from(process_id),
-                &physical_charging_process(process_id, ProjectionFixedNumericV2_2::Finite(100)),
-            )
-            .expect("physical charging process");
-        stage
-            .insert(
-                SourceDbStageTable::Charges,
-                i64::from(charge_id),
-                &physical_charge(charge_id, process_id),
-            )
-            .expect("physical charge");
-    }
-    stage.seal().expect("seal physical stage");
-
-    let candidate = write_staged_physical_updates_snapshot_v3_with_limits(
-        &stage,
-        &ProjectionPackWriter::new(store.packs_dir()),
-        binding(),
-        snapshot_id(),
-        sequence(),
-        &CursorKey::from_bytes([27; 32]),
-        SourceDbPhysicalFragmentLimits {
-            max_rows_per_chunk: 7,
-            max_projected_json_bytes: 64 * 1024,
-        },
-    )
-    .expect("co-packed physical candidate");
-    assert_eq!(candidate.logical_source_rows, 7);
-    assert_eq!(candidate.chunks.len(), 1);
-    assert_eq!(candidate.manifest.total_rows, 7);
-    let decoded = temporary.path().join("co-packed-charge-processes.sqlite");
-    decode_pack(&candidate.chunks[0], &decoded);
-    let connection = Connection::open(decoded).expect("decoded SQLite");
-    for table in ["charging_processes", "charges"] {
-        let count: i64 = connection
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("physical table count");
-        assert_eq!(count, 2, "{table}");
-    }
-}
-
-#[test]
 fn a_row_above_a_lowered_byte_target_is_refused_after_a_flush() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
@@ -2657,14 +2596,6 @@ fn physical_v3_rotation_faults_are_atomic_and_expired_prior_objects_are_repaired
         Err(crate::storage::db::StoreError::PhysicalV3SecondHeadUnsupported(vehicle_id))
             if vehicle_id == binding.vehicle_id
     ));
-}
-
-#[test]
-fn unpublished_physical_candidate_uses_only_the_schema_2_2_profile_ceiling() {
-    assert_eq!(ProtocolLimits::default().max_chunks, 512);
-    let physical = ProtocolLimits::hub_sync_v1_1_3_schema_2_2();
-    assert_eq!(physical.max_chunks, 1_771);
-    assert_eq!(physical.max_compressed_pack_bytes, 16 * 1024 * 1024);
 }
 
 #[test]

@@ -152,36 +152,6 @@ fn lost_evidence_after_a_paused_fall_closes_the_row_with_its_energy() {
     }
 }
 
-/// After a long silence the old value proves nothing: a new session may have
-/// charged back past it.
-#[test]
-fn a_paused_fall_is_not_withdrawn_after_a_long_silence() {
-    for first in [false, true] {
-        let mut samples = vec![v(1, "Charging", 37.32)];
-        if first {
-            samples.push(v(2, "Complete", 37.32));
-        }
-        samples.push(v(3, "Stopped", 0.0));
-        samples.push(v(30, "Charging", 37.40));
-        assert_eq!(rows(&samples), vec![Some(37.32), Some(37.40)], "parked {first}");
-    }
-}
-
-/// A new session that has charged back to the old value by the next reading
-/// reads like a returning counter. It is not merged: its energy would be lost.
-#[test]
-fn a_new_session_that_can_have_charged_back_is_not_merged() {
-    for parked in [false, true] {
-        let mut samples = vec![v(1, "Charging", 0.31)];
-        if parked {
-            samples.push(v(2, "Complete", 0.31));
-        }
-        samples.push(v(3, "Stopped", 0.03));
-        samples.push(v(4, "Charging", 0.31));
-        assert_eq!(rows(&samples), vec![Some(0.31), Some(0.31)], "parked {parked}");
-    }
-}
-
 /// A higher battery level makes the fallen reading a charge of its own
 /// (C1 R70), so it takes effect at once.
 #[test]

@@ -3,13 +3,10 @@
 //! C2-A store-level test (C2 section 18.1, C2 T49 (d) as revision 7 states it,
 //! C2 R76 with C1 R91): a counter that falls beyond the tolerance mid-session is
 //! a new Tesla session, so C1 R66 closes the first row and the second row opens
-//! with baseline 0.0, its own energy, and the session fee charged again. The
-//! tree's earlier C2 T49 (d) test
-//! (`t49d_a_counter_reset_split_charges_the_fee_on_the_second_row`, counters
-//! 0.00, 2.00, 4.00, 0.50, 1.58) stays unchanged in `cost_close.rs`; this is
-//! its second case, with the stated counters and the energy and cost
-//! assertions. Synthetic data only; the sequences are built with the spec's
-//! `Ob` and `A7` (`src/runtime/lifecycle/energy_tests.rs`).
+//! with baseline 0.0, its own energy, and the session fee charged again, with
+//! the stated counters and the energy and cost assertions. Synthetic data only;
+//! the sequences are built with the spec's `Ob` and `A7`
+//! (`src/runtime/lifecycle/energy_tests.rs`).
 
 use super::*;
 

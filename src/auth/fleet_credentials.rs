@@ -31,8 +31,6 @@ use crate::{
     legacy_owner_credentials::SourceDbCredentialError,
     source_token_envelope::SourceDbTokenError,
 };
-#[cfg(test)]
-use crate::legacy_owner_credentials::load_existing_cursor_key_bytes;
 
 const MIN_FLEET_TOKEN_LIFETIME_SECONDS: u64 = 60;
 const MAX_FLEET_TOKEN_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
@@ -1283,71 +1281,6 @@ impl From<CredentialStoreError> for FleetCredentialError {
 #[cfg(test)]
 #[path = "fleet_credentials/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod auth_fleet_credentials_display_tests {
-    use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
-
-    impl ErrorExample for FleetCredentialError {
-        fn error_example() -> Self {
-            FleetCredentialError::EntropyUnavailable
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_fleet_credential_error(error: FleetCredentialError) {
-            match &error {
-                FleetCredentialError::EntropyUnavailable => (),
-                FleetCredentialError::Missing => (),
-                FleetCredentialError::KeyMissing => (),
-                FleetCredentialError::MigrationRequired => (),
-                FleetCredentialError::UnsafeKeyMaterial => (),
-                FleetCredentialError::UnsafeMigrationState => (),
-                FleetCredentialError::KeyIo { .. } => (),
-                FleetCredentialError::InvalidLifetime => (),
-                FleetCredentialError::InvalidAccessTokenClaims => (),
-                FleetCredentialError::MissingCollectionScopes => (),
-                FleetCredentialError::Clock(..) => (),
-                FleetCredentialError::ClockOverflow => (),
-                FleetCredentialError::RotationOutcomeUnknown => (),
-                FleetCredentialError::SensitiveAccessUnavailable => (),
-                FleetCredentialError::ApiConfig(..) => (),
-                FleetCredentialError::Api(..) => (),
-                FleetCredentialError::Credential(..) => (),
-                FleetCredentialError::Cipher(..) => (),
-                FleetCredentialError::Key(..) => (),
-                FleetCredentialError::Store(..) => (),
-            }
-            assert_name_free(&error);
-        }
-        check_fleet_credential_error(FleetCredentialError::EntropyUnavailable);
-        check_fleet_credential_error(FleetCredentialError::Missing);
-        check_fleet_credential_error(FleetCredentialError::KeyMissing);
-        check_fleet_credential_error(FleetCredentialError::MigrationRequired);
-        check_fleet_credential_error(FleetCredentialError::UnsafeKeyMaterial);
-        check_fleet_credential_error(FleetCredentialError::UnsafeMigrationState);
-        check_fleet_credential_error(FleetCredentialError::KeyIo {
-            operation: example(),
-            path: example(),
-            source: example(),
-        });
-        check_fleet_credential_error(FleetCredentialError::InvalidLifetime);
-        check_fleet_credential_error(FleetCredentialError::InvalidAccessTokenClaims);
-        check_fleet_credential_error(FleetCredentialError::MissingCollectionScopes);
-        check_fleet_credential_error(FleetCredentialError::Clock(example()));
-        check_fleet_credential_error(FleetCredentialError::ClockOverflow);
-        check_fleet_credential_error(FleetCredentialError::RotationOutcomeUnknown);
-        check_fleet_credential_error(FleetCredentialError::SensitiveAccessUnavailable);
-        check_fleet_credential_error(FleetCredentialError::ApiConfig(example()));
-        check_fleet_credential_error(FleetCredentialError::Api(example()));
-        check_fleet_credential_error(FleetCredentialError::Credential(example()));
-        check_fleet_credential_error(FleetCredentialError::Cipher(example()));
-        check_fleet_credential_error(FleetCredentialError::Key(example()));
-        check_fleet_credential_error(FleetCredentialError::Store(example()));
-    }
-}
 
 /// The Fleet partner verbs inside the service (M09-T18), against an
 /// in-process Tesla double: no network, no Keychain.

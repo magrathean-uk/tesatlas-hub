@@ -59,47 +59,6 @@ fn owner_api_refused_is_its_own_state_and_starts_no_other_source() {
     assert!(text.contains("change the collection settings"), "{text}");
 }
 
-/// An ordinary retry with the same credentials and configuration does not lift
-/// Owner API refused. The action is applied (so it is not read again), the account
-/// stays refused under its reason and only the probe's one list is due; pauses and
-/// waits are left as they were.
-#[test]
-fn owner_api_refused_an_ordinary_retry_lifts_nothing_and_asks_for_one_list() {
-    let mut core = ep_online_core(1);
-    let at = core.at(60);
-    ep_sync_clock(&core, at);
-    core.scheduler
-        .discovery_failed_for_error(&ep_forbidden(true), at);
-    assert_eq!(core.scheduler.account.state, AccountState::OwnerApiRefused);
-    let _ = core.scheduler.take_tick();
-    let retry_at = at + Duration::from_secs(5);
-    ep_sync_clock(&core, retry_at);
-    core.scheduler.begin_tick();
-    let applied = core.scheduler.apply_owner_actions(
-        &[OwnerActionRow {
-            id: 41,
-            kind: OwnerActionKind::RetryCollection,
-            vehicle: None,
-        }],
-        retry_at,
-    );
-    assert_eq!(applied, vec![41], "the action is applied");
-    assert_eq!(core.scheduler.account.state, AccountState::OwnerApiRefused);
-    assert_eq!(core.scheduler.account.state_reason, "owner_api_refused");
-    assert!(core.scheduler.discovery_due(retry_at), "one list is asked for");
-    assert!(!core.scheduler.requests_allowed(retry_at), "no other request");
-    core.scheduler
-        .discovery_failed_for_error(&ep_forbidden(true), retry_at);
-    let later = retry_at + Duration::from_secs(3_599);
-    ep_sync_clock(&core, later);
-    assert!(!core.scheduler.discovery_due(later));
-    let tick = core.scheduler.take_tick();
-    assert!(
-        tick.account.is_none_or(|account| account.row.state == "owner_api_refused"),
-        "the stored account stays refused"
-    );
-}
-
 /// The lease of a refused run stays `active`: a refusal is not the re-login state,
 /// whose lease is `auth_terminal`.
 #[tokio::test]

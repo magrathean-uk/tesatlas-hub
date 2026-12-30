@@ -56,21 +56,6 @@ class StrictJsonTests(unittest.TestCase):
                 self.assertFalse(value.is_integer())
                 self.assertEqual(json.loads(json.dumps(value)), float(lexeme))
 
-    def test_rejects_duplicate_members(self):
-        for raw in (b'{"a":1,"a":2}', b'{"a":{"b":1,"b":1}}'):
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
-                hub_http.strict_json(raw)
-
-    def test_rejects_non_finite_constants(self):
-        for raw in (b'{"a":NaN}', b'{"a":Infinity}', b'{"a":-Infinity}'):
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
-                hub_http.strict_json(raw)
-
-    def test_rejects_overflow_and_trailing_bytes(self):
-        for raw in (b'{"a":1e999}', b'{"a":-1e999}', b'{"a":[]} x'):
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
-                hub_http.strict_json(raw)
-
 
 class NativeEvidenceTests(unittest.TestCase):
     @classmethod

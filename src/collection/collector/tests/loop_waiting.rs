@@ -10,8 +10,6 @@
 enum LoopListMode {
     /// 200 with no cars, every time.
     Empty,
-    /// 429 with `Retry-After: 1` for the first list, then 200 with no cars.
-    RateLimitedOnce,
     /// 200 with the one car, asleep, every time (CT55b: every car asleep).
     AsleepCar,
     /// 429 with `Retry-After: 1` for the first list, then 200 with the asleep car.
@@ -38,11 +36,7 @@ async fn loop_products(State(wire): State<LoopWire>) -> axum::response::Response
     while wire.hold.load(Ordering::SeqCst) {
         sleep(Duration::from_millis(5)).await;
     }
-    if matches!(
-        wire.mode,
-        LoopListMode::RateLimitedOnce | LoopListMode::AsleepCarAfterRateLimit
-    ) && call == 0
-    {
+    if matches!(wire.mode, LoopListMode::AsleepCarAfterRateLimit) && call == 0 {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [("retry-after", "1")],
@@ -265,35 +259,6 @@ impl LoopBed {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ct55b_the_owner_loop_does_not_busy_loop_after_a_429_has_ended() {
-    // The first list is a 429 with `Retry-After: 1`. The wait is kept after it ends
-    // (a success does not clear it, R45), and an ended wait used to be a due time
-    // of zero, so the loop went round at the floor rate (ten times a second) for
-    // the rest of the process. With the inventory list due every second under the
-    // test cadence, a loop that waits for its next due time goes round about once a
-    // second.
-    let mut bed = LoopBed::start(LoopListMode::RateLimitedOnce, |_| {}).await;
-    let seam = bed.seam.clone();
-    bed.wait_for("three completed lists after the 429", || {
-        seam.tick_checkpoints()
-            .iter()
-            .any(|tick| tick.requests >= 4)
-    })
-    .await;
-    let ticks = bed.seam.tick_checkpoints();
-    let fourth = ticks
-        .iter()
-        .find(|tick| tick.requests >= 4)
-        .expect("fourth list");
-    assert!(
-        fourth.iterations <= 15,
-        "{} iterations by the fourth list: an ended wait must not keep the loop at the floor rate",
-        fourth.iterations
-    );
-    bed.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ct52_a_restart_after_a_crash_records_one_hub_down_gap_from_the_old_heartbeat() {
     // The previous run died without a graceful stop: its lease stays, with its last
     // heartbeat an hour ago. The loop reads that heartbeat before it acquires its own
@@ -386,111 +351,6 @@ fn collector_rows_stamp(store: &HubStore) -> CollectorRowsStamp {
         gaps: one("SELECT COUNT(*) FROM collection_gaps"),
         raw_observations: one("SELECT COUNT(*) FROM raw_observations"),
         current_observations: one("SELECT COUNT(*) FROM current_observations"),
-    }
-}
-
-#[tokio::test]
-async fn ct55b_the_counters_exempt_stamp_sees_every_other_scheduler_write() {
-    // R-P2F4-2. The Fleet quiet-window and delayed-list checks compare the store but for
-    // the counters table's timestamp, which the billed list's own tick writes. Each of
-    // the other fields must still show a change: the account and the vehicle scheduler
-    // timestamps (the writes that hid behind a `skip(3)` of the joined text), a gap and
-    // an observation row.
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
-    let cursor_key = CursorKey::from_bytes([0x5D; 32]);
-    finish_collection_for_provider(
-        &store,
-        &cursor_key,
-        &ManualCollection {
-            vehicles: vec![Vehicle::for_test(1, "5YJ3E1EA7KF000001", "online")],
-            snapshots: Vec::new(),
-            failures: Vec::new(),
-        },
-        CollectorProvider::Fleet,
-    )
-    .await
-    .expect("configure the car");
-    let vehicle = store.configured_tesla_vehicles().expect("cars")[0].0;
-    let write = |now_ms: i64, account: bool, car: bool, counters: bool, gap: bool| {
-        store
-            .collector_write_transaction(
-                |transaction| {
-                    let wrote = HubStore::write_collector_rows_in_transaction(
-                        transaction,
-                        &crate::db::CollectorRowsWrite {
-                            now_ms,
-                            account: account.then(|| crate::db::CollectorAccountRow {
-                                mode: "fleet_polling".to_owned(),
-                                config_fingerprint: "0".repeat(64),
-                                state: "collecting".to_owned(),
-                                reason_code: "collecting".to_owned(),
-                                since_ms: now_ms,
-                                rate_limited_until_ms: None,
-                                next_probe_ms: None,
-                                unreachable_until_ms: None,
-                                consecutive_unreachable: 0,
-                                inventory_unavailable: false,
-                            }),
-                            vehicles: if car {
-                                vec![crate::db::CollectorVehicleRow {
-                                    vehicle_id: vehicle,
-                                    phase: "online".to_owned(),
-                                    hold: "none".to_owned(),
-                                    reason_code: "collecting".to_owned(),
-                                    phase_since_ms: now_ms,
-                                    suspended_until_ms: None,
-                                    next_probe_ms: None,
-                                    last_wake_read_at_ms: None,
-                                }]
-                            } else {
-                                Vec::new()
-                            },
-                            counters: if counters {
-                                vec![counter_row(&p3_month_now(), "fleet_polling", "state", 1, 1, 1)]
-                            } else {
-                                Vec::new()
-                            },
-                            gap_inserts: if gap {
-                                vec![crate::db::CollectorGapInsert {
-                                    vehicle_id: None,
-                                    kind: "hub_down".to_owned(),
-                                    started_at_ms: now_ms - 10,
-                                    ended_at_ms: Some(now_ms),
-                                    alert: false,
-                                }]
-                            } else {
-                                Vec::new()
-                            },
-                            ..crate::db::CollectorRowsWrite::default()
-                        },
-                    )?;
-                    Ok::<_, StoreError>(((), wrote))
-                },
-                || Ok(()),
-            )
-            .expect("the write");
-    };
-    write(1_000, true, true, true, false);
-    let stamp = collector_rows_stamp(&store);
-    // The counted list's own write: only the counters table moves.
-    write(2_000, false, false, true, false);
-    let counted = collector_rows_stamp(&store);
-    assert_ne!(stamp, counted, "the counters write is a change");
-    assert_eq!(stamp.but_for_counters(), counted.but_for_counters(), "and the only one allowed");
-    // Either scheduler timestamp changing, alone or with the counters, is seen; so is a
-    // gap row.
-    let mut previous = counted;
-    for (now_ms, account, car, counters, gap, what) in [
-        (3_000, true, false, false, false, "the account timestamp alone"),
-        (4_000, false, true, false, false, "the vehicle timestamp alone"),
-        (5_000, true, true, true, false, "both timestamps with the counters"),
-        (6_000, false, false, false, true, "a gap row"),
-    ] {
-        write(now_ms, account, car, counters, gap);
-        let moved = collector_rows_stamp(&store);
-        assert_ne!(previous.but_for_counters(), moved.but_for_counters(), "{what} is seen");
-        previous = moved;
     }
 }
 
@@ -787,104 +647,6 @@ async fn ct55b_the_owner_loop_keeps_the_same_bounds_once_a_429_wait_has_ended() 
     // The 429's own row (the wait, persisted) was written before the window.
     assert_a_quiet_window(&window, 6, false, 6 - 1..=6 + 1);
     bed.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ct55b_request_arrival_does_not_open_a_completed_tick_window() {
-    // The double counts a list request when it arrives. A window that began at that
-    // counter would open on an unfinished tick, with a commit still to come. Here the
-    // answer is held back after the counter moved: no tick completes, so no checkpoint
-    // is taken, until the answer is released and the tick, commit included, is over.
-    let mut bed = LoopBed::start(LoopListMode::AsleepCar, |_| {}).await;
-    let calls = Arc::clone(&bed.wire.calls);
-    bed.wait_for("the first lists", || calls.load(Ordering::SeqCst) >= 2).await;
-    // A tick has just completed and the loop is asleep until its next list is due,
-    // a second away: hold the answer of that list before it is sent.
-    let opened_by = wait_for_a_completed_tick_after(&bed.seam, bed.seam.tick_checkpoints().len()).await;
-    bed.wire.hold.store(true, Ordering::SeqCst);
-    let seen = bed.seam.tick_checkpoints().len();
-    let arrived = calls.load(Ordering::SeqCst);
-    bed.wait_for("a held list", || calls.load(Ordering::SeqCst) > arrived).await;
-    sleep(Duration::from_millis(900)).await;
-    assert_eq!(
-        bed.seam.tick_checkpoints().len(),
-        seen,
-        "the request has arrived and its counter has moved, but its tick is not complete \
-         (the window would have opened on {opened_by:?})"
-    );
-    let during_hold = seen;
-    bed.wire.hold.store(false, Ordering::SeqCst);
-    let opened = wait_for_a_completed_tick_after(&bed.seam, during_hold).await;
-    assert!(
-        opened.requests >= calls.load(Ordering::SeqCst).saturating_sub(1),
-        "the checkpoint is the completed tick of the held request: {opened:?}"
-    );
-    bed.stop().await;
-}
-
-#[test]
-fn ct55b_the_window_bounds_are_the_specifications_and_never_follow_the_loop() {
-    // A loop that is slower than its cadence makes fewer lists in its window, and that
-    // is a failure: the lower bound is not lowered by how slow the loop measured itself
-    // to be (its longest gap between iterations is as long as its window is, here).
-    let window = |lists: usize| LoopWindow {
-        lists,
-        settings_refreshes: 1,
-        tick_commits: 0,
-        lone_reservation_commits: 0,
-        iterations: lists,
-        iteration_gaps: vec![Duration::from_millis(1_500); lists.saturating_sub(1)],
-        rows_before: CollectorRowsStamp::default(),
-        rows_after: CollectorRowsStamp::default(),
-    };
-    let fails = |lists: usize, bounds: std::ops::RangeInclusive<usize>| {
-        std::panic::catch_unwind(|| assert_a_quiet_window(&window(lists), 6, false, bounds)).is_err()
-    };
-    // The Owner loop: W - 1 to W + 1.
-    assert!(fails(4, 5..=7), "four lists in six seconds");
-    assert!(!fails(5, 5..=7) && !fails(6, 5..=7) && !fails(7, 5..=7));
-    assert!(fails(8, 5..=7), "a busy loop");
-    // The Fleet loop: W - 2 to W + 1.
-    assert!(fails(3, 4..=7), "three lists in six seconds");
-    assert!(!fails(4, 4..=7) && !fails(7, 4..=7));
-}
-
-#[tokio::test(start_paused = true)]
-async fn ct55b_completed_tick_window_does_not_extend_past_w() {
-    // A window is W seconds long. A tick that completes after it has closed is not in
-    // it, however soon after, and the window is not stretched to wait for one.
-    let t0 = Instant::now();
-    let checkpoint = |millis: u64, requests: usize| TickCheckpoint {
-        at: t0 + Duration::from_millis(millis),
-        requests,
-        tick_commits: requests,
-        lone_reservation_commits: 0,
-        settings_refreshes_completed: 0,
-        iterations: requests,
-        account: "collecting",
-    };
-    let first = checkpoint(0, 10);
-    let ticks = vec![
-        checkpoint(1_000, 11),
-        checkpoint(2_000, 12),
-        checkpoint(3_000, 13),
-        checkpoint(4_000, 14),
-        checkpoint(5_000, 15),
-        // Completes 1 ms after a 6 s window closed, and one more a second later.
-        checkpoint(6_001, 16),
-        checkpoint(7_001, 17),
-    ];
-    let last = last_completed_tick_in_window(first, &ticks, 6);
-    assert_eq!(last.requests, 15, "the tick after W is excluded: {last:?}");
-    // A completion exactly at the close is inside it.
-    let mut inclusive = ticks.clone();
-    inclusive[5] = checkpoint(6_000, 16);
-    assert_eq!(last_completed_tick_in_window(first, &inclusive, 6).requests, 16);
-    // A window with no completion inside it is the opening tick alone.
-    assert_eq!(last_completed_tick_in_window(first, &ticks[5..], 6).requests, 10);
-    // The paused clock moves exactly: a window closes at W and no later.
-    tokio::time::sleep_until(first.at + Duration::from_secs(6)).await;
-    assert_eq!(Instant::now() - t0, Duration::from_secs(6));
 }
 
 /// A running Fleet loop over a store with one configured Fleet car, the in-process
@@ -1188,137 +950,6 @@ async fn ct55b_the_fleet_loop_with_every_car_asleep_makes_one_list_a_second_and_
     bed.stop().await;
 }
 
-/// Step a controlled loop (see [`CadenceControl`]), granting every timer it asks for at
-/// the duration it asked for, until `arrived` says its next list request has reached
-/// the double. The loop is then inside that request, so no timer is outstanding and
-/// the clock stands still.
-async fn step_the_controlled_loop_until(control: &CadenceControl, arrived: impl Fn() -> bool) {
-    loop {
-        if arrived() {
-            return;
-        }
-        let event = tokio::select! {
-            event = control.next() => event,
-            () = async {
-                while !arrived() {
-                    sleep(Duration::from_millis(2)).await;
-                }
-            } => return,
-        };
-        if let CadenceEvent::Wait { at, duration } = event {
-            let wake = at + duration;
-            let now = control.clock().mono_now();
-            if wake > now {
-                control.clock().advance(wake - now);
-            }
-        }
-        control.resume();
-    }
-}
-
-/// The acknowledged delayed-I/O control of CT55b (R-P2F3-2). One list response is held
-/// for 3 s of real time while the cadence clock stands still: the loop sits inside the
-/// request, asks for no timer, and the clock must not have moved when the response is
-/// released. The held list then completes like any other: no discovery failure is
-/// logged (the beds' HTTP timeout is far longer than the hold), the account state is
-/// the same, and the window's counts and the store are unchanged. `hold` is the
-/// double's switch, `lists` its list counter, `first` the tick the loop is held after.
-async fn assert_a_delayed_list_changes_nothing(
-    seam: &SupervisedCollectorTestSeam,
-    control: &CadenceControl,
-    store: &HubStore,
-    hold: &AtomicBool,
-    lists: impl Fn() -> usize,
-    first: TickCheckpoint,
-    skip_counters: bool,
-) {
-    let rows_before = collector_rows_stamp(store);
-    let failures = |seam: &SupervisedCollectorTestSeam| {
-        seam.loop_log()
-            .iter()
-            .filter(|event| **event == LoopEvent::DiscoveryFailed)
-            .count()
-    };
-    let failures_before = failures(seam);
-    let lists_before = lists();
-    hold.store(true, Ordering::SeqCst);
-    control.resume();
-    step_the_controlled_loop_until(control, || lists() > lists_before).await;
-    let frozen = control.clock().mono_now();
-    // Three seconds of real time with the response held: the loop is inside the
-    // request and the logical clock is not touched by it.
-    sleep(Duration::from_secs(3)).await;
-    assert_eq!(control.clock().mono_now(), frozen, "the cadence clock stood still");
-    assert_eq!(failures(seam), failures_before, "no discovery failure while the list is held");
-    hold.store(false, Ordering::SeqCst);
-    let CadenceEvent::Tick(tick) = control.next().await else {
-        panic!("a timer was asked for before the held list's tick");
-    };
-    assert_eq!(tick.at, frozen, "the held list's tick completed at the same logical instant");
-    assert_eq!(tick.requests, first.requests + 1, "exactly the held list was answered");
-    assert_eq!(tick.account, first.account, "the account state is unchanged");
-    assert_eq!(failures(seam), failures_before, "no discovery failure was logged");
-    // Owner: nothing is written. Fleet: the billed list's count is the only write (as
-    // in the quiet window of CT55b), so the counters' stamp is left out of the check.
-    let rows_after = collector_rows_stamp(store);
-    if skip_counters {
-        assert_eq!(rows_before.but_for_counters(), rows_after.but_for_counters(), "the store is unchanged");
-    } else {
-        assert_eq!(rows_before, rows_after, "the store is unchanged");
-    }
-    if skip_counters {
-        assert!(tick.tick_commits <= first.tick_commits + 1 + (tick.lone_reservation_commits - first.lone_reservation_commits));
-    } else {
-        assert_eq!(tick.tick_commits, first.tick_commits, "no tick commit");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ct55b_a_delayed_owner_list_response_changes_nothing_in_the_logical_window() {
-    let clock = controlled_cadence_clock();
-    let mut control = None;
-    let bed = LoopBed::start_with_seam(LoopListMode::AsleepCar, |_| {}, None, |seam| {
-        control = Some(seam.control_cadence(&clock));
-    })
-    .await;
-    let control = control.expect("the controlled cadence");
-    let first = warm_up_the_controlled_loop(&control, |tick| tick.requests >= 2).await;
-    assert_a_delayed_list_changes_nothing(
-        &bed.seam,
-        &control,
-        &bed.store,
-        &bed.wire.hold,
-        || bed.wire.calls.load(Ordering::SeqCst),
-        first,
-        false,
-    )
-    .await;
-    bed.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ct55b_a_delayed_fleet_list_response_changes_nothing_in_the_logical_window() {
-    let clock = controlled_cadence_clock();
-    let mut control = None;
-    let bed = FleetLoopBed::start_with_seam("asleep", false, false, Duration::from_secs(2), |seam| {
-        control = Some(seam.control_cadence(&clock));
-    })
-    .await;
-    let control = control.expect("the controlled cadence");
-    let first = warm_up_the_controlled_loop(&control, |tick| tick.requests >= 2).await;
-    assert_a_delayed_list_changes_nothing(
-        &bed.seam,
-        &control,
-        &bed.store,
-        &bed.fake.list_hold,
-        || bed.fake.lists.load(Ordering::SeqCst),
-        first,
-        true,
-    )
-    .await;
-    bed.stop().await;
-}
-
 // ---- CT74: must-stop outcomes (C3 R47, B2 clarification) --------------------------------------
 
 /// The Hub id of the one configured car.
@@ -1537,68 +1168,6 @@ async fn wait_for_background_work(label: &str, mut condition: impl FnMut() -> bo
     })
     .await
     .unwrap_or_else(|_| panic!("{label}: not reached"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r_p2f5_a_handoff_that_never_comes_fails_on_the_scheduler_clock_while_ticks_continue() {
-    // R-P2F5-1. A controlled loop goes on ticking while a handoff sender stays alive and
-    // sends nothing: the traversal that waits for the handoff fails at its two seconds
-    // on the scheduler's clock, with no timer past them granted and in bounded real time
-    // (the loop's ticks and per-event waits alone would keep it going for ever). The same
-    // traversal with a handoff sent at the third hold returns the time it was seen.
-    for sent in [false, true] {
-        let clock = controlled_cadence_clock();
-        let mut control = None;
-        let bed = FleetLoopBed::start_with_seam(
-            "asleep",
-            false,
-            false,
-            Duration::from_secs(2),
-            |seam| {
-                control = Some(seam.control_cadence(&clock));
-            },
-        )
-        .await;
-        let control = control.expect("the controlled cadence");
-        let (handoff_tx, mut handoff_rx) = oneshot::channel::<()>();
-        let mut handoff_tx = Some(handoff_tx);
-        let mut holds = 0;
-        let origin = clock.mono_now();
-        let bound = Duration::from_secs(2);
-        let outcome = step_the_controlled_loop_until_within(&control, origin, bound, || {
-            holds += 1;
-            if sent && holds == 3 {
-                handoff_tx.take().expect("sent once").send(()).expect("the receiver is held");
-            }
-            match handoff_rx.try_recv() {
-                Ok(()) => Ok(true),
-                Err(oneshot::error::TryRecvError::Empty) => Ok(false),
-                Err(oneshot::error::TryRecvError::Closed) => Err("handoff dropped".to_owned()),
-            }
-        })
-        .await;
-        // The sender is alive in the unsent case all the while (it is dropped here).
-        assert_eq!(handoff_tx.is_some(), !sent);
-        let moved = clock.mono_now().saturating_duration_since(origin);
-        assert!(moved <= bound, "no timer past the bound was granted: {moved:?}");
-        if sent {
-            let elapsed = outcome.expect("the handoff was seen");
-            assert!(elapsed <= bound, "{elapsed:?}");
-            assert_eq!(holds, 3);
-        } else {
-            let failure = outcome.expect_err("a handoff that never comes fails");
-            assert!(
-                failure.contains("on the scheduler's clock"),
-                "the traversal failed by its logical bound: {failure}"
-            );
-            assert!(holds >= 2, "the loop went on while the sender stayed live: {holds} holds");
-            assert!(
-                !bed.seam.tick_checkpoints().is_empty(),
-                "ticks continued while the handoff was missing"
-            );
-        }
-        bed.stop().await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

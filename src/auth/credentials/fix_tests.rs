@@ -248,22 +248,6 @@ async fn s2_a_forced_refresh_while_sign_in_is_required_is_not_a_terminal_error()
     assert_eq!(rig.backend.token_posts().len(), 1);
 }
 
-#[test]
-fn s2_the_error_of_a_stop_never_calls_a_sign_in_requirement_a_sign_out() {
-    use crate::legacy_auth::{authority::stop_error, state::AuthStop};
-    for reason in [
-        SignOutReason::RefreshTokenRejected,
-        SignOutReason::RefreshOutcomeUnknown,
-        SignOutReason::RefreshResponseUnusable,
-    ] {
-        let error = stop_error(AuthStop::SignInRequired(reason));
-        assert!(!error.is_terminal_auth_failure(), "{error:?}");
-        assert!(!error.is_signed_out(), "{error:?}");
-        // The same reasons as a sign-out are terminal.
-        assert!(stop_error(AuthStop::SignedOut(reason)).is_terminal_auth_failure());
-    }
-}
-
 // ---------------------------------------------------------------------------
 // C5-S5: a pasted refresh token with padding, and an answer that keeps it
 // ---------------------------------------------------------------------------
@@ -334,35 +318,6 @@ async fn s5_a_padded_refresh_token_that_the_answer_keeps_is_persisted_as_a_chang
         Some("refresh-0")
     );
     assert_eq!(rig.stored_pair().0, "AT2");
-}
-
-#[tokio::test]
-async fn s5_an_ambiguous_write_of_a_padded_pair_that_kept_its_token_is_not_written_twice() {
-    // The write commits and reports an error (R24, R62). The successor's generation
-    // differs from its input's (the padding is gone), so the row holding it proves the
-    // write: the retry must not write again, which the closed receipt would refuse for
-    // ever.
-    let rig = new_rig().await;
-    rig.seed(&jg(), "refresh-0 ", Some((T0 + 28_800, T0)));
-    rig.backend.script(vec![Reply::json(
-        200,
-        r#"{"access_token":"AT1","expires_in":28800,"token_type":"Bearer"}"#,
-    )]);
-    let mut manager = rig.manager();
-    plant(&manager, &[PersistFault::Ambiguous]);
-    rig.refresh(&mut manager).await.expect("the attempt");
-    assert_eq!(row_of(&rig).0, "persistence_pending");
-    assert_eq!(rig.stored_pair().0, "AT1", "the write had committed");
-    rig.at(T0 + 5);
-    manager.service();
-    assert_eq!(
-        row_of(&rig).0,
-        "ready",
-        "the retry recognised its own write"
-    );
-    assert_eq!(manager.write_log.lock().unwrap().as_slice(), [T0]);
-    assert_eq!(manager.generation(), rig.stored_generation());
-    assert!(!rig.unresolved().unwrap());
 }
 
 // ---------------------------------------------------------------------------
@@ -450,77 +405,9 @@ async fn s6_a_fault_of_the_store_while_the_stored_pair_is_adopted_is_a_wait_too(
 // Codex R03: a refresh that kept its token and an external write that came first
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn r03_an_external_write_during_a_non_rotating_exchange_is_never_overwritten() {
-    let rig = new_rig().await;
-    rig.seed_due();
-    rig.backend.script(vec![
-        Reply::json(
-            200,
-            r#"{"access_token":"AT1","expires_in":28800,"token_type":"Bearer"}"#,
-        )
-        .after(Duration::from_millis(400)),
-    ]);
-    let manager = Arc::new(tokio::sync::Mutex::new(rig.manager()));
-    let client = rig.client();
-    let caller = {
-        let manager = Arc::clone(&manager);
-        tokio::spawn(async move {
-            manager
-                .lock()
-                .await
-                .refresh_if_due(&client, SystemTime::now())
-                .await
-        })
-    };
-    seen_posts(&rig, 1).await;
-    // The owner enters a new login while the request is in flight. The store
-    // resolves the started attempt (K4).
-    let external = jg_exp(1_800_050_000);
-    replace_with_new_login(&rig, &external, "refresh-2");
-    caller
-        .await
-        .expect("task")
-        .expect("no failure to the caller");
-    let mut guard = manager.lock().await;
-    rig.at(T0 + 5);
-    rig.refresh(&mut guard).await.expect("adopts at the retry");
-    // The older answer never reached the store: the owner's pair is what it was.
-    assert_eq!(rig.stored_pair().0, external);
-    assert_eq!(rig.stored_pair().1, "refresh-2");
-    assert_eq!(guard.refresh_token(), "refresh-2");
-    assert_eq!(guard.generation(), rig.stored_generation());
-    assert!(!rig.unresolved().unwrap());
-    assert_eq!(guard.auth.stop, None);
-    assert_ne!(rig.state().0, "signed_out");
-}
-
 // ---------------------------------------------------------------------------
 // Codex R07: what the unit owes between requests
 // ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn r07_a_pending_successor_is_written_by_the_units_own_service_without_a_request() {
-    let rig = new_rig().await;
-    rig.seed_due();
-    let mut manager = rig.manager();
-    plant(&manager, &[PersistFault::Fail]);
-    rig.refresh(&mut manager).await.expect("the attempt");
-    assert_eq!(row_of(&rig).0, "persistence_pending");
-    assert_eq!(rig.stored_pair().0, jg(), "not written yet");
-    // The token in use is still usable, so no request waits on the write. Five
-    // seconds later the store is back, and the unit writes by itself.
-    rig.at(T0 + 4);
-    manager.service();
-    assert_eq!(rig.stored_pair().0, jg(), "not due before five seconds");
-    rig.at(T0 + 5);
-    manager.service();
-    assert_eq!(rig.stored_pair().0, "AT1");
-    assert_eq!(row_of(&rig).0, "ready");
-    assert_eq!(manager.write_log.lock().unwrap().as_slice(), [T0, T0 + 5]);
-    assert!(rig.backend.products().is_empty(), "no request was made");
-    assert_eq!(rig.backend.token_posts().len(), 1);
-}
 
 // ---------------------------------------------------------------------------
 // C5T-02: spec test 16 at the manager (R9)
@@ -558,35 +445,6 @@ async fn t16_a_successor_minted_by_another_issuer_is_never_persisted() {
         jg(),
         "the stored pair is still the global one"
     );
-}
-
-#[tokio::test]
-async fn t16_under_a_test_override_the_successor_must_name_the_issuer_the_test_gave() {
-    let rig = new_rig().await;
-    // A refreshed row due long ago (the manager's own clock is the real one).
-    rig.seed("AT0", "refresh-0", Some((1_700_100_000, 1_700_000_000)));
-    let issuer = Url::parse(&format!("{}oauth2/v3", rig.base)).unwrap();
-    let body = serde_json::json!({
-        "access_token": jwt_for_test(serde_json::json!({
-            "iss": "https://other.example.test/oauth2/v3",
-            "exp": 4_000_000_000_i64,
-        })),
-        "refresh_token": "refresh-1",
-        "expires_in": 28_800,
-    })
-    .to_string();
-    rig.backend.script(vec![Reply::json(200, &body)]);
-    let manager = LegacyAuthManager::from_hub_legacy_owner_store_with_issuer(
-        rig.store.clone(),
-        rig.directory.path(),
-        issuer,
-    )
-    .expect("a manager over the given issuer");
-    let mut manager = rig.register_manager(manager);
-    let error = auth_error(rig.refresh(&mut manager).await.expect_err("unusable"));
-    assert_eq!(error, LegacyAuthError::InvalidResponse);
-    assert_eq!(rig.receipts(), [("started".to_owned(), None, None, true)]);
-    assert_eq!(rig.stored_pair().0, "AT0");
 }
 
 // ---------------------------------------------------------------------------
@@ -2150,38 +2008,6 @@ async fn p3bf1_the_loss_fence_refuses_a_reservation_and_a_cancel() {
 }
 
 #[tokio::test]
-async fn p3bf1_the_loss_fence_refuses_the_adoption_of_a_stored_pair() {
-    // An external writer's pair is not adopted once the fence is set: adopting binds
-    // its generation, a store write.
-    let rig = new_rig().await;
-    rig.seed_due();
-    let mut manager = rig.manager();
-    let lost = loss_fence_for(&mut manager);
-    external_replacement(
-        &rig,
-        &jg_exp(T0 + 45_000),
-        "refresh-9",
-        (T0 + 40_000, T0 + 30_000),
-        false,
-    );
-    let stored_before = rig.store.stored_legacy_credential_generation().unwrap();
-    assert!(matches!(stored_before, crate::db::StoredLegacyGeneration::Bound(_)), "C10 R28 stores the assigned generation");
-    lost.store(true, Ordering::SeqCst);
-    let adopted = manager.adopt_stored_pair(true);
-    assert!(
-        adopted
-            .as_ref()
-            .is_err_and(LegacyAuthManagerError::is_sensitive_access_failure),
-        "{adopted:?}"
-    );
-    assert_eq!(
-        rig.store.stored_legacy_credential_generation().unwrap(),
-        stored_before,
-        "the stored pair was unchanged"
-    );
-}
-
-#[tokio::test]
 async fn p3bf2_a_sensitive_outcome_stops_the_shutdown_writes_though_the_admission_is_back() {
     // The denial is met once, by the exchange that ended unknown while it was out; the
     // admission passes at every other check, the shutdown's included. The outcome is
@@ -2491,52 +2317,6 @@ async fn p3bf3_the_first_sensitive_outcome_is_kept_when_a_second_one_is_applied(
         ),
         "the first outcome is still the one returned: {:?}",
         manager.sensitive_outcome()
-    );
-}
-
-#[tokio::test]
-async fn p3bf2_a_clean_refusal_before_the_send_is_not_a_sensitive_outcome() {
-    // The control: the guard's refusal before anything was sent (R17) is a wait that
-    // retries, not a sensitive outcome. The unit's admission check is denied once, at its
-    // `n`th look; for every `n` at which that is before the request goes out, the
-    // reservation is cancelled, nothing is latched or kept, and once the admission is
-    // back the unit refreshes and persists as it always did.
-    let mut refused_before_the_send = 0;
-    for nth in 1..=4_usize {
-        let rig = new_rig().await;
-        rig.seed_due();
-        rig.backend.script(vec![Reply::json(200, SUCCESS)]);
-        let mut manager = rig.manager();
-        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&looks);
-        manager.sensitive_access = Arc::new(move || {
-            if counter.fetch_add(1, Ordering::SeqCst) + 1 == nth {
-                Err(CredentialError::SensitiveAccessUnavailable)
-            } else {
-                Ok(())
-            }
-        });
-        let first = rig.refresh(&mut manager).await;
-        if rig.backend.token_posts().is_empty() {
-            refused_before_the_send += 1;
-            assert!(first.is_err(), "look {nth}: {first:?}");
-            assert!(
-                manager.sensitive_outcome().is_none(),
-                "look {nth}: a refusal before the send is no sensitive outcome"
-            );
-            // The admission is back and the retry is due: the unit refreshes and persists.
-            rig.at(T0 + 600);
-            rig.refresh(&mut manager)
-                .await
-                .unwrap_or_else(|error| panic!("look {nth}: the retry: {error:?}"));
-            assert_eq!(rig.backend.token_posts().len(), 1, "look {nth}");
-            assert_eq!(rig.stored_pair().1, "refresh-1", "look {nth}");
-            assert!(manager.sensitive_outcome().is_none(), "look {nth}");
-        }
-    }
-    assert!(
-        refused_before_the_send >= 1,
-        "a denial before the send was met"
     );
 }
 

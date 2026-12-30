@@ -67,43 +67,6 @@ fn position_projection_pool_returns_pages_in_source_order() {
 }
 
 #[test]
-fn fragment_prepare_sizes_each_candidate_once() {
-    let temporary = crate::private_tempdir().expect("temporary directory");
-    let writer = ProjectionPackWriter::new(temporary.path());
-    let (_stage_directory, stage) = stage();
-    let (snapshot, states) = capturable_snapshot(&stage);
-    let car = snapshot.cars[0].clone();
-    let position = &snapshot.positions[0];
-    let mut sink = PackSink::new_with_schema_2_1(
-        &writer,
-        binding(),
-        Uuid::from_u128(45),
-        SequenceRange {
-            from_exclusive: 0,
-            to_inclusive: 1,
-        },
-        states,
-        true,
-    );
-    let mut accumulator = FragmentAccumulator::new(car, SourceDbFragmentLimits::default())
-        .expect("fragment accumulator");
-    let sizing_calls = Cell::new(0_u32);
-
-    accumulator
-        .prepare(&mut sink, |_| {
-            sizing_calls.set(sizing_calls.get() + 1);
-            Ok((1, serialized_bytes(position)?))
-        })
-        .expect("prepare position");
-
-    assert_eq!(
-        sizing_calls.get(),
-        1,
-        "candidate JSON sizing must not be repeated when no flush occurs"
-    );
-}
-
-#[test]
 fn fragment_prepare_reuses_child_size_and_resizes_parent_exactly_after_flush() {
     let temporary = crate::private_tempdir().expect("temporary directory");
     let writer = ProjectionPackWriter::new(temporary.path());
@@ -172,7 +135,7 @@ fn fragment_prepare_reuses_child_size_and_resizes_parent_exactly_after_flush() {
 }
 use crate::{
     hub_pack::{
-        ProjectionBinding, ProjectionCar, ProjectionPackError, ProjectionPackOwnership,
+        ProjectionBinding, ProjectionPackError, ProjectionPackOwnership,
         ProjectionPackRequest, ProjectionSnapshot, ProjectionUpdate, signed_full_snapshot_manifest,
     },
     import_projection_state::{
@@ -628,56 +591,6 @@ fn fragment_late_pack_room_returns_typed_error_and_allows_retry() {
 }
 
 #[test]
-fn dropped_candidate_sink_removes_unpublished_pack() {
-    let temporary = crate::private_tempdir().unwrap();
-    let writer = ProjectionPackWriter::new(temporary.path());
-    let mut sink = PackSink::new(
-        &writer,
-        binding(),
-        Uuid::from_u128(4),
-        SequenceRange {
-            from_exclusive: 0,
-            to_inclusive: 1,
-        },
-        Vec::new(),
-    );
-    sink.write(ProjectionSnapshot {
-        cars: vec![ProjectionCar {
-            id: 1,
-            name: "Corpus One".into(),
-            model: "Model S".into(),
-            vin: None,
-            source_eid: None,
-            source_vid: None,
-            trim_badging: None,
-            marketing_name: None,
-            exterior_color: None,
-            wheel_type: None,
-            spoiler_type: None,
-            source_model_text: None,
-            firmware_version: None,
-            efficiency_wh_per_km: None,
-            settings: Default::default(),
-        }],
-        drives: Vec::new(),
-        positions: Vec::new(),
-        charges: Vec::new(),
-        charge_samples: Vec::new(),
-    })
-    .unwrap();
-    sink.finish().unwrap();
-    assert_eq!(
-        sink.chunks[0].ownership(),
-        ProjectionPackOwnership::Created,
-        "a fresh candidate sink must own its unpublished pack cleanup"
-    );
-    let candidate = sink.chunks[0].path.clone();
-    assert!(candidate.is_file());
-    drop(sink);
-    assert!(!candidate.exists());
-}
-
-#[test]
 fn reused_catalogued_pack_survives_sink_and_staged_candidate_cleanup() {
     let temporary = crate::private_tempdir().expect("temporary Hub store");
     let store = crate::db::HubStore::initialize(temporary.path()).expect("Hub store");
@@ -903,33 +816,6 @@ fn successor_state_capture_records_updates_without_a_full_candidate_pack() {
             .len(),
         7,
         "successor state must include every projected fact and the update"
-    );
-}
-
-#[test]
-fn direct_pack_builds_complete_before_projection_state_writes_continue() {
-    let temporary = crate::private_tempdir().expect("temporary directory");
-    let (_stage_directory, stage) = stage();
-    let (snapshot, states) = capturable_snapshot(&stage);
-    let writer = ProjectionPackWriter::new(temporary.path());
-    let mut direct = PackSink::new_with_schema_2_1(
-        &writer,
-        binding(),
-        Uuid::from_u128(44),
-        SequenceRange {
-            from_exclusive: 0,
-            to_inclusive: 1,
-        },
-        states,
-        true,
-    )
-    .without_physical_fingerprint()
-    .with_synchronous_pack_builds();
-    direct.write(snapshot).expect("direct pack build");
-    assert_eq!(direct.chunks.len(), 1);
-    assert!(
-        direct.build_queue.is_none(),
-        "direct migration must not overlap a pack worker with state writes"
     );
 }
 

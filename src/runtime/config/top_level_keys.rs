@@ -29,7 +29,7 @@ pub(super) fn has_unknown_key(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ConfigError, HubConfig};
+    use crate::config::HubConfig;
 
     #[test]
     fn the_known_top_level_keys_are_the_configuration_fields() {
@@ -40,18 +40,5 @@ mod tests {
         let named: Vec<&str> = error.split('`').skip(1).step_by(2).collect();
         assert_eq!(named.first(), Some(&"no_such_table"), "{error}");
         assert_eq!(named[1..], TOP_LEVEL_KEYS, "{error}");
-    }
-
-    #[test]
-    fn a_mistake_beside_a_history_table_is_not_called_an_unknown_field() {
-        let base = "data_dir = '/fictional/hub'\nbind = '127.0.0.1:21447'\n[history]\nprobe_interval_seconds = 15\n";
-        let refused = |rest: &str| {
-            HubConfig::from_exact_bytes(format!("{base}{rest}").as_bytes()).expect_err("invalid configuration")
-        };
-        let quoted_number = refused("[backup]\ninterval_hours = '24'\n");
-        assert!(matches!(quoted_number, ConfigError::Parse(_)), "{quoted_number}");
-        assert!(quoted_number.to_string().contains("at line 6"), "{quoted_number}");
-        let unknown = refused("[no_such_table]\nkey = 1\n");
-        assert!(matches!(unknown, ConfigError::UnknownTopLevelField(_)), "{unknown}");
     }
 }

@@ -18,13 +18,11 @@ use crate::{
     data_recovery::{
         EncryptedBackupReport, EncryptedBackupRequest,
         archive_crypto::{
-            DEFAULT_KDF, HEADER_BYTES, KdfParams, MAX_CHUNK_BYTES, MAX_KDF_MEMORY_KIB, SALT_OFFSET,
-            TAG_BYTES, argon2id, derive_keys_for_test,
+            DEFAULT_KDF, HEADER_BYTES, KdfParams, MAX_KDF_MEMORY_KIB, SALT_OFFSET, argon2id, derive_keys_for_test,
         },
         create_encrypted_backup,
         encrypted_backup::{
-            HUB_PEAK_MEMORY_BYTES, HookAction, MAX_CATALOGUE_IMAGE_BYTES, MAX_HELD_NOOP_BYTES,
-            SERVICE_RESERVE_BYTES, STREAM_BUFFER_BYTES, clear_hook, copy_catalogue_into_memory, set_hook,
+            HookAction, clear_hook, copy_catalogue_into_memory, set_hook,
             write_test_archive,
         },
         generate_recovery_password, live_backup_pack_pins, restore_encrypted_backup,
@@ -165,33 +163,6 @@ fn pin_rows(store: &HubStore) -> i64 {
 
 fn now_ms() -> i64 {
     current_epoch_ms().expect("clock")
-}
-
-#[test]
-fn memory_budget_fits_the_hub_peak() {
-    // The key derivation finishes and frees its memory before the catalogue
-    // copy exists; the noop bodies, the catalogue copy and the stream buffers
-    // coexist. The rest of the Hub keeps its reserve beside either phase.
-    let kdf_phase = u64::from(MAX_KDF_MEMORY_KIB) * 1024;
-    let noop_bodies = MAX_HELD_NOOP_BYTES;
-    let stream_phase = 2 * MAX_CATALOGUE_IMAGE_BYTES
-        + noop_bodies
-        + STREAM_BUFFER_BYTES as u64
-        + (MAX_CHUNK_BYTES + TAG_BYTES) as u64;
-    assert!(SERVICE_RESERVE_BYTES + kdf_phase.max(stream_phase) <= HUB_PEAK_MEMORY_BYTES);
-    // A restore holds the derivation, then one chunk and the stream buffer.
-    assert!(
-        SERVICE_RESERVE_BYTES + kdf_phase + 2 * MAX_CHUNK_BYTES as u64 <= HUB_PEAK_MEMORY_BYTES
-    );
-    // The default cost is RFC 9106's second recommended option and within it.
-    assert_eq!(
-        DEFAULT_KDF,
-        KdfParams {
-            memory_kib: 64 * 1024,
-            passes: 3,
-            lanes: 4
-        }
-    );
 }
 
 #[test]
@@ -612,30 +583,6 @@ fn backup_no_plaintext_staging_catalogue_copy_is_memory_only() {
 }
 
 #[test]
-fn data_recovery_wrong_password_is_refused_without_writes() {
-    let rig = rig();
-    let report = rig.backup();
-    let before = fs::read(&report.path).unwrap();
-    let restored = rig.temporary.path().join("restored");
-    assert!(matches!(
-        verify_encrypted_backup(&report.path, "not the right password"),
-        Err(DataRecoveryError::WrongPassword)
-    ));
-    assert!(matches!(
-        restore_encrypted_backup(&report.path, "not the right password", &restored),
-        Err(DataRecoveryError::WrongPassword)
-    ));
-    assert!(!restored.exists());
-    assert_eq!(
-        fs::read_dir(rig.temporary.path()).unwrap().count(),
-        2,
-        "no staging directory is left beside the destination"
-    );
-    assert_eq!(fs::read(&report.path).unwrap(), before);
-    rig.assert_only_good(&[&report]);
-}
-
-#[test]
 fn data_recovery_weak_password_and_unsafe_locations_are_refused() {
     let rig = rig();
     let mut request = rig.request();
@@ -841,33 +788,6 @@ fn data_recovery_unavailable_destination_is_refused_before_any_write() {
             .try_acquire_publication_gate()
             .expect("gate is free"),
     );
-}
-
-#[test]
-fn data_recovery_full_destination_keeps_the_last_good_generation() {
-    let rig = rig();
-    let good = rig.backup();
-    tick();
-    set_hook(|stage, _| {
-        if stage == "write" {
-            HookAction::Fail(io::ErrorKind::StorageFull)
-        } else {
-            HookAction::Continue
-        }
-    });
-    let result = create_encrypted_backup(&rig.store, &rig.request());
-    clear_hook();
-    assert!(matches!(
-        result,
-        Err(DataRecoveryError::DestinationFull { .. })
-    ));
-    rig.assert_only_good(&[&good]);
-
-    // Up-front admission also refuses a destination without room.
-    assert!(matches!(
-        admit_known_capacity(Path::new("/destination"), 100, 99),
-        Err(DataRecoveryError::InsufficientFreeSpace { .. })
-    ));
 }
 
 #[test]

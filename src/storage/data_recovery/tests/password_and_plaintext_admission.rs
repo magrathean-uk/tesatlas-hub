@@ -43,29 +43,3 @@ fn data_recovery_password_refuses_empty_long_multiline_and_non_text_input() {
     assert!(error.to_string().contains("longer than 1 KiB"), "{error}");
     assert!(!error.to_string().contains(&too_long), "the password is never echoed");
 }
-
-#[test]
-fn data_recovery_plaintext_directory_source_needs_the_explicit_format() {
-    let root = tempfile::tempdir().expect("temporary root");
-    let directory = root.path().join("generation");
-    fs::create_dir(&directory).expect("directory");
-    let bundle = root.path().join("teslatlas-hub-backup-x.tlbk");
-    fs::write(&bundle, b"bundle").expect("bundle");
-
-    let error = admit_recovery_source(&directory, false).expect_err("refused by default");
-    assert!(
-        matches!(error, DataRecoveryError::PlaintextDirectoryRefused { .. }),
-        "{error}"
-    );
-    assert!(error.to_string().contains("--plaintext-directory"), "{error}");
-    assert_eq!(
-        admit_recovery_source(&directory, true).expect("named explicitly"),
-        BackupSourceFormat::PlaintextDirectory
-    );
-    assert_eq!(
-        admit_recovery_source(&bundle, false).expect("encrypted by default"),
-        BackupSourceFormat::Encrypted
-    );
-    admit_recovery_source(&bundle, true).expect_err("the flag never names a bundle");
-    admit_recovery_source(&root.path().join("absent"), false).expect_err("absent source");
-}

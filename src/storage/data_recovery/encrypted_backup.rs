@@ -42,8 +42,8 @@
 //! rest is fixed buffers. A larger
 //! catalogue takes the scratch path, where memory is the SQLite page caches
 //! ([`SCRATCH_CACHE_KIB`] each) and the stream buffers, whatever the
-//! catalogue's size. See `memory_budget_fits_the_hub_peak` and
-//! `backup_large_catalogue_*` in the tests.
+//! catalogue's size. The assertions below hold the budget at compile time; see
+//! also `backup_large_catalogue_*` in the tests.
 //!
 //! Failure rule. A generation becomes visible only by a no-replace rename of a
 //! fully written, synced partial file, so every failure before the rename

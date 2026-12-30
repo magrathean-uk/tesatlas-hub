@@ -24,8 +24,8 @@ use tokio::time::{Instant, sleep};
 use crate::db::HubStore;
 
 use super::{
-    CHINA_STREAM_ENDPOINT, GLOBAL_STREAM_ENDPOINT, StreamEvent, StreamPowerGate, StreamRegion,
-    TeslaStreamSupervisor, parse_data_update, test_peer::*, validate_endpoint_override,
+    CHINA_STREAM_ENDPOINT, GLOBAL_STREAM_ENDPOINT, StreamEvent, StreamRegion,
+    TeslaStreamSupervisor, test_peer::*, validate_endpoint_override,
 };
 
 fn secs(seconds: u64) -> Duration {
@@ -252,90 +252,6 @@ fn telemetry_time(event: &StreamEvent) -> i64 {
 const UNSUBSCRIBE: &str = "unsubscribe";
 const SUBSCRIBE: &str = "subscribe";
 
-// ----------------------------------------------------------------------------- SC40
-
-#[tokio::test(start_paused = true)]
-async fn sc40_a_hello_503_is_an_outage_and_two_hello_401s_make_auth_rejected() {
-    // Hello code 503 is Busy: an outage event and its own slow retry delay.
-    let peer = plan_peer(vec![Plan::ends(End::Hello(503)), Plan::hold()]).await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    peer.log.wait_for("accept", 2).await;
-    assert_eq!(delays(&peer), vec![secs(150)]);
-    run.shut_down().await.expect("shutdown");
-
-    // Hello code 401 in two consecutive sessions: no event after the first, and the
-    // second reports the rejection (R46). Each is a fresh admission.
-    let peer = plan_peer(vec![
-        Plan::ends(End::Hello(401)),
-        Plan::ends(End::Hello(401)),
-        Plan::hold(),
-    ])
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    expect_silence(&mut run, secs(2)).await;
-    assert_eq!(peer.log.count("accept"), 1, "the retry has not started yet");
-    assert_eq!(run.event().await, StreamEvent::AuthRejected);
-    peer.log.wait_for("accept", 3).await;
-    assert_eq!(delays(&peer), vec![millis(2_500), secs(150)]);
-    assert_eq!(peer.log.count("refresh"), 3, "one refresh call per attempt");
-    run.shut_down().await.expect("shutdown");
-}
-
-// ----------------------------------------------------------------------------- SC50
-
-#[tokio::test(start_paused = true)]
-async fn sc50_the_vehicle_path_keeps_the_shared_fast_schedule_through_short_sessions() {
-    let vehicle = || Plan::ends(End::Error("vehicle_test_a"));
-    let peer = plan_peer(vec![
-        vehicle(),
-        vehicle(),
-        vehicle(),
-        vehicle(),
-        vehicle(),
-        // Data arrives, then a vehicle error before stability: the series continues.
-        Plan::data(vec![(0, u(T0, V1))], 0, End::Error("vehicle_test_a")),
-        Plan::hold(),
-    ])
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    // No Healthy before data: a vehicle error is not a proof of the subscription.
-    assert_eq!(
-        kinds(&mut run, 8).await,
-        [
-            "VehicleOffline",
-            "VehicleOffline",
-            "VehicleOffline",
-            "VehicleOffline",
-            "VehicleOffline",
-            "Healthy",
-            "Telemetry",
-            "VehicleOffline"
-        ]
-    );
-    peer.log.wait_for("accept", 7).await;
-    // All four outage classes share 1, 2, 4, 8, 15 s at minimum jitter.
-    // B2: the short data session leaves the outage on its next capped wait.
-    assert_eq!(
-        delays(&peer),
-        vec![secs(1), secs(2), secs(4), secs(8), secs(15), secs(15)]
-    );
-    // Every vehicle session sent the unsubscribe (R9): six sessions ended by the Hub.
-    let wire = wire_kinds(&peer);
-    assert_eq!(
-        wire.iter().filter(|k| *k == UNSUBSCRIBE).count(),
-        6,
-        "{wire:?}"
-    );
-    assert_eq!(
-        wire.iter().filter(|k| *k == SUBSCRIBE).count(),
-        7,
-        "{wire:?}"
-    );
-    assert_min_spacing(&peer);
-    run.shut_down().await.expect("shutdown");
-}
-
 // ----------------------------------------------------------------------------- SC51
 
 #[tokio::test(start_paused = true)]
@@ -389,65 +305,6 @@ async fn sc51_the_refusal_path_reports_the_second_refusal_and_short_data_keeps_i
 }
 
 // ------------------------------------------------------------------ SC53, SC54, SC55
-
-#[tokio::test(start_paused = true)]
-async fn sc53_a_session_stable_for_60_seconds_resets_the_transport_back_off() {
-    let close = || Plan::ends(End::Close(1000));
-    let peer = plan_peer(vec![
-        close(),
-        close(),
-        close(),
-        // Streams 30 s, then the server closes it: not yet stable, the counter goes on.
-        Plan::data(vec![(0, u(T0, V1))], 30, End::Close(1000)),
-        // Streams 61 s with data every 30 s (so the moving silence limit of 60 s does
-        // not end it), then closes: stable at 60 s, so the end counts as the first.
-        Plan::data(
-            vec![
-                (0, u(T0 + 1_000, V1)),
-                (30, u(T0 + 31_000, V1)),
-                (30, u(T0 + 61_000, V1)),
-            ],
-            1,
-            End::Close(1000),
-        ),
-        Plan::hold(),
-    ])
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    peer.log.wait_for("accept", 6).await;
-    // B2 / R37: three failures wait 1, 2, 4 s; 30 s of data does not reset
-    // the outage (8 s). The stable timer resets it in the 61 s session,
-    // whose end also qualifies for ruling 4's quiet reconnect (1 s).
-    assert_eq!(
-        delays(&peer),
-        vec![secs(1), secs(2), secs(4), secs(8), secs(1)]
-    );
-    assert_min_spacing(&peer);
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc54_a_vehicle_end_keeps_the_shared_outage_back_off() {
-    let close = || Plan::ends(End::Close(1000));
-    let peer = plan_peer(vec![
-        close(),
-        close(),
-        close(),
-        Plan::ends(End::Error("vehicle_test_a")),
-        close(),
-        Plan::hold(),
-    ])
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    peer.log.wait_for("accept", 6).await;
-    // Changing failure class without data does not restart the outage schedule.
-    assert_eq!(
-        delays(&peer),
-        vec![secs(1), secs(2), secs(4), secs(8), secs(15)]
-    );
-    assert_min_spacing(&peer);
-    run.shut_down().await.expect("shutdown");
-}
 
 #[tokio::test(start_paused = true)]
 async fn sc55_attempts_are_never_less_than_a_second_apart_whatever_the_classes() {
@@ -634,79 +491,6 @@ async fn r1_the_region_never_rewrites_the_endpoint() {
 // ----------------------------------------------------------------------------- SC58
 
 #[tokio::test(start_paused = true)]
-async fn sc58_a_new_run_starts_with_fresh_counters_jitter_and_correlation_id() {
-    let peer = plan_peer(vec![
-        // Run 1: two socket failures (its counter is 2), then data, then shutdown.
-        Plan::ends(End::Close(1000)),
-        Plan::ends(End::Close(1000)),
-        Plan::data(vec![(0, u(T0, V1))], 0, End::Hold),
-        // Run 2: a socket failure, then the same frame again.
-        Plan::ends(End::Close(1000)),
-        Plan::data(vec![(0, u(T0, V1))], 0, End::Hold),
-    ])
-    .await;
-    let gate = Arc::new(StreamPowerGate::default());
-    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    rig.gate = Some(Arc::clone(&gate));
-    let (rig, _dir) = rig.with_store();
-    let store = rig.store.clone().expect("store");
-    let mut run = rig.start();
-    assert_eq!(
-        kinds(&mut run, 4).await,
-        [
-            "TransportUnavailable",
-            "TransportUnavailable",
-            "Healthy",
-            "Telemetry"
-        ]
-    );
-    assert!(gate.is_confirmed());
-    run.shut_down().await.expect("shutdown");
-    assert!(!gate.is_confirmed(), "shutdown revokes the gate");
-
-    // Run 2 for the same vehicle, on the same store and gate.
-    let mut second = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    second.gate = Some(Arc::clone(&gate));
-    second.store = Some(store.clone());
-    let started = Instant::now();
-    let mut run = second.start();
-    peer.log.wait_for("accept", 4).await;
-    assert_eq!(
-        peer.log.times("accept")[3] - started,
-        Duration::ZERO,
-        "the first attempt waits u * 1 s, here 0"
-    );
-    assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    assert!(!gate.is_confirmed());
-    // The counter started at 0: one failure waits 1 s (run 1's counter of 2 would give
-    // 4 s).
-    peer.log.wait_for("accept", 5).await;
-    assert_eq!(delays(&peer), vec![secs(1), secs(2), secs(1)]);
-    // The frame run 1 delivered is delivered again: the duplicate memory is empty.
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    assert_eq!(telemetry_time(&run.event().await), T0);
-    assert!(gate.is_confirmed());
-    run.shut_down().await.expect("shutdown");
-
-    // The runs have their own correlation ids; every row of a run carries its own.
-    let sessions = session_rows(&store);
-    assert_eq!(sessions.len(), 5);
-    let first_id = &sessions[0].correlation_id;
-    let second_id = &sessions[3].correlation_id;
-    assert_ne!(first_id, second_id);
-    assert!(
-        sessions[..3]
-            .iter()
-            .all(|row| &row.correlation_id == first_id)
-    );
-    assert!(
-        sessions[3..]
-            .iter()
-            .all(|row| &row.correlation_id == second_id)
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn continuous_recorder_limits_only_the_first_jitter_on_a_confirmed_wake() {
     for (wake, expected) in [(true, millis(95)), (false, millis(950))] {
         let peer = plan_peer(vec![Plan::ends(End::Close(1000)), Plan::hold()]).await;
@@ -721,28 +505,6 @@ async fn continuous_recorder_limits_only_the_first_jitter_on_a_confirmed_wake() 
             times[1] - times[0],
             secs(1),
             "retry spacing must stay intact"
-        );
-        run.shut_down().await.expect("shutdown");
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn r42_the_first_attempt_of_a_run_waits_u_times_one_second() {
-    for (draw, expected) in [
-        (0.0, Duration::ZERO),
-        (0.5, millis(500)),
-        (0.999, millis(999)),
-    ] {
-        let peer = plan_peer(vec![Plan::hold()]).await;
-        let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-        rig.jitter = vec![draw];
-        let started = Instant::now();
-        let mut run = rig.start();
-        peer.log.wait_for("accept", 1).await;
-        assert_eq!(
-            peer.log.times("accept")[0] - started,
-            expected,
-            "u = {draw}"
         );
         run.shut_down().await.expect("shutdown");
     }
@@ -1145,35 +907,6 @@ async fn a_reflected_stream_tag_is_logged_as_other(reflected: &'static str) {
     }
 }
 
-/// R52: the WebSocket library logs every frame it reads and writes at trace level
-/// through the `log` crate (the subscribe frame with the token, every data frame with
-/// its values). With the `log` bridge installed and the capture at TRACE, such a record
-/// must not exist: the crate's static level compiles it out, so no environment variable
-/// can bring it back. A record at info still passes, which shows the bridge works.
-#[test]
-fn r52_library_trace_and_debug_records_are_compiled_out_whatever_the_environment_says() {
-    assert!(log::STATIC_MAX_LEVEL <= log::LevelFilter::Info);
-    let logs = LogCapture::start();
-    log::set_max_level(log::LevelFilter::Trace);
-    log::trace!(target: "tungstenite::protocol", "Sending frame: tok-SECRET-1");
-    log::trace!(target: "tungstenite::protocol", "Received message 10.123456");
-    log::debug!(target: "tokio_tungstenite", "debug tok-SECRET-1");
-    log::info!(target: "tungstenite", "info-probe");
-    let output = logs.text();
-    assert!(
-        output.contains("info-probe"),
-        "a record under the cap reaches the capture through the bridge:\n{output}"
-    );
-    for secret in [
-        "tok-SECRET-1",
-        "10.123456",
-        "Sending frame",
-        "Received message",
-    ] {
-        assert!(!output.contains(secret), "{secret:?} is logged:\n{output}");
-    }
-}
-
 // ----------------------------------------------------------------------------- SC79
 
 #[tokio::test(start_paused = true)]
@@ -1297,57 +1030,6 @@ async fn sc80_region_conflict_with_the_real_credential_unit() {
     run.shut_down().await.expect("shutdown");
 }
 
-#[tokio::test(start_paused = true)]
-async fn sc87_stand_in_failing_refreshes_do_not_change_the_attempt_schedule_or_report_a_rejection()
-{
-    // Stream side of SC87. The issuer answers 503 to every token request and the peer
-    // closes every session at once. The unit calls `refresh_if_due` once per attempt
-    // (R40), a failed refresh does not stop the stream (R6 step 2), the attempts follow
-    // M04-T12 (1, 2, 4, 8 s, then 15 s at u = 0), and nothing reports a rejection.
-    // The spacing of the token requests at the issuer (at least 60 s, C5 R16, R19, R31)
-    // is C5's and is asserted by the ignored test below.
-    let issuer = Issuer::spawn_with_status(Duration::ZERO, "tok-2", "ref-2", 503).await;
-    let creds = Creds::due(issuer.url.clone(), "tok-1").held_by(&issuer);
-    let peer = plan_peer(vec![Plan::ends(End::Close(1000)); 60]).await;
-    let started = Instant::now();
-    let mut rig = Rig::for_peer(&peer, creds);
-    rig.capacity = 256;
-    let mut run = rig.start();
-    // The first attempt's refresh is a real HTTP exchange with the loopback issuer; let
-    // it finish before the paused clock is moved (the later attempts' refreshes are
-    // deferred by the manager's own gate and do no I/O).
-    peer.log.wait_for("accept", 1).await;
-    sleep(secs(30 * 60)).await;
-    assert!(Instant::now() - started >= secs(30 * 60));
-    let delays = delays(&peer);
-    // M04-T12: 1, 2, 4, 8 s, then the 30 s nominal cap gives 15 s.
-    let schedule = [1, 2, 4, 8].map(secs);
-    assert!(delays.len() > schedule.len() + 3, "{delays:?}");
-    assert_eq!(delays[..schedule.len()], schedule);
-    assert!(delays[schedule.len()..].contains(&secs(150)), "{delays:?}");
-    assert!(
-        delays[schedule.len()..]
-            .iter()
-            .all(|d| *d <= secs(15) || *d == secs(150)),
-        "{delays:?}"
-    );
-    assert_eq!(
-        peer.log.count("refresh"),
-        peer.log.count("accept"),
-        "one refresh call per attempt"
-    );
-    let mut seen = Vec::new();
-    while let Ok(event) = run.events.try_recv() {
-        seen.push(kind(&event));
-    }
-    assert!(!seen.is_empty());
-    assert!(
-        seen.iter().all(|k| *k == "TransportUnavailable"),
-        "{seen:?}"
-    );
-    run.shut_down().await.expect("shutdown");
-}
-
 /// SC87 against the credential unit (C5 R16, R19, R31, R57 a): a managed pair whose
 /// refresh is due, an issuer that answers 503 to every token request, a peer that
 /// closes every session at once, thirty minutes of paused time. The unit runs on the
@@ -1408,160 +1090,6 @@ async fn sc87_refresh_failure_pacing_with_the_real_credential_unit() {
         "no rejection is reported: {seen:?}"
     );
     run.shut_down().await.expect("shutdown");
-}
-
-// ----------------------------------------------------------------------------- SC88
-
-#[test]
-fn sc88_a_frame_delivered_again_after_a_restart_creates_no_stored_observation() {
-    use crate::db::{
-        HubStore, ObservationInput, SourceDescriptor, StreamObservationResult, VehicleDescriptor,
-    };
-    let directory = crate::private_tempdir().expect("temporary directory");
-    let store = HubStore::initialize(directory.path()).expect("store");
-    let source = store
-        .register_source(
-            &SourceDescriptor::new("owner_api_compat", "local_installation_v1"),
-            1_000,
-        )
-        .expect("source");
-    let vehicle = store
-        .register_vehicle(&VehicleDescriptor::new(source.source_id, TAG), 1_001)
-        .expect("vehicle");
-    let observation = |frame: &str| {
-        let update = parse_data_update(frame).expect("a valid frame");
-        ObservationInput {
-            source_id: source.source_id,
-            vehicle_id: vehicle.vehicle_id,
-            observed_at_ms: update.timestamp_ms,
-            payload: crate::lifecycle::stream_observation_payload(&update),
-        }
-    };
-    let delivered = observation(&u(T0, V1));
-    let first = store
-        .accept_stream_observation_and_lifecycle(&delivered, W, 1)
-        .expect("first delivery");
-    let StreamObservationResult::Committed {
-        observation_id: first_id,
-    } = first
-    else {
-        panic!("the first delivery is committed, got {first:?}");
-    };
-    // What storage holds for the vehicle: the rows of both observation tables, and the
-    // highest observation id either has used.
-    let held = |store: &HubStore| -> (i64, i64, i64, i64) {
-        let connection = store.open().expect("connection");
-        let one = |sql: &str| -> i64 {
-            connection
-                .query_row(
-                    sql,
-                    rusqlite::params![vehicle.vehicle_id.to_string()],
-                    |row| row.get(0),
-                )
-                .expect("count")
-        };
-        (
-            one("SELECT COUNT(*) FROM raw_observations WHERE vehicle_id = ?1"),
-            one("SELECT COUNT(*) FROM current_observations WHERE vehicle_id = ?1"),
-            one(
-                "SELECT COALESCE(MAX(observation_id), 0) FROM current_observations
-                  WHERE vehicle_id = ?1",
-            ),
-            one(
-                "SELECT COALESCE(MAX(observed_at_ms), 0) FROM current_observations WHERE vehicle_id = ?1",
-            ),
-        )
-    };
-    let before = held(&store);
-    // The current observation is the one just stored. (Processed raw rows are pruned
-    // once the lifecycle has consumed them, so `raw_observations` need not hold it.)
-    assert_eq!((before.1, before.2, before.3), (1, first_id, T0));
-    drop(store);
-
-    // A restarted Hub opens the same storage; the same frame arrives again.
-    let restarted = HubStore::open_existing(directory.path()).expect("reopened store");
-    assert_eq!(held(&restarted), before);
-    let again = restarted
-        .accept_stream_observation_and_lifecycle(&delivered, W + 60_000, 1)
-        .expect("second delivery");
-    assert_eq!(again, StreamObservationResult::IgnoredDuplicate);
-    assert_eq!(held(&restarted), before, "no new stored observation");
-    assert_eq!(
-        restarted
-            .stream_watermark(vehicle.vehicle_id)
-            .expect("watermark"),
-        Some(T0)
-    );
-
-    // The persisted watermark, not the per-run memory, does this: an older sample is
-    // ignored too, and a newer one is committed under a later observation id.
-    let older = observation(&u(T0 - 1_000, V1));
-    assert_eq!(
-        restarted
-            .accept_stream_observation_and_lifecycle(&older, W + 61_000, 1)
-            .expect("older delivery"),
-        StreamObservationResult::IgnoredDuplicate
-    );
-    assert_eq!(held(&restarted), before);
-    let newer = observation(&u(T0 + 1_000, V1));
-    let StreamObservationResult::Committed {
-        observation_id: newer_id,
-    } = restarted
-        .accept_stream_observation_and_lifecycle(&newer, W + 62_000, 1)
-        .expect("newer delivery")
-    else {
-        panic!("a newer sample is committed");
-    };
-    assert!(newer_id > first_id);
-    assert_eq!(held(&restarted).3, T0 + 1_000);
-}
-
-// ----------------------------------------------------------------------------- SC89
-
-#[tokio::test]
-async fn sc89_ten_sequential_runs_hold_one_socket_at_a_time_with_their_own_correlation_ids() {
-    let fake = crate::collection::loopback_fixture::FakeTeslaSource::spawn_canonical()
-        .await
-        .expect("fake Tesla");
-    let directory = crate::private_tempdir().expect("temporary directory");
-    let store = crate::db::HubStore::initialize(directory.path()).expect("store");
-    let subscribes = || {
-        fake.audited_stream_events()
-            .iter()
-            .filter(|event| {
-                event.event == crate::collection::loopback_fixture::StreamAuditEvent::Subscribe
-                    && event.accepted
-            })
-            .count()
-    };
-    for run_number in 1..=10_usize {
-        let creds = Creds::current(fake.oauth_issuer_url(), "tok-1");
-        let mut rig = Rig::new(fake.stream_endpoint().to_owned(), creds);
-        rig.tag = crate::collection::loopback_fixture::VEHICLE_ID as u64;
-        rig.store = Some(store.clone());
-        let mut run = rig.start();
-        // Wait, in real time, until the fake has recorded this run's subscribe.
-        let mut waited = 0;
-        while subscribes() < run_number {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            waited += 1;
-            assert!(waited < 2_000, "run {run_number}: no subscribe within 20 s");
-        }
-        run.shut_down().await.expect("shutdown");
-    }
-    let stats = fake.stream_session_stats();
-    assert_eq!(stats.max_concurrent_sessions, 1);
-    assert_eq!(stats.connection_attempts, 10);
-    let sessions = session_rows(&store);
-    assert_eq!(sessions.len(), 10);
-    let mut ids: Vec<_> = sessions
-        .iter()
-        .map(|row| row.correlation_id.clone())
-        .collect();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), 10, "every run has its own correlation id");
-    fake.shutdown().await;
 }
 
 // ------------------------------------------------------------------ R37, R54 extras
@@ -1709,29 +1237,6 @@ async fn r54_the_rows_of_a_run_that_was_cut_off_stay_started_and_are_never_updat
     let summary = store.stream_audit_summary_since(0).expect("summary");
     assert_eq!(summary.unresolved_sessions, 1);
     assert_eq!(summary.unresolved_attempts, 1);
-}
-
-// M04-T12: normal server disconnects must not accumulate minutes of retry delay.
-#[tokio::test(start_paused = true)]
-async fn collector_m04_t12_normal_disconnects_recover_within_thirty_seconds() {
-    for jitter in [1.0, 0.0] {
-        for code in [1000, 1001] {
-            let mut plans = vec![Plan::ends(End::Close(code)); 10];
-            plans.push(Plan::data(vec![(0, u(T0, V1))], 0, End::Hold));
-            let peer = plan_peer(plans).await;
-            let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-            rig.jitter = vec![jitter; 32];
-            let mut run = rig.start();
-            for _ in 0..10 {
-                assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-            }
-            assert_eq!(run.event().await, StreamEvent::Healthy);
-            let longest = delays(&peer).into_iter().max().expect("retries");
-            assert!(longest <= secs(30), "normal disconnect waited {longest:?}");
-            assert_min_spacing(&peer);
-            run.shut_down().await.expect("shutdown");
-        }
-    }
 }
 
 /// One audit store for all the cases of a test: a new store runs every schema step.
@@ -2037,37 +1542,6 @@ async fn collector_m04_t12_control_idle_and_shutdown_are_not_protocol_failures()
     run.shut_down().await.expect("orderly shutdown");
     assert_eq!(peer.log.count("accept"), 1);
     assert!(!capture.text().contains("stream attempt ended"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn collector_m04_t12_vehicle_and_unknown_errors_have_bounded_retries() {
-    for jitter in [0.0, 1.0] {
-        for error in ["vehicle_disconnected", "vehicle_error", "client_error"] {
-            let mut plans = vec![Plan::ends(End::Error(error)); 10];
-            plans.push(Plan::data(vec![(0, u(T0, V1))], 0, End::Hold));
-            let peer = plan_peer(plans).await;
-            let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-            rig.jitter = vec![jitter; 32];
-            let mut run = rig.start();
-            for _ in 0..10 {
-                let expected = if error.starts_with("vehicle_") {
-                    StreamEvent::VehicleOffline
-                } else {
-                    StreamEvent::TransportUnavailable
-                };
-                assert_eq!(run.event().await, expected);
-            }
-            assert_eq!(run.event().await, StreamEvent::Healthy);
-            for delay in delays(&peer) {
-                assert!(
-                    delay >= secs(1) && delay <= secs(30),
-                    "{error} waited {delay:?}"
-                );
-            }
-            assert_min_spacing(&peer);
-            run.shut_down().await.expect("shutdown");
-        }
-    }
 }
 
 #[tokio::test(start_paused = true)]

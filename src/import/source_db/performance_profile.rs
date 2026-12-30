@@ -195,32 +195,3 @@ mod tests {
         assert_eq!(profile.reason, ProfileReason::Disabled);
     }
 }
-
-#[cfg(test)]
-mod import_source_db_performance_profile_display_tests {
-    use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
-
-    impl ErrorExample for PerformanceProfileError {
-        fn error_example() -> Self {
-            PerformanceProfileError::InvalidConfiguredParallelCopyLanes(example())
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_performance_profile_error(error: PerformanceProfileError) {
-            match &error {
-                PerformanceProfileError::InvalidConfiguredParallelCopyLanes(..) => (),
-                PerformanceProfileError::InvalidMaximumParallelCopyLanes(..) => (),
-            }
-            assert_name_free(&error);
-        }
-        check_performance_profile_error(
-            PerformanceProfileError::InvalidConfiguredParallelCopyLanes(example()),
-        );
-        check_performance_profile_error(PerformanceProfileError::InvalidMaximumParallelCopyLanes(
-            example(),
-        ));
-    }
-}

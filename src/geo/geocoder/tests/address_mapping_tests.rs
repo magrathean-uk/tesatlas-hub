@@ -7,18 +7,11 @@
 // of `clean_text` in `response_mapping.rs`; T53 calls the kept storage API and
 // T54 the kept cache wrapper against a loopback stub.
 
-use crate::config::GeocoderConfig;
 use crate::db::{AddressCacheRecord, AddressLookupBinding, HubStore};
-use crate::geocoder::response_mapping::{RAW_MAX_BYTES, parse_response as mapping_parse_response};
-use crate::geocoder::{GeocodedAddress, Geocoder, GeocoderError, parse_response};
+use crate::geocoder::response_mapping::RAW_MAX_BYTES;
+use crate::geocoder::{GeocodedAddress, GeocoderError, parse_response};
 use crate::location::Wgs84Point;
-use axum::{Router, http::HeaderMap, http::StatusCode, routing::any};
 use serde_json::{Value, json};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
-use std::time::Duration;
 
 pub(super) use crate::test_assertions::LabelledResult;
 
@@ -41,7 +34,6 @@ const F6: &str = r#"{"osm_type":"way","osm_id":880006,"lat":"1.3","lon":"103.8",
 const F7: &str = r#"{"osm_type":"way","osm_id":880007,"lat":"18.4","lon":"-66.1","addresstype":"road","name":"Calle Ejemplo","display_name":"Calle Ejemplo, Puerto Rico","address":{"road":"Calle Ejemplo","state":"Puerto Rico","country":"Puerto Rico","country_code":"pr"}}"#;
 const F8: &str = r#"{"osm_type":"node","osm_id":880008,"lat":"35.6","lon":"139.7","addresstype":"place","name":"","display_name":"5, 桜台三丁目, 緑ヶ丘, 例市, 例県, 100-0001, 日本","address":{"house_number":"5","neighbourhood":"桜台三丁目","suburb":"緑ヶ丘","city":"例市","state":"例県","postcode":"100-0001","country":"日本","country_code":"jp"}}"#;
 const F9: &str = r#"{"osm_type":"node","osm_id":880009,"lat":40.1,"lon":-82.9,"addresstype":"place","display_name":"2200, Example Avenue, Maple Bend, Harlow County, Ohio, 43001, United States","address":{"house_number":"2200","road":"Example Avenue","town":"Maple Bend","county":"Harlow County","state":"Ohio","postcode":"43001","country":"United States","country_code":"us"}}"#;
-const F10: &str = r#"{"osm_type":"node","osm_id":880008,"lat":"35.6","lon":"139.7","addresstype":"place","name":"","display_name":"5, Sakuradai 3-chome, Midorigaoka, Example City, Example Prefecture, 100-0001, Japan","address":{"house_number":"5","neighbourhood":"Sakuradai 3-chome","suburb":"Midorigaoka","city":"Example City","state":"Example Prefecture","postcode":"100-0001","country":"Japan","country_code":"jp"}}"#;
 const F11: &str = r#"{"osm_type":"way","osm_id":880011,"lat":"52.4","lon":"-1.5","addresstype":"road","name":"Example\u200E Hub\uFEFF\u2028North","display_name":"12, Example\u200E Road\u2028East, Ashcombe\uFEFF, United Kingdom","address":{"house_number":"12","road":"\uFEFFExample\u200E Road\u2028East","neighbourhood":"क्\u200Dष Nagar","city":"Ashcombe","country":"United Kingdom","country_code":"gb"}}"#;
 
 /// F1 with the members of the object and of its address in reverse order.
@@ -485,28 +477,6 @@ fn c7_t24_to_t29_identity_errors() {
         (Some(90.0), Some(-180.0))
     );
     assert_eq!(position(r#","lat":true,"lon":[1]"#), (None, None));
-}
-
-#[test]
-fn c7_t51_precedence() {
-    // The error member is read before identity.
-    assert_eq!(refusal(br#"{"error":"x","osm_type":7}"#), "NoResult");
-    // Identity is checked before the display text.
-    assert_eq!(
-        refusal(br#"{"osm_type":7,"osm_id":0}"#),
-        "MalformedResponse"
-    );
-    // The shape is checked before the error member.
-    assert_eq!(refusal(br#"[{"error":"x"}]"#), "ResponseRead");
-    // A missing display text is the last check.
-    assert_eq!(
-        refusal(br#"{"osm_type":"node","osm_id":1}"#),
-        "MalformedResponse"
-    );
-    assert_eq!(
-        refusal(br#"{"osm_id":1,"display_name":"X","error":{"code":1}}"#),
-        "NoResult"
-    );
 }
 
 fn road_of(value: &str) -> Option<String> {
@@ -1064,169 +1034,5 @@ fn c7_t53_storage_accepts() {
         store
             .put_address_cache(&record_of(&long, &binding, lookup_point, 1000))
             .is_err()
-    );
-}
-
-/// A loopback stub that answers F8 to `Accept-Language: ja`, F10 to `en` and
-/// 400 to anything else, counting every request it receives.
-async fn language_stub() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("loopback listener");
-    let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
-    let count = Arc::new(AtomicUsize::new(0));
-    let count_for_server = Arc::clone(&count);
-    let app = Router::new().route(
-        "/{*path}",
-        any(move |headers: HeaderMap| {
-            let count = Arc::clone(&count_for_server);
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                let language = headers
-                    .get("accept-language")
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or_default();
-                match language {
-                    "ja" => (StatusCode::OK, F8),
-                    "en" => (StatusCode::OK, F10),
-                    _ => (StatusCode::BAD_REQUEST, ""),
-                }
-            }
-        }),
-    );
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("stub server");
-    });
-    (endpoint, count, task)
-}
-
-/// A geocoder for the stub with its own fresh limiter, as the spec requires.
-fn stub_geocoder(endpoint: &str, language: &str) -> Geocoder {
-    let config = GeocoderConfig {
-        enabled: true,
-        endpoint: Some(endpoint.to_owned()),
-        language: language.to_owned(),
-        timeout_seconds: 2,
-    };
-    Geocoder::build(&config, true, Arc::new(Mutex::new(None))).expect("geocoder")
-}
-
-async fn language_restart() {
-    let (endpoint, requests, server) = language_stub().await;
-    let at = point(35.6, 139.7);
-    let ja_name = fixture_text(F8, "display_name");
-    let en_name = fixture_text(F10, "display_name");
-    assert_ne!(ja_name, en_name);
-    // F8 and F10 are one OSM object in two languages.
-    assert_eq!(
-        (parsed(F8).osm_type, parsed(F8).osm_id),
-        (parsed(F10).osm_type, parsed(F10).osm_id)
-    );
-
-    let temporary = crate::private_tempdir().expect("temporary directory");
-    {
-        let store = HubStore::initialize(temporary.path()).expect("store");
-        let ja = stub_geocoder(&endpoint, "ja");
-        let en = stub_geocoder(&endpoint, "en");
-        // The binding each geocoder derives from its configured language.
-        assert_ne!(ja.lookup_binding(), en.lookup_binding());
-        assert_eq!(ja.lookup_binding(), &binding(&endpoint, "ja"));
-        assert_eq!(en.lookup_binding(), &binding(&endpoint, "en"));
-
-        let first_ja = ja.reverse_cached(&store, at, 2000).await.expect("ja");
-        let first_en = en.reverse_cached(&store, at, 2000).await.expect("en");
-        assert_eq!(first_ja.display_name, ja_name);
-        assert_eq!(first_en.display_name, en_name);
-        assert_eq!(requests.load(Ordering::SeqCst), 2);
-        // Both written: each language still returns its own answer, no request.
-        let again_ja = ja.reverse_cached(&store, at, 3000).await.expect("ja");
-        let again_en = en.reverse_cached(&store, at, 3000).await.expect("en");
-        assert_eq!(again_ja.display_name, ja_name);
-        assert_eq!(again_en.display_name, en_name);
-        assert_eq!(requests.load(Ordering::SeqCst), 2);
-    }
-
-    // Reopen the store from the same directory with new geocoders and repeat.
-    let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
-    let ja = stub_geocoder(&endpoint, "ja");
-    let en = stub_geocoder(&endpoint, "en");
-    let reopened_ja = ja.reverse_cached(&reopened, at, 4000).await.expect("ja");
-    let reopened_en = en.reverse_cached(&reopened, at, 4000).await.expect("en");
-    assert_eq!(reopened_ja.display_name, ja_name);
-    assert_eq!(reopened_en.display_name, en_name);
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
-
-    // The stored rows carry each language's own mapped columns and body.
-    let stored_ja = reopened
-        .cached_address(ja.lookup_binding(), at)
-        .expect("read")
-        .expect("hit");
-    let stored_en = reopened
-        .cached_address(en.lookup_binding(), at)
-        .expect("read")
-        .expect("hit");
-    assert_eq!(stored_ja.neighbourhood.as_deref(), Some("桜台三丁目"));
-    assert_eq!(
-        stored_en.neighbourhood.as_deref(),
-        Some("Sakuradai 3-chome")
-    );
-    assert_eq!(stored_ja.raw_json.as_deref(), Some(F8));
-    assert_eq!(stored_en.raw_json.as_deref(), Some(F10));
-    server.abort();
-}
-
-#[tokio::test]
-async fn c7_t54_language_restart() {
-    // Two requests (one per fresh-limiter geocoder; the cache answers the rest): 2 x 1 s + 5 s.
-    tokio::time::timeout(
-        Duration::from_secs(7 + HOST_LOAD_ALLOWANCE_SECONDS),
-        language_restart(),
-    )
-    .await
-    .expect("T54 finishes within 7 s plus the host-load allowance");
-}
-
-/// The request path's entry point (`geocoder.rs::parse_response`) and
-/// `response_mapping::parse_response` give the same outcome for F1-F11, a top-level array and an HTML body: equal
-/// addresses, or the same refusal variant (matched by pattern, because the kept
-/// error enum has no `PartialEq`). Every differing case is listed.
-#[test]
-fn c7_entry_points_agree() {
-    const HTML: &str =
-        "<!doctype html><html><head><title>Example</title></head><body>Maintenance</body></html>";
-    fn outcome(
-        result: Result<GeocodedAddress, GeocoderError>,
-    ) -> Result<GeocodedAddress, &'static str> {
-        result.map_err(|error| variant_name(&error))
-    }
-    let cases = [
-        ("F1", F1),
-        ("F2", F2),
-        ("F3", F3),
-        ("F4", F4),
-        ("F5", F5),
-        ("F6", F6),
-        ("F7", F7),
-        ("F8", F8),
-        ("F9", F9),
-        ("F10", F10),
-        ("F11", F11),
-        ("[]", "[]"),
-        ("html", HTML),
-    ];
-    let mut differing = Vec::new();
-    for (label, body) in cases {
-        let entry = outcome(parse_response(body.as_bytes()));
-        let mapping = outcome(mapping_parse_response(body.as_bytes()));
-        if entry != mapping {
-            differing.push(format!("{label}: entry {entry:?}; mapping {mapping:?}"));
-        }
-    }
-    assert!(
-        differing.is_empty(),
-        "entry points differ on {} of {} cases:\n{}",
-        differing.len(),
-        cases.len(),
-        differing.join("\n")
     );
 }

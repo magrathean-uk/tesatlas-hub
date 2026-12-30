@@ -443,25 +443,6 @@ impl HubStore {
         append_observation_in_transaction(transaction, input, received_at_ms)
     }
 
-    /// Last accepted reachability of a vehicle, `online`, `asleep` or
-    /// `offline`, from its persisted lifecycle state (C1 R7, R77). `None` when
-    /// the vehicle has no state or no reachability has been accepted yet. The
-    /// collector reads it inside its tick transaction
-    /// (`collector_lifecycle_snapshot_in_transaction`, C3 R14); this standalone
-    /// read is for tests.
-    #[cfg(test)]
-    pub(crate) fn lifecycle_last_reach(
-        &self,
-        vehicle_id: Uuid,
-    ) -> Result<Option<String>, StoreError> {
-        let Some(record) = self.load_lifecycle_state(vehicle_id)? else {
-            return Ok(None);
-        };
-        crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
-            .map(|state| state.last_reach)
-            .map_err(|_| StoreError::InvalidLifecycleSession)
-    }
-
     /// Record a successful configured-vehicle discovery as current presence.
     ///
     /// A discovery whose state equals the vehicle's persisted `last_reach` is

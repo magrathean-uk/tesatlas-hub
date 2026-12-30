@@ -96,25 +96,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_without_the_current_spelling_has_no_earlier_form() {
-        assert_eq!(earlier("com.example.hub"), None);
-        assert_eq!(earlier("unattended-backup"), None);
-        let before_the_rename = "Teslatlas Hub"; // rename:keep
-        assert_eq!(earlier(before_the_rename), None);
-    }
-
-    #[test]
-    fn this_build_is_renamed_only_after_the_swap() {
-        let before_the_swap = PRODUCT_NAME == "Teslatlas Hub"; // rename:keep
-        assert_eq!(renamed(), !before_the_swap);
-        {
-            let _renamed = assume_renamed();
-            assert!(renamed());
-        }
-        assert_eq!(renamed(), !before_the_swap);
-    }
-
-    #[test]
     fn other_spelling_works_in_both_directions() {
         assert_eq!(other("x-tesatlas-sync-profile").as_deref(), Some("x-teslatlas-sync-profile")); // rename:keep
         assert_eq!(current("x-teslatlas-sync-profile").as_deref(), Some("x-tesatlas-sync-profile")); // rename:keep

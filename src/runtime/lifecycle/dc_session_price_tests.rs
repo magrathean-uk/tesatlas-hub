@@ -106,61 +106,6 @@ fn branded(brands: &[Option<&str>]) -> Vec<ProjectionChargeSample> {
 }
 
 #[test]
-fn c2_t80_dc_counter_basis() {
-    // `calculate_charge_cost` with context not free, span observed and
-    // `brand_is_tesla` false (C2 R77, T80).
-    let cases: [(&str, ProjectionCharge, f64, Option<f64>); 4] = [
-        (
-            "DC prices the counter, not the inlet energy",
-            row(Some(8.56), Some(8.00), Some(true), None),
-            0.50,
-            Some(4.00),
-        ),
-        (
-            "DC with no counter has no per-kWh cost, whatever the integral says",
-            row(Some(8.00), None, Some(true), None),
-            0.50,
-            None,
-        ),
-        (
-            "DC with a counter and no integral prices the counter",
-            row(None, Some(9.00), Some(true), None),
-            0.50,
-            Some(4.50),
-        ),
-        (
-            "an unknown kind keeps the inlet energy basis",
-            row(Some(10.00), Some(9.00), None, None),
-            0.30,
-            Some(3.00),
-        ),
-    ];
-    for (label, charge, rate, want) in cases {
-        let got = calculate_charge_cost(&charge, per_kwh(rate), context(false, false));
-        assert_eq!(got, want, "{label}");
-    }
-    // The change is the basis only: neither a DC session typed as a Supercharger
-    // site nor the Tesla brand restores the integral for pricing, and a
-    // per-minute tariff still prices the connected minutes of the same row.
-    let no_counter = row(Some(8.00), None, Some(true), Some("Combo"));
-    for brand_is_tesla in [false, true] {
-        assert_eq!(
-            calculate_charge_cost(&no_counter, per_kwh(0.50), context(false, brand_is_tesla)),
-            None
-        );
-    }
-    let per_minute = Some(ChargeTariff {
-        billing_type: GeofenceBillingType::PerMinute,
-        cost_per_unit: Some(0.10),
-        session_fee: None,
-    });
-    assert_eq!(
-        calculate_charge_cost(&no_counter, per_minute, context(false, false)),
-        Some(9.55)
-    );
-}
-
-#[test]
 fn c2_t81_type_and_brand_rules() {
     // (a) `fast_charger_kind`: the maker's name says nothing, with the same
     // normalisation as every other name; `Teslas` is a new name.

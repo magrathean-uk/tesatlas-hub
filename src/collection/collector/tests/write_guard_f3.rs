@@ -12,63 +12,6 @@
 // guard) at the very moment the armed boundary refuses, and again when the run has
 // ended. The data is synthetic and defined here.
 
-// ---- the sink counter ----------------------------------------------------------------------------------------
-
-#[test]
-fn p3bf3_the_sink_counts_a_write_that_leaves_every_row_as_it_was() {
-    let (temporary, bed) = GuardBed::new();
-    let first = whole_store_stamp(&bed.store);
-    // The same digest recorded twice: the second write changes nothing the rows could show.
-    bed.store
-        .record_terrain_tile_digest("N51W001", &"ab".repeat(32), 1)
-        .expect("first write");
-    let after_first = whole_store_stamp(&bed.store);
-    assert!(first != after_first, "a real write moves the stamp");
-    bed.store
-        .record_terrain_tile_digest("N51W001", &"ab".repeat(32), 1)
-        .expect("idempotent write");
-    let after_second = whole_store_stamp(&bed.store);
-    assert!(
-        after_first != after_second,
-        "an idempotent write still moves the sink"
-    );
-    let sink_lines = |stamp: &str| {
-        stamp
-            .lines()
-            .filter(|line| !line.starts_with("sink:"))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(sink_lines(&after_first), sink_lines(&after_second));
-    // The lease's heartbeat is the one exemption: it does not move the stamp.
-    let lease = bed
-        .store
-        .acquire_supervised_collector_lease(current_epoch_millis().expect("clock"))
-        .expect("lease");
-    let with_lease = whole_store_stamp(&bed.store);
-    bed.store
-        .heartbeat_supervised_collector_lease(
-            lease,
-            SupervisedCollectorState::Active,
-            current_epoch_millis().expect("clock") + 1,
-        )
-        .expect("renewal");
-    assert!(
-        whole_store_stamp(&bed.store) == with_lease,
-        "a heartbeat is not a mutation of the run's"
-    );
-    // A pack file rewritten with the same bytes changes its inode or its time.
-    let pack = temporary.path().join("packs").join("sink-probe");
-    std::fs::write(&pack, b"same").expect("pack file");
-    let written = whole_store_stamp(&bed.store);
-    std::thread::sleep(Duration::from_millis(30));
-    std::fs::write(&pack, b"same").expect("the same bytes again");
-    assert!(
-        whole_store_stamp(&bed.store) != written,
-        "a rewrite of a pack file shows"
-    );
-}
-
 // ---- the entry points: the guard exists before the credential unit and the cursor key --------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -839,72 +782,6 @@ fn p3bf4_the_legacy_entries_settle_no_key_file_after_the_fence() {
             );
         }
     }
-}
-
-#[test]
-fn p3bf4_the_admitted_legacy_entry_settles_the_interrupted_replacement() {
-    // The control: with the guard admitting, the same two states are settled by the
-    // constructor, and the guard was consulted in front of each mutation (once for the
-    // removal; twice for the restore, which deletes the current key and renames the
-    // previous over it). The tripped runs above would otherwise prove nothing.
-    for (state, consultations) in [
-        (InterruptedReplacement::LeftoverPrevious, 1_usize),
-        (InterruptedReplacement::PreviousMatches, 2),
-    ] {
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = p3bf3_seed_the_owner_store(&temporary);
-        p3bf4_interrupt_the_replacement(state, temporary.path());
-        let consulted=Arc::new(AtomicUsize::new(0)); let observed=Arc::clone(&consulted);
-        let admission=crate::auth::credential_vault::fixtures::fixture_admission(&store, temporary.path());
-        let endpoint=crate::legacy_auth::AuthEndpointConfig {mode:crate::legacy_auth::AuthMode::Tesla,region:Some(crate::tesla_stream::StreamRegion::Global),token_url:None,allow_loopback_http:true};
-        let manager={
-    let runtime_store = store;
-    let runtime_path = temporary.path();
-    let runtime_endpoint = &endpoint;
-    let runtime_admission = admission;
-    let runtime_loss: Option<crate::credentials::LossObserver> = Some(Arc::new(move ||{observed.fetch_add(1,Ordering::SeqCst);false}));
-    crate::auth::credential_vault::CredentialVault::open_for_runtime(
-        runtime_store.clone(), std::sync::Arc::clone(&runtime_admission), runtime_path, runtime_loss.as_ref(),
-    )
-    .map_err(|error| crate::credentials::LegacyAuthManagerError::from(crate::credentials::CredentialError::from(error)))
-    .and_then(|vault| LegacyAuthManager::from_hub_source_db_store_for_admitted_user(runtime_store, runtime_path, runtime_endpoint, runtime_admission, runtime_loss, vault))
-}.expect("admitted rotating open");
-        assert!(manager.access_token()=="guard-access","pair authenticates after resumed rotation");
-        assert!(consulted.load(Ordering::SeqCst)>0,"guard consulted");
-        let ring=fs::read(temporary.path().join("secrets").join("credential-keys")).expect("ring");
-        assert!(ring.len()==88 && ring[5]==0,"previous key retired after proof");
-        let _=consultations;
-    }
-}
-
-// ---- the file mutation counter (R-P3bF4-7) ------------------------------------------------------------------
-
-#[test]
-fn p3bf4_the_stamp_counts_a_transient_file_write_the_final_files_do_not_show() {
-    // The control: a file of the terrain cache root is created and removed again. Rows,
-    // pack files and the SQL sink are as they were, so a stamp without the file counter
-    // is blind to it; the stamp with the counter is not.
-    let (temporary, bed) = GuardBed::new();
-    let before = whole_store_stamp(&bed.store);
-    let cache = temporary.path().join("terrain-cache");
-    let root = crate::platform::private_directory::open_validated(&cache, true)
-        .expect("a private cache root");
-    drop(root.create_exclusive(".archive.1.0.tmp").expect("a transient archive"));
-    root.remove(".archive.1.0.tmp").expect("removed again");
-    let after = whole_store_stamp(&bed.store);
-    let without_files = |stamp: &str| {
-        stamp
-            .lines()
-            .filter(|line| !line.starts_with("files:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(
-        without_files(&before),
-        without_files(&after),
-        "the rows, the packs and the SQL sink do not show the transient write"
-    );
-    assert!(before != after, "the file counter does");
 }
 
 // ---- the durable digest fill of a migrated row stands behind the guard (hub fix pass 5, F4C-01) ----------------

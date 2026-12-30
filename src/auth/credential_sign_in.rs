@@ -6,7 +6,6 @@
 // compiled but unexported, so release builds expose neither name.
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code, reason = "Observer stubs are unexported in release builds."))]
 mod buffers;
-mod custody;
 mod entries;
 mod messages;
 mod status;
@@ -33,7 +32,6 @@ pub(crate) mod status_fixtures;
 #[doc(hidden)]
 pub use buffers::observe_file_token_drops;
 pub(crate) use buffers::{DecodedFileToken, decoded_file_token};
-pub use custody::{FileCustodyError, read_credential_file, read_credential_file_with_hooks};
 pub use entries::{CanonicalOwnerTokens, OwnerEntryKind, PreparedOwnerEntry, PreparedFleetEntry, persist_owner_entry, prepare_owner_entry, persist_fleet_entry, prepare_fleet_entry};
 pub use messages::{CredentialCommandError, SOURCE_CREDENTIAL_DISABLED_TEXT, credential_entry_error, credential_owner_message, source_credential_disabled};
 pub use messages::{SignInPreconditionError, owner_sign_in_precondition, sign_in_service_pause_failed, sign_in_service_restart_failed, sign_in_unavailable};

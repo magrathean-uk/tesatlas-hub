@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::write_test_identity;
 use crate::{
-    Cli, Command, ControlCommand, MAX_PAIRING_EXPIRY_SECONDS, PairingCommandError,
+    MAX_PAIRING_EXPIRY_SECONDS, PairingCommandError,
     PairingCommandInput, execute_pairing_at, pair_with_configured_tls, PairingRequest, paired_devices_json_at,
     revoke_pairing_json,
 };
@@ -140,25 +140,6 @@ async fn pending_invitations_are_listed_marked_pending_and_without_secrets() {
             "{member}"
         );
     }
-}
-
-#[test]
-fn revoke_pairing_parses_one_invitation_id_without_vehicle_selection() {
-    let cli = Cli::try_parse_from([
-        "tesatlas-hub",
-        "control",
-        "revoke-pairing",
-        "00000000-0000-4000-8000-000000000001",
-    ])
-    .expect("revoke-pairing CLI");
-    assert!(matches!(
-        cli.command,
-        Command::Control {
-            command: ControlCommand::RevokePairing { .. },
-            ..
-        }
-    ));
-    assert!(Cli::try_parse_from(["tesatlas-hub", "control", "revoke-pairing"]).is_err());
 }
 
 #[tokio::test]

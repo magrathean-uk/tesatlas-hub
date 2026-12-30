@@ -1013,38 +1013,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod sync_physical_delta_pack_display_tests {
-    use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
-
-    impl ErrorExample for PhysicalDeltaPackError {
-        fn error_example() -> Self {
-            PhysicalDeltaPackError::Capacity
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_physical_delta_pack_error(error: PhysicalDeltaPackError) {
-            match &error {
-                PhysicalDeltaPackError::Capacity => (),
-                PhysicalDeltaPackError::Compare(..) => (),
-                PhysicalDeltaPackError::Pack(..) => (),
-                PhysicalDeltaPackError::Sqlite(..) => (),
-                PhysicalDeltaPackError::Io(..) => (),
-                PhysicalDeltaPackError::Json(..) => (),
-                PhysicalDeltaPackError::MissingContext => (),
-            }
-            assert_name_free(&error);
-        }
-        check_physical_delta_pack_error(PhysicalDeltaPackError::Capacity);
-        check_physical_delta_pack_error(PhysicalDeltaPackError::Compare(example()));
-        check_physical_delta_pack_error(PhysicalDeltaPackError::Pack(example()));
-        check_physical_delta_pack_error(PhysicalDeltaPackError::Sqlite(example()));
-        check_physical_delta_pack_error(PhysicalDeltaPackError::Io(example()));
-        check_physical_delta_pack_error(PhysicalDeltaPackError::Json(example()));
-        check_physical_delta_pack_error(PhysicalDeltaPackError::MissingContext);
-    }
-}

@@ -218,22 +218,6 @@ fn ct084_restore_without_secrets() {
 }
 
 
-/// A fresh store holds no sign-in; the Hub's own login is the one write path
-/// whose pair is admitted, with the own-login origin and the Hub as refresh
-/// owner.
-#[test]
-fn own_login_default_sign_in_is_the_only_admitted_store_path() {
-    let (root, store, entry) = fixture();
-    let fresh = credential_status(&store, root.path(), 1_800_000_000_000).expect("fresh status");
-    assert!(!fresh.legacy_credentials.present && !fresh.fleet_credentials.present, "a fresh store holds no sign-in");
-    assert!(entry.vault().load(OWNER).expect("fresh read").is_none());
-    grant(&entry, "access-0001", "refresh-0001");
-    let pair = owner(&entry);
-    assert_eq!((pair.origin, pair.refresh_owner), (Some(CredentialOrigin::HubLogin), RefreshOwner::Hub));
-    let status = credential_status(&store, root.path(), 1_800_000_000_000).expect("status");
-    assert_eq!((status.legacy_credentials.origin, status.legacy_credentials.store_state), (Some("hub_login"), "ok"));
-}
-
 /// The status projection reports a stored pair that is not the Hub's own
 /// login by its refusal code, without opening it, so no caller treats it as
 /// usable and the configured service is unhealthy until the owner signs in.

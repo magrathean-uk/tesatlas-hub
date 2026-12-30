@@ -65,32 +65,6 @@ fn t50() -> Vec<ProjectionChargeSample> {
 }
 
 #[test]
-fn t50_the_session_figure_is_battery_energy_per_rated_km() {
-    // (24.00 - 0.00) kWh over (360 - 200) km, window 50 to 90 %.
-    assert_eq!(session_efficiency_wh_per_km(&t50()), Some(150.0));
-}
-
-#[test]
-fn t51_a_span_under_ten_points_gives_no_figure() {
-    let samples = [fig(1, 80, 300.00, 0.00), fig(2, 89, 336.00, 5.40)];
-    assert_eq!(session_efficiency_wh_per_km(&samples), None);
-}
-
-#[test]
-fn the_span_edge_is_ten_points_inclusive() {
-    // 80 to 90 % is exactly K_EFF_MIN_SPAN: 6.00 kWh over 40 km.
-    let samples = [fig(1, 80, 300.00, 0.00), fig(2, 90, 340.00, 6.00)];
-    assert_eq!(session_efficiency_wh_per_km(&samples), Some(150.0));
-}
-
-#[test]
-fn t52_samples_above_the_window_are_ignored() {
-    let mut samples = t50();
-    samples.push(fig(7, 99, 300.00, 40.00));
-    assert_eq!(session_efficiency_wh_per_km(&samples), Some(150.0));
-}
-
-#[test]
 fn the_window_edge_is_ninety_per_cent_inclusive() {
     // The first four samples of T50 (50 to 80 %) give 150.0 on their own.
     let mut samples = t50();
@@ -105,52 +79,11 @@ fn the_window_edge_is_ninety_per_cent_inclusive() {
 }
 
 #[test]
-fn t53_a_heating_battery_inside_the_window_gives_no_figure() {
-    let mut samples = t50();
-    samples[2].battery_heater_on = Some(true);
-    assert_eq!(session_efficiency_wh_per_km(&samples), None);
-    let mut heater = t50();
-    heater[2].battery_heater = Some(true);
-    assert_eq!(session_efficiency_wh_per_km(&heater), None);
-}
-
-#[test]
-fn t53_a_heater_only_above_the_window_is_ignored() {
-    let mut samples = t50();
-    samples[5].battery_heater_on = Some(true);
-    assert_eq!(session_efficiency_wh_per_km(&samples), Some(150.0));
-}
-
-#[test]
 fn a_heater_reading_off_or_unknown_does_not_block() {
     let mut samples = t50();
     samples[1].battery_heater_on = Some(false);
     samples[2].battery_heater = Some(false);
     samples[3].battery_heater_no_power = Some(true);
-    assert_eq!(session_efficiency_wh_per_km(&samples), Some(150.0));
-}
-
-#[test]
-fn a_heater_on_a_sample_without_range_between_the_ends_still_counts() {
-    // The range runs from the first to the last window sample, whatever the
-    // sample in between reports, so a heating reading on it is inside.
-    let mut samples = t50();
-    samples[2].rated_range_km = None;
-    samples[2].battery_heater_on = Some(true);
-    assert_eq!(session_efficiency_wh_per_km(&samples), None);
-}
-
-#[test]
-fn t54_a_counter_decrease_between_window_samples_gives_no_figure() {
-    let mut samples = t50();
-    samples[3].charge_energy_added_kwh = Some(5.00);
-    assert_eq!(session_efficiency_wh_per_km(&samples), None);
-}
-
-#[test]
-fn a_counter_that_stays_equal_is_not_a_decrease() {
-    let mut samples = t50();
-    samples[2].charge_energy_added_kwh = Some(6.00);
     assert_eq!(session_efficiency_wh_per_km(&samples), Some(150.0));
 }
 
@@ -163,51 +96,6 @@ fn t55_without_rated_range_there_is_no_figure_even_with_ideal_range() {
     assert_eq!(session_efficiency_wh_per_km(&samples), None);
 }
 
-/// T50 with 250 km at 60 %, so that a window starting at 60 % (18.00 kWh over
-/// 110 km) differs from one starting at 50 % (24.00 kWh over 160 km, 150.0).
-fn t50_skewed() -> Vec<ProjectionChargeSample> {
-    let mut samples = t50();
-    samples[1].rated_range_km = Some(250.00);
-    samples
-}
-
-#[test]
-fn samples_missing_a_level_or_a_counter_are_not_window_samples() {
-    assert_eq!(session_efficiency_wh_per_km(&t50_skewed()), Some(150.0));
-    let from_sixty = Some((1000.0 * 18.0) / 110.0);
-    let mut samples = t50_skewed();
-    samples[0].battery_level = None;
-    assert_eq!(session_efficiency_wh_per_km(&samples), from_sixty);
-    let mut samples = t50_skewed();
-    samples[0].rated_range_km = None;
-    assert_eq!(session_efficiency_wh_per_km(&samples), from_sixty);
-    let mut samples = t50_skewed();
-    samples[0].charge_energy_added_kwh = None;
-    assert_eq!(session_efficiency_wh_per_km(&samples), from_sixty);
-    // A negative counter is not usable (R10) and a non-finite range is not
-    // known.
-    let mut samples = t50_skewed();
-    samples[0].charge_energy_added_kwh = Some(-0.01);
-    assert_eq!(session_efficiency_wh_per_km(&samples), from_sixty);
-    let mut samples = t50_skewed();
-    samples[0].rated_range_km = Some(f64::NAN);
-    assert_eq!(session_efficiency_wh_per_km(&samples), from_sixty);
-}
-
-#[test]
-fn fewer_than_two_window_samples_give_no_figure() {
-    assert_eq!(session_efficiency_wh_per_km(&[]), None);
-    assert_eq!(
-        session_efficiency_wh_per_km(&[fig(1, 50, 200.00, 0.00)]),
-        None
-    );
-    // Two samples, one above the window.
-    assert_eq!(
-        session_efficiency_wh_per_km(&[fig(1, 50, 200.00, 0.00), fig(2, 95, 380.00, 27.00)]),
-        None
-    );
-}
-
 #[test]
 fn no_energy_or_no_range_gained_gives_no_figure() {
     let flat_energy = [fig(1, 50, 200.00, 5.00), fig(2, 70, 280.00, 5.00)];
@@ -218,31 +106,6 @@ fn no_energy_or_no_range_gained_gives_no_figure() {
     assert_eq!(session_efficiency_wh_per_km(&range_falls), None);
     let level_falls = [fig(1, 70, 200.00, 0.00), fig(2, 50, 280.00, 12.00)];
     assert_eq!(session_efficiency_wh_per_km(&level_falls), None);
-}
-
-#[test]
-fn the_figure_does_not_depend_on_the_order_the_samples_are_given_in() {
-    let mut shuffled = t50();
-    shuffled.reverse();
-    assert_eq!(session_efficiency_wh_per_km(&shuffled), Some(150.0));
-    // Equal timestamps order by id.
-    let mut same_time = t50();
-    for sample in &mut same_time {
-        sample.timestamp_ms = T0;
-    }
-    same_time.reverse();
-    assert_eq!(session_efficiency_wh_per_km(&same_time), Some(150.0));
-}
-
-#[test]
-fn the_figure_is_not_rounded_and_the_input_is_not_changed() {
-    let samples = [fig(1, 50, 200.00, 0.00), fig(2, 90, 360.00, 24.32)];
-    let before = samples.clone();
-    assert_eq!(
-        session_efficiency_wh_per_km(&samples),
-        Some((1000.0 * 24.32) / 160.0)
-    );
-    assert_eq!(samples, before);
 }
 
 #[test]

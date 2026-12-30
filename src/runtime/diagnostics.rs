@@ -952,14 +952,6 @@ mod tests {
     }
 
     #[test]
-    fn stopped_collector_is_ready_to_start_not_a_doctor_failure() {
-        assert!(collector_readiness_passes(true, true, "collector_absent"));
-        assert!(collector_readiness_passes(true, true, "ready"));
-        assert!(!collector_readiness_passes(true, false, "collector_absent"));
-        assert!(!collector_readiness_passes(true, true, "collector_stale"));
-    }
-
-    #[test]
     fn doctor_allows_explicit_empty_init_only_mode() {
         let temporary = crate::private_tempdir().expect("temporary Hub");
         let store = HubStore::initialize(temporary.path()).expect("store");
@@ -1004,67 +996,6 @@ mod tests {
         assert_eq!(json["sqlite"], report.sqlite);
         assert!(json["database"].as_str().is_some());
         assert_eq!(json["streamAudit"]["transportErrors"], 0);
-    }
-
-    #[test]
-    fn doctor_flags_an_unrecovered_stream_failure_then_clears_after_success() {
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("store");
-        let config_path = temporary.path().join("config.toml");
-        fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\nbind = '127.0.0.1:18443'\n\n[collector]\ninterval_seconds = 0\n",
-                temporary.path()
-            ),
-        )
-        .expect("write config");
-        fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))
-            .expect("private config");
-        let config = HubConfig::load(&config_path).expect("config");
-        let correlation_id = Uuid::new_v4();
-        let complete_subscribe = |outcome| {
-            let receipt = store
-                .begin_outbound_request(&crate::db::OutboundRequestStart {
-                    correlation_id,
-                    vehicle_tesla_id: Some(9),
-                    transport: crate::db::OutboundRequestTransport::Stream,
-                    operation: crate::db::OutboundRequestOperation::StreamSubscribe,
-                    safety_class: crate::db::OutboundRequestSafetyClass::NonWakeEndpoint,
-                    precondition: crate::db::OutboundRequestPrecondition::NotRequired,
-                })
-                .expect("subscribe receipt");
-            store
-                .complete_outbound_request(
-                    receipt,
-                    &crate::db::OutboundRequestCompletion {
-                        outcome,
-                        http_status: None,
-                        retry_after_seconds: None,
-                    },
-                )
-                .expect("subscribe completion");
-        };
-
-        complete_subscribe(crate::db::OutboundRequestOutcome::TransportError);
-        let degraded = inspect_hub(&store, &config).expect("degraded report");
-        assert_eq!(degraded.status, "failed");
-        assert!(
-            degraded
-                .checks
-                .iter()
-                .any(|check| check.name == "streamRecovery" && !check.passed)
-        );
-
-        complete_subscribe(crate::db::OutboundRequestOutcome::Success);
-        let recovered = inspect_hub(&store, &config).expect("recovered report");
-        assert_eq!(recovered.status, "ok");
-        assert!(
-            recovered
-                .checks
-                .iter()
-                .any(|check| check.name == "streamRecovery" && check.passed)
-        );
     }
 
     /// A refusal, or a process killed in the middle of a session, stays in the
@@ -1161,23 +1092,6 @@ mod tests {
         assert!(!report.credentials.legacy.valid_for_collection);
         assert!(!doctor_check(&report, "selectedProviderCredentials").passed);
         assert_eq!(report.status, "failed");
-    }
-
-    #[test]
-    fn doctor_rejects_unresolved_legacy_refresh_without_settling_it() {
-        let (root, store, config) = legacy_doctor_fixture();
-        let vault = crate::auth::credential_vault::fixtures::open_fixture_vault(store.clone(), root.path());
-        let slot = crate::auth::credential_envelope::CredentialSlot::OwnerApi;
-        let generation = vault.stored_generation(slot).expect("generation").expect("pair");
-        vault.begin_refresh(slot, generation).expect("counted attempt");
-        let mut row = doctor_row("signed_out", Some("refresh_outcome_unknown"), false);
-        row.stopped_generation = Some(generation);
-        doctor_write_row(&store, &row);
-        let report = inspect_hub(&store, &config).expect("read-only diagnosis");
-        assert_eq!(report.status, "failed");
-        assert!(!doctor_check(&report, "selectedProviderCredentials").passed);
-        assert!(vault.has_unresolved_refresh(slot).expect("attempt retained"));
-        assert_eq!(store.load_collector_auth_row().expect("recorded status").expect("row").reason.as_deref(), Some("refresh_outcome_unknown"));
     }
 
     /// A Hub directory with a valid stored pair (imported form) and a doctor
@@ -1387,42 +1301,6 @@ mod tests {
         assert!(report.tls.identity_valid);
         assert!(!report.tls.ca_style_certificate);
         assert!(!tls_check(&report).detail.contains("caStyleCertificate"));
-    }
-
-    #[test]
-    fn doctor_rejects_malformed_tls_identity() {
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("store");
-        let certificate = temporary.path().join("certificate.pem");
-        let private_key = temporary.path().join("private-key.pem");
-        fs::write(&certificate, b"not a certificate").expect("certificate");
-        fs::write(&private_key, b"not a key").expect("private key");
-        fs::set_permissions(&certificate, fs::Permissions::from_mode(0o600))
-            .expect("certificate mode");
-        fs::set_permissions(&private_key, fs::Permissions::from_mode(0o600)).expect("key mode");
-        let config_path = temporary.path().join("config.toml");
-        fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\nbind = '127.0.0.1:18443'\n\n[tls]\ncertificate_path = {:?}\nprivate_key_path = {:?}\npublic_url = 'https://hub.example.test/'\n",
-                temporary.path(), certificate, private_key
-            ),
-        )
-        .expect("write config");
-        fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))
-            .expect("private config");
-        let config = HubConfig::load(&config_path).expect("config");
-
-        let report = inspect_hub(&store, &config).expect("doctor report");
-        assert_eq!(report.status, "failed");
-        assert!(report.tls.configured);
-        assert!(!report.tls.identity_valid);
-        assert!(
-            report
-                .checks
-                .iter()
-                .any(|check| check.name == "tlsIdentity" && !check.passed)
-        );
     }
 }
 

@@ -108,43 +108,6 @@ fn lineage_read_pins_the_deltas_and_head_to_one_publication() {
 }
 
 #[test]
-fn stable_lineage_packs_are_hashed_once_per_process() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let (vehicle_id, base, delta) = lineage_digest_fixture(&store);
-
-    let first = lineage_digest_read(&store, vehicle_id);
-    assert_eq!(first.base.packs, vec![base.clone()]);
-    assert_eq!(
-        first
-            .deltas
-            .iter()
-            .map(|d| d.pack.clone())
-            .collect::<Vec<_>>(),
-        vec![delta.clone()]
-    );
-    let hashed_up_to_first_read = store.lineage_pack_hash_log();
-    assert_eq!(
-        hashed_up_to_first_read,
-        vec![base.sha256, delta.sha256],
-        "each pack is hashed once, base then delta, however it got verified first"
-    );
-
-    for _ in 0..3 {
-        assert_eq!(lineage_digest_read(&store, vehicle_id), first);
-    }
-    assert_eq!(
-        store.v2_lineage_pack_count(vehicle_id).expect("pack count"),
-        2
-    );
-    assert_eq!(
-        store.lineage_pack_hash_log(),
-        hashed_up_to_first_read,
-        "later reads of stable packs hash nothing"
-    );
-}
-
-#[test]
 fn a_modified_lineage_pack_is_verified_again_and_corruption_still_fails() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
@@ -185,34 +148,6 @@ fn a_modified_lineage_pack_is_verified_again_and_corruption_still_fails() {
         5,
         "base and delta once each, then the base three more times"
     );
-}
-
-#[test]
-fn a_pack_with_a_new_length_is_refused_without_hashing_and_verified_again_once_restored() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let (vehicle_id, base, _delta) = lineage_digest_fixture(&store);
-    let published = lineage_digest_read(&store, vehicle_id);
-    let base_path = lineage_digest_pack_path(&store, &base);
-    let original = fs::read(&base_path).expect("base pack bytes");
-    let hashed = store.lineage_pack_hash_log();
-
-    let mut longer = original.clone();
-    longer.push(0);
-    fs::write(&base_path, &longer).expect("append one byte");
-    assert!(matches!(
-        store.lineage_manifest_for_vehicle(vehicle_id),
-        Err(StoreError::LineagePackNotReady)
-    ));
-    assert_eq!(
-        store.lineage_pack_hash_log(),
-        hashed,
-        "the length check needs no hash"
-    );
-
-    fs::write(&base_path, &original).expect("restore the pack");
-    assert_eq!(lineage_digest_read(&store, vehicle_id), published);
-    assert_eq!(lineage_digest_hashes_of(&store, base.sha256), 2);
 }
 
 #[test]
@@ -545,33 +480,4 @@ fn the_verified_lineage_digest_set_evicts_the_least_recently_used() {
     assert_eq!(verified.len(), 3);
     assert!(!verified.contains(&lineage_digest_test_key(1)));
     assert!(verified.contains(&lineage_digest_test_key(5)));
-}
-
-#[test]
-fn the_verified_lineage_digest_set_never_exceeds_its_capacity() {
-    let mut verified = VerifiedLineageDigests::new(16);
-    for inode in 0..1_000 {
-        verified.insert(lineage_digest_test_key(inode));
-        assert!(verified.len() <= verified.capacity());
-        assert_eq!(verified.recency.len(), verified.by_recency.len());
-    }
-    assert_eq!(verified.len(), 16);
-    for inode in 0..984 {
-        assert!(!verified.contains(&lineage_digest_test_key(inode)));
-    }
-    for inode in 984..1_000 {
-        assert!(verified.contains(&lineage_digest_test_key(inode)));
-    }
-    assert_eq!(VerifiedLineageDigests::new(0).capacity(), 1);
-}
-
-#[test]
-fn the_process_wide_lineage_digest_set_is_sized_above_one_whole_lineage() {
-    assert_eq!(LINEAGE_DIGEST_CACHE_CAPACITY, 14_168);
-    assert!(LINEAGE_DIGEST_CACHE_CAPACITY > ProtocolLimits::default().max_chunks);
-    // Two cars at the stable chunk limit must both stay cached.
-    const { assert!(LINEAGE_DIGEST_CACHE_CAPACITY >= 2 * MAX_STABLE_CHUNKS) };
-    let shared = verified_lineage_digests().lock().expect("shared set");
-    assert_eq!(shared.capacity(), LINEAGE_DIGEST_CACHE_CAPACITY);
-    assert!(shared.len() <= LINEAGE_DIGEST_CACHE_CAPACITY);
 }

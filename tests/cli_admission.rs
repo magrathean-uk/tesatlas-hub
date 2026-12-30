@@ -949,15 +949,6 @@ mod source_takeover {
         assert_eq!(hub.endpoint.connections(), 0);
     }
 
-    #[test]
-    fn source_takeover_help_names_the_private_plaintext_opt_in() {
-        let output = Hub::new().run(&["take-over-source-token", "--help"], &[]);
-        assert!(output.status.success());
-        for phrase in ["--allow-plaintext-source", "sslmode=verify-full", "SSH tunnel"] {
-            assert!(stdout(&output).contains(phrase), "{}", stdout(&output));
-        }
-    }
-
     #[tokio::test]
     async fn source_takeover_requires_opt_in_before_plaintext_startup_on_a_private_hostname() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

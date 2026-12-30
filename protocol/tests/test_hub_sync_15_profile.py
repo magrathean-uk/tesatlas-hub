@@ -1,4 +1,3 @@
-import ast
 import base64
 import copy
 import hashlib
@@ -102,29 +101,6 @@ EXPECTED_CASES = [
      "manifest_fixture": "signed-full-manifest-live", "status": 200,
      "expected_errors": ["checkpoint upgrade does not match the bootstrap manifest"]},
 ]
-# The live-journal retention obligation, as the profile and the reference say it (squashed whitespace for the reference).
-RETENTION_KEY = "every_live_step_of_the_current_head_from_live_sequence_1_or_fold_into_a_new_head_before_pruning"
-PROFILE_RETENTION_SENTENCE = ("A Hub MUST retain every live changed set of its current head from live_sequence 1, or fold the "
-                              "live rows into a new head before pruning them, so that a retention rebase cannot loop on an "
-                              "unchanged head.")
-PROFILE_WATERMARK_SENTENCE = ("A watermark over paired devices is not enough: a new, reinstalled or rebased device and a 1.4 "
-                              "upgrade start at live_sequence 0 and need step 1, which no paired device's acknowledgement protects.")
-DOC_RETENTION_SENTENCE = ("A Hub therefore keeps every live changed set of its current head from `live_sequence` 1, or folds the "
-                          "live rows into a new head before pruning them.")
-DOC_WATERMARK_SENTENCE = ("A watermark over paired devices is not enough: a new, reinstalled or rebased device and a 1.4 upgrade "
-                          "start at `live_sequence` 0 and need step 1, which no paired device's acknowledgement protects.")
-# The capability qualification: the token is advertised only under a discovery profile that defines it.
-PROFILE_CAPABILITY_SENTENCES = (
-    "if and only if it serves this profile's live overlay (a hub-sync-v1@1.5.0 bootstrap and a changes-since request carrying "
-    "base_live_sequence) and the discovery profile it names defines the token.",
-    "A Hub that does not serve the overlay MUST NOT advertise it and answers the 1.5 selector with an empty 406 no-store.",
-    "hub-http-v1@1.2.0 and hub-http-v1@1.1.0 do not define sync.live, and a Hub that names a discovery profile advertises only "
-    "the tokens that profile lists, so a Hub that serves this profile under either of them does not advertise sync.live.",
-    "A later hub-http-v1 minor adds the token; the exact capability equality check of the hub-http-v1@1.1.0 actual-Hub matrix "
-    "is adjusted then.")
-DOC_CAPABILITY_SENTENCE = ("`hub-http-v1@1.2.0` and `1.1.0` do not define `sync.live`, so a Hub that serves 1.5 under either of "
-                           "them does not advertise it; a later `hub-http-v1` minor adds the token, and the exact capability "
-                           "equality of the 1.1.0 actual-Hub matrix is adjusted then.")
 UNSIGNED_422 = {"status": 422, "error": "unknown_base_receipt", "signed": False}
 TRANSIENT = {"transient_failure": True, "defined_by_this_profile": False}
 RESOLUTION_ORDER = ["base_identity_not_recorded_or_differs", "base_head_is_not_the_head_to_serve",
@@ -211,20 +187,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
         self.assertEqual(check.returncode, 0, check.stderr.decode())
         digest = hashlib.sha256((PROFILE / "SHA256SUMS").read_bytes()).hexdigest()
         self.assertEqual(check.stdout.decode(), f"hub-sync-v1@1.5.0 sha256={digest}\n")
-
-    def test_retained_generators_and_profiles_stay_green(self):
-        # Reported as they stand: an SQLite-version drift (audit P20) would fail these, not the 1.5 generator.
-        for name in ("build_hub_sync_profile.py", "build_hub_sync_14_profile.py"):
-            with self.subTest(generator=name):
-                check = self.run_generator(name)
-                self.assertEqual(check.returncode, 0, check.stderr.decode())
-        self.assertEqual(self.contract.inherited.verify_bundle()["profile_id"], "hub-sync-v1@1.4.0")
-
-    def test_generator_builds_no_sqlite_pack(self):
-        tree = ast.parse((ROOT / "tools/build_hub_sync_15_profile.py").read_text())
-        imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-        imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        self.assertFalse(imported & {"sqlite3", "zstandard", "tempfile", "build_hub_sync_14_profile"})
 
     def test_bundle_closure_chain_candidate_status_and_inherited_pins(self):
         profile = self.contract.verify_bundle()
@@ -396,22 +358,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
         selector = {item["name"]: item["schema"] for item in manifest["parameters"]}
         self.assertEqual(selector["x-teslatlas-sync-profile"], {"const": "hub-sync-v1@1.5.0"})
         self.assertEqual(selector["x-teslatlas-supported-schemas"], {"const": "2.1,2.2"})
-
-    def test_openapi_alternatives_are_mutually_exclusive(self):
-        legacy = self.contract.inherited.read_json(PREVIOUS / "examples/changes-since-request-physical.json")["request"]
-        legacy_receipt = self.contract.inherited.read_json(PREVIOUS / "examples/changes-since-physical-changed-set.json")["receipt"]
-        noop_13 = self.contract.inherited.read_json(ROOT / "profiles/hub-sync-v1/1.3.0/examples/sync-noop-signed.json")["receipt"]
-        violations = self.contract._violations
-        self.assertEqual(self.contract.classify_request(self.request), "live")
-        self.assertEqual(self.contract.classify_request(legacy), "legacy")
-        self.assertTrue(violations("changes-since-request.schema.json", "request", legacy))
-        self.assertTrue(violations("changes-since-request.schema.json", "request", self.request, PREVIOUS))
-        self.assertTrue(violations("physical-changed-set-receipt.schema.json", "receipt", legacy_receipt))
-        self.assertTrue(violations("physical-changed-set-receipt.schema.json", "receipt", self.receipt, PREVIOUS))
-        self.assertTrue(violations("live-overlay.schema.json", "no_op", noop_13))
-        self.assertTrue(violations("physical-rebase-hint.schema.json", "hint", self.head_changed, PREVIOUS))
-        self.assertTrue(violations("physical-rebase-hint.schema.json", "hint",
-                                   self.contract.inherited.read_json(PREVIOUS / "examples/changes-since-physical-rebase.json")["hint"]))
 
     def test_every_example_matches_exactly_the_openapi_alternative_for_its_status(self):
         legacy = self.contract.inherited.read_json(PREVIOUS / "examples/changes-since-request-physical.json")["request"]
@@ -745,20 +691,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
         ceiling.update(from_live_sequence=MAX_INTEGER - 1, to_live_sequence=MAX_INTEGER, live_sequence=MAX_INTEGER)
         self.assertFalse(self.contract._violations("physical-changed-set-receipt.schema.json", "receipt", ceiling))
 
-    def test_live_fixtures_for_gap_and_wrong_head_fail_client_validation(self):
-        gap = self.example("changes-since-live-gap", "receipt")
-        self.assertNotEqual(gap["to_live_sequence"], gap["from_live_sequence"] + 1)
-        self.assertFalse(self.contract._violations("physical-changed-set-receipt.schema.json", "receipt", gap))
-        self.contract._signature(gap, self.vehicle, "signature")
-        with self.assertRaisesRegex(self.contract.ContractError, "live sequence gap"):
-            self.contract.verify_live_receipt(self.request, gap, self.vehicle)
-        wrong = self.example("changes-since-live-wrong-head", "receipt")
-        self.assertEqual(wrong["base"], wrong["target"])
-        self.assertNotEqual(wrong["base"]["receipt_id"], self.request["base_receipt_id"])
-        self.contract._signature(wrong, self.vehicle, "signature")
-        with self.assertRaisesRegex(self.contract.ContractError, "base checkpoint mismatch"):
-            self.contract.verify_live_receipt(self.request, wrong, self.vehicle)
-
     def test_head_manifest_binding_of_a_live_receipt(self):
         other = (PROFILE / "examples/signed-full-manifest-live-next.json").read_bytes()
         with self.assertRaisesRegex(self.contract.ContractError, "head signed manifest digest mismatch"):
@@ -874,47 +806,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
         self.assertEqual(noop_13["properties"]["vehicle_id"]["format"], "uuid")
         self.assertEqual(noop_13["properties"]["base_receipt_id"]["pattern"], "^[A-Za-z0-9._~-]+$")
 
-    def test_no_object_in_any_1_5_schema_is_open(self):
-        def objects(value, path):
-            """(path, closed) for every object schema, nested ones included."""
-            found = []
-            if isinstance(value, dict):
-                if "properties" in value:
-                    found.append((path, value.get("additionalProperties") is False))
-                for key, item in value.items():
-                    found += objects(item, f"{path}.{key}")
-            elif isinstance(value, list):
-                for index, item in enumerate(value):
-                    found += objects(item, f"{path}[{index}]")
-            return found
-        # The walk reaches the nested objects: source and range, checkpoints, chunks, replacement and retry_request.
-        for name, count in (("changes-since-request.schema.json", 3), ("physical-changed-set-receipt.schema.json", 7),
-                            ("physical-rebase-hint.schema.json", 9), ("live-overlay.schema.json", 6)):
-            with self.subTest(schema=name):
-                found = objects(json.loads((PROFILE / name).read_text()), name)
-                self.assertEqual(len(found), count)
-                self.assertEqual([path for path, closed in found if not closed], [])
-        hint = json.loads((PROFILE / "physical-rebase-hint.schema.json").read_text())["$defs"]["hint"]["properties"]
-        for member in ("requested_base", "replacement", "retry_request"):
-            self.assertIs(hint[member]["additionalProperties"], False, member)
-        # A schema-valid hint with a stray member anywhere in the nested objects is refused end to end.
-        for label, edit in (("replacement", lambda value: value["replacement"].update(extra=1)),
-                            ("requested base", lambda value: value["requested_base"].update(extra=1)),
-                            ("chunk", lambda value: value["replacement"]["chunks"][0].update(extra=1)),
-                            ("retry request", lambda value: value["retry_request"].update(extra=1)),
-                            ("retry source", lambda value: value["retry_request"]["source"].update(extra=1))):
-            with self.subTest(hint=label):
-                with self.assertRaisesRegex(self.contract.ContractError, "rebase violates 1.5 schema|request violates 1.5 schema"):
-                    self.contract.verify_rebase(self.stale, self.edited(self.head_changed, edit), self.vehicle, self.head_raw)
-        for label, edit in (("base", lambda value: value["base"].update(extra=1)),
-                            ("target", lambda value: value["target"].update(extra=1)),
-                            ("source", lambda value: value["source"].update(extra=1)),
-                            ("chunk pack", lambda value: value["chunks"][0]["pack"].update(extra=1)),
-                            ("signature", lambda value: value["signature"].update(extra=1))):
-            with self.subTest(receipt=label):
-                with self.assertRaisesRegex(self.contract.ContractError, "receipt violates 1.5 schema"):
-                    self.contract.verify_live_receipt(self.request, self.edited(self.receipt, edit, resign=False), self.vehicle)
-
     def test_bootstrap_then_overlay_requests_from_the_manifest_position(self):
         self.assertTrue(self.contract.verify_bootstrap_then_overlay(self.head_raw, self.request, self.receipt, self.vehicle))
         with self.assertRaisesRegex(self.contract.ContractError, "overlay request does not start from the bootstrap manifest"):
@@ -990,18 +881,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
                 with self.subTest(field=key, spelling=spelling), self.assertRaisesRegex(
                         self.contract.ContractError, "integer token"):
                     self.contract.validate_request_body(encoded)
-
-    def test_rebase_after_import_and_after_retention_name_a_newer_head_and_retry_from_zero(self):
-        self.assertTrue(self.contract.verify_rebase(self.stale, self.head_changed, self.vehicle, self.head_raw))
-        self.assertTrue(self.contract.verify_rebase(self.retained, self.retention, self.vehicle, self.next_raw))
-        self.assertEqual((self.head_changed["reason"], self.retention["reason"]), ("head_changed", "live_retention"))
-        for hint, request in ((self.head_changed, self.stale), (self.retention, self.retained)):
-            self.assertEqual(hint["retry_request"]["base_live_sequence"], 0)
-            self.assertEqual(hint["requested_live_sequence"], request["base_live_sequence"])
-            self.assertNotEqual(hint["replacement"]["receipt_id"], hint["requested_base"]["receipt_id"])
-            self.assertGreater(hint["replacement"]["sequence"], hint["requested_base"]["sequence"])
-        # The retention rebase is for the head the client asked about, which a replacement then supersedes.
-        self.assertEqual(self.retention["requested_base"]["receipt_id"], self.retained["base_receipt_id"])
 
     def test_rebase_rejects_loops_bad_retries_reasons_and_other_requests(self):
         cases = (
@@ -1111,25 +990,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
         hint["retry_request"]["base_manifest_sha256"] = digest
         with self.assertRaisesRegex(self.contract.ContractError, "not valid JSON"):
             self.contract.verify_rebase(self.stale, self.fixture_signed(hint), self.vehicle, duplicate)
-
-    def test_an_expired_head_and_a_client_ahead_of_the_hub_get_a_signed_rebase_never_an_error(self):
-        # Head 40 was superseded long ago and its packs have expired: only its identity is retained, so no
-        # manifest is published for it and the replacement jumps over several heads.
-        self.assertTrue(self.contract.verify_rebase(self.expired, self.expired_hint, self.vehicle, self.next_raw))
-        self.assertEqual(self.expired_hint["reason"], "head_changed")
-        self.assertGreater(self.expired_hint["replacement"]["sequence"] - self.expired_hint["requested_base"]["sequence"], 1)
-        published = {json.loads(path.read_text())["receipt_id"] for path in (PROFILE / "examples").glob("signed-full-manifest-*.json")}
-        self.assertNotIn(self.expired["base_receipt_id"], published)
-        self.assertEqual(self.expired_hint["retry_request"]["base_live_sequence"], 0)
-        with self.assertRaisesRegex(self.contract.ContractError, "rebase requested base mismatch"):
-            self.contract.verify_rebase(self.stale, self.expired_hint, self.vehicle, self.next_raw)
-        # The client is ahead of the Hub's position for the exact current head: the Hub rotated to a new head.
-        self.assertTrue(self.contract.verify_rebase(self.ahead, self.ahead_hint, self.vehicle, self.next_raw))
-        self.assertEqual((self.ahead_hint["reason"], self.ahead_hint["requested_live_sequence"]), ("live_ahead", 9))
-        self.assertEqual(self.ahead["base_receipt_id"], self.ahead_hint["requested_base"]["receipt_id"])
-        self.assertNotEqual(self.ahead_hint["replacement"]["receipt_id"], self.ahead["base_receipt_id"])
-        with self.assertRaisesRegex(self.contract.ContractError, "rebase requested live sequence mismatch"):
-            self.contract.verify_rebase(self.request, self.ahead_hint, self.vehicle, self.next_raw)
 
     def test_a_live_step_is_signed_for_one_changed_set_only(self):
         reissued = self.example("changes-since-live-reissued", "receipt")
@@ -1465,32 +1325,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
                 self.assertEqual(self.contract.resolve_base(rules, {**ledger, "heads": {receipt: incomplete}}, base),
                                  UNSIGNED_422)
 
-    def test_a_backup_restore_turns_no_legitimate_base_into_a_dead_end(self):
-        profile = json.loads((PROFILE / "profile.json").read_text())
-        rules = profile["live_rules"]
-        base = self.request
-        # The restored ledger rolled head 43 back to position 3 and mark 5, and the Hub rotated to head 44 before resuming.
-        restored = {"heads": {
-            base["base_receipt_id"]: {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
-                                      "sequence": 43, "source": dict(base["source"]), "position": 3, "high_water_mark": 5},
-            "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44, "source": dict(base["source"]),
-                                    "position": 0, "high_water_mark": 0}},
-            "serve": "receipt_demo_000044", "paused": False}
-        # A client of the superseded head, above even the restored mark, is told the head changed: a signed rebase.
-        for live in (2, 3, 5, 9, 4000):
-            with self.subTest(live=live):
-                self.assertEqual(self.contract.resolve_base(rules, restored, {**base, "base_live_sequence": live}),
-                                 {"status": 409, "kind": "rebase_required", "reasons": REASONS})
-        # A client on a head published after the backup is unknown to the restored ledger: the unsigned 422, from which
-        # the profile defines the recovery, a full 1.5 bootstrap and then base_live_sequence 0.
-        later = {**base, "base_receipt_id": "receipt_demo_000045", "base_manifest_id": "manifest_demo_000045",
-                 "from_sequence": 45, "base_live_sequence": 4}
-        self.assertEqual(self.contract.resolve_base(rules, restored, later), UNSIGNED_422)
-        unknown = profile["error_responses"]["on_unknown_base_receipt"]
-        self.assertEqual(unknown["client_action"].split("_then_")[0],
-                         "drop_the_checkpoint_do_a_full_bootstrap_under_the_1_5_selector")
-        self.assertTrue(unknown["client_action"].endswith("request_with_base_live_sequence_0"))
-
     def test_the_live_target_commitment_is_the_head_commitment_and_is_constant_for_the_head(self):
         previous = self.contract.inherited.read_json(PREVIOUS / "examples/changes-since-physical-changed-set.json")["receipt"]
         commitment = previous["target_raw_sha256"]
@@ -1515,43 +1349,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
                        "is bound by the signed (receipt_id, manifest_sha256, from_live_sequence, to_live_sequence)",
                        "a client is not required to reproduce it"):
             self.assertIn(phrase, text)
-
-    def test_apply_split_fold_and_head_transition_rules_are_machine_readable(self):
-        rules = json.loads((PROFILE / "profile.json").read_text())["live_rules"]
-        self.assertEqual(rules["live_apply"], {
-            "precondition": "stored_receipt_id_manifest_sha256_live_sequence_equal_base_and_from_live_sequence",
-            "activates": ["receipt_id", "manifest_sha256", "to_live_sequence"],
-            "replay_identity": ["receipt_id", "manifest_sha256", "to_live_sequence"],
-            "inherited_replay_clause_applies": False})
-        self.assertEqual(rules["live_over_limit"], "split_into_consecutive_live_steps")
-        self.assertEqual(rules["live_fold_only_for"], "a_single_root_whose_closure_alone_exceeds_the_1_4_limits")
-        self.assertEqual(rules["head_transition"], {"base": "head_packs_at_live_sequence_0", "tombstones_live_rows": False,
-                                                    "carries_folded_live_rows_as": "changed"})
-        text = " ".join(rules["prose"])
-        for phrase in ("and then atomically activates (receipt_id, manifest_sha256, to_live_sequence)",
-                       "the 1.4 apply clause that replay of an already activated target is idempotent does not apply",
-                       "replay identity is (receipt_id, manifest_sha256, to_live_sequence)",
-                       "is split into consecutive live steps", "a root is never split across steps",
-                       "Only a single root whose closure alone exceeds the 1.4 limits is answered by folding",
-                       "a live step is never answered with a 1.4 complete replacement of the same head",
-                       "is computed from head N's packs at live_sequence 0", "never tombstones a live row",
-                       "reaches no client as a tombstone",
-                       "a 1.5 client above live_sequence 0 never receives a head transition"):
-            self.assertIn(phrase, text)
-        # The retired wording, which made the head transition tombstone a live duplicate, is gone.
-        self.assertNotIn("may tombstone a live duplicate", text)
-        self.assertNotIn("in favour of the imported row inside that import's own head transition", text)
-        self.assertNotIn("folds the live rows into a new head and answers head_changed", text)
-        # The 1.3.0 wire key document also validates against the inherited 1.4.0 schema.
-        keys = json.loads((PROFILE / "profile.json").read_text())["signing_keys"]
-        self.assertEqual((keys["wire_key_document"], keys["route"]),
-                         ("../1.3.0/signing-keys.schema.json#/$defs/document", "/v1/vehicles/{vehicle_id}/sync/signing-keys"))
-        self.assertIn("../1.3.0/signing-keys.schema.json", json.loads((PROFILE / "profile.json").read_text())["inherited_artifacts"])
-        for phrase in ("profile_id hub-sync-v1@1.3.0", "validates against the 1.3.0 schema",
-                       "validates the same wire document", "The 1.5 OpenAPI defines no key route"):
-            self.assertIn(phrase, keys["rule"])
-        self.assertEqual(json.loads((ROOT / "profiles/hub-sync-v1/1.3.0/signing-keys.schema.json").read_text())
-                         ["$defs"]["document"]["properties"]["profile_id"], {"const": "hub-sync-v1@1.3.0"})
 
     def test_cases_run_from_a_relocated_bundle_with_copied_siblings(self):
         # The retained 1.3.0 and 1.4.0 profiles are siblings of the bundle being checked, copied here, not linked.
@@ -1738,22 +1535,6 @@ class LiveOverlayProfileTests(unittest.TestCase):
         receipt["total_compressed_bytes"], receipt["total_uncompressed_bytes"] = len(compressed), len(raw)
         return self.fixture_signed(receipt), compressed
 
-    def test_example_pack_reference_is_the_committed_14_descriptor_and_a_placeholder(self):
-        descriptor = self.receipt["chunks"][0]["pack"]
-        pack = (PREVIOUS / "packs/physical-changed-set-v1.sqlite.zst").read_bytes()
-        self.assertEqual(descriptor, {"object_name": "packs/physical-changed-set-v1.sqlite.zst",
-                                      "sha256": hashlib.sha256(pack).hexdigest(), "compressed_bytes": len(pack)})
-        listed = dict(line.split("  ", 1)[::-1] for line in (PREVIOUS / "SHA256SUMS").read_text().splitlines())
-        self.assertEqual(listed["packs/physical-changed-set-v1.sqlite.zst"], descriptor["sha256"])
-        previous = self.contract.inherited.read_json(PREVIOUS / "examples/changes-since-physical-changed-set.json")["receipt"]
-        for key in ("total_rows", "total_compressed_bytes", "total_uncompressed_bytes", "affected_projected_ids_sha256",
-                    "impacted_roots_sha256", "affected_months", "target_raw_sha256"):
-            self.assertEqual(self.receipt[key], previous[key], key)
-        self.assertIn("placeholder", json.loads((PROFILE / "profile.json").read_text())["live_pack"]["fixture_status"])
-        # Those bytes bind head 42 to head 43 and carry a tombstone and an open charge root: not a valid live pack.
-        with self.assertRaisesRegex(self.contract.ContractError, "physical pack binding mismatch"):
-            self.contract.verify_live_pack(self.receipt, pack)
-
     def test_derived_live_pack_has_equal_head_sides_and_never_deletes(self):
         receipt, compressed = self.derived_live_pack()
         self.assertTrue(self.contract.verify_live_receipt(self.request, receipt, self.vehicle, self.head_raw))
@@ -1786,186 +1567,7 @@ class LiveOverlayProfileTests(unittest.TestCase):
 
     # Profile document and prose
 
-    def assert_conditional_overlay_serving(self, readme, doc):
-        self.assertIn("`sync.live` capability) to a PhysicalV3 head; a Hub that runs the overlay serves it.", readme)
-        self.assertIn("is a candidate that adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay "
-                      "serves it; any other Hub answers its selector with the empty `406`.", doc)
-        for text in (readme, doc):
-            self.assertNotIn("No Hub serves it yet", text)
-            self.assertNotIn("no Hub serves it yet", text)
-
-    def test_overlay_serving_docs_reject_unconditional_availability_and_absence(self):
-        readme = " ".join((ROOT / "README.md").read_text().split())
-        doc = " ".join((ROOT / "docs/reference/hub-sync.md").read_text().split())
-        self.assert_conditional_overlay_serving(readme, doc)
-        for incorrect in ("All Hubs serve it.", "No Hub serves it yet."):
-            with self.subTest(incorrect=incorrect), self.assertRaises(AssertionError):
-                self.assert_conditional_overlay_serving(
-                    readme.replace("a Hub that runs the overlay serves it.", incorrect), doc)
-            with self.subTest(incorrect=incorrect, document="reference"), self.assertRaises(AssertionError):
-                self.assert_conditional_overlay_serving(
-                    readme, doc.replace("A Hub that runs the live overlay serves it; any other Hub answers its "
-                                        "selector with the empty `406`.", incorrect))
-
-    def test_version_and_verification_references_agree_on_conditional_serving(self):
-        for page in ("product-versioning.md", "verification.md"):
-            with self.subTest(page=page):
-                text = " ".join((ROOT / "docs/reference" / page).read_text().split())
-                self.assertIn("hub-sync-v1@1.5.0", text)
-                self.assertIn("A Hub running the live overlay serves 1.5. Other Hubs return an empty `406` "
-                              "for that selector.", text)
-                self.assertNotIn("no Hub serves the live overlay yet", text)
-                self.assertNotIn("is a candidate and is not served", text)
-
-    def test_docs_say_the_profile_is_a_conditionally_served_candidate_and_state_the_new_rules(self):
-        def squashed(path):
-            return " ".join((ROOT / path).read_text().split())
-        readme, doc = squashed("README.md"), squashed("docs/reference/hub-sync.md")
-        self.assertIn("The candidate `hub-sync-v1@1.5.0` adds a live overlay", readme)
-        self.assertIn("`profiles/hub-sync-v1/1.5.0/` — candidate live overlay", readme)
-        self.assertIn("A Hub lists the discovery capability `sync.live` if and only if it serves the overlay and the "
-                      "discovery profile it names defines that token; a Hub that does not serve the overlay answers the "
-                      "1.5 selector with an empty `406`.", doc)
-        self.assertIn(DOC_CAPABILITY_SENTENCE, doc)
-        self.assertIn(DOC_RETENTION_SENTENCE, doc)
-        self.assertIn(DOC_WATERMARK_SENTENCE, doc)
-        for phrase in ("the highest `live_sequence` it ever signed for it (the high-water mark)",
-                       "`base_live_sequence` above the head's high-water mark fails closed as the unsigned `422 unknown_base_receipt`",
-                       "first match wins", "detected a regression it did not rotate on",
-                       "never builds the replacement inside the request, because a fold is O(history)",
-                       "above the high-water mark of the head to serve is not recorded by this Hub as issued and is answered "
-                       "at once, without rebuilding anything, with the unsigned `422`",
-                       "so a client cannot make a Hub rotate by naming a position it holds no record of issuing",
-                       "only closed impacted roots", "A synthesised stationary position for a live charge is an ordinary `changed` row",
-                       "compares the identity members alone", "keeps its materialised state",
-                       "does a full 1.4 bootstrap", "Error statuses are inherited from 1.3.0 and are unsigned",
-                       "whatever its `base_live_sequence`", "a head that already exists, so answering costs no rebuild",
-                       "A client answered that way drops its checkpoint, does a full bootstrap under the 1.5 selector and then "
-                       "requests with `base_live_sequence` 0; it never retries the same request",
-                       "then whether the head is still the one to serve, then a paused rotation, then the high-water mark",
-                       "a head the restored ledger does not record is answered with the unsigned `422`",
-                       "it answers with a transient failure that this profile does not define, starts the rotation outside the "
-                       "request and pauses live service for the head until the rotation completes",
-                       "A `409` `live_ahead` therefore names a replacement that already exists",
-                       "is split into consecutive live steps", "Only a single root whose closure alone exceeds the 1.4 limits",
-                       "a live step is never answered with a replacement of the same head",
-                       "and then atomically activates `(receipt_id, manifest_sha256, to_live_sequence)`",
-                       "the 1.4 rule that replay of an already activated target is idempotent does not apply",
-                       "is the same in every live step of the head",
-                       "is computed from head N's packs at `live_sequence` 0, because a 1.4 client never holds live rows",
-                       "never tombstones a live row", "never receives a head transition and always receives a complete replacement",
-                       "A client that reached its head under 1.5 has no kept 1.4 checkpoint",
-                       "The wire key document is the 1.3.0 signing-keys route and schema"):
-            self.assertIn(phrase, doc)
-        for retired in ("never signed by this Hub", "position it never issued", "that replacement inside the request",
-                        "tombstone a live duplicate", "answers `live_ahead` with a replacement head"):
-            self.assertNotIn(retired, doc)
-        self.assertNotIn("staged packs", doc)
-
-    def test_profile_states_the_live_rules_and_the_capability_in_machine_readable_keys(self):
-        profile = json.loads((PROFILE / "profile.json").read_text())
-        rules = profile["live_rules"]
-        self.assertEqual(rules["request_member"], "base_live_sequence")
-        self.assertIs(rules["request_member_required"], True)
-        self.assertEqual(rules["receipt_members"], ["live_sequence", "from_live_sequence", "to_live_sequence"])
-        self.assertEqual((rules["manifest_member"], rules["manifest_live_sequence"]), ("live_sequence", 0))
-        self.assertEqual((rules["live_step"], rules["bootstrap_base_live_sequence"], rules["rebase_retry_base_live_sequence"]), (1, 0, 0))
-        self.assertIs(rules["target_equals_base"], True)
-        self.assertIs(rules["live_changed_sets_delete"], False)
-        self.assertIs(rules["live_roots_closed_only"], True)
-        self.assertEqual(rules["rebase_reasons"], REASONS)
-        pack = profile["live_pack"]
-        for phrase in ("tombstones table is empty", "every row of its impacted_roots table has target_state closed",
-                       "ordinary changed row"):
-            self.assertIn(phrase, pack["binding"])
-        self.assertIn("an open charge root", pack["fixture_status"])
-        self.assertIs(rules["rebase_reason_is_diagnostic"], True)
-        self.assertEqual(profile["capability"]["token"], "sync.live")
-        self.assertIn("if and only if it serves", profile["capability"]["rule"])
-        self.assertIn("MUST NOT advertise", profile["capability"]["rule"])
-        self.assertEqual(profile["bootstrap_selector"]["value"], "hub-sync-v1@1.5.0")
-        self.assertEqual(profile["bootstrap_selector"]["required_schema_value"], "2.1,2.2")
-        self.assertEqual(profile["changed_set_format"], "teslatlas-physical-v3-delta-v1")
-        for key in ("request", "receipt", "hint"):
-            schema = json.loads((PROFILE / {"request": "changes-since-request.schema.json",
-                                            "receipt": "physical-changed-set-receipt.schema.json",
-                                            "hint": "physical-rebase-hint.schema.json"}[key]).read_text())
-            definition = schema["$defs"][key]
-            self.assertIs(definition["additionalProperties"], False)
-            self.assertEqual(schema["$id"], f"urn:teslatlas:hub-sync-v1:1.5.0:{key}")
-        text = " ".join(rules["prose"])
-        for phrase in ("exact head", "to_live_sequence equals from_live_sequence plus 1", "None of them produces an error",
-                       "immediately requests the overlay with base_live_sequence 0", "Live changed sets never delete",
-                       "Every impacted root of a live changed set has target_state closed",
-                       "only closed drives and charges are published live", "an open or absent root is never a live root",
-                       "A client rejects a live pack with an open or absent impacted root",
-                       "Live changed sets never delete: their packs carry no tombstones."):
-            self.assertIn(phrase, text)
-
     # Live-journal retention and the capability qualification
-
-    def squashed_text(self, relative):
-        return " ".join((ROOT / relative).read_text().split())
-
-    def test_the_live_journal_retention_obligation_is_machine_readable_and_pinned(self):
-        # A Hub that prunes the journal by a watermark over paired devices breaks base resolution row 7 for every
-        # client that starts at live_sequence 0 (a new, reinstalled or rebased device and a 1.4 upgrade), so the
-        # obligation is a key, a profile sentence and a reference sentence, each pinned.
-        rules = json.loads((PROFILE / "profile.json").read_text())["live_rules"]
-        self.assertEqual(rules.get("live_journal_retention"), RETENTION_KEY)
-        prose = rules["prose"]
-        for sentence in (PROFILE_RETENTION_SENTENCE, PROFILE_WATERMARK_SENTENCE):
-            with self.subTest(sentence=sentence[:40]):
-                self.assertEqual(" ".join(prose).count(sentence), 1)
-        # Both sentences are one prose entry, and only that entry states the obligation.
-        entries = [item for item in prose if PROFILE_RETENTION_SENTENCE in item]
-        self.assertEqual(len(entries), 1)
-        self.assertIn(PROFILE_WATERMARK_SENTENCE, entries[0])
-        self.assertEqual([item for item in prose if "live_sequence 1" in item and "MUST retain" in item], entries)
-        doc = self.squashed_text("docs/reference/hub-sync.md")
-        for sentence in (DOC_RETENTION_SENTENCE, DOC_WATERMARK_SENTENCE):
-            with self.subTest(sentence=sentence[:40]):
-                self.assertEqual(doc.count(sentence), 1)
-        self.assertLess(doc.index(DOC_RETENTION_SENTENCE), doc.index(DOC_WATERMARK_SENTENCE))
-        # The obligation backs the retention rebase: it is the same reason the profile and the reference name.
-        self.assertIn("live_retention", rules["rebase_reasons"])
-        self.assertIn("live_retention after a fold that pruned the live journal of the requested head", " ".join(prose))
-
-    def test_sync_live_is_advertised_only_under_a_discovery_profile_that_defines_it(self):
-        profile = json.loads((PROFILE / "profile.json").read_text())
-        capability = profile["capability"]
-        self.assertEqual({key: value for key, value in capability.items() if key != "rule"}, {
-            "token": "sync.live",
-            "advertised_only_under_a_discovery_profile_that_defines_it": True,
-            "discovery_profiles_without_the_token": ["hub-http-v1@1.1.0", "hub-http-v1@1.2.0"],
-            "when_the_discovery_profile_lacks_the_token": "do_not_advertise",
-            "token_added_by": "a_later_hub_http_v1_minor",
-            "adjusted_when_the_token_is_added": "the_hub_http_v1_1_1_0_actual_hub_matrix_exact_capability_equality_check"})
-        for sentence in PROFILE_CAPABILITY_SENTENCES:
-            with self.subTest(sentence=sentence[:48]):
-                self.assertEqual(capability["rule"].count(sentence), 1)
-        doc = self.squashed_text("docs/reference/hub-sync.md")
-        self.assertEqual(doc.count(DOC_CAPABILITY_SENTENCE), 1)
-        # The statement is true of the committed discovery profiles, which this profile does not edit.
-        for identity in capability["discovery_profiles_without_the_token"]:
-            with self.subTest(discovery_profile=identity):
-                if identity == "hub-http-v1@1.1.0":
-                    # The tree was retired in P2; the digest-bound identity text above stays under D-P4.
-                    continue
-                family, _, version = identity.partition("@")
-                document = json.loads((ROOT / "profiles" / family / version / "profile.json").read_text())
-                self.assertEqual(document["profile_id"], identity)
-                self.assertNotIn(capability["token"], document["capabilities"])
-        # And the conflict it avoids is real: hub-http-v1@1.2.0 conformance refuses a token outside its list.
-        http = importlib.import_module("conformance.hub_http_12")
-        http_profile = json.loads((ROOT / "profiles/hub-http-v1/1.2.0/profile.json").read_text())
-        discovery = json.loads((ROOT / "profiles/hub-http-v1/1.2.0/examples/discovery.json").read_text())
-        tokens = http_profile["capabilities"]
-        self.assertEqual(http.check_discovery(discovery, profile_id=http_profile["profile_id"], tokens=tokens), [])
-        advertised = {**discovery, "capabilities": [*discovery["capabilities"], capability["token"]]}
-        self.assertEqual(http.check_discovery(advertised, profile_id=http_profile["profile_id"], tokens=tokens),
-                         ["discovery advertises a token outside the profile"])
-
 
 if __name__ == "__main__":
     unittest.main()

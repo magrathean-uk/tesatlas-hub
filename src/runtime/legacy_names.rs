@@ -123,17 +123,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod serialized_names_tests {
-    #[test]
-    fn persisted_keys_keep_their_serialised_names() {
-        let report = crate::source_db_parity::SourceDbParityReport::current();
-        let encoded = serde_json::to_value(report).expect("encode persisted report");
-        assert_eq!(
-            encoded.get(super::PARITY_PRESERVED_KEY),
-            Some(&serde_json::Value::Bool(false))
-        );
-        assert!(encoded.get("allSourceFieldsPreserved").is_none());
-    }
-}

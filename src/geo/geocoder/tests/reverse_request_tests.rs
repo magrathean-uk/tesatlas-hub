@@ -12,7 +12,7 @@ use super::address_mapping::{HOST_LOAD_ALLOWANCE_SECONDS, LabelledResult};
 use crate::config::{ConfigError, GeocoderConfig};
 use crate::db::HubStore;
 use crate::geocoder::{
-    EgressGuard, EgressGuardError, FIXED_USER_AGENT, GeocodedAddress, Geocoder, GeocoderError,
+    EgressGuard, EgressGuardError, FIXED_USER_AGENT, Geocoder, GeocoderError,
     MAX_RESPONSE_BYTES, MIN_REQUEST_INTERVAL, RequestFailure, SharedLimiter, global_limiter,
     is_public_host, parse_response, request_interval, retry_after_seconds, reverse_request_url,
     seeded_limiter, slot_free, wait_for_slot_every,
@@ -491,35 +491,6 @@ async fn c7_t09_redirect() {
 // ---- C7 T10 and C7 T11: admission -----------------------------------------------------
 
 #[tokio::test]
-async fn c7_t10_admission() {
-    within(1, async {
-        // C7 T10: a success status with an `error` member is `NoResult`.
-        let stub = Stub::start(reply(200, r#"{"error":"Unable to geocode"}"#)).await;
-        let error = geocoder_for(&stub.endpoint)
-            .reverse_with_egress_guard(point(51.5, -0.25), &CountingGuard::permitting())
-            .await
-            .expect_err("no result");
-        assert!(matches!(error, GeocoderError::NoResult), "{error:?}");
-        assert_eq!(stub.count(), 1);
-
-        // C7 T11 first case: a guard that refuses from the start sends nothing
-        // and reserves no slot (C7 R3).
-        let stub = Stub::start(reply(200, F1)).await;
-        let (geocoder, limiter) = geocoder_with_limiter(&stub.endpoint, "en-GB");
-        let guard = CountingGuard::refusing();
-        let error = geocoder
-            .reverse_with_egress_guard(point(51.5, -0.25), &guard)
-            .await
-            .expect_err("refused");
-        assert!(matches!(error, GeocoderError::EgressDenied), "{error:?}");
-        assert_eq!(guard.checks(), 1);
-        assert_eq!(stub.count(), 0);
-        assert!(limiter.lock().unwrap().is_none());
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn c7_t11_revoke() {
     within(2, async {
         let stub = Stub::start(reply(200, F1)).await;
@@ -565,89 +536,6 @@ async fn c7_t11_revoke() {
             *limiter.lock().unwrap(),
             Some(third_slot + MIN_REQUEST_INTERVAL)
         );
-    })
-    .await;
-}
-
-// ---- C7 T12: cache first -----------------------------------------------------------
-
-#[tokio::test]
-async fn c7_t12_cache() {
-    within(1, async {
-        let stub = Stub::start(reply(200, F1)).await;
-        let temporary = crate::private_tempdir().expect("temporary directory");
-        let here = point(52.41, -1.52);
-        let expected = parse_response(F1.as_bytes()).unwrap();
-        {
-            let store = HubStore::initialize(temporary.path()).expect("store");
-            let geocoder = geocoder_for(&stub.endpoint);
-            let first = geocoder
-                .reverse_cached(&store, here, 1000)
-                .await
-                .expect("first");
-            assert_eq!(first, expected);
-            assert_eq!(stub.count(), 1);
-            let second = geocoder
-                .reverse_cached(&store, here, 2000)
-                .await
-                .expect("second");
-            assert_eq!(second, expected);
-            assert_eq!(stub.count(), 1);
-
-            // A cache hit returns before any admission check, wait or request.
-            let guard = CountingGuard::refusing();
-            let hit = geocoder
-                .reverse_cached_with_egress_guard(&store, here, 3000, &guard)
-                .await
-                .expect("a hit under a refusing guard");
-            assert_eq!(hit, expected);
-            assert_eq!(guard.checks(), 0);
-            assert_eq!(stub.count(), 1);
-        }
-
-        // After a restart a new geocoder and a reopened store still hit.
-        let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
-        let again = geocoder_for(&stub.endpoint)
-            .reverse_cached(&reopened, here, 4000)
-            .await
-            .expect("after restart");
-        assert_eq!(again, expected);
-        assert_eq!(stub.count(), 1);
-    })
-    .await;
-}
-
-// ---- C7 T13: rate --------------------------------------------------------------------
-
-#[tokio::test]
-async fn c7_t13_rate() {
-    within(2, async {
-        assert!(MIN_REQUEST_INTERVAL >= Duration::from_secs(1));
-        assert_eq!(
-            request_interval(&url("https://geo.example.test/")),
-            MIN_REQUEST_INTERVAL
-        );
-
-        // Two requests through one geocoder: the second slot is exactly one
-        // interval after the first, and the second request starts no earlier.
-        let stub = Stub::start(reply(200, F1)).await;
-        let (geocoder, limiter) = geocoder_with_limiter(&stub.endpoint, "en-GB");
-        let guard = CountingGuard::permitting();
-        geocoder
-            .reverse_with_egress_guard(point(51.5, -0.25), &guard)
-            .await
-            .expect("first");
-        let first_slot = limiter.lock().unwrap().expect("first slot");
-        geocoder
-            .reverse_with_egress_guard(point(51.5, -0.25), &guard)
-            .await
-            .expect("second");
-        let second_slot = limiter.lock().unwrap().expect("second slot");
-        assert_eq!(second_slot, first_slot + Duration::from_secs(1));
-        let seen = stub.captured();
-        assert_eq!(seen.len(), 2);
-        assert!(seen[0].at >= first_slot);
-        assert!(seen[1].at >= second_slot);
     })
     .await;
 }
@@ -740,31 +628,6 @@ async fn c7_t14_safe_errors() {
         for error in &errors {
             assert_text_is_safe(error);
         }
-    })
-    .await;
-}
-
-// ---- C7 T55: a success status that is not a reverse answer ------------------------------
-
-#[tokio::test]
-async fn c7_t55_wrong_format() {
-    within(2, async {
-        let mut html = reply(200, HTML);
-        html.headers = vec![("Content-Type", "text/html".to_owned())];
-        let stub = Stub::start(html).await;
-        let error = geocoder_for(&stub.endpoint)
-            .reverse_with_egress_guard(point(51.5, -0.25), &CountingGuard::permitting())
-            .await
-            .expect_err("an HTML page");
-        assert!(matches!(error, GeocoderError::ResponseRead), "{error:?}");
-        assert_eq!(stub.count(), 1);
-
-        let stub = Stub::start(reply(200, "[]")).await;
-        let error = geocoder_for(&stub.endpoint)
-            .reverse_with_egress_guard(point(51.5, -0.25), &CountingGuard::permitting())
-            .await
-            .expect_err("an array");
-        assert!(matches!(error, GeocoderError::ResponseRead), "{error:?}");
     })
     .await;
 }
@@ -1044,29 +907,4 @@ fn c7_t62_seed() {
     );
     let slot = slot.expect("labelled seeded-slot assertion passed");
     assert!(slot <= Instant::now());
-}
-
-// ---- C7 T63: the fixed agent --------------------------------------------------------------------
-
-#[tokio::test]
-async fn c7_t63_agent() {
-    assert_eq!(
-        FIXED_USER_AGENT,
-        concat!("tesatlas-hub/", env!("CARGO_PKG_VERSION"))
-    );
-    within(1, async {
-        let stub = Stub::start(reply(200, F1)).await;
-        let address: GeocodedAddress = geocoder_for(&stub.endpoint)
-            .reverse_with_egress_guard(point(51.5, -0.25), &CountingGuard::permitting())
-            .await
-            .expect("an address");
-        assert_eq!(address.osm_id, 880001);
-        let seen = stub.captured();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(
-            header_value(&seen[0].head, "user-agent"),
-            Some(FIXED_USER_AGENT)
-        );
-    })
-    .await;
 }

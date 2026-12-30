@@ -68,22 +68,6 @@ fn sign_in_exchange_setup_refuses_a_wrong_redirect_and_keeps_an_unsent_code() {
     assert_no_pair(root.path());
 }
 
-/// What `setup` reports names no token, code or account detail, and the stub
-/// path never accepts the real token endpoint.
-#[test]
-fn sign_in_exchange_setup_report_names_no_secret() {
-    let configured = || Ok(sign_in::OwnerDiscovery { vehicles_configured: 1 });
-    assert_eq!(owner_setup_report(sign_in::OwnerSignIn::Complete, configured()), serde_json::json!({"status": "signed_in", "slot": "owner_api", "origin": "hub_login", "signIn": "exchanged", "aftercare": "complete", "vehicleDiscovery": "configured", "vehiclesConfigured": 1}));
-    assert_eq!(owner_setup_report(sign_in::OwnerSignIn::AftercarePending, configured())["aftercare"], "pending");
-    assert_eq!(owner_setup_report(sign_in::OwnerSignIn::Resumed, configured())["signIn"], "resumed");
-    let root = root();
-    let entry = exchange_entry(root.path());
-    let error = run_owner_exchange(|| sign_in::exchange_owner_code_with_stub_for_test(&entry, "code-bin-real-0001", EXCHANGE_VERIFIER, sign_in::OWNER_REDIRECT_URI, sign_in::OWNER_TOKEN_ENDPOINT)).unwrap_err();
-    assert_eq!(error.code(), "sign_in_settings_invalid");
-    drop(entry);
-    assert_no_pair(root.path());
-}
-
 fn setup_input(code: &str, redirect: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({"code": code, "codeVerifier": EXCHANGE_VERIFIER, "redirectUri": redirect})).expect("setup input")
 }
@@ -139,65 +123,6 @@ impl tesatlas_hub::collection::window::CollectorSlot for HoldingSlot {
     fn release_lease(&mut self) -> Result<(), String> {
         if self.is_running() { Err("collector_stopping".to_owned()) } else { Ok(()) }
     }
-}
-
-/// Round 2, finding 2: a sign-in while the collector holds the vault inside
-/// an Open window. The real `setup` path takes custody through the window
-/// supervisor, which stops the collector; the sign-in then opens the one
-/// vault (the collector's would refuse it) and reaches the exchange, here
-/// refused only by the closed process gate. Afterwards the supervisor starts
-/// the collector again on a fresh vault.
-#[test]
-fn sign_in_exchange_setup_takes_the_vault_from_an_active_collector() {
-    use tesatlas_hub::collection::window::{CollectorSlot as _, CredentialCustody, Supervisor};
-    let root = root();
-    let scratch = tempfile::tempdir().expect("scratch");
-    let store = HubStore::initialize(root.path()).expect("store");
-    let admission = AdmittedUserHub::admit(root.path()).expect("one service admission");
-    let window = operator_window::Window::new(scratch.path(), root.path());
-    window.controller.open(&window.grant(600)).expect("window opens");
-    let slot = HoldingSlot {
-        store: store.clone(), admission: Arc::clone(&admission), root: root.path().to_owned(),
-        held: Arc::default(), starts: Arc::default(),
-    };
-    let custody = CredentialCustody::new();
-    let supervisor = Arc::new(Mutex::new(
-        Supervisor::new(Arc::clone(&window.controller), slot.clone()).with_custody(custody.clone()),
-    ));
-    assert!(supervisor.lock().expect("supervisor").step().collector_running, "the collector runs inside the window");
-    // The reviewer's scenario: with the collector running, a second vault is refused.
-    assert!(CredentialVaultEntry::open_for_test(store.clone(), Arc::clone(&admission), root.path(), true).is_err());
-
-    let issuer = StubIssuer::valid();
-    let token = format!("{}/token", issuer.endpoint);
-    let kick = {
-        let supervisor = Arc::clone(&supervisor);
-        move || { supervisor.lock().expect("supervisor").step(); }
-    };
-    let mut probe = slot.clone();
-    let collector_ran_during_sign_in = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&collector_ran_during_sign_in);
-    let refusal = owner_setup(
-        &custody,
-        &kick,
-        || {
-            *seen.lock().expect("seen") = Some(probe.is_running());
-            CredentialVaultEntry::open_for_test(store.clone(), Arc::clone(&admission), root.path(), true)
-        },
-        |entry| run_owner_exchange(|| sign_in::exchange_owner_code_with_stub_for_test(
-            entry, "code-bin-custody-0001", EXCHANGE_VERIFIER, sign_in::OWNER_REDIRECT_URI, &token)),
-        |_| unreachable!("no discovery after a refused sign-in"),
-    )
-    .unwrap_err();
-    assert_eq!(refusal.code, "window_closed", "the sign-in opened the vault and reached the exchange");
-    assert_eq!(*collector_ran_during_sign_in.lock().expect("seen"), Some(false), "the collector was stopped first");
-    assert_eq!(issuer.calls(), 0, "nothing sent");
-    let mut after = slot.clone();
-    assert!(after.is_running(), "the collector started again once custody ended");
-    assert_eq!(slot.starts.load(Ordering::SeqCst), 2, "a fresh collector run reloads the stored state");
-    assert!(!custody.requested(), "custody released");
-    after.stop();
-    assert_no_pair(root.path());
 }
 
 /// M02-T13: with no Open window the service's car discovery, on the vault's

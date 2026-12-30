@@ -455,67 +455,6 @@ impl OwnerApi {
         }
     }
 
-    /// Execute one explicit legacy Owner API action using the resident
-    /// credential owner. A rejected action is never retried: repeating a
-    /// mutation after an ambiguous response would be unsafe. A 401 is still
-    /// evidence (R40) and is handled like a read's; a 403 fails the action and
-    /// reports nothing as refusal evidence (R48, F13).
-    #[cfg(test)]
-    pub(crate) async fn execute_vehicle_action_with_legacy_auth_fused(
-        &self,
-        auth: &mut LegacyAuthManager,
-        fuse: &mut LegacyAuthFuse,
-        vehicle_id: VehicleId,
-        action: LegacyVehicleAction,
-    ) -> Result<LegacyVehicleActionResult, OwnerApiAuthError> {
-        let scope = RequestScope::Action(vehicle_id);
-        // C3 R48, R49 (B2 clarification 3): a standing refusal for the configured
-        // mode, or an unreadable account row, rejects a new action before any
-        // authentication is prepared and again before a token is handed out; the
-        // caller holds the shared locks, so a queued caller is checked after it
-        // acquires them.
-        auth.assert_resident_admission()?;
-        auth.sync_fuse(fuse);
-        self.prepare_legacy_auth(auth).await?;
-        auth.assert_resident_admission()?;
-        auth.sync_fuse(fuse);
-        let endpoint = self.vehicle_action_endpoint(vehicle_id, action)?;
-        let body = action.request_body_bytes()?;
-        let request = self
-            .client
-            .post(endpoint)
-            .header(ACCEPT, ACCEPT_JSON.clone())
-            .header(CONTENT_TYPE, ACCEPT_JSON.clone())
-            .bearer_auth(auth.access_token_for_sensitive_use()?)
-            .body(body);
-        auth.assert_sensitive_access()?;
-        let carried = Carried::of(auth);
-        let mut meta = AnswerMeta::default();
-        fuse.note_send();
-        let result = self
-            .execute_vehicle_action_request_with(request, action, &mut meta)
-            .await;
-        self.note_answer(auth, fuse, scope, &carried, &meta);
-        match result {
-            Err(OwnerApiError::HttpStatus(401)) => {
-                match self
-                    .handle_unauthorised(auth, fuse, scope, &carried)
-                    .await?
-                {
-                    // `carry_out` never asks to re-send an action.
-                    Next::Resend => Err(unavailable(None)),
-                    Next::Fail(error) => Err(error),
-                }
-            }
-            // R48: an action's 403 is a failed action and nothing more.
-            Err(OwnerApiError::Forbidden { .. }) => {
-                Err(OwnerApiAuthError::Owner(OwnerApiError::HttpStatus(403)))
-            }
-            Err(error) => Err(OwnerApiAuthError::Owner(error)),
-            Ok(report) => Ok(report),
-        }
-    }
-
     pub(crate) async fn list_vehicles_with_legacy_auth_fused(
         &self,
         auth: &mut LegacyAuthManager,

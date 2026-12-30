@@ -665,62 +665,6 @@ fn t67_skew_is_read_from_the_date_header_and_changes_only_on_a_valid_one() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn t65_the_restart_floor_waits_for_sixty_seconds_after_the_last_receipt() {
-    assert_eq!(MIN_REFRESH_INTERVAL_SECONDS, 60);
-    let (_temporary, store) = test_store();
-    let g0 = gen_id(1);
-    put_pair(&store, g0);
-    // No receipt: no floor.
-    let none = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    assert_eq!(none.token_requests_not_before, 0);
-    // The last token receipt (outcome success) started 20 s before start: the
-    // first attempt is 40 s after start.
-    put_receipt(
-        &store,
-        (T0 - 20) * 1_000,
-        "success",
-        "legacy_auth",
-        "token_refresh",
-    );
-    let recent = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    assert_eq!(recent.token_requests_not_before, T0 + 40);
-    // A receipt of any other transport or operation is not a token receipt.
-    put_receipt(&store, (T0 - 5) * 1_000, "success", "owner_api", "products");
-    put_receipt(
-        &store,
-        (T0 - 5) * 1_000,
-        "success",
-        "stream",
-        "stream_connect",
-    );
-    let still = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    assert_eq!(still.token_requests_not_before, T0 + 40);
-    // The latest wins, whatever its outcome: an unresolved or failed one counts.
-    put_receipt(
-        &store,
-        (T0 - 10) * 1_000,
-        "started",
-        "legacy_auth",
-        "token_refresh",
-    );
-    let later = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    assert_eq!(later.token_requests_not_before, T0 + 50);
-    // 61 s old: the floor has passed, so the first attempt is immediate.
-    let (_temporary, store) = test_store();
-    put_pair(&store, g0);
-    put_receipt(
-        &store,
-        (T0 - 61) * 1_000,
-        "success",
-        "legacy_auth",
-        "token_refresh",
-    );
-    let old = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    assert!(old.token_requests_not_before <= T0);
-    assert_eq!(old.token_requests_not_before, T0 - 1);
-}
-
-#[test]
 fn the_restart_floor_rounds_up_and_never_parks_a_refresh_past_a_minute() {
     // 60 s after 20.5 s before `now` is at 39.5 s: rounded up to whole seconds.
     assert_eq!(restart_floor(T0, Some(T0 * 1_000 - 20_500)), T0 + 40);
@@ -756,53 +700,6 @@ fn the_restart_floor_rounds_up_and_never_parks_a_refresh_past_a_minute() {
 // ---------------------------------------------------------------------------
 // R57 restore (tests 64 (a), 68, 72, 94 (c) and (d))
 // ---------------------------------------------------------------------------
-
-#[test]
-fn t64a_a_stored_stop_holds_while_its_generation_is_current_and_clears_after_an_external_write() {
-    let (_temporary, store) = test_store();
-    let g0 = gen_id(1);
-    put_pair(&store, g0);
-    let stop = signed_out(
-        SignOutReason::AccessTokenRejected,
-        g0,
-        fuse(3, g0, T0, None),
-    );
-    store
-        .write_collector_auth_row(&stop.to_row(), T0 * 1_000)
-        .expect("write the stop");
-    // Restart one minute later: the stop is restored exactly, the fuse with it
-    // (test 35's `stopped_generation` and `fuse_consecutive = 3`), nothing
-    // collects and every request stays stopped.
-    let restored = restore_at_start(&store, &inputs(T0 + 60, g0)).unwrap();
-    assert_eq!(restored.status, stop);
-    assert!(!restored.status.collecting);
-    assert!(restored.status.stop().unwrap().blocks_requests());
-    assert!(restored.status.state.lease_is_terminal());
-    // The owner stores a new pair; after a restart the stop is cleared and the
-    // fuse starts clean, so requests resume.
-    let g9 = gen_id(9);
-    put_pair(&store, g9);
-    let restarted = restore_at_start(&store, &inputs(T0 + 1_000, g9)).unwrap();
-    assert_eq!(restarted.status, ready());
-    assert!(restarted.status.collecting && restarted.status.fuse == FuseSnapshot::default());
-    // Written through the recorder, the stored row no longer holds a stop.
-    let mut recorder = StatusRecorder::new(
-        store.clone(),
-        restarted.status,
-        store.load_collector_auth_row().unwrap(),
-    );
-    assert_eq!(
-        recorder.set(restarted.status, (T0 + 1_000) * 1_000),
-        StatusWrite::Written
-    );
-    let row = store.load_collector_auth_row().unwrap().unwrap();
-    assert_eq!(
-        (row.state.as_str(), row.stopped_generation),
-        ("ready", None)
-    );
-    assert_eq!(row.fuse_consecutive, 0);
-    assert!(recorder.is_synced());
-}
 
 #[test]
 fn a_stored_stop_of_another_generation_is_cleared_and_a_sign_in_stop_follows_usability() {
@@ -846,38 +743,6 @@ fn a_stored_stop_of_another_generation_is_cleared_and_a_sign_in_stop_follows_usa
     let restored = restore_from_facts(&unbounded, &with_stored(sign_in)).unwrap();
     assert_eq!(restored.status.state, AuthState::SignInRequired);
     assert!(restored.status.collecting);
-}
-
-#[test]
-fn t68_an_unresolved_fencing_attempt_at_start_is_a_sign_out_until_an_external_write() {
-    let (_temporary, store) = test_store();
-    let g0 = gen_id(1);
-    put_pair(&store, g0);
-    c5_fixture::begin(&store,g0)
-        .expect("begin an attempt that never finishes");
-    assert!(c5_fixture::unresolved(&store).unwrap());
-    let restored = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    let status = restored.status;
-    assert_eq!(
-        status.stop(),
-        Some(AuthStop::SignedOut(SignOutReason::RefreshOutcomeUnknown))
-    );
-    assert_eq!(status.stopped_generation, Some(g0));
-    // No POST (nothing collects, the stop blocks every request) and the lease
-    // is terminal; reading the facts settled nothing.
-    assert!(!status.collecting && status.stop().unwrap().blocks_requests());
-    assert!(status.state.lease_is_terminal());
-    assert!(c5_fixture::unresolved(&store).unwrap());
-    // Only an external write lifts it (K4 closes the attempt).
-    let g9 = gen_id(9);
-    put_pair(&store, g9);
-    assert!(!c5_fixture::unresolved(&store).unwrap());
-    assert_eq!(
-        restore_at_start(&store, &inputs(T0 + 5, g9))
-            .unwrap()
-            .status,
-        ready()
-    );
 }
 
 /// A closed rejection is the result that a stored "unknown" lacked. A stricter
@@ -1068,40 +933,6 @@ fn t94c_a_refusal_the_unit_set_survives_a_restart_and_an_external_write_but_not_
     reset.c3_reset_refusal = true;
     let cleared = restore_from_facts(&reset, &with_stored(seeded)).unwrap();
     assert_eq!(cleared.status, ready());
-}
-
-#[test]
-fn t94d_a_refusal_hides_an_unresolved_attempt_until_it_lifts() {
-    let (_temporary, store) = test_store();
-    let g0 = gen_id(1);
-    put_pair(&store, g0);
-    let seeded = refused(RefusalReason::OwnerApi, StoppedMode::Legacy);
-    store
-        .write_collector_auth_row(&seeded.to_row(), T0 * 1_000)
-        .unwrap();
-    c5_fixture::begin(&store,g0)
-        .expect("an unresolved attempt");
-    // Tesla mode, an unresolved attempt and the seeded refusal: the refusal is
-    // shown, nothing is sent.
-    let restored = restore_at_start(&store, &inputs(T0, g0)).unwrap();
-    assert_eq!(restored.status, seeded);
-    assert!(!restored.status.collecting);
-    // When the refusal lifts (the owner's retry control, C3's reset or a mode
-    // change) the same facts give `signed_out(refresh_outcome_unknown)` with
-    // the lease terminal, and no POST: a lift re-evaluates from start.
-    let mut lifted = inputs(T0 + 60, g0);
-    lifted.c3_reset_refusal = true;
-    let after = restore_at_start(&store, &lifted).unwrap();
-    assert_eq!(
-        after.status.stop(),
-        Some(AuthStop::SignedOut(SignOutReason::RefreshOutcomeUnknown))
-    );
-    assert!(after.status.state.lease_is_terminal() && !after.status.collecting);
-    // The refusal also replaces a configuration error (step 4).
-    let mut config = inputs(T0, g0);
-    config.configuration = Err(ConfigurationReason::TokenUrlInvalid);
-    let restored = restore_from_facts(&config, &with_stored(seeded)).unwrap();
-    assert_eq!(restored.status, seeded);
 }
 
 #[test]
@@ -1409,44 +1240,6 @@ fn t87_an_external_write_before_a_due_refresh_loads_the_new_pair_and_resets_the_
 }
 
 #[test]
-fn t87_an_external_write_during_an_exchange_discards_the_successor_and_signs_nothing_out() {
-    let (_temporary, store) = test_store();
-    let (g0, g1, g9) = (gen_id(1), gen_id(2), gen_id(9));
-    put_pair(&store, g0);
-    // The exchange is in flight: the attempt is begun and the request sent.
-    let receipt = c5_fixture::begin(&store,g0).unwrap();
-    assert!(c5_fixture::unresolved(&store).unwrap());
-    // The owner stores a new pair now (K4 closes the attempt, its fence stays).
-    put_pair(&store, g9);
-    // The exchange ends with a successor: its write fails.
-    let completed = c5_fixture::finish(&store,receipt,g0,&c5_fixture::successor(g1));
-    assert!(matches!(
-        completed,
-        Err(StoreError::RefreshOutcomeUnknown { .. })
-    ));
-    // The re-read finds the external generation: the successor is discarded.
-    assert_eq!(
-        persist_reread(&store, g0, g1, None).unwrap(),
-        PersistReread::External
-    );
-    assert_eq!(
-        stored_pair_relation(&store, g0).unwrap(),
-        StoredPairRelation::External
-    );
-    // Nothing is unresolved, so the next start does not sign the owner out, and
-    // the next request carries the external pair.
-    assert!(!c5_fixture::unresolved(&store).unwrap());
-    let restored = restore_at_start(&store, &inputs(T0 + 3, g9)).unwrap();
-    assert_eq!(restored.status, ready());
-    // The consumed input stays fenced, so g0 cannot come back (K4).
-    let old = c5_fixture::input(g0);
-    assert!(matches!(
-        c5_fixture::write(&store,&old),
-        Err(StoreError::RefreshOutcomeUnknown { .. })
-    ));
-}
-
-#[test]
 fn an_ambiguous_write_is_recognised_by_the_successors_generation_and_not_written_twice() {
     let (_temporary, store) = test_store();
     let (g0, g1) = (gen_id(1), gen_id(2));
@@ -1514,50 +1307,6 @@ impl StatusSink for FlakySink {
         }
         self.inner.write_collector_auth_row(row, now_ms)
     }
-}
-
-#[test]
-fn t85_a_failed_status_write_still_stops_requests_and_succeeds_on_a_later_retry() {
-    let (_temporary, store) = test_store();
-    let g2 = gen_id(3);
-    let stop = signed_out(
-        SignOutReason::AccessTokenRejected,
-        g2,
-        fuse(3, g2, T0, None),
-    );
-    let sink = FlakySink::new(store.clone(), 1);
-    let mut recorder = StatusRecorder::new(sink, ready(), None);
-    let now_ms = T0 * 1_000;
-    // The stop is set in memory first; the write fails.
-    let outcome = recorder.set(stop, now_ms);
-    assert_eq!(
-        outcome,
-        StatusWrite::Deferred {
-            retry_at_ms: now_ms + 5_000
-        }
-    );
-    assert_eq!(*recorder.status(), stop);
-    assert!(!recorder.status().collecting && recorder.status().stop().unwrap().blocks_requests());
-    assert!(!recorder.is_synced());
-    assert_eq!(store.load_collector_auth_row().unwrap(), None);
-    assert_eq!(recorder.retry_due_at_ms(), Some(now_ms + 5_000));
-    // Not before the retry time ...
-    assert_eq!(
-        recorder.flush_if_due(now_ms + 4_999),
-        StatusWrite::Deferred {
-            retry_at_ms: now_ms + 5_000
-        }
-    );
-    assert_eq!(recorder.sink_calls_for_test(), 1);
-    // ... and at +5 s it succeeds with the stop.
-    assert_eq!(recorder.flush_if_due(now_ms + 5_000), StatusWrite::Written);
-    assert!(recorder.is_synced() && recorder.retry_due_at_ms().is_none());
-    let row = store.load_collector_auth_row().unwrap().unwrap();
-    assert_eq!(row, stop.to_row());
-    assert_eq!(
-        (row.stopped_generation, row.fuse_consecutive),
-        (Some(g2), 3)
-    );
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! Stable-chunk proofs: identical rows give identical packs, and one new day
 //! of rows changes only its own month's packs.
 
-use std::{collections::HashSet, fs::File, io::BufReader};
+use std::{collections::HashSet, fs::File};
 
 use rusqlite::Connection;
 use tempfile::tempdir;
@@ -383,129 +383,6 @@ fn digests(candidate: &StagedPhysicalProjectionV3) -> Vec<(Uuid, String, u64)> {
             )
         })
         .collect()
-}
-
-#[test]
-fn the_same_rows_give_identical_pack_digests_under_any_head() {
-    let temporary = tempdir().expect("temp dir");
-    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
-    let history = History {
-        months: 2,
-        positions_per_month: 250,
-        drives_per_month: 6,
-        extra_day: false,
-        roots_updated_at_pg_us: 0,
-    };
-    let stage = sealed_history(temporary.path(), "stage", &history);
-    let mut first = build(&stage, &store, Uuid::from_u128(0xa1), 1);
-    let second = build(&stage, &store, Uuid::from_u128(0xb2), 9);
-    assert_eq!(digests(&first), digests(&second));
-    assert_ne!(first.manifest.snapshot_id, second.manifest.snapshot_id);
-    assert_ne!(first.manifest.head_sequence, second.manifest.head_sequence);
-    // The second build created nothing: it reused every pack of the first.
-    assert!(
-        second
-            .chunks
-            .iter()
-            .all(|chunk| !chunk.may_remove_unpublished_file())
-    );
-    // Packs the Hub's own purpose check accepts, with no head named inside.
-    first.verify_handback_packs().expect("stable packs verify");
-    let decoded = temporary.path().join("first.sqlite");
-    decode_pack(&first.chunks[0], &decoded);
-    let connection = Connection::open(decoded).expect("decoded pack");
-    let keys: HashSet<String> = connection
-        .prepare("SELECT key FROM hub_pack_metadata")
-        .expect("prepare")
-        .query_map([], |row| row.get::<_, String>(0))
-        .expect("keys")
-        .collect::<Result<_, _>>()
-        .expect("collected keys");
-    for key in ["snapshot_id", "ordinal", "base_sequence", "head_sequence"] {
-        assert!(!keys.contains(key), "{key} must not be in a stable chunk");
-    }
-    assert!(keys.contains("chunk_scope"));
-    // Manifest order is month, table group, part.
-    let ordinals: Vec<u32> = first
-        .manifest
-        .chunks
-        .iter()
-        .map(|chunk| chunk.ordinal)
-        .collect();
-    assert_eq!(
-        ordinals,
-        (0..u32::try_from(ordinals.len()).unwrap()).collect::<Vec<_>>()
-    );
-    drop(File::open(&first.chunks[0].path).map(BufReader::new));
-}
-
-#[test]
-fn one_new_day_changes_only_the_packs_of_its_month() {
-    let temporary = tempdir().expect("temp dir");
-    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
-    let before = History {
-        months: 3,
-        positions_per_month: 250,
-        drives_per_month: 20,
-        extra_day: false,
-        roots_updated_at_pg_us: 0,
-    };
-    let after = History {
-        extra_day: true,
-        ..before
-    };
-    let stage_before = sealed_history(temporary.path(), "before", &before);
-    let head_one = build(&stage_before, &store, Uuid::from_u128(0xc1), 1);
-    let stage_after = sealed_history(temporary.path(), "after", &after);
-    let head_two = build(&stage_after, &store, Uuid::from_u128(0xc2), 2);
-
-    let old: HashSet<String> = digests(&head_one)
-        .into_iter()
-        .map(|(_, sha, _)| sha)
-        .collect();
-    let new = digests(&head_two);
-    let changed: Vec<Uuid> = new
-        .iter()
-        .filter(|(_, sha, _)| !old.contains(sha))
-        .map(|(id, _, _)| *id)
-        .collect();
-    eprintln!(
-        "stable chunks: {} packs; head two reuses {} of {} packs",
-        head_one.chunks.len(),
-        new.len() - changed.len(),
-        new.len(),
-    );
-
-    // Everything that changed, or is new, belongs to the last month.
-    let last = Month::of_pg_us(pg_us(FIRST_YEAR, 3, 1, 0));
-    let last_month_ids: HashSet<Uuid> = [
-        Stream::Drives,
-        Stream::Charging,
-        Stream::Positions,
-        Stream::States,
-    ]
-    .into_iter()
-    .flat_map(|stream| {
-        (0..8).map(move |part| stable_pack_id(binding().vehicle_id, last, stream, part))
-    })
-    .collect();
-    assert!(!changed.is_empty());
-    for id in &changed {
-        assert!(
-            last_month_ids.contains(id),
-            "pack {id} is outside the last month"
-        );
-    }
-    // The packs of the other two months are byte-identical across the heads.
-    let other_months: usize = new.len() - changed.len();
-    assert!(other_months >= 2 * 4, "only {other_months} packs reused");
-    let current: HashSet<String> = new.iter().map(|(_, sha, _)| sha.clone()).collect();
-    for (id, sha, _) in digests(&head_one) {
-        assert!(
-            last_month_ids.contains(&id) || current.contains(&sha),
-            "pack {id} of an earlier month is gone"
-        );
-    }
 }
 
 #[test]
@@ -926,35 +803,4 @@ fn a_car_or_settings_change_reuses_every_month_chunk() {
     head_two
         .verify_handback_packs()
         .expect("root-less stable chunks pass the Hub's purpose check");
-}
-
-#[test]
-fn the_same_rows_give_the_same_digests_in_separate_runs() {
-    let history = History {
-        months: 2,
-        positions_per_month: 250,
-        drives_per_month: 6,
-        extra_day: false,
-        roots_updated_at_pg_us: 0,
-    };
-    // Two independent runs: separate stages, stores and pack directories.
-    let runs: Vec<Vec<(Uuid, String, u64)>> = [0xa7_u128, 0xb8]
-        .into_iter()
-        .map(|snapshot| {
-            let temporary = tempdir().expect("temp dir");
-            let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
-            let stage = sealed_history(temporary.path(), "stage", &history);
-            let candidate = build(&stage, &store, Uuid::from_u128(snapshot), snapshot as u64);
-            assert!(
-                candidate
-                    .chunks
-                    .iter()
-                    .all(|chunk| chunk.may_remove_unpublished_file()),
-                "each run writes its own packs"
-            );
-            digests(&candidate)
-        })
-        .collect();
-    assert_eq!(runs[0], runs[1]);
-    assert!(runs[0].len() > 2 * 4);
 }

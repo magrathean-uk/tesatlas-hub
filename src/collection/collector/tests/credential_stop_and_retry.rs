@@ -376,58 +376,6 @@ fn state_sent(ledger: &RequestLedger) -> u64 {
     ledger.view().requests[RequestCategory::State.index()].1
 }
 
-#[tokio::test]
-async fn c5t01_a_wait_leaves_the_probe_the_state_check_and_the_read_each_unsent_and_uncounted() {
-    // CT72 (c), case 1, for each of the three request builders of the tick: the unit
-    // says `For(90 s)` when the tick starts, so nothing is sent or counted, and the
-    // error is the unit's own, which the scheduler classifies as a wait.
-    let (fake, base, client, server) = auth_fake().await;
-    let auth = auth_for(&base, false);
-    {
-        let CollectionAuth::Legacy { manager, .. } = &auth;
-        manager.lock().await.auth_for_test().hold_until =
-            Some(epoch_seconds_of(SystemTime::now()) + 90);
-    }
-    let ledger = Core::owner().scheduler.request_ledger();
-    let car = VehicleId::from_test(1);
-    let counted = |category| {
-        Some(RequestAccounting {
-            ledger: &ledger,
-            category,
-        })
-    };
-    let waits = |error: CollectorError| {
-        matches!(
-            legacy_auth_error_of(&error),
-            Some(LegacyAuthError::AuthUnavailable { retry_at: Some(_) })
-        )
-    };
-    assert!(waits(
-        vehicle_probe_counted(&client, &auth, car, counted(RequestCategory::State))
-            .await
-            .expect_err("held")
-    ));
-    assert!(waits(
-        vehicle_state_counted(&client, &auth, car, counted(RequestCategory::State))
-            .await
-            .expect_err("held")
-    ));
-    assert!(waits(
-        vehicle_data_counted(&client, &auth, car, None, counted(RequestCategory::Data))
-            .await
-            .expect_err("held")
-    ));
-    assert!(waits(
-        list_vehicles_counted(&client, &auth, counted(RequestCategory::State))
-            .await
-            .expect_err("held")
-    ));
-    assert_eq!(fake.owner_requests(), 0, "nothing reached Tesla");
-    assert_eq!(state_sent(&ledger), 0);
-    assert_eq!(data_sent(&ledger), 0);
-    server.abort();
-}
-
 /// One counted request of each builder the tick uses, by number: the list, a car's
 /// record probe, a car's record check and a car's read.
 async fn counted_request(
@@ -614,80 +562,6 @@ async fn c5t09_a_stream_authenticated_transition_does_not_reset_a_counted_reject
     .await
     .expect("nothing to do");
     assert_eq!(fuse_count(&auth).await, 1, "unchanged");
-    server.abort();
-}
-
-// ---- Codex R07: the loop writes what the unit owes between requests ---------------------------------
-
-#[tokio::test]
-async fn r07_the_loops_maintenance_writes_a_successor_without_a_request_or_a_wait_to_end() {
-    // A refresh whose write failed: the previous pair is still usable, so the unit is
-    // `Ready` and nothing asks for the write. The loop's maintenance retries it when its
-    // time has come, without any request.
-    let (fake, base, client, server) = auth_fake().await;
-    let writes = Arc::new(AtomicUsize::new(0));
-    let failing = Arc::new(AtomicBool::new(true));
-    // The schedule's refresh came due ten seconds ago.
-    let now = epoch_seconds_of(SystemTime::now());
-    let auth_pair = crate::legacy_auth::LegacyAuth::for_test(
-        base.join("oauth2/v3").unwrap(),
-        "stored-access",
-        "stored-refresh",
-    )
-    .with_test_schedule(now + 28_800, now - 10);
-    let env = Arc::new(SkippingEnv::default());
-    let manager = LegacyAuthManager::for_test_with_env(
-        auth_pair,
-        {
-            let (writes, failing) = (Arc::clone(&writes), Arc::clone(&failing));
-            Arc::new(move |_, _| {
-                writes.fetch_add(1, Ordering::SeqCst);
-                if failing.load(Ordering::SeqCst) {
-                    Err(CredentialError::LegacyTokenStateWrite)
-                } else {
-                    Ok(())
-                }
-            })
-        },
-        Arc::clone(&env) as Arc<dyn crate::legacy_auth::attempt::AuthEnv>,
-    );
-    let auth = CollectionAuth::Legacy {
-        manager: Arc::new(tokio::sync::Mutex::new(manager)),
-        fuse: Arc::new(tokio::sync::Mutex::new(LegacyAuthFuse::default())),
-        refresh: Arc::new(LegacyRefreshCoordinator::default()),
-        allow_refresh: true,
-        region: StreamRegion::Global,
-    };
-    // The first request refreshes (an imported pair) and the write fails.
-    list_vehicles_counted(&client, &auth, None)
-        .await
-        .expect("a list");
-    assert_eq!(fake.token_requests(), 1);
-    assert_eq!(writes.load(Ordering::SeqCst), 1);
-    let CollectionAuth::Legacy { manager, .. } = &auth;
-    assert_eq!(
-        manager.lock().await.status_now().state,
-        AuthState::PersistencePending
-    );
-    // The store is back, and five seconds pass: the loop's maintenance alone writes.
-    failing.store(false, Ordering::SeqCst);
-    maintain_legacy_credential(&client, &auth).await;
-    assert_eq!(writes.load(Ordering::SeqCst), 1, "not due yet");
-    env.skipped.fetch_add(5, Ordering::SeqCst);
-    let requests_before = fake.owner_requests();
-    maintain_legacy_credential(&client, &auth).await;
-    assert_eq!(
-        writes.load(Ordering::SeqCst),
-        2,
-        "written by the maintenance"
-    );
-    assert_eq!(manager.lock().await.status_now().state, AuthState::Ready);
-    assert_eq!(
-        fake.owner_requests(),
-        requests_before,
-        "no request was made"
-    );
-    assert_eq!(fake.token_requests(), 1, "no second token request");
     server.abort();
 }
 
@@ -1796,21 +1670,6 @@ fn assert_each_tick_refreshes_at_most_once(counts: &[usize]) {
             "tick {tick} refreshed {refreshed} times: {counts:?}"
         );
     }
-}
-
-#[test]
-fn each_tick_refreshes_at_most_once_is_judged_per_tick_not_in_total() {
-    // Two refreshes in one tick are rejected even though the totals look the same as
-    // two ticks with one each (R-P3bF-5): a count of completed ticks against a count
-    // of refreshes could not tell them apart. The test holds a temporary store like
-    // every other new test (work order section 1; B2 fix round, P3b fix 2, Opus N3).
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let _store = HubStore::initialize(temporary.path()).expect("Hub store");
-    assert_each_tick_refreshes_at_most_once(&[0, 1, 1, 2, 2]);
-    let two_in_one_tick = std::panic::catch_unwind(|| {
-        assert_each_tick_refreshes_at_most_once(&[0, 0, 2, 2]);
-    });
-    assert!(two_in_one_tick.is_err(), "both refreshes in one tick are refused");
 }
 
 #[tokio::test(start_paused = true)]

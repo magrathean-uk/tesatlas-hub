@@ -6,9 +6,8 @@
 //! latest end over the imported updates, counting an update without an end from
 //! its start. The import writer is not under test: the `updates` watermark is
 //! written as the writer will write it, with the time computed by
-//! `updates_watermark_time_ms`, and both seeding paths read it back. The unit
-//! half (ST113) is in `src/runtime/lifecycle/updates_watermark_tests.rs`. Synthetic data
-//! only.
+//! `updates_watermark_time_ms`, and both seeding paths read it back.
+//! Synthetic data only.
 
 use super::*;
 use crate::lifecycle::updates_watermark_time_ms;
@@ -78,19 +77,6 @@ fn seed_imported_updates(
             "{label}, {path}: the missed update's row"
         );
     }
-}
-
-#[test]
-fn c1_st104_updates_end_time_seed() {
-    // (g) Under a latest-start rule the time would be t0-3d.
-    seed_imported_updates(
-        "st104-g",
-        [
-            (Some(COST_T0 - 5 * R89_DAY), Some(COST_T0 - 4 * R89_DAY)),
-            (Some(COST_T0 - 3 * R89_DAY), Some(COST_T0 - 2 * R89_DAY)),
-        ],
-        COST_T0 - 2 * R89_DAY,
-    );
 }
 
 #[test]

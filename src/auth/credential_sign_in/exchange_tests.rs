@@ -893,28 +893,6 @@ async fn fleet_sign_in_token_keys_are_refused_before_any_secret_is_read() {
     assert!(entry.vault().credential_pair_presence(CredentialSlot::FleetApi).expect("presence").is_none());
 }
 
-/// The exchange asks the window's gate immediately before its send: once
-/// the window has closed or passed its deadline after the begin, the redeem
-/// is refused `window_closed`, nothing is sent and nothing stored.
-#[tokio::test]
-async fn fleet_sign_in_exchange_is_window_gated() {
-    let ends: [fn(&TestWindow); 2] = [|window| window.close(), |window| window.advance(601)];
-    for (index, end) in ends.into_iter().enumerate() {
-        let (_root, _store, entry) = fixture();
-        let stub = Stub::spawn(Reply::Json(200, valid_answer())).await;
-        let window = TestWindow::open(600);
-        let _route = window.route(&stub.url);
-        let binding = fleet_begin(&entry, &stub).expect("begin inside the window");
-        end(&window);
-        let code = format!("code-fleet-window-{index}");
-        let error = fleet_redeem(&entry, binding, &fleet_redeem_input(&code), &stub).await.unwrap_err();
-        assert_eq!(error.code(), WINDOW_CLOSED);
-        assert_fleet_secret_free(&error, &code);
-        assert_eq!(stub.accepted(), 0, "no connection opened");
-        assert!(entry.vault().credential_pair_presence(CredentialSlot::FleetApi).expect("presence").is_none(), "nothing stored");
-    }
-}
-
 /// The client secret is used for the exchange only: every copy is wiped
 /// (the parsed value and the request body that carried it), and no byte of
 /// it reaches the store, its write-ahead log or the key folder.

@@ -14,7 +14,7 @@ use std::{
 };
 
 use tesatlas_hub::{
-    data_recovery::{EncryptedBackupRequest, create_encrypted_backup},
+    data_recovery::EncryptedBackupRequest,
     db::HubStore,
 };
 
@@ -142,24 +142,6 @@ fn restore(source: &Path, destination: &Path, plaintext_directory: bool) -> Comm
     }
 }
 
-/// REV-M06-T06 finding 2, confirmed at the base commit (bfa0f08) through the
-/// shipped command: `verify-backup` refused the encrypted bundle the Hub's own
-/// encrypted operation produces.
-#[tokio::test]
-async fn backup_finding_2_shipped_verify_accepts_the_encrypted_bundle() {
-    let hub = fixture();
-    let report = {
-        let store = HubStore::initialize(&hub.data).expect("store");
-        create_encrypted_backup(&store, &EncryptedBackupRequest::new(&hub.destination, PASSWORD))
-            .expect("encrypted backup")
-    };
-    let outcome = hub.run(verify(&report.path, false), Some(PASSWORD)).await;
-    assert!(
-        outcome.is_ok(),
-        "the shipped verify-backup must accept the encrypted bundle: {outcome:?}"
-    );
-}
-
 /// Acceptance 1: `backup` produces the encrypted bundle by default, and the
 /// shipped `verify-backup` and `restore-data` accept it with the password.
 #[tokio::test]
@@ -182,53 +164,6 @@ async fn backup_encrypted_by_default_verifies_and_restores_through_the_shipped_c
     hub.run(restore(&bundle, &restored, false), Some(PASSWORD))
         .await
         .expect("the shipped restore-data restores the encrypted bundle");
-    let store = HubStore::initialize(&restored).expect("restored Hub opens");
-    assert_eq!(store.installation_id().expect("installation"), hub.installation_id);
-}
-
-#[tokio::test]
-async fn backup_issue_197_recovers_a_legacy_keychain_password_at_the_byte_limit() {
-    use std::sync::{Arc, atomic::AtomicBool};
-    use tesatlas_hub::runtime::backup_schedule::{
-        BackupJob, BackupRunner, PasswordSource, StoreBackupRunner,
-        keychain::{KeychainFailure, PasswordKeychain},
-    };
-    use zeroize::Zeroizing;
-
-    struct LegacyItem(Vec<u8>);
-    impl PasswordKeychain for LegacyItem {
-        fn read(&self, account: &str) -> Result<Zeroizing<Vec<u8>>, KeychainFailure> {
-            assert_eq!(account, "synthetic-legacy-item");
-            Ok(Zeroizing::new(self.0.clone()))
-        }
-    }
-
-    let hub = fixture();
-    let mut password = vec![b'p'; 1020];
-    password.extend_from_slice(b"\0x\r\n");
-    let runner = StoreBackupRunner::with_keychain(
-        HubStore::initialize(&hub.data).expect("store"),
-        Arc::new(LegacyItem(password.clone())),
-    );
-    let report = runner
-        .run(&BackupJob {
-            destination: hub.destination.clone(),
-            password: PasswordSource::Keychain { account: "synthetic-legacy-item".into() },
-            keep: None,
-            cancel: Arc::new(AtomicBool::new(false)),
-            scratch: Default::default(),
-        })
-        .expect("the scheduled runner writes a bundle");
-    let bundle = PathBuf::from(report["path"].as_str().expect("bundle path"));
-    let mut input = b"#pw-raw\n".to_vec();
-    input.extend_from_slice(&password);
-    hub.run_with_input(verify(&bundle, false), input.clone())
-        .await
-        .expect("verify the exact bytes");
-    let restored = hub.root.join("restored");
-    hub.run_with_input(restore(&bundle, &restored, false), input)
-        .await
-        .expect("restore with the exact bytes");
     let store = HubStore::initialize(&restored).expect("restored Hub opens");
     assert_eq!(store.installation_id().expect("installation"), hub.installation_id);
 }

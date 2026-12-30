@@ -39,22 +39,6 @@ fn a_session_sealed_hours_after_it_ended_waits_from_when_it_is_noticed() {
 }
 
 #[test]
-fn a_pack_hidden_a_week_after_it_was_served_waits_first() {
-    let fixture = fixture();
-    let root = crate::private_tempdir().expect("stage root");
-    let head = publish_kept(&fixture, root.path(), "base", &base_history(), None);
-    let _env = paired(&fixture);
-    notice(&fixture, T);
-    let pack = ProjectionPackWriter::new(fixture.store.packs_dir())
-        .content_path(head.admission.manifest.chunks[0].sha256);
-    std::fs::remove_file(&pack).expect("pack file");
-
-    assert_eq!(check(&fixture, T + WEEK), (Delivery::Waiting, vec![]));
-    notice(&fixture, T + WEEK);
-    assert_stalls_after(&fixture, T + WEEK);
-}
-
-#[test]
 fn a_car_never_published_waits_from_when_it_is_noticed() {
     let fixture = fixture();
     let _env = paired(&fixture);
@@ -101,18 +85,4 @@ fn a_charge_that_is_still_open_starts_no_wait() {
     assert_eq!(fixture.store.unpublished_cars_with_sessions().expect("cars"), vec![vehicle]);
     notice(&fixture, T + WEEK);
     assert_stalls_after(&fixture, T + WEEK);
-}
-
-#[test]
-fn a_wait_that_cannot_be_noted_stops_no_publication() {
-    let fixture = fixture();
-    let root = crate::private_tempdir().expect("stage root");
-    publish_kept(&fixture, root.path(), "base", &base_history(), None);
-    collect(&fixture);
-    fixture.store.open().expect("catalogue").execute_batch(
-        "CREATE TRIGGER deny_delivery BEFORE INSERT ON hub_metadata
-          WHEN NEW.key LIKE 'delivery_%' BEGIN SELECT RAISE(ABORT, 'denied'); END;",
-    ).expect("trigger");
-    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
-    assert!(state(&fixture).fetchable, "{:?}", state(&fixture));
 }

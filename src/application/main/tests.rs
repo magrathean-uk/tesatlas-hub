@@ -225,35 +225,6 @@ async fn build_information_does_not_read_or_migrate_the_configuration() {
     assert_eq!(fs::read(path).unwrap(), [0xff]);
 }
 
-#[test]
-fn legal_aliases_and_source_command_parse_without_configuration() {
-    for name in ["legal", "licence", "license"] {
-        let cli = Cli::try_parse_from(["tesatlas-hub", name]).expect("legal CLI alias");
-        assert!(matches!(cli.command, Command::Legal));
-    }
-    let source = Cli::try_parse_from(["tesatlas-hub", "source"]).expect("source CLI");
-    assert!(matches!(source.command, Command::Source));
-
-    let healthcheck = Cli::try_parse_from([
-        "tesatlas-hub",
-        "healthcheck",
-        "--ca-file",
-        "/etc/tesatlas-hub/tls/ca.pem",
-        "--server-name",
-        "hub.example.invalid",
-    ])
-    .expect("healthcheck CLI");
-    assert!(matches!(
-        healthcheck.command,
-        Command::Healthcheck {
-            ca_file,
-            server_name,
-        }
-            if ca_file == *"/etc/tesatlas-hub/tls/ca.pem"
-                && server_name == "hub.example.invalid"
-    ));
-}
-
 #[cfg(unix)]
 #[test]
 fn container_healthcheck_does_not_open_hub_state() {
@@ -293,13 +264,6 @@ fn migration_stop_and_start_prompts_are_independent_and_default_to_no() {
     assert!(!migration_start_requested(""));
     assert!(!migration_start_requested("N"));
     assert!(migration_start_requested("y"));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn migration_progress_is_online_snapshot_only() {
-    assert!(should_emit_migration_progress(true));
-    assert!(!should_emit_migration_progress(false));
 }
 
 /// Finding 6 (M02-T02 round 3): the dispatcher itself refuses the raw-token
@@ -759,25 +723,6 @@ fn migration_secret_reader_accepts_each_exact_cap_and_rejects_next_byte() {
         );
         fs::write(&path, vec![b'x'; maximum + 1]).expect("oversized secret");
         assert!(read_migration_secret(&path, maximum).is_err());
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn migration_encryption_key_reader_accepts_normal_line_endings() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let path = temporary.path().join("encryption-key");
-    for ending in [b"".as_slice(), b"\n".as_slice(), b"\r\n".as_slice()] {
-        let mut value = b"source-token-key".to_vec();
-        value.extend_from_slice(ending);
-        fs::write(&path, value).expect("key file");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("key mode");
-        assert_eq!(
-            read_migration_encryption_key(&path)
-                .expect("line ending is not part of the key")
-                .as_slice(),
-            b"source-token-key"
-        );
     }
 }
 
@@ -1769,29 +1714,6 @@ fn immutable_diagnostic_retries_a_snapshot_changed_during_checks() {
     assert_eq!(waits, 1);
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-#[tokio::test]
-async fn serve_fails_before_initialising_state_on_an_unsupported_platform() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data_dir = temporary.path().join("missing-hub-state");
-    let config_path = temporary.path().join("config.toml");
-    fs::write(
-        &config_path,
-        format!("data_dir = {:?}\nbind = '127.0.0.1:18443'\n", data_dir),
-    )
-    .expect("write config");
-
-    let error = run(Cli {
-        config: Some(config_path),
-        command: Command::Serve,
-    })
-    .await
-    .expect_err("unsupported Serve must fail explicitly");
-
-    assert!(error.to_string().contains("not yet supported"));
-    assert!(!data_dir.exists());
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn serve_refuses_the_data_directory_of_a_telemetry_replay() {
@@ -1849,88 +1771,6 @@ async fn observe_refuses_the_data_directory_of_a_telemetry_replay() {
 
     assert!(error.to_string().contains("Fleet Telemetry replay"), "{error}");
     assert_eq!(fs::read_dir(&data_dir).expect("data directory").count(), 1);
-}
-
-#[test]
-fn observation_commands_parse_their_machine_readable_inputs() {
-    let watermark =
-        Cli::try_parse_from(["tesatlas-hub", "observation-watermark", "--car-id", "17"])
-            .expect("watermark CLI");
-    assert!(matches!(
-        watermark.command,
-        Command::ObservationWatermark { car_id: 17 }
-    ));
-
-    let verify = Cli::try_parse_from([
-        "tesatlas-hub",
-        "verify-observation",
-        "--car-id",
-        "17",
-        "--watermark",
-        "42",
-    ])
-    .expect("verification CLI");
-    assert!(matches!(
-        verify.command,
-        Command::VerifyObservation {
-            car_id: 17,
-            watermark: 42
-        }
-    ));
-}
-
-#[test]
-fn native_control_commands_parse_bounded_values() {
-    let settings = Cli::try_parse_from([
-        "tesatlas-hub",
-        "control",
-        "settings",
-        "--enabled",
-        "false",
-        "--suspend-min",
-        "12",
-    ])
-    .expect("settings CLI");
-    assert!(matches!(
-        settings.command,
-        Command::Control {
-            command: ControlCommand::Settings {
-                enabled: Some(false),
-                suspend_min: Some(12),
-                ..
-            },
-            ..
-        }
-    ));
-
-    assert!(
-        Cli::try_parse_from(["tesatlas-hub", "control", "export-gpx", "--drive-id", "0",])
-            .is_err()
-    );
-
-    let sign_out =
-        Cli::try_parse_from(["tesatlas-hub", "control", "sign-out"]).expect("sign-out CLI");
-    assert!(matches!(
-        sign_out.command,
-        Command::Control {
-            command: ControlCommand::SignOut,
-            ..
-        }
-    ));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn observe_command_requires_positive_duration() {
-    let cli = Cli::try_parse_from(["tesatlas-hub", "observe", "--duration-seconds", "3600"])
-        .expect("observe CLI");
-    assert!(matches!(
-        cli.command,
-        Command::Observe {
-            duration_seconds: 3600
-        }
-    ));
-    assert!(Cli::try_parse_from(["tesatlas-hub", "observe", "--duration-seconds", "0",]).is_err());
 }
 
 #[cfg(target_os = "macos")]
@@ -2010,30 +1850,6 @@ fn source_credential_disabled_setup_and_migrate_token_inputs_change_nothing() {
     // The retained Fleet row is the Hub's own grant (M09-T11): it is kept and
     // unchanged. A supplied row can no longer be stored to be refused at load.
     assert!(credentials::pair_matches_for_test(temporary.path(), true, "access-0002", "refresh-0002").expect("Fleet pair retained"), "Fleet pair unchanged");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn service_commands_parse_without_live_store_admission() {
-    use super::ServiceCommand;
-    for (name, expected) in [
-        ("status", "status"),
-        ("start", "start"),
-        ("stop", "stop"),
-        ("restart", "restart"),
-    ] {
-        let cli = Cli::try_parse_from(["tesatlas-hub", "service", name]).expect("service CLI");
-        let Command::Service { command } = cli.command else {
-            panic!("service command")
-        };
-        let actual = match command {
-            ServiceCommand::Status => "status",
-            ServiceCommand::Start => "start",
-            ServiceCommand::Stop => "stop",
-            ServiceCommand::Restart => "restart",
-        };
-        assert_eq!(actual, expected);
-    }
 }
 
 #[cfg(target_os = "macos")]

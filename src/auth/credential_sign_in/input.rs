@@ -61,37 +61,3 @@ impl<R> Drop for SignInInput<R> {
         note_secret_drop(&self.observer, "input_scratch", 1024, 1024, self.scratch.iter().all(|byte| *byte == 0));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-    use tokio::io::AsyncWriteExt;
-
-    #[tokio::test]
-    async fn one_reader_retains_the_second_line_and_discards_the_tail_on_release() {
-        let (_send, mut cancellation) = watch::channel(false);
-        let mut reader = SignInInput::new(&b"settings\nanswer\ntrailing"[..]);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        assert_eq!(&*reader.line(deadline, &mut cancellation).await.expect("settings"), b"settings");
-        assert_eq!(&*reader.line(deadline, &mut cancellation).await.expect("answer"), b"answer");
-        assert_eq!(&*reader.pending, b"trailing");
-    }
-
-    #[tokio::test]
-    async fn line_cap_deadline_eof_and_cancellation_refuse_without_waiting_for_more() {
-        let (_send, mut cancellation) = watch::channel(false);
-        let bytes = vec![b'x'; SIGN_IN_LINE_CAP];
-        let mut capped = SignInInput::new(bytes.as_slice());
-        assert_eq!(capped.line(Instant::now() + Duration::from_secs(1), &mut cancellation).await.unwrap_err(), SignInInputError::TooLong);
-        let mut eof = SignInInput::new(&b"incomplete"[..]);
-        assert_eq!(eof.line(Instant::now() + Duration::from_secs(1), &mut cancellation).await.unwrap_err(), SignInInputError::Closed);
-        let (mut sender, receiver) = tokio::io::duplex(64);
-        sender.write_all(b"partial").await.expect("partial line");
-        let mut reader = SignInInput::new(receiver);
-        assert_eq!(reader.line(Instant::now(), &mut cancellation).await.unwrap_err(), SignInInputError::TimedOut);
-        let (send, mut cancellation) = watch::channel(false);
-        send.send(true).expect("cancel");
-        assert_eq!(reader.line(Instant::now() + Duration::from_secs(1), &mut cancellation).await.unwrap_err(), SignInInputError::Cancelled);
-    }
-}

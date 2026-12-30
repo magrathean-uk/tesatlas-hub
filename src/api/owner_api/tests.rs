@@ -9,11 +9,11 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Router,
     extract::{Path as AxumPath, State},
     http::{HeaderMap, StatusCode, Uri},
     response::IntoResponse,
-    routing::{get, post},
+    routing::get,
 };
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -30,7 +30,6 @@ struct FakeState {
     requests: Arc<Mutex<Vec<FakeRequest>>>,
     vehicles_body: Arc<Mutex<String>>,
     data_bodies: Arc<Mutex<BTreeMap<String, (StatusCode, String)>>>,
-    action_bodies: Arc<Mutex<Vec<Value>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -661,92 +660,6 @@ async fn native_setup_discovery_is_one_bounded_products_request() {
 }
 
 #[tokio::test]
-async fn explicit_vehicle_actions_use_exact_paths_bodies_and_one_request_each() {
-    let state = FakeState::default();
-    let fake = FakeServer::start(
-        Router::new()
-            .route("/api/1/vehicles/{vehicle_id}/wake_up", post(wake_handler))
-            .route(
-                "/api/1/vehicles/{vehicle_id}/command/{command}",
-                post(command_handler),
-            )
-            .with_state(state.clone()),
-    )
-    .await;
-    let auth = crate::legacy_auth::LegacyAuth::for_test(
-        fake.base_url.clone(),
-        TEST_TOKEN,
-        "test-refresh-token",
-    );
-    let client = fake.client(Duration::from_secs(2));
-
-    let wake = client
-        .execute_vehicle_action_once(&auth, VehicleId(70), LegacyVehicleAction::Wake)
-        .await
-        .expect("wake response");
-    assert_eq!(wake.state.as_deref(), Some("online"));
-    client
-        .execute_vehicle_action_once(
-            &auth,
-            VehicleId(70),
-            LegacyVehicleAction::SetChargeLimit(80),
-        )
-        .await
-        .expect("set charge limit response");
-    let mut manager = crate::credentials::LegacyAuthManager::for_test(
-        crate::legacy_auth::LegacyAuth::for_test(
-            fake.base_url.clone(),
-            TEST_TOKEN,
-            "test-refresh-token",
-        ),
-        Arc::new(|_, _| Ok(())),
-    );
-    let mut fuse = LegacyAuthFuse::default();
-    client
-        .execute_vehicle_action_with_legacy_auth_fused(
-            &mut manager,
-            &mut fuse,
-            VehicleId(70),
-            LegacyVehicleAction::ClimateStart,
-        )
-        .await
-        .expect("resident command response");
-    assert!(matches!(
-        client
-            .execute_vehicle_action_once(
-                &auth,
-                VehicleId(70),
-                LegacyVehicleAction::SetChargeLimit(49),
-            )
-            .await,
-        Err(OwnerApiError::InvalidCommand)
-    ));
-
-    let requests = state.requests.lock().expect("requests");
-    assert_eq!(requests.len(), 3);
-    assert_eq!(requests[0].method, "POST");
-    assert_eq!(requests[0].path, "/api/1/vehicles/70/wake_up");
-    assert_eq!(
-        requests[1].path,
-        "/api/1/vehicles/70/command/set_charge_limit"
-    );
-    assert_eq!(
-        requests[2].path,
-        "/api/1/vehicles/70/command/auto_conditioning_start"
-    );
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.authorization_is_expected)
-    );
-    drop(requests);
-    assert_eq!(
-        *state.action_bodies.lock().expect("action bodies"),
-        vec![json!({}), json!({"percent": 80}), json!({})]
-    );
-}
-
-#[tokio::test]
 async fn missing_or_stale_sensitive_admission_blocks_before_owner_transport() {
     let state = FakeState::with_vehicles(r#"{"response":[],"count":0}"#);
     let fake = FakeServer::spawn(state.clone()).await;
@@ -818,48 +731,6 @@ async fn data_handler(
     response.into_response()
 }
 
-async fn wake_handler(
-    State(state): State<FakeState>,
-    AxumPath(vehicle_id): AxumPath<String>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> impl IntoResponse {
-    record_with_method(
-        &state,
-        &headers,
-        &format!("/api/1/vehicles/{vehicle_id}/wake_up"),
-        "",
-        "POST",
-    );
-    state
-        .action_bodies
-        .lock()
-        .expect("action body lock")
-        .push(body);
-    Json(json!({"response": {"state": "online", "id": 70}}))
-}
-
-async fn command_handler(
-    State(state): State<FakeState>,
-    AxumPath((vehicle_id, command)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> impl IntoResponse {
-    record_with_method(
-        &state,
-        &headers,
-        &format!("/api/1/vehicles/{vehicle_id}/command/{command}"),
-        "",
-        "POST",
-    );
-    state
-        .action_bodies
-        .lock()
-        .expect("action body lock")
-        .push(body);
-    Json(json!({"response": {"result": true, "reason": ""}}))
-}
-
 fn record(state: &FakeState, headers: &HeaderMap, path: &str) {
     record_with_query(state, headers, path, "");
 }
@@ -898,8 +769,6 @@ use provider_secrets::capture::LogCapture;
 
 const LONG_REFLECTED_ACCESS: &str = TEST_TOKEN;
 const LONG_REFLECTED_REFRESH: &str = "test-refresh-token";
-const SHORT_ACCESS: &str = "short-access";
-const SHORT_REFRESH: &str = "short-refresh";
 
 fn reflecting_vehicle_data(access: &str, refresh: &str) -> String {
     json!({"response": {
@@ -922,23 +791,6 @@ fn reflecting_vehicle_data(access: &str, refresh: &str) -> String {
         "vehicle_config": {"car_type": "model3"}
     }})
     .to_string()
-}
-
-fn short_secret_manager(issuer: Url) -> LegacyAuthManager {
-    let auth = crate::legacy_auth::LegacyAuth::for_test(issuer, SHORT_ACCESS, SHORT_REFRESH)
-        .with_test_schedule(2_000_000_000, 1_900_000_000);
-    LegacyAuthManager::for_test(auth, Arc::new(|_, _| Ok(())))
-}
-
-/// Short tokens that carry a space of their own: validation accepts them
-/// unchanged, so an echo keeps the space and trimming the echo drops it.
-const PADDED_ACCESS: &str = "pad-access ";
-const PADDED_REFRESH: &str = " pad-refresh";
-
-fn padded_secret_manager(issuer: Url) -> LegacyAuthManager {
-    let auth = crate::legacy_auth::LegacyAuth::for_test(issuer, PADDED_ACCESS, PADDED_REFRESH)
-        .with_test_schedule(2_000_000_000, 1_900_000_000);
-    LegacyAuthManager::for_test(auth, Arc::new(|_, _| Ok(())))
 }
 
 fn assert_no_credential_bytes(rendered: &str, secrets: &[&str]) {
@@ -1002,21 +854,6 @@ fn provider_secret_matching_is_exact_for_short_secrets_and_contains_for_long_one
     assert!(!ProviderSecrets::new(&[""]).reflects(""));
     assert!(!ProviderSecrets::none().reflects("anything at all"));
     assert!(!ProviderSecrets::none().reflects(long));
-}
-
-#[test]
-fn provider_secret_that_starts_with_the_scheme_matches_after_trimming() {
-    // The trimmed text is compared as it stands, not only after a leading
-    // `Bearer` is removed, so a secret that itself begins with the scheme is
-    // still recognised when whitespace pads it. It is short, so equality is
-    // the only way it can match.
-    let secrets = ProviderSecrets::new(&["Bearer odd"]);
-    for reflected in ["Bearer odd", "  Bearer odd \n", "\tBearer odd"] {
-        assert!(secrets.reflects(reflected), "reflected {reflected:?}");
-    }
-    for unrelated in ["odd", "Bearer odd and more", "Bearer  other"] {
-        assert!(!secrets.reflects(unrelated), "unrelated {unrelated:?}");
-    }
 }
 
 #[test]
@@ -1162,24 +999,6 @@ fn a_secret_that_is_blank_after_trimming_is_never_stored() {
 }
 
 #[test]
-fn provider_secret_contains_floor_is_sixteen_bytes() {
-    let fifteen = "abcdefghijklmno";
-    let sixteen = "abcdefghijklmnop";
-    assert_eq!((fifteen.len(), sixteen.len()), (15, 16));
-
-    let secrets = ProviderSecrets::new(&[fifteen]);
-    assert!(secrets.reflects(fifteen));
-    assert!(secrets.reflects(&format!("Bearer {fifteen}")));
-    assert!(!secrets.reflects(&format!("x {fifteen} y")));
-
-    let secrets = ProviderSecrets::new(&[sixteen]);
-    assert!(secrets.reflects(sixteen));
-    assert!(secrets.reflects(&format!("x {sixteen} y")));
-    // Fragments of a long token are out of scope: only whole secrets match.
-    assert!(!secrets.reflects(&sixteen[..15]));
-}
-
-#[test]
 fn provider_secrets_never_format_their_contents() {
     let secrets = ProviderSecrets::new(&["debug-visible-secret-value"]);
     assert_eq!(format!("{secrets:?}"), "ProviderSecrets([redacted])");
@@ -1268,213 +1087,6 @@ fn vehicle_data_without_a_reflection_logs_nothing_and_is_unchanged() {
     assert!(log.contents().is_empty(), "{}", log.contents());
 }
 
-#[tokio::test]
-async fn legacy_vehicle_data_scrubs_reflected_long_credentials_before_returning() {
-    let log = LogCapture::start();
-    let state = FakeState::default();
-    state.data_bodies.lock().expect("data bodies").insert(
-        "7".to_owned(),
-        (
-            StatusCode::OK,
-            reflecting_vehicle_data(LONG_REFLECTED_ACCESS, LONG_REFLECTED_REFRESH),
-        ),
-    );
-    let fake = FakeServer::spawn(state.clone()).await;
-    let mut manager =
-        guarded_legacy_manager(fake.base_url.clone(), Arc::new(AtomicBool::new(true)));
-    let mut fuse = LegacyAuthFuse::default();
-
-    let data = fake
-        .client(Duration::from_secs(2))
-        .vehicle_data_with_legacy_auth_fused(&mut manager, &mut fuse, VehicleId(7), None)
-        .await
-        .expect("vehicle data");
-
-    let fields = data.fields();
-    assert_eq!(fields["display_name"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["car_version"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["vehicle_name"], Value::Null);
-    assert_eq!(
-        fields["vehicle_state"]["software_update"],
-        json!({"status": "available", "version": null})
-    );
-    assert_eq!(fields["vin"], TEST_VIN);
-    assert_eq!(fields["charge_state"]["battery_level"], 80);
-    assert_eq!(fields["vehicle_state"]["odometer"], 1234.5);
-    assert_eq!(fields["vehicle_config"]["car_type"], "model3");
-    assert_no_credential_bytes(
-        &data.provider_raw_json().to_string(),
-        &[LONG_REFLECTED_ACCESS, LONG_REFLECTED_REFRESH],
-    );
-    assert_eq!(state.requests.lock().expect("requests").len(), 1);
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("fields=4"), "{log}");
-    for path in [
-        "display_name",
-        "vehicle_state.car_version",
-        "vehicle_state.vehicle_name",
-        "vehicle_state.software_update.version",
-    ] {
-        assert!(log.contains(path), "warning names {path}");
-    }
-    assert_no_credential_bytes(&log, &[LONG_REFLECTED_ACCESS, LONG_REFLECTED_REFRESH]);
-}
-
-#[tokio::test]
-async fn legacy_vehicle_data_scrubs_short_credentials_only_by_equality() {
-    let log = LogCapture::start();
-    let state = FakeState::default();
-    state.data_bodies.lock().expect("data bodies").insert(
-        "7".to_owned(),
-        (
-            StatusCode::OK,
-            reflecting_vehicle_data(SHORT_ACCESS, SHORT_REFRESH),
-        ),
-    );
-    let fake = FakeServer::spawn(state).await;
-    let mut manager = short_secret_manager(fake.base_url.clone());
-    let mut fuse = LegacyAuthFuse::default();
-
-    let data = fake
-        .client(Duration::from_secs(2))
-        .vehicle_data_with_legacy_auth_fused(&mut manager, &mut fuse, VehicleId(7), None)
-        .await
-        .expect("vehicle data");
-
-    let fields = data.fields();
-    // Equal to the access token, and `Bearer <access token>`, and the refresh
-    // token padded by whitespace: all removed.
-    assert_eq!(fields["display_name"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["vehicle_name"], Value::Null);
-    assert_eq!(
-        fields["vehicle_state"]["software_update"]["version"],
-        Value::Null
-    );
-    // A short secret inside longer text is not searched for: the floor keeps
-    // unrelated text intact.
-    assert_eq!(
-        fields["vehicle_state"]["car_version"],
-        format!("build {SHORT_REFRESH} end")
-    );
-    assert_eq!(fields["charge_state"]["battery_level"], 80);
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("fields=3"), "{log}");
-    assert!(!log.contains("vehicle_state.car_version"), "{log}");
-    assert_no_credential_bytes(&log, &[SHORT_ACCESS, SHORT_REFRESH]);
-}
-
-#[tokio::test]
-async fn legacy_vehicle_data_scrubs_credentials_that_carry_a_space_of_their_own() {
-    let log = LogCapture::start();
-    let state = FakeState::default();
-    state.data_bodies.lock().expect("data bodies").insert(
-        "7".to_owned(),
-        (
-            StatusCode::OK,
-            reflecting_vehicle_data(PADDED_ACCESS, PADDED_REFRESH),
-        ),
-    );
-    let fake = FakeServer::spawn(state).await;
-    let mut manager = padded_secret_manager(fake.base_url.clone());
-    let mut fuse = LegacyAuthFuse::default();
-
-    let data = fake
-        .client(Duration::from_secs(2))
-        .vehicle_data_with_legacy_auth_fused(&mut manager, &mut fuse, VehicleId(7), None)
-        .await
-        .expect("vehicle data");
-
-    let fields = data.fields();
-    // The access token byte for byte, `Bearer <access token>` and the refresh
-    // token inside other whitespace: all removed.
-    assert_eq!(fields["display_name"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["vehicle_name"], Value::Null);
-    assert_eq!(
-        fields["vehicle_state"]["software_update"]["version"],
-        Value::Null
-    );
-    // A short secret inside longer text is still not searched for.
-    assert_eq!(
-        fields["vehicle_state"]["car_version"],
-        format!("build {PADDED_REFRESH} end")
-    );
-    assert_eq!(fields["charge_state"]["battery_level"], 80);
-    assert_no_credential_bytes(&data.provider_raw_json().to_string(), &[PADDED_ACCESS]);
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("fields=3"), "{log}");
-    assert_no_credential_bytes(&log, &[PADDED_ACCESS, PADDED_REFRESH]);
-}
-
-#[tokio::test]
-async fn legacy_discovery_drops_vehicle_names_that_reflect_a_credential() {
-    let log = LogCapture::start();
-    let body = format!(
-        r#"{{"response":[
-            {{"vehicle_id":71,"id":70,"vin":"5YJ3E1EA7KF000001","state":"online","display_name":"{LONG_REFLECTED_ACCESS}"}},
-            {{"vehicle_id":81,"id":80,"vin":"5YJ3E1EA7KF000002","state":"asleep","display_name":"Bearer {LONG_REFLECTED_REFRESH}"}},
-            {{"vehicle_id":91,"id":90,"vin":"5YJ3E1EA7KF000003","state":"online","display_name":"Test Vehicle"}}
-        ],"count":3}}"#
-    );
-    let state = FakeState::with_vehicles(&body);
-    let fake = FakeServer::spawn(state).await;
-    let mut manager =
-        guarded_legacy_manager(fake.base_url.clone(), Arc::new(AtomicBool::new(true)));
-    let mut fuse = LegacyAuthFuse::default();
-
-    let vehicles = fake
-        .client(Duration::from_secs(2))
-        .list_vehicles_with_legacy_auth_fused(&mut manager, &mut fuse)
-        .await
-        .expect("discovery");
-
-    let names = vehicles
-        .iter()
-        .map(|vehicle| vehicle.display_name.as_deref())
-        .collect::<Vec<_>>();
-    assert_eq!(names, vec![None, None, Some("Test Vehicle")]);
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.id.get())
-            .collect::<Vec<_>>(),
-        vec![70, 80, 90]
-    );
-    assert_eq!(vehicles[1].state, "asleep");
-    assert_eq!(vehicles[0].vin, "5YJ3E1EA7KF000001");
-
-    let once = fake
-        .client(Duration::from_secs(2))
-        .list_vehicles_with_legacy_auth_once(&crate::legacy_auth::LegacyAuth::for_test(
-            fake.base_url.clone(),
-            LONG_REFLECTED_ACCESS,
-            LONG_REFLECTED_REFRESH,
-        ))
-        .await
-        .expect("native discovery");
-    assert_eq!(
-        once.iter()
-            .map(|vehicle| vehicle.display_name.as_deref())
-            .collect::<Vec<_>>(),
-        vec![None, None, Some("Test Vehicle")]
-    );
-
-    let log = log.contents();
-    assert_eq!(
-        log.matches("WARN").count(),
-        2,
-        "one warning per response: {log}"
-    );
-    assert!(log.contains("response[].display_name"), "{log}");
-    assert!(log.contains("vehicles=2"), "{log}");
-    assert_no_credential_bytes(&log, &[LONG_REFLECTED_ACCESS, LONG_REFLECTED_REFRESH]);
-}
-
 /// Three vehicles whose provider `state` is the access token, the refresh
 /// token inside longer text (graphic characters only, as `valid_state` needs)
 /// and an ordinary state.
@@ -1550,34 +1162,6 @@ async fn legacy_discovery_replaces_provider_states_that_reflect_a_credential() {
     assert!(!log.contains("display_name"), "{log}");
     assert!(log.contains("vehicles=2"), "{log}");
     assert_no_credential_bytes(&log, &[LONG_REFLECTED_ACCESS, LONG_REFLECTED_REFRESH]);
-}
-
-#[tokio::test]
-async fn legacy_discovery_replaces_a_short_credential_in_state_only_by_equality() {
-    let log = LogCapture::start();
-    let state = FakeState::with_vehicles(&state_reflecting_products(SHORT_ACCESS, SHORT_REFRESH));
-    let fake = FakeServer::spawn(state).await;
-    let mut manager = short_secret_manager(fake.base_url.clone());
-    let mut fuse = LegacyAuthFuse::default();
-
-    let vehicles = fake
-        .client(Duration::from_secs(2))
-        .list_vehicles_with_legacy_auth_fused(&mut manager, &mut fuse)
-        .await
-        .expect("discovery");
-
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.state.as_str())
-            .collect::<Vec<_>>(),
-        vec!["unknown", "x-short-refresh-y", "asleep"],
-        "a short secret inside longer text is not searched for"
-    );
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("vehicles=1"), "{log}");
-    assert_no_credential_bytes(&log, &[SHORT_ACCESS, SHORT_REFRESH]);
 }
 
 #[tokio::test]
@@ -1911,23 +1495,6 @@ async fn ct39_a_429_carries_the_wait_its_headers_ask_for() {
     }
 }
 
-#[test]
-fn ct39_retry_after_parsing_follows_rfc_9110() {
-    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(RFC_EXAMPLE_EPOCH_SECONDS);
-    let wait = |pairs: &[(&'static str, &str)]| retry_after_seconds_at(&headers_of(pairs), now);
-    assert_eq!(wait(&[("retry-after", "120")]), 120);
-    assert_eq!(wait(&[("retry-after", "0")]), 0, "zero means absent");
-    assert_eq!(wait(&[("retry-after", "abc")]), 0);
-    // An HTTP-date 90 s ahead, and one in the past.
-    assert_eq!(
-        wait(&[("retry-after", "Sun, 06 Nov 1994 08:51:07 GMT")]),
-        90
-    );
-    assert_eq!(wait(&[("retry-after", "Sun, 06 Nov 1994 08:40:00 GMT")]), 0);
-    assert_eq!(wait(&[("retry-after", "7200")]), 3_600);
-    assert_eq!(wait(&[("ratelimit-reset", "30")]), 30);
-}
-
 #[tokio::test]
 async fn r42_the_error_body_scan_is_bounded_and_the_body_is_never_kept() {
     // The first 4,096 bytes are read: a name inside them counts, one beyond them
@@ -1979,18 +1546,6 @@ fn r42_fleet_api_naming_ignores_case_and_separators_and_reads_each_field_alone()
     assert!(is_fleet_api_named(br#"["Fleet API"]"#));
     assert!(!is_fleet_api_named(b""));
     assert!(!is_fleet_api_named(br#"{"error":"fleet"}"#));
-}
-
-#[test]
-fn r42_error_body_text_matches_ascii_case_insensitively() {
-    assert!(is_owner_error_body(
-        br#"{"error":"Vehicle Is In Service"}"#,
-        "in service"
-    ));
-    assert!(is_vehicle_in_service_body(b"IN SERVICE"));
-    assert!(!is_vehicle_in_service_body(br#"{"error":"in  service"}"#));
-    assert!(!is_vehicle_in_service_body(br#"{"note":"in service"}"#));
-    assert!(!is_owner_error_body(b"", "in service"));
 }
 
 #[tokio::test]

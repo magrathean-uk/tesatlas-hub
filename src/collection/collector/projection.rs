@@ -646,50 +646,6 @@ fn materialise_vehicle_lifecycle_with(
     Ok(report)
 }
 
-#[cfg(test)]
-fn force_close_vehicle_for_service(
-    store: &HubStore,
-    source_vehicle_id: VehicleId,
-    closed_at_ms: i64,
-) -> Result<(), CollectorError> {
-    force_close_vehicle_for_service_provider(
-        store,
-        source_vehicle_id,
-        closed_at_ms,
-        CollectorProvider::Legacy,
-    )
-}
-
-/// Production appends the event through the tick transaction (`push_service_refused_event`, C3 R52);
-/// this standalone form serves the tests of the intake.
-#[cfg(test)]
-fn force_close_vehicle_for_service_provider(
-    store: &HubStore,
-    source_vehicle_id: VehicleId,
-    closed_at_ms: i64,
-    provider: CollectorProvider,
-) -> Result<(), CollectorError> {
-    let source = store.register_source(&provider_source(provider), closed_at_ms)?;
-    let registered = store.register_vehicle(
-        &VehicleDescriptor::new(source.source_id, source_vehicle_id.get().to_string())
-            .with_tesla_identity(Some(source_vehicle_id.get() as i64), None),
-        closed_at_ms,
-    )?;
-    let pack_car_id =
-        projection_car_id_for_vehicle(store, registered.vehicle_id, source_vehicle_id.get())?;
-    // The refusal is a decision of the collector's own clock, so it enters the
-    // projection as a stored observation and replay stays exact (C1 R15).
-    append_hub_lifecycle_event(
-        store,
-        source.source_id,
-        registered.vehicle_id,
-        pack_car_id,
-        closed_at_ms,
-        HUB_EVENT_SERVICE_REFUSED,
-        crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT,
-    )
-}
-
 /// `event` value of the Hub lifecycle event for a drive whose car has had no stored
 /// observation for longer than `T_gap` (C1 R15, R43 item 4; C3 R40).
 const HUB_EVENT_NO_DATA: &str = "no_data";
@@ -697,38 +653,6 @@ const HUB_EVENT_NO_DATA: &str = "no_data";
 /// `event` value of the Hub lifecycle event for a vehicle that Tesla refused as
 /// "in service" (C1 R15, R25).
 const HUB_EVENT_SERVICE_REFUSED: &str = "service_refused";
-
-/// Append one `hub_lifecycle_event_v1` observation through the ordinary intake
-/// (`raw_observations`, then the projection), like a discovery (C1 R15,
-/// section 7 item 3b). `observed_at_ms` is the Hub wall-clock time of the
-/// decision; the projection never takes an end time from it, only the last
-/// evidence of the session.
-#[cfg(test)]
-fn append_hub_lifecycle_event(
-    store: &HubStore,
-    source_id: Uuid,
-    vehicle_id: Uuid,
-    pack_car_id: i64,
-    observed_at_ms: i64,
-    event: &str,
-    offline_drive_timeout: Duration,
-) -> Result<(), CollectorError> {
-    store.accept_owner_observation_and_lifecycle_with_offline_timeout(
-        &ObservationInput {
-            source_id,
-            vehicle_id,
-            observed_at_ms,
-            payload: serde_json::json!({
-                "record_type": "hub_lifecycle_event_v1",
-                "event": event,
-            }),
-        },
-        observed_at_ms,
-        pack_car_id,
-        offline_drive_timeout,
-    )?;
-    Ok(())
-}
 
 /// [`append_hub_lifecycle_event`] inside the tick transaction (C3 R5, R40, R52):
 /// the intake and the projection join the caller's transaction, which owns the

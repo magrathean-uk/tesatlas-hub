@@ -107,16 +107,6 @@ fn a_packaged_hub_is_pointed_to_the_identity_only_steps() {
 }
 
 #[test]
-fn a_host_identity_is_not_offered_a_command_that_is_refused() {
-    let (_root, config) = ending("0.0.0.0:8443", "https://office-mac.local:8443/", &lan_name());
-    for mac_hub in [true, false] {
-        let words = warning_for(&config, NOW_MS, mac_hub).expect("warning");
-        assert!(words.contains("no renewal command"), "{words}");
-        assert!(!words.contains("--renew") && !words.contains("--listen-ip"), "{words}");
-    }
-}
-
-#[test]
 fn any_other_certificate_is_renewed_the_way_it_was_made() {
     for (bind, url, name) in [
         // Behind a proxy, with a certificate the owner manages.

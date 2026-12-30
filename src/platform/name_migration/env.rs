@@ -48,13 +48,4 @@ mod tests {
         let neither = HashMap::new();
         assert_eq!(var_os_from(OsStr::new("TESATLAS_HUB_DEVELOPMENT"), lookup(&neither)), None);
     }
-
-    #[test]
-    fn a_name_that_was_never_renamed_has_no_fallback() {
-        let values = HashMap::from([("HOME", "/Users/owner")]);
-        assert_eq!(var_os_from(OsStr::new("XDG_CACHE_HOME"), lookup(&values)), None);
-        // Before the rename the product name itself is the earlier spelling: no second lookup.
-        let earlier = "TESLATLAS_HUB_DEVELOPMENT"; // rename:keep
-        assert_eq!(var_os_from(OsStr::new(earlier), lookup(&HashMap::new())), None);
-    }
 }

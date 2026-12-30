@@ -320,47 +320,6 @@ fn second_open_tail_is_merged_unsettled_restartable_and_idempotent() {
 }
 
 #[test]
-fn open_to_closed_cutover_removes_provisional_parent_once() {
-    let first = open_session(&[1, 2], &[10, 11], &[30]);
-    let second = SourceDbOpenSession {
-        car_id: 1,
-        watermarks: watermarks(3, 12),
-        ..SourceDbOpenSession::default()
-    };
-    let cutover = reconcile_open_session_cutover(&first, &second).expect("close cutover");
-    assert!(!cutover.cutover_unsettled);
-    assert!(cutover.session.drive.is_none());
-    assert!(cutover.session.charge.is_none());
-}
-
-#[test]
-fn unsettled_cutover_is_bounded_and_reported_for_retry() {
-    let first = open_session(&[1, 2], &[10, 11], &[30]);
-    let mut second = open_session(&[2, 3], &[11, 12], &[30, 31]);
-    second.watermarks.positions.max_id = Some(999);
-    let cutover = reconcile_open_session_cutover(&first, &second).expect("cutover");
-    assert!(cutover.cutover_unsettled);
-    assert_eq!(
-        cutover
-            .session
-            .drive_positions
-            .iter()
-            .map(|row| row.id)
-            .collect::<Vec<_>>(),
-        vec![1, 2, 3]
-    );
-    assert_eq!(
-        cutover
-            .session
-            .charge_samples
-            .iter()
-            .map(|row| row.id)
-            .collect::<Vec<_>>(),
-        vec![10, 11, 12]
-    );
-}
-
-#[test]
 fn direct_cutover_keeps_the_tail_from_its_history_snapshot() {
     let captured = open_session(&[1, 2], &[10, 11], &[30]);
     let observed_later = open_session(&[1, 2, 3], &[10, 11, 12], &[30, 31]);

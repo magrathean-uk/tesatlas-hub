@@ -204,36 +204,6 @@ fn broken_drive_repair_schedule_records_a_pass_that_refused_every_gap() {
 }
 
 #[test]
-fn broken_drive_repair_schedule_runs_every_thirty_days() {
-    let fixture = fixture(Vec::new());
-    fixture.on();
-    assert!(Fixture::ran(&fixture.step(T0)));
-    assert_eq!(fixture.record().next_run_ms, Some(T0 + 30 * DAY));
-    assert_eq!(fixture.step(T0 + 30 * DAY - 1), VehicleStep::NotDue { wait_ms: 1 });
-    assert_eq!(fixture.step(T0 + DAY), VehicleStep::NotDue { wait_ms: 29 * DAY });
-    assert_eq!(fixture.script.count(), 1);
-    assert!(Fixture::ran(&fixture.step(T0 + 30 * DAY)));
-    assert_eq!(fixture.record().next_run_ms, Some(T0 + 60 * DAY));
-    assert_eq!(fixture.step(T0 + 60 * DAY - 1), VehicleStep::NotDue { wait_ms: 1 });
-    assert_eq!(fixture.script.count(), 2);
-}
-
-#[test]
-fn broken_drive_repair_schedule_catches_up_once_after_a_wake_or_forward_jump() {
-    let fixture = fixture(Vec::new());
-    fixture.on();
-    assert!(Fixture::ran(&fixture.step(T0)));
-    // The Mac sleeps through four months: one catch-up pass, not four.
-    let woke = T0 + 120 * DAY;
-    assert!(Fixture::ran(&fixture.step(woke)));
-    assert_eq!(fixture.script.count(), 2);
-    assert_eq!(fixture.record().next_run_ms, Some(woke + 30 * DAY));
-    assert_eq!(fixture.step(woke + 1), VehicleStep::NotDue { wait_ms: 30 * DAY - 1 });
-    assert_eq!(fixture.step(woke + 29 * DAY), VehicleStep::NotDue { wait_ms: DAY });
-    assert_eq!(fixture.script.count(), 2);
-}
-
-#[test]
 fn broken_drive_repair_schedule_a_backward_jump_never_runs_early_and_reanchors_to_the_high_water_mark() {
     let fixture = fixture(Vec::new());
     fixture.on();

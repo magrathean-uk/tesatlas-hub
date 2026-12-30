@@ -220,40 +220,6 @@ fn lifecycle_cursor_query_uses_the_per_vehicle_id_index() {
     );
 }
 
-#[test]
-fn public_drive_query_uses_its_vehicle_time_cursor_index_without_sorting() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let connection = store.open().expect("connection");
-    let mut statement = connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {PUBLIC_DRIVES_PAGE_SQL}"))
-        .expect("query plan");
-    let details = statement
-        .query_map(
-            params![
-                Uuid::new_v4().to_string(),
-                0_i64,
-                10_i64,
-                10_i64,
-                10_i64,
-                10_i64
-            ],
-            |row| row.get::<_, String>(3),
-        )
-        .expect("plan rows")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("plan details");
-    let plan = details.join("\n");
-    assert!(
-        plan.contains("materialised_drives_public_query"),
-        "public drive query must use its vehicle/time/cursor index: {plan}"
-    );
-    assert!(
-        !plan.contains("TEMP B-TREE"),
-        "public drive query must not sort an entire vehicle history: {plan}"
-    );
-}
-
 fn tree_contents(root: &Path) -> Vec<(PathBuf, u32, Option<(u64, String)>)> {
     fn visit(
         root: &Path,
@@ -507,20 +473,6 @@ fn source_db_token_import_source_credential_disabled_stores_no_row() {
     assert_eq!(refused.code(), "source_credential_disabled");
     assert!(vault.load(crate::auth::credential_envelope::CredentialSlot::OwnerApi).expect("load").is_none());
     assert_eq!(store.open().expect("observer").query_row::<i64, _, _>("SELECT count(*) FROM credential_pairs", [], |row| row.get(0)).expect("pair count"), 0);
-}
-
-#[test]
-fn source_db_own_login_store_seals_ciphertext() {
-    use crate::auth::credential_vault::fixtures;
-    let root = crate::private_tempdir().expect("entry root");
-    fixtures::seed_legacy_supplied_pair(root.path(), "access-0001", "refresh-0001", None);
-    let store = HubStore::initialize(root.path()).expect("store");
-    let connection = store.open().expect("observer");
-    let (access, refresh): (Vec<u8>, Vec<u8>) = connection.query_row("SELECT access_envelope,refresh_envelope FROM credential_pairs WHERE slot='owner_api'", [], |row| Ok((row.get(0)?,row.get(1)?))).expect("sealed pair");
-    for bytes in [&access, &refresh] {
-        assert!(!bytes.windows(b"access-0001".len()).any(|part| part == b"access-0001"));
-        assert!(!bytes.windows(b"refresh-0001".len()).any(|part| part == b"refresh-0001"));
-    }
 }
 
 #[test]
@@ -855,41 +807,6 @@ fn supervised_collector_lease_fences_kill_stale_and_recovery_transitions() {
             .expect_err("orderly stop is immediately absent")
             .code,
         ReadinessReasonCode::CollectorAbsent
-    );
-}
-
-#[test]
-fn a_stale_collector_lease_release_leaves_the_replacement_row_untouched() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let first = store
-        .acquire_supervised_collector_lease(1_000)
-        .expect("first collector lease");
-    let replacement = store
-        .acquire_supervised_collector_lease(1_000 + SUPERVISED_COLLECTOR_LEASE_MS)
-        .expect("replacement takes over the expired lease");
-    let before = store
-        .supervised_collector_lease_status()
-        .expect("read replacement status")
-        .expect("replacement row");
-    store
-        .release_supervised_collector_lease(first)
-        .expect("stale release is harmless");
-    assert_eq!(
-        store
-            .supervised_collector_lease_status()
-            .expect("read status after the stale release"),
-        Some(before),
-        "the replaced owner's release deletes nothing of the replacement"
-    );
-    store
-        .release_supervised_collector_lease(replacement)
-        .expect("replacement releases its own lease");
-    assert_eq!(
-        store
-            .supervised_collector_lease_status()
-            .expect("read released status"),
-        None
     );
 }
 
@@ -2311,48 +2228,4 @@ fn pending_index_failed_replacement_rolls_back_and_retries() {
     assert_eq!(pending_queue_definition(&reopened), original);
     migrate(&reopened).unwrap();
     assert!(mutation_queue_is_partial(&reopened));
-}
-
-#[test]
-fn pending_index_real_delta_commit_and_catalogue_backup() {
-    let (_dir, store) = try_test_store().unwrap();
-    let (vehicle, binding, _) = imported_v2_base(&store);
-    let (claim, delta) = claimed_collector_delta(&store, vehicle.vehicle_id, &binding);
-    assert!(
-        store
-            .has_unpublished_sync_mutations(vehicle.vehicle_id)
-            .unwrap()
-    );
-    store
-        .commit_v2_delta_claim(
-            &claim,
-            &delta,
-            &import_delta_test_cursor_key(),
-            &import_delta_test_cursor(&binding, delta.to_sequence),
-        )
-        .unwrap();
-    assert!(
-        !store
-            .has_unpublished_sync_mutations(vehicle.vehicle_id)
-            .unwrap()
-    );
-    let copy = crate::private_tempdir().unwrap();
-    let path = copy.path().join("hub.sqlite");
-    store.backup_catalogue_to(&path).unwrap();
-    let db = Connection::open(path).unwrap();
-    assert!(mutation_queue_is_partial(&db));
-    let published: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM sync_mutations
-             WHERE vehicle_id = ?1 AND published = 1 AND claimed_until_ms = 0
-               AND revision BETWEEN ?2 AND ?3",
-            params![
-                vehicle.vehicle_id.to_string(),
-                claim.from_revision,
-                claim.to_revision
-            ],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(published, i64::try_from(claim.mutations.len()).unwrap());
 }

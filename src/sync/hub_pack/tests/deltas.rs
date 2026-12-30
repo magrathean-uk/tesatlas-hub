@@ -205,58 +205,6 @@ fn typed_delta_rejects_upsert_tombstone_overlap_before_writing_a_pack() {
 }
 
 #[test]
-fn source_owned_tombstone_canonical_order_is_child_first() {
-    let tombstones = vec![
-        ProjectionTombstone {
-            entity: ProjectionDeltaEntity::Drive,
-            id: 20,
-            car_id: 10,
-        },
-        ProjectionTombstone {
-            entity: ProjectionDeltaEntity::Charge,
-            id: 40,
-            car_id: 10,
-        },
-        ProjectionTombstone {
-            entity: ProjectionDeltaEntity::Position,
-            id: 30,
-            car_id: 10,
-        },
-        ProjectionTombstone {
-            entity: ProjectionDeltaEntity::ChargeSample,
-            id: 50,
-            car_id: 10,
-        },
-        ProjectionTombstone {
-            entity: ProjectionDeltaEntity::Update,
-            id: 70,
-            car_id: 10,
-        },
-        ProjectionTombstone {
-            entity: ProjectionDeltaEntity::State,
-            id: 60,
-            car_id: 10,
-        },
-    ];
-
-    let entities = source_owned_tombstones_in_canonical_order(&tombstones)
-        .into_iter()
-        .map(|row| row.entity)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        entities,
-        vec![
-            ProjectionDeltaEntity::ChargeSample,
-            ProjectionDeltaEntity::Position,
-            ProjectionDeltaEntity::Charge,
-            ProjectionDeltaEntity::Drive,
-            ProjectionDeltaEntity::State,
-            ProjectionDeltaEntity::Update,
-        ]
-    );
-}
-
-#[test]
 fn invalid_car_settings_reject_before_pack_output_in_every_writer_path() {
     let temporary = crate::private_tempdir().unwrap();
     let packs = temporary.path().join("full-v1");

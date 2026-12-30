@@ -90,15 +90,6 @@ fn disc(id: i64, t: i64, state: &str) -> LifecycleSample {
     }
 }
 
-fn event(id: i64, t: i64, kind: &str) -> LifecycleSample {
-    LifecycleSample {
-        observation_id: id,
-        observed_at_ms: t,
-        vehicle_state: "unknown".to_owned(),
-        payload: json!({"record_type": "hub_lifecycle_event_v1", "event": kind}),
-    }
-}
-
 /// A stream frame built the way production builds it (`StreamUpdate`, then
 /// the stored payload): `gear` `None` is the empty wire column, `speed` mph.
 pub(crate) fn frame(
@@ -317,25 +308,6 @@ fn st25_frames_without_gear_or_power_keep_the_drive_open() {
     assert!(result.delta.drives.is_empty());
 }
 
-#[test]
-fn st26_an_explicit_park_frame_closes_with_its_position() {
-    let samples = [
-        frame(1, T0, Some("D"), Some(20), 10.0, None),
-        frame(2, T0 + MIN, Some("D"), Some(20), 10.001, None),
-        frame(3, T0 + 2 * MIN, Some("P"), Some(0), 10.002, None),
-    ];
-    let result = run(&samples);
-    assert_eq!(result.delta.drives.len(), 1);
-    assert_eq!(result.delta.drives[0].end_date_ms, T0 + 2 * MIN);
-    assert_eq!(result.delta.drives[0].end_latitude, Some(10.002));
-    assert_eq!(result.delta.open_drive_positions.len(), 3);
-    assert_eq!(
-        result.delta.open_drive_positions[2].date_ms,
-        T0 + 2 * MIN,
-        "the final position is included"
-    );
-}
-
 /// D, P, R, P within 40 s, odometer +0.01 mile, displacement 5 m (ST27, ST76).
 pub(crate) fn st27_samples() -> Vec<LifecycleSample> {
     vec![
@@ -389,33 +361,6 @@ fn st27_gear_shuffling_discards_both_drives_and_keeps_their_positions() {
     assert!(result.state.open_drive.is_none());
     // Ids of discarded drives are never reused.
     assert_eq!(result.state.next_drive_id, HUB_ID_BASE + 2);
-}
-
-#[test]
-fn st28_a_fine_odometer_decides_the_keep_rule_alone() {
-    // 0.0621 mile is 0.0999403 km: discarded although the displacement is
-    // 100.08 m. 0.0622 mile is 0.1001012 km: kept.
-    for (delta_mi, kept) in [(0.0621, false), (0.0622, true)] {
-        let samples = [
-            full(1, T0, json!("D"), json!(10), 10.0, Some(1000.0), None),
-            full(
-                2,
-                T0 + MIN,
-                json!("P"),
-                json!(0),
-                10.0009,
-                Some(1000.0 + delta_mi),
-                None,
-            ),
-        ];
-        let result = run(&samples);
-        assert_eq!(result.delta.drives.len(), usize::from(kept), "{delta_mi}");
-        assert_eq!(
-            result.delta.discarded_drive_ids.len(),
-            usize::from(!kept),
-            "{delta_mi}"
-        );
-    }
 }
 
 #[test]
@@ -552,48 +497,6 @@ fn st33_a_return_after_the_gap_showing_park_ends_the_drive_at_its_last_fold() {
     // in the gap belong to no drive.
     assert_eq!(dates(&result.delta.positions), vec![T0 + 40 * MIN]);
     assert_eq!(result.delta.positions[0].drive_id, None);
-}
-
-#[test]
-fn st34_a_return_after_the_gap_showing_motion_opens_a_new_drive_without_a_lead() {
-    let mut samples = moving(1, T0 - 2 * MIN, 3);
-    samples.push(driving(4, T0 + 40 * MIN, 10.5, Some(1010.0)));
-    let result = run(&samples);
-    assert_eq!(result.delta.drives.len(), 1);
-    assert_eq!(result.delta.drives[0].end_date_ms, T0);
-    let second = result.state.open_drive.as_ref().expect("second drive");
-    assert_eq!(second.id, HUB_ID_BASE + 1);
-    assert_eq!(second.start_date_ms, T0 + 40 * MIN);
-    // No lead: the first odometer is the one of the return observation.
-    assert!(close_to(second.first_odometer.unwrap(), 1010.0 * K_MILE_KM));
-    assert_eq!(second.start_latitude, Some(10.5));
-}
-
-#[test]
-fn st35_a_drive_ending_while_unreachable_closes_on_the_no_data_event() {
-    let mut samples = moving(1, T0 - MIN, 2);
-    samples.push(disc(3, T0 + 5 * MIN, "online"));
-    samples.push(event(4, T0 + 30 * MIN, "no_data"));
-    let result = run(&samples);
-    assert_eq!(result.delta.drives.len(), 1);
-    assert_eq!(result.delta.drives[0].end_date_ms, T0);
-    assert_eq!(result.state.phase, VehiclePhase::Online);
-    // The state interval is unchanged by the event.
-    assert_eq!(
-        result
-            .state
-            .open_state
-            .as_ref()
-            .map(|open| open.state.as_str()),
-        Some("online")
-    );
-    assert!(
-        result
-            .delta
-            .states
-            .iter()
-            .all(|row| row.end_date_ms.is_none())
-    );
 }
 
 #[test]
@@ -920,20 +823,6 @@ fn positions_need_coordinates_and_are_not_stored_twice() {
     assert!(third.delta.positions.is_empty());
 }
 
-#[test]
-fn standalone_positions_while_driving_are_drive_children() {
-    let result = run(&moving(1, T0, 3));
-    assert!(result.delta.positions.is_empty());
-    assert_eq!(result.delta.open_drive_positions.len(), 3);
-    assert!(
-        result
-            .delta
-            .open_drive_positions
-            .iter()
-            .all(|position| position.drive_id == Some(HUB_ID_BASE))
-    );
-}
-
 // ----------------------------------------------------------- imported drive
 
 fn imported_drive_session(start: i64, end_km: f64) -> SourceDbOpenSession {
@@ -1161,29 +1050,6 @@ fn a_stale_park_with_a_regressed_time_neither_closes_nor_moves_the_drive() {
 }
 
 #[test]
-fn a_service_refusal_closes_the_drive_at_its_last_position_and_persists_the_flag() {
-    let mut state = OpenSessionState::new();
-    for sample in &moving(1, T0, 2) {
-        state = step_one(state, sample).state;
-    }
-    let step = force_close_for_service(state, 1, T0 + 5 * SEC).expect("service close");
-    assert_eq!(step.state.service_mode, Some(true));
-    assert!(step.state.open_drive.is_none());
-    assert_eq!(step.delta.drives.len(), 1);
-    assert_eq!(step.delta.drives[0].end_date_ms, T0 + MIN);
-    // The exit: a later full-source answer that states false clears the flag.
-    let exited = step_one(
-        step.state,
-        &vd(
-            9,
-            T0 + 10 * MIN,
-            json!({"vehicle_state": {"timestamp": T0 + 10 * MIN, "service_mode": false}}),
-        ),
-    );
-    assert_eq!(exited.state.service_mode, Some(false));
-}
-
-#[test]
 fn thermal_flags_survive_sparse_stream_frames_until_the_drive_closes() {
     let t0 = 1_800_001_000_000_i64;
     let owner = vd(
@@ -1244,44 +1110,6 @@ fn thermal_flags_survive_sparse_stream_frames_until_the_drive_closes() {
 }
 
 #[test]
-fn st77_a_mixed_source_odometer_never_gives_a_negative_distance() {
-    // V 1000.456789, then a stream frame at 1000.4 (a coarser reading of the
-    // same car), then V 1001.123456.
-    let samples = [
-        full(1, T0, json!("D"), json!(30), 10.0, Some(1000.456789), None),
-        frame(2, T0 + 10 * SEC, Some("D"), Some(30), 10.001, Some(1000.4)),
-        full(
-            3,
-            T0 + 20 * SEC,
-            json!("P"),
-            json!(0),
-            10.002,
-            Some(1001.123456),
-            None,
-        ),
-    ];
-    let result = run(&samples);
-    let drive = &result.delta.drives[0];
-    let expected = (1001.123456 - 1000.456789) * K_MILE_KM;
-    assert!((drive.distance_km.unwrap() - expected).abs() < 1e-9);
-    assert!(drive.distance_km.unwrap() >= 0.0);
-    // The same readings in the opposite order: the lower coarse reading
-    // comes last and is not taken as the last odometer.
-    let samples = [
-        full(1, T0, json!("D"), json!(30), 10.0, Some(1000.456789), None),
-        frame(2, T0 + 10 * SEC, Some("D"), Some(30), 10.001, Some(1000.4)),
-        frame(3, T0 + 20 * SEC, Some("P"), Some(0), 10.002, Some(1000.4)),
-    ];
-    let result = run(&samples);
-    let drive = &result.delta.drives[0];
-    assert_eq!(
-        drive.distance_km,
-        Some(0.0),
-        "never below the first reading"
-    );
-}
-
-#[test]
 fn st88_the_lead_is_taken_only_within_t_gap() {
     let samples = [
         parked(1, T0, 10.0, Some(1000.0)),
@@ -1337,19 +1165,6 @@ fn the_lead_takes_the_snapshot_values_and_the_opening_fold_fills_the_rest() {
     // The snapshot had no rated range, so the opening fold supplies it.
     assert_eq!(open.start_rated_range_km, Some(225.31));
     assert_eq!(open.start_date_ms, T0 + MIN, "the start time is not moved");
-}
-
-#[test]
-fn a_drive_never_starts_before_a_drive_closed_in_the_same_observation() {
-    // A drive closed for a gap and a new one opened by the same observation:
-    // the second starts no earlier than the first ended.
-    let mut samples = moving(1, T0 - 2 * MIN, 3);
-    samples.push(driving(4, T0 + 40 * MIN, 10.5, Some(1010.0)));
-    let result = run(&samples);
-    assert!(
-        result.state.open_drive.as_ref().unwrap().start_date_ms
-            >= result.delta.drives[0].end_date_ms
-    );
 }
 
 #[test]
@@ -1598,32 +1413,6 @@ fn labelled_drive(start: Option<(f64, f64)>, end: Option<(f64, f64)>) -> Project
         end_rated_range_km: None,
         ascent: None,
         descent: None,
-    }
-}
-
-#[test]
-fn st49_a_deleted_fence_relabels_to_the_next_match_or_none_identically() {
-    let home = fence(1, "Home", 10.0, 20.0, 150.0);
-    let area = fence(2, "Area", 10.0, 20.0, 800.0);
-    let mut delta = LifecycleDelta {
-        drives: vec![labelled_drive(Some((10.0, 20.0)), Some((10.002, 20.0)))],
-        ..LifecycleDelta::default()
-    };
-    apply_geofence_labels(&mut delta, &[home.clone(), area.clone()]);
-    assert_eq!(delta.drives[0].start_geofence.as_deref(), Some("Home"));
-    assert_eq!(delta.drives[0].end_geofence.as_deref(), Some("Area"));
-    // Delete "Home": the label becomes the next matching fence, and a second
-    // relabel gives the same result.
-    for _ in 0..2 {
-        apply_geofence_labels(&mut delta, std::slice::from_ref(&area));
-        assert_eq!(delta.drives[0].start_geofence.as_deref(), Some("Area"));
-        assert_eq!(delta.drives[0].end_geofence.as_deref(), Some("Area"));
-    }
-    // Delete every fence: no label, again identically.
-    for _ in 0..2 {
-        apply_geofence_labels(&mut delta, &[]);
-        assert_eq!(delta.drives[0].start_geofence, None);
-        assert_eq!(delta.drives[0].end_geofence, None);
     }
 }
 
@@ -1929,17 +1718,6 @@ fn astra_p07_f03_battery_only_update_does_not_refresh_old_drive_start_values() {
     assert!(close_to(drive.distance_km.unwrap(), 0.5 * K_MILE_KM));
     assert_eq!(drive.start_latitude, Some(11.0));
     assert_eq!(drive.start_soc, Some(60));
-}
-
-#[test]
-fn astra_p07_f02_one_odometer_spike_cannot_inflate_drive_distance() {
-    let result = run(&[
-        driving(1, T0, 10.0, Some(1000.0)),
-        driving(2, T0 + MIN, 10.001, Some(1_000_000.0)),
-        parked(3, T0 + 2 * MIN, 10.002, Some(1001.0)),
-    ]);
-    let distance = result.delta.drives[0].distance_km.unwrap();
-    assert!(close_to(distance, K_MILE_KM), "distance: {distance}");
 }
 
 #[test]

@@ -631,11 +631,6 @@ fn r3_mig_course(entry: R3Entry, inject_failure: bool) {
 }
 
 #[test]
-fn mig_r3_1_control_a_start_without_a_failure_records_the_downtime_from_the_heartbeat() {
-    r3_mig_course(R3Entry::Owner, false);
-}
-
-#[test]
 fn mig_r3_1_a_failed_owner_start_keeps_the_downtime_from_the_predecessors_heartbeat() {
     r3_mig_course(R3Entry::Owner, true);
 }

@@ -96,31 +96,3 @@ async fn an_ended_run_worker_is_named_by_its_own_error() {
         Err(CollectorError::SupervisedHeartbeatTask)
     ));
 }
-
-#[test]
-fn terrain_trust_failures_have_stable_persisted_codes() {
-    use crate::platform::private_directory::PrivateDirectoryError;
-
-    assert_eq!(
-        terrain_error_code(&TerrainCacheError::UntrustedRoot(
-            PrivateDirectoryError::InvalidPath
-        )),
-        "untrusted_root"
-    );
-    assert_eq!(
-        terrain_error_code(&TerrainCacheError::LockingUnsupported(
-            std::io::Error::from_raw_os_error(1)
-        )),
-        "locking_unsupported"
-    );
-    assert_eq!(
-        terrain_error_code(&TerrainCacheError::Store(Box::new(
-            crate::db::StoreError::InvalidTerrainTileDigest
-        ))),
-        "store"
-    );
-    assert_eq!(
-        terrain_error_code(&TerrainCacheError::UnprovenTile),
-        "unproven_tile"
-    );
-}

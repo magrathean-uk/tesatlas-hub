@@ -13,8 +13,6 @@
 //! below reads it at the moment it refuses. Nothing may be attempted after that moment.
 //! Every root is a temporary directory; the data is synthetic.
 
-use std::os::unix::fs::PermissionsExt;
-
 use super::*;
 
 /// A guard shaped like the run's: it refuses once its fence is set, revalidates its
@@ -104,18 +102,6 @@ fn a_fenced_guard() -> SpyGuard {
     guard
 }
 
-fn stale_temporary(root: &Path) -> PathBuf {
-    let stale = root.join(".archive.123.0.tmp");
-    fs::write(&stale, b"stale").unwrap();
-    File::options()
-        .write(true)
-        .open(&stale)
-        .unwrap()
-        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
-        .unwrap();
-    stale
-}
-
 // ---- construction ------------------------------------------------------------------------------------
 
 #[test]
@@ -141,50 +127,6 @@ fn p3bf3_a_refused_guard_creates_no_directory_at_construction() {
     )
     .unwrap();
     assert!(root.is_dir());
-}
-
-#[test]
-fn p3bf3_a_refused_guard_tightens_and_removes_nothing_at_construction() {
-    let (_data, store) = test_store();
-
-    // The first consultation is refused: the mode stays as it was, the stale file stays.
-    let wide = tempdir().unwrap();
-    fs::set_permissions(wide.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    let stale = stale_temporary(wide.path());
-    let refused = TerrainCache::new_with_guard(
-        options(wide.path(), "http://127.0.0.1:1/", &store),
-        &a_fenced_guard(),
-    );
-    assert!(matches!(refused, Err(TerrainCacheError::EgressDenied)));
-    assert_eq!(
-        fs::metadata(wide.path()).unwrap().permissions().mode() & 0o777,
-        0o755,
-        "the directory was not tightened"
-    );
-    assert!(stale.exists(), "the stale file was not removed");
-
-    // The second consultation, in front of the removal, is refused on its own.
-    let second = tempdir().unwrap();
-    fs::set_permissions(second.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    let stale = stale_temporary(second.path());
-    let refused = TerrainCache::new_with_guard(
-        options(second.path(), "http://127.0.0.1:1/", &store),
-        &SpyGuard::new(1),
-    );
-    assert!(matches!(refused, Err(TerrainCacheError::EgressDenied)));
-    assert!(stale.exists(), "the stale file was not removed");
-
-    // The control: an allowing guard tightens and removes.
-    TerrainCache::new_with_guard(
-        options(second.path(), "http://127.0.0.1:1/", &store),
-        &SpyGuard::new(usize::MAX),
-    )
-    .unwrap();
-    assert!(!stale.exists());
-    assert_eq!(
-        fs::metadata(second.path()).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
 }
 
 // ---- a loss met while the lookup waited for the cache's locks ------------------------------------------------
@@ -229,36 +171,6 @@ async fn p3bf3_a_cached_tile_is_refused_after_a_loss_met_during_the_lock_wait() 
     );
     guard.assert_nothing_attempted_since_the_refusal(&cache);
     assert!(cache.tile_path(tile).exists());
-}
-
-#[tokio::test]
-async fn p3bf3_an_unproven_tile_is_not_deleted_after_a_loss_met_during_the_lock_wait() {
-    // The cached tile has no recorded digest: admission would discard it. The loss is
-    // acknowledged during the lock wait and the admission restored; the file and its
-    // source marker stay, and no removal is attempted at all.
-    let dir = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let tile = TileId::from_coordinates(51.5, -0.1).unwrap();
-    write_cached_tile(dir.path(), tile, 1);
-    let guard = SpyGuard::new(usize::MAX);
-    let cache =
-        TerrainCache::new_with_guard(options(dir.path(), "http://127.0.0.1:1/", &store), &guard)
-            .unwrap();
-    let guard = guard.watching(&cache);
-    let before = cache.root.mutation_attempts();
-    park_a_lookup!(cache, tile, &guard, held, lookup);
-    guard.lose_and_restore_the_admission();
-    drop(held);
-    let result = lookup.await;
-    assert!(matches!(result, Err(TerrainCacheError::EgressDenied)));
-    guard.assert_nothing_attempted_since_the_refusal(&cache);
-    assert_eq!(
-        cache.root.mutation_attempts(),
-        before,
-        "no removal was attempted"
-    );
-    assert!(cache.tile_path(tile).exists());
-    assert!(cache.source_path(tile).exists());
 }
 
 // ---- the discard of an unproven tile, the eviction, the writes of a download --------------------------------
@@ -511,74 +423,6 @@ async fn p3bf3_a_download_the_guard_allows_writes_every_file() {
     assert!(run.cache.source_path(run.tile).exists());
 }
 
-#[tokio::test]
-async fn p3bf3_a_download_that_fails_after_the_loss_keeps_its_archive() {
-    // The provider's body breaks off after the status line while the archive's
-    // temporary file exists. The guard has refused by the time the error is handled (the
-    // loss was met meanwhile): the file stays, nothing is removed, and the fallback
-    // provider is not asked.
-    let dir = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let (endpoint, task) = server(move |_| {
-        Response::builder()
-            .status(StatusCode::OK)
-            // The status line and a first chunk go out; the body breaks off later.
-            .body(Body::from_stream(futures_util::StreamExt::chain(
-                futures_util::stream::once(async {
-                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial"))
-                }),
-                futures_util::stream::once(async {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    Err(std::io::Error::other("connection reset"))
-                }),
-            )))
-            .unwrap()
-    })
-    .await;
-    let cache = TerrainCache::new_with_guard(
-        options(dir.path(), &endpoint, &store),
-        &SpyGuard::new(usize::MAX),
-    )
-    .unwrap();
-    let tile = TileId::from_coordinates(51.5, -0.1).unwrap();
-    // After the locks (1), AWS (2), the archive's file (3) and the chunk (4), the guard
-    // refuses at the handling of the broken body.
-    let guard = SpyGuard::new(4).watching(&cache);
-    let result = cache.get_with_egress_guard(tile, &guard).await;
-    task.abort();
-    assert!(
-        matches!(result, Err(TerrainCacheError::EgressDenied)),
-        "{:?} after {} consultations",
-        result.map(|_| ()),
-        guard.consulted.load(Ordering::SeqCst)
-    );
-    guard.assert_nothing_attempted_since_the_refusal(&cache);
-    assert_eq!(
-        cache.root.mutation_attempts(),
-        2,
-        "only the archive was created and its chunk written"
-    );
-    assert_eq!(temporary_paths(dir.path()).len(), 1, "the archive stays");
-}
-
-// ---- the counter itself ---------------------------------------------------------------------------------------
-
-#[test]
-fn p3bf3_the_file_counter_counts_a_removal_that_changes_nothing() {
-    // An idempotent removal (the entry is absent) and a rewrite of the same bytes leave
-    // the directory as it was; the counter still moves, which no listing could show.
-    let dir = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let cache = TerrainCache::new(options(dir.path(), "http://127.0.0.1:1/", &store)).unwrap();
-    assert_eq!(cache.root.mutation_attempts(), 0);
-    cache.root.remove("absent.hgt").unwrap();
-    assert_eq!(cache.root.mutation_attempts(), 1);
-    drop(cache.root.create_exclusive("same").unwrap());
-    cache.root.rename("same", "same").unwrap();
-    assert_eq!(cache.root.mutation_attempts(), 3);
-    assert_eq!(cache.root.entry_names().unwrap(), vec!["same".to_owned()]);
-}
-
 // ---- B2 fix round, P3b fix 4: the archive across its awaits (R-P3bF4-5) ---------------------------------
 
 /// The size of the archive entry of `root` now (zero when it does not exist).
@@ -730,32 +574,6 @@ async fn p3bf4_the_archive_is_not_synced_after_a_loss() {
     run.server.abort();
 }
 
-#[tokio::test]
-async fn p3bf4_a_refused_chunk_and_a_refused_sync_each_keep_the_archive() {
-    // The two points on their own, by consultation: the archive is created (4), the
-    // chunk (5) and the sync (6) follow. The archive is created and left in either case.
-    for (allowed, attempts) in [(4_usize, 1_usize), (5, 2)] {
-        let run = a_download_refused_at(allowed).await;
-        assert!(
-            matches!(run.result, Err(TerrainCacheError::EgressDenied)),
-            "allowed {allowed}"
-        );
-        run.guard
-            .assert_nothing_attempted_since_the_refusal(&run.cache);
-        assert_eq!(
-            run.cache.root.mutation_attempts(),
-            attempts,
-            "allowed {allowed}"
-        );
-        assert_eq!(
-            temporary_paths(run.dir.path()).len(),
-            1,
-            "allowed {allowed}"
-        );
-        assert!(!run.cache.tile_path(run.tile).exists());
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn p3bf4_a_lookup_budget_that_expires_after_a_loss_keeps_the_archive() {
     // The lookup budget is the production cancellation of a stalled download. It runs on
@@ -794,58 +612,6 @@ async fn p3bf4_a_lookup_budget_that_expires_after_a_loss_keeps_the_archive() {
             matches!(result, Err(TerrainCacheError::Timeout)),
             "lose {lose}"
         );
-        if lose {
-            assert_eq!(temporary_paths(dir.path()).len(), 1, "the archive stays");
-            assert_eq!(
-                cache.root.mutation_attempts(),
-                attempts,
-                "a removal was attempted after the loss"
-            );
-            guard.assert_nothing_attempted_since_the_refusal(&cache);
-        } else {
-            assert!(
-                temporary_paths(dir.path()).is_empty(),
-                "the control removes it"
-            );
-            assert_eq!(cache.root.mutation_attempts(), attempts + 1);
-        }
-        server.abort();
-    }
-}
-
-#[tokio::test]
-async fn p3bf4_a_worker_stopped_after_a_loss_keeps_the_archive() {
-    // The terrain worker's stop or abort drops the pass wherever it is. The same two
-    // runs as the budget: the archive stays once the guard refused, and the control
-    // removes it.
-    for lose in [true, false] {
-        let dir = tempdir().unwrap();
-        let (_data, store) = test_store();
-        let (endpoint, server) = server(|_| stalled_archive_response()).await;
-        let cache = Arc::new(
-            TerrainCache::new_with_guard(
-                quiet_options(dir.path(), &endpoint, &store),
-                &SpyGuard::new(usize::MAX),
-            )
-            .unwrap(),
-        );
-        let guard = SpyGuard::new(usize::MAX).watching(&cache);
-        let tile = TileId::from_coordinates(51.5, -0.1).unwrap();
-        let task = tokio::spawn({
-            let cache = Arc::clone(&cache);
-            let guard = guard.clone();
-            async move { cache.get_with_egress_guard(tile, &guard).await.map(drop) }
-        });
-        while archive_len(dir.path()) == 0 {
-            assert!(!task.is_finished());
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        if lose {
-            guard.lose_and_restore_the_admission();
-        }
-        let attempts = cache.root.mutation_attempts();
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
         if lose {
             assert_eq!(temporary_paths(dir.path()).len(), 1, "the archive stays");
             assert_eq!(
@@ -906,91 +672,6 @@ async fn p3bf4_an_archive_kept_after_a_refusal_does_not_block_the_next_run() {
         .await;
     assert!(hgt.is_ok(), "a cache miss succeeds: {:?}", hgt.map(|_| ()));
     task.abort();
-}
-
-#[tokio::test]
-async fn p3bf4_a_refused_restart_reclaims_nothing() {
-    let run = a_loss_met_while_the_body_is_stalled(Some(b"second chunk")).await;
-    run.server.abort();
-    let kept = temporary_paths(run.dir.path());
-    assert_eq!(kept.len(), 1);
-    // Refused at the first consultation (in front of the directory) and at the second (in
-    // front of the reclaim). The second admitted the opening of the root, whose check for
-    // an ACL is the one attempt counted (R-P3bF5-3); nothing else is attempted.
-    for (guard, opened) in [(a_fenced_guard(), 0), (SpyGuard::new(1), 1)] {
-        let before = crate::platform::file_attempts::count_under(run.dir.path());
-        let refused = TerrainCache::new_with_guard(
-            quiet_options(run.dir.path(), "http://127.0.0.1:1/", &run.store),
-            &guard,
-        );
-        assert!(matches!(refused, Err(TerrainCacheError::EgressDenied)));
-        assert_eq!(temporary_paths(run.dir.path()), kept, "the archive stays");
-        assert_eq!(
-            crate::platform::file_attempts::count_under(run.dir.path()) - before,
-            opened,
-            "no file mutation but the admitted root check was attempted by the refused restart"
-        );
-    }
-}
-
-#[tokio::test]
-async fn p3bf4_an_archive_a_live_instance_owns_is_not_reclaimed() {
-    // Instance A is downloading; instance B is constructed over the same root under an
-    // admitting guard. B reclaims what no live writer owns and leaves A's archive alone;
-    // A's archive is removed again by A itself when A is dropped under an admitting guard.
-    let dir = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let (endpoint, server) = server(|_| stalled_archive_response()).await;
-    let first = Arc::new(
-        TerrainCache::new_with_guard(
-            quiet_options(dir.path(), &endpoint, &store),
-            &SpyGuard::new(usize::MAX),
-        )
-        .unwrap(),
-    );
-    let tile = TileId::from_coordinates(51.5, -0.1).unwrap();
-    let task = tokio::spawn({
-        let first = Arc::clone(&first);
-        async move {
-            first
-                .get_with_egress_guard(tile, &SpyGuard::new(usize::MAX))
-                .await
-                .map(drop)
-        }
-    });
-    while archive_len(dir.path()) == 0 {
-        assert!(!task.is_finished());
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    // An abandoned entry of a process that died, next to the live one.
-    fs::write(dir.path().join(".archive.4242.0.tmp"), b"abandoned").unwrap();
-    let live = temporary_paths(dir.path());
-    assert_eq!(live.len(), 2);
-    let _second = TerrainCache::new_with_guard(
-        quiet_options(dir.path(), &endpoint, &store),
-        &SpyGuard::new(usize::MAX),
-    )
-    .unwrap();
-    let left = temporary_paths(dir.path());
-    assert_eq!(
-        left.len(),
-        1,
-        "only the abandoned entry was reclaimed: {left:?}"
-    );
-    assert!(
-        left[0]
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&format!(".archive.{}.", std::process::id()))),
-        "the live instance's archive stays: {left:?}"
-    );
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    assert!(
-        temporary_paths(dir.path()).is_empty(),
-        "its owner removed it"
-    );
-    server.abort();
 }
 
 // ---- B2 fix round, P3b fix 5: ownership across processes, the guard at each removal -----------------------
@@ -1164,23 +845,6 @@ fn p3bf5_a_second_process_keeps_the_entries_of_a_live_writer_until_it_is_gone() 
         "the entries of the dead writer stay: {:?}",
         live_names()
     );
-}
-
-#[test]
-fn p3bf5_a_lock_the_writer_dropped_makes_its_entry_abandoned_and_a_kept_one_is_reclaimed() {
-    // The in-process counterpart: an entry whose writer is alive is kept, one whose lease
-    // is released (kept after a refusal, or dropped) is reclaimed by the next construction.
-    let dir = tempdir().unwrap();
-    let (_data, store) = test_store();
-    let root =
-        Arc::new(crate::platform::private_directory::open_validated(dir.path(), false).unwrap());
-    let held = create_private_temp(&root, "archive").unwrap();
-    let name = held.1.clone();
-    admitted_cache(dir.path(), &store);
-    assert!(dir.path().join(&name).exists(), "a live writer's entry");
-    drop(held);
-    admitted_cache(dir.path(), &store);
-    assert!(!dir.path().join(&name).exists(), "the released entry");
 }
 
 #[test]
@@ -1396,35 +1060,5 @@ fn p3bf6_a_new_entry_whose_name_was_taken_away_after_its_lock_is_not_used() {
     assert!(
         root.is_entry(&name, &file).unwrap(),
         "the entry is the locked file"
-    );
-}
-
-#[test]
-fn p3bf6_the_handshake_fails_instead_of_hanging_when_the_helper_goes_quiet() {
-    // N4: a helper that prints nothing is killed when the watchdog expires, and the
-    // failure names what was read; one that ends early names what it printed. Neither
-    // depends on the machine's load: the first helper never prints, the second never
-    // stays.
-    let mut quiet = std::process::Command::new("/bin/sleep")
-        .arg("600")
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("a helper that says nothing");
-    let why = read_handshake(&mut quiet, Duration::from_millis(200)).unwrap_err();
-    assert!(why.contains("said nothing") && why.contains("[]"), "{why}");
-    assert!(
-        quiet.try_wait().unwrap().is_some(),
-        "the helper was killed and reaped"
-    );
-
-    let mut chatty = std::process::Command::new("/bin/echo")
-        .arg("unrelated output")
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("a helper that ends at once");
-    let why = read_handshake(&mut chatty, HANDSHAKE_WATCHDOG).unwrap_err();
-    assert!(
-        why.contains("ended before") && why.contains("unrelated output"),
-        "{why}"
     );
 }

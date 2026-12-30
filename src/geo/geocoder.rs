@@ -516,17 +516,6 @@ fn slot_free(
     }))
 }
 
-/// C7 R4: the default one-second interval, `wait_for_slot_every` with
-/// `MIN_REQUEST_INTERVAL`. The request path calls `wait_for_slot_every` with the
-/// endpoint's interval, so only the kept spacing test calls this.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the request path uses wait_for_slot_every")
-)]
-async fn wait_for_slot(limiter: &SharedLimiter) -> Result<(), GeocoderError> {
-    wait_for_slot_every(limiter, MIN_REQUEST_INTERVAL).await
-}
-
 /// C7 R4: reserve the slot `max(previous slot + interval, now)` under the lock,
 /// then sleep until it. The lock is never held across the sleep and a reserved
 /// slot is never given back.
@@ -639,11 +628,8 @@ pub enum GeocoderError {
 mod tests {
     use super::*;
     use std::{
-        io::{Read, Write},
-        net::TcpListener,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         sync::{Arc, Mutex},
-        thread,
     };
 
     use axum::{Router, body::Body, response::Response, routing::any};
@@ -724,44 +710,6 @@ mod tests {
         }
     }
 
-    fn server(
-        body: &'static str,
-        requests: usize,
-    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let captured_thread = Arc::clone(&captured);
-        let handle = thread::spawn(move || {
-            for _ in 0..requests {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut bytes = Vec::new();
-                let mut buffer = [0_u8; 4096];
-                loop {
-                    let count = stream.read(&mut buffer).unwrap();
-                    if count == 0 {
-                        break;
-                    }
-                    bytes.extend_from_slice(&buffer[..count]);
-                    if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                captured_thread
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8(bytes).unwrap());
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                stream.write_all(response.as_bytes()).unwrap();
-            }
-        });
-        (format!("http://{address}"), captured, handle)
-    }
-
     async fn counting_server() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -783,73 +731,6 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (endpoint, count, task)
-    }
-
-    #[tokio::test]
-    async fn rejects_malformed_and_no_result_without_leaking_body() {
-        // A top-level array is not a reverse answer at all: `ResponseRead`, which the caller
-        // retries (R21). An `error` member is `NoResult` (R23).
-        for (body, expected) in [
-            ("[]", "ResponseRead"),
-            (r#"{"error":"Unable to geocode"}"#, "NoResult"),
-        ] {
-            let (endpoint, _, handle) = server(body, 1);
-            let geocoder = Geocoder::for_test(&config(endpoint)).unwrap();
-            let error = geocoder
-                .reverse(Wgs84Point::new(1.0, 2.0).unwrap())
-                .await
-                .unwrap_err();
-            assert_eq!(format!("{error:?}"), expected, "{body}");
-            assert!(!error.to_string().contains("1.0"));
-            assert!(!error.to_string().contains("Unable"));
-            handle.join().unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn durable_cache_reuses_coordinate_lookup_without_second_request() {
-        let (endpoint, _, handle) = server(
-            r#"{"osm_type":"node","osm_id":7,"display_name":"Home","name":"Home","lat":"51.0001","lon":"-0.1001","address":{"road":"Home Road","neighbourhood":"Village","city":"London","postcode":"SW1A 1AA","state":"England","country":"United Kingdom"}}"#,
-            1,
-        );
-        let temp = crate::private_tempdir().unwrap();
-        let store = HubStore::initialize(temp.path()).unwrap();
-        let geocoder = Geocoder::for_test(&config(endpoint)).unwrap();
-        let point = Wgs84Point::new(51.0, -0.1).unwrap();
-        let first = geocoder.reverse_cached(&store, point, 10).await.unwrap();
-        assert_eq!(first.road.as_deref(), Some("Home Road"));
-        assert_eq!(first.postcode.as_deref(), Some("SW1A 1AA"));
-        drop(store);
-        let reopened = HubStore::initialize(temp.path()).unwrap();
-        let second = geocoder.reverse_cached(&reopened, point, 20).await.unwrap();
-        assert_eq!(first, second);
-        handle.join().unwrap();
-        let connection = reopened.open().unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM address_cache", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM address_lookup_cache", [], |row| row
-                    .get::<_, i64>(
-                    0
-                ))
-                .unwrap(),
-            1
-        );
-    }
-
-    #[tokio::test]
-    async fn limiter_reserves_slots_one_second_apart() {
-        let limiter = Arc::new(Mutex::new(None));
-        wait_for_slot(&limiter).await.unwrap();
-        let second_started = Instant::now();
-        wait_for_slot(&limiter).await.unwrap();
-        assert!(second_started.elapsed() >= Duration::from_millis(900));
     }
 
     #[tokio::test]

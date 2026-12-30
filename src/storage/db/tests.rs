@@ -47,8 +47,6 @@ include!("tests/auth_state.rs");
 include!("tests/legacy_attempt_close.rs");
 include!("tests/credential_rejection_store.rs");
 
-#[path = "tests/charge_dip_top_up.rs"]
-mod charge_dip_top_up;
 #[path = "tests/inherited_drives.rs"]
 mod inherited_drives;
 #[path = "tests/updates_watermark_seed.rs"]

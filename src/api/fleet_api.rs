@@ -891,30 +891,6 @@ pub struct FleetTelemetryConfigureResult {
 
 #[cfg(test)]
 impl FleetCommand {
-    fn endpoint(self) -> &'static str {
-        match self {
-            Self::ClimateStart => "auto_conditioning_start",
-            Self::ClimateStop => "auto_conditioning_stop",
-            Self::Lock => "door_lock",
-            Self::Unlock => "door_unlock",
-            Self::ChargeStart => "charge_start",
-            Self::ChargeStop => "charge_stop",
-            Self::SetChargeLimit { .. } => "set_charge_limit",
-            Self::FlashLights => "flash_lights",
-            Self::HonkHorn => "honk_horn",
-        }
-    }
-
-    fn body(self) -> Result<Vec<u8>, FleetApiError> {
-        match self {
-            Self::SetChargeLimit { percent } if !(50..=100).contains(&percent) => {
-                Err(FleetApiError::InvalidChargeLimit)
-            }
-            Self::SetChargeLimit { percent } => serde_json::to_vec(&ChargeLimitBody { percent })
-                .map_err(|_| FleetApiError::InvalidCommand),
-            _ => Ok(b"{}".to_vec()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1219,42 +1195,6 @@ impl FleetCommandProxy {
         Err(FleetApiError::InvalidCommand)
     }
 
-    #[cfg(test)]
-    async fn execute_for_test(
-        &self,
-        access_token: &FleetAccessToken,
-        vin: &VehicleVin,
-        command: FleetCommand,
-    ) -> Result<FleetCommandResult, FleetApiError> {
-        let body = command.body()?;
-        let endpoint = endpoint(
-            &self.base_url.url,
-            &format!("api/1/vehicles/{vin}/command/{}", command.endpoint()),
-        )?;
-        let envelope: ResponseEnvelope<CommandWire> = execute_json(
-            self.client
-                .post(endpoint)
-                .header(ACCEPT, ACCEPT_JSON.clone())
-                .header(CONTENT_TYPE, CONTENT_TYPE_JSON.clone())
-                .bearer_auth(access_token.expose())
-                .body(body),
-        )
-        .await?;
-        let reason = envelope.response.reason.filter(|reason| !reason.is_empty());
-        if reason.as_deref().is_some_and(|reason| {
-            reason.len() > MAX_REASON_BYTES || reason.chars().any(char::is_control)
-        }) {
-            return Err(FleetApiError::InvalidResponse);
-        }
-        if !envelope.response.result {
-            return Err(FleetApiError::CommandRejected);
-        }
-        Ok(FleetCommandResult {
-            result: envelope.response.result,
-            reason,
-        })
-    }
-
     /// Configure Fleet Telemetry through the proxy's signing path.
     ///
     /// The proxy signs this fixed request before forwarding it to Tesla. The
@@ -1509,14 +1449,6 @@ impl FleetVehicleWire {
 #[derive(Deserialize)]
 struct WakeWire {
     state: String,
-}
-
-#[cfg(test)]
-#[derive(Deserialize)]
-struct CommandWire {
-    result: bool,
-    #[serde(default)]
-    reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2230,12 +2162,6 @@ mod escape_free_json_tests {
         assert_eq!(secret.as_str(), "secret-A");
         assert_eq!(parser_copied_secrets(), before + 1, "no copy outside wiping storage");
     }
-}
-
-#[cfg(test)]
-#[derive(Serialize)]
-struct ChargeLimitBody {
-    percent: u8,
 }
 
 fn validate_base_url(url: &Url, require_loopback: bool) -> Result<(), FleetApiConfigError> {

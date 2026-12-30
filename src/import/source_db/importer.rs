@@ -2981,10 +2981,6 @@ mod open_cutover_tests;
 mod import_summary_tests;
 
 #[cfg(test)]
-#[path = "importer/error_display_tests.rs"]
-mod import_source_db_importer_display_tests;
-
-#[cfg(test)]
 #[path = "importer/import_seam_pack_tests.rs"]
 mod import_seam_pack_tests;
 

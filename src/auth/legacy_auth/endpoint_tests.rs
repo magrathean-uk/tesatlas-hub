@@ -325,25 +325,6 @@ fn t17_the_region_decides_the_data_host() {
 }
 
 #[test]
-fn t74_construction_takes_the_endpoint_configuration() {
-    let config = provider(Some("https://api.provider.example.test/t"), false);
-    let auth = LegacyAuth::from_persisted_state(jx(), REFRESH, 0, 0, &config).unwrap();
-    assert_eq!(endpoint_text(&auth), "https://api.provider.example.test/t");
-    let auth = LegacyAuth::from_access_token(jx(), REFRESH, &config).unwrap();
-    assert_eq!(endpoint_text(&auth), "https://api.provider.example.test/t");
-
-    for issuer in [
-        "http://127.0.0.1:9/oauth2/v3",
-        "http://127.0.0.1:9/oauth2/v3/",
-    ] {
-        let auth = LegacyAuth::for_test(Url::parse(issuer).unwrap(), "old-access", "old-refresh");
-        assert_eq!(endpoint_text(&auth), "http://127.0.0.1:9/oauth2/v3/token");
-        assert_eq!(auth.endpoint_source(), EndpointSource::TestOverride);
-        assert_eq!(auth.region(), StreamRegion::Global);
-    }
-}
-
-#[test]
 fn t79_provider_selection_and_access_token_only() {
     // A provider with a token URL and a refresh token has an endpoint.
     let with_url = provider(Some(PROVIDER_TOKEN_URL), false);

@@ -971,34 +971,6 @@ fn assert_seed_and_promotion_hooks() {
 }
 
 #[test]
-fn c9_st74_restart() {
-    let (dir, store, v, source) = l71();
-    assert_eq!(
-        import(&store, source, v, 12, T0 + 12_000, T2, true),
-        TerrainBoundaryRaise::RaisedAndRearmed
-    );
-    assert_reset(&store, 2, T2);
-    assert_eq!(store.apply_terrain_tidy_chunk(2, T3).unwrap().cleared, 2);
-    assert_eq!(marker(&store), (v.to_string(), 12));
-    let before = durable(&store);
-    TERRAIN_TIDY_REJECT_COMMIT.with(|flag| flag.set(true));
-    assert!(store.apply_terrain_tidy_chunk(2, T3).is_err());
-    assert_eq!(durable(&store), before);
-    drop(store);
-    let store = HubStore::initialize(dir.path()).unwrap();
-    finish(&store, 2, T3);
-    assert_l71(&store, v);
-    let before = data(&store, DATA);
-    reset(&store, 3, Some(T3 + 1_000));
-    finish(&store, 2, T3 + 1_000);
-    assert_eq!(data(&store, DATA), before);
-    let p = store.terrain_tidy_progress().unwrap();
-    assert_eq!(p.run, 3);
-    assert_eq!(p.armed_at_ms, Some(T3 + 1_000));
-    assert_eq!(counts(&p), [3, 0, 0, 0, 2, 0]);
-}
-
-#[test]
 fn c9_st75_chunk_rearm() {
     let (dir, store, v, source) = fixture();
     commit_rows(

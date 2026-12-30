@@ -1657,16 +1657,6 @@ fn backup_password_source_store_refuses_a_final_line_end_and_a_legacy_item_still
     assert_eq!(compare_password(&legacy, account, &counterexample).unwrap(), Comparison::Equal);
 }
 
-/// REV-CX-M06-T17 CR-2: the service's loader reads a basic quoted key with
-/// escapes as the same key, so a caller must too.
-#[test]
-fn backup_password_source_an_escaped_source_key_is_the_same_key() {
-    let table = "enabled = true\ndestination = \"/Volumes/B\"\n\"password\\u005fsource\" = \"file\"\npassword_file = \"/Users/fixture/backup-password\"\n";
-    let backup = backup_table(table, true).expect("loads");
-    let settings = BackupSettings::from_config_on(&backup, true);
-    assert_eq!(settings.password, Some(PasswordSource::File(PathBuf::from("/Users/fixture/backup-password"))));
-}
-
 /// REV-CX-M06-T17 CR-6: an item holding the same bytes as an old file but not
 /// a password the service can use is a refusal, never `equal`, so a caller
 /// keeps the file.

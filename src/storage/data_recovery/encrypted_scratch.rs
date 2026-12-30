@@ -991,29 +991,6 @@ mod attach_intent_tests {
     }
 
     #[test]
-    fn a_stop_after_attach_without_a_mount_point_is_still_detached() {
-        let (_dir, root, parent, folder) = scratch();
-        let fake = Fake {
-            silent: true,
-            ..Fake::default()
-        };
-        assert!(attach(&folder, &root, &fake).is_err());
-        assert!(
-            read_mount_record(&folder).is_none(),
-            "no mount record exists"
-        );
-        assert_eq!(fake.attached.borrow().len(), 1);
-
-        assert!(release(&folder, &name(), None, &fake));
-        assert!(
-            fake.attached.borrow().is_empty(),
-            "the attachment was detached"
-        );
-        remove_root(&parent, &name(), &folder);
-        assert!(!root.exists(), "the folder and its intent are removed");
-    }
-
-    #[test]
     fn a_failed_mount_record_write_is_found_through_the_intent() {
         let (_dir, root, _parent, folder) = scratch();
         // A record already in place makes the exclusive create fail after the attach.

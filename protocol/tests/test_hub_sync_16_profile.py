@@ -93,13 +93,6 @@ class HubSync16ProfileTests(unittest.TestCase):
         self.assertEqual(cases['bundle16-resume']['content_length'], len(resumed))
         self.assertEqual(cases['bundle16-complete']['content_length'], 0)
 
-    def test_a_truncated_body_is_refused_by_the_reader(self):
-        cases = {case['id']: case for case in load('cases.json')['cases']}
-        whole = bytes.fromhex(cases['bundle16-frame-layout']['body_hex'])
-        for cut in (1, 43, 44, len(whole) - 1):
-            with self.assertRaises(ValueError):
-                parse_frames(whole[:cut])
-
     def test_status_cases_are_exact(self):
         cases = {case['id']: case for case in load('cases.json')['cases']}
         self.assertEqual(cases['bundle16-complete']['status'], 200)

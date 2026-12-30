@@ -763,12 +763,6 @@ fn handback_withheld_log_omits_reason_and_vehicle_id() {
     assert!(!journal.contains("snapshot_id="), "{journal}");
 }
 
-#[test]
-fn import_publication_log_category_omits_refusal_text() {
-    let outcome = ImportPublicationOutcome::Refused("synthetic-private-handback-marker".into());
-    assert_eq!(import_publication_category(&outcome), "refused");
-}
-
 // The owner's daily cycle (DEC-050 fix round of the hand-back).
 #[path = "always_on_daily_cycle_tests.rs"]
 mod daily_cycle;

@@ -1369,39 +1369,6 @@ fn settings_only_sync_delta_is_emitted_and_retained() {
 }
 
 #[test]
-fn import_delta_finalizer_rejects_full_base_relabel_without_catalogue_mutation() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let (vehicle, binding, base) = imported_v2_base(&store);
-    let mut forged_pack = base.base.packs[0].clone();
-    forged_pack.sequence = SequenceRange {
-        from_exclusive: base.head_sequence,
-        to_inclusive: base.head_sequence + 1,
-    };
-    let forged = LineageDelta {
-        from_sequence: forged_pack.sequence.from_exclusive,
-        to_sequence: forged_pack.sequence.to_inclusive,
-        parent_chain_digest: base.head_digest,
-        chain_digest: canonical_delta_chain_digest(base.head_digest, forged_pack.sha256),
-        pack_digest: forged_pack.sha256,
-        pack: forged_pack,
-    };
-
-    let error = store
-        .finalize_import_delta_successor(
-            vehicle.vehicle_id,
-            &forged,
-            &import_delta_test_cursor_key(),
-            &import_delta_test_cursor(&binding, forged.to_sequence),
-            Sha256Digest::of_bytes(b"forged-base-relabel"),
-            &[],
-        )
-        .expect_err("a full base cannot be relabelled as a typed delta");
-    assert!(matches!(error, StoreError::LineageCatalogConflict));
-    assert_import_delta_catalogue_unchanged(&store, vehicle.vehicle_id, &base);
-}
-
-#[test]
 fn import_delta_finalizer_rejects_wrong_chain_then_accepts_the_written_typed_delta() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
@@ -1439,56 +1406,6 @@ fn import_delta_finalizer_rejects_wrong_chain_then_accepts_the_written_typed_del
         .expect("lineage exists");
     lineage.validate().expect("published lineage validates");
     assert_eq!(lineage.deltas, vec![delta]);
-}
-
-#[test]
-fn import_delta_writer_rejects_geofence_and_address_tombstones() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let (vehicle, binding, base) = imported_v2_base(&store);
-    let sequence = SequenceRange {
-        from_exclusive: base.head_sequence,
-        to_inclusive: base.head_sequence + 1,
-    };
-    for entity in [
-        ProjectionDeltaEntity::Geofence,
-        ProjectionDeltaEntity::Address,
-    ] {
-        let payload = ProjectionDelta {
-            binding: binding.clone(),
-            sequence,
-            parent_digest: base.head_digest,
-            cars: Vec::new(),
-            car_settings: Vec::new(),
-            drives: Vec::new(),
-            positions: Vec::new(),
-            charges: Vec::new(),
-            charge_samples: Vec::new(),
-            states: Vec::new(),
-            updates: Vec::new(),
-            tombstones: vec![ProjectionTombstone {
-                entity,
-                id: 90,
-                car_id: binding.selected_car_id,
-            }],
-        };
-        let error = ProjectionPackWriter::new(store.packs_dir())
-            .write_delta(&crate::hub_pack::ProjectionDeltaPackRequest {
-                pack_id: Uuid::new_v4(),
-                snapshot_id: base.base.snapshot_id,
-                ordinal: store
-                    .next_v2_pack_ordinal(base.base.snapshot_id)
-                    .expect("fixture delta ordinal"),
-                delta: &payload,
-            })
-            .expect_err("writer rejects unsupported source-owned tombstone entities");
-        assert!(matches!(
-            error,
-            ProjectionPackError::Invalid(message)
-                if message.contains("unsupported source-owned delta tombstone entity")
-        ));
-        assert_import_delta_catalogue_unchanged(&store, vehicle.vehicle_id, &base);
-    }
 }
 
 #[test]

@@ -2319,12 +2319,6 @@ fn publish_collector_status(status: CollectorStatus) {
     collector_status_sender().send_replace(Some(status));
 }
 
-/// A reader of the published status (C3 R13).
-#[cfg(test)]
-fn collector_status_receiver() -> watch::Receiver<Option<CollectorStatus>> {
-    collector_status_sender().subscribe()
-}
-
 const STALL_GAP_SECONDS: u64 = 120;
 // A window can last five hours including drive grace, or 150 sequential stalls.
 const MAX_FINISHED_STALLS: usize = 160;

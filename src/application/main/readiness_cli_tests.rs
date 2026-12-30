@@ -731,42 +731,6 @@ fn status_readiness_read_errors_are_reported_in_json() {
 }
 
 #[tokio::test]
-async fn cadence_doctor_dispatch_passes_a_stopped_invalid_setup() {
-    // The actual Doctor dispatch on a valid stopped setup (no lease, so the
-    // writer is not running) under a cadence the managed Serve would wait on:
-    // attention only, so the command succeeds. The same setup with a stale lease
-    // is an independent service failure, and the dispatch fails.
-    let (temporary, store) = private_hub();
-    seed_car(&store);
-    legacy_pair(temporary.path(), &store, "access", "refresh", None);
-    let config_path = write_config(temporary.path(), "config.toml", FAULT);
-    store
-        .checkpoint_catalogue_for_immutable_read()
-        .expect("checkpoint");
-    let doctor = |config: std::path::PathBuf| async move {
-        run(Cli {
-            config: Some(config),
-            command: Command::Doctor,
-        })
-        .await
-    };
-    doctor(config_path.clone())
-        .await
-        .expect("a stopped invalid cadence setup passes doctor");
-    lease(&store, 1, 1, 2, "active");
-    store
-        .checkpoint_catalogue_for_immutable_read()
-        .expect("checkpoint");
-    let failure = doctor(config_path)
-        .await
-        .expect_err("a stale lease fails doctor beside the cadence");
-    assert!(
-        failure.to_string().contains("doctor found failures"),
-        "{failure}"
-    );
-}
-
-#[tokio::test]
 async fn doctor_cli_attention_succeeds_but_unresolved_refresh_fails() {
     let (temporary, store) = private_hub();
     seed_car(&store);

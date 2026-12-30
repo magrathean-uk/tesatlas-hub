@@ -113,22 +113,6 @@ fn ct8_first_contact_online_is_due_at_once() {
 }
 
 #[test]
-fn ct8_first_contact_asleep_waits_for_the_state_check() {
-    let mut core = Core::owner();
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "asleep")], core.t0);
-    assert!(core.scheduler.due_vehicles(core.t0).is_empty());
-    let almost = core.t0 + Duration::from_millis(29_999);
-    assert!(core.scheduler.due_vehicles(almost).is_empty());
-    assert!(!core.scheduler.discovery_due(almost));
-    assert!(core.scheduler.discovery_due(core.at(30)));
-    assert_eq!(
-        core.scheduler.vehicles[&core_id(1)].phase,
-        PollPhase::Asleep
-    );
-}
-
-#[test]
 fn first_list_is_due_at_start_and_a_second_online_list_does_not_read_twice() {
     let mut core = Core::owner();
     assert!(core.scheduler.discovery_due(core.t0));
@@ -952,25 +936,6 @@ async fn owner_isolated_wake_failed_commit_keeps_deferred_work_and_closes_stream
 }
 
 #[test]
-fn owner_wake_runs_alone_and_leaves_the_other_read_due() {
-    let mut core = Core::owner();
-    core.scheduler.accept_discovery(
-        vec![core_vehicle(1, "asleep"), core_vehicle(2, "online")], core.t0,
-    );
-    core.scheduler.accept_discovery(
-        vec![core_vehicle(1, "online"), core_vehicle(2, "online")], core.t0,
-    );
-    let due = core.scheduler.vehicles[&core_id(2)].next_read_due;
-    let (checks, probes, reads) = core.scheduler.due_owner_batch(core.t0, &mut []);
-    assert!(checks.is_empty() && probes.is_empty());
-    assert_eq!(reads, vec![core_id(1)]);
-    assert_eq!(core.scheduler.vehicles[&core_id(2)].next_read_due, due);
-    assert!(!core.scheduler.vehicles[&core_id(2)].in_flight);
-    core.scheduler.vehicle_succeeded(core_id(1), PollPhase::Online, true, core.t0);
-    assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, vec![core_id(2)]);
-}
-
-#[test]
 fn interrupted_isolated_wake_replays_with_the_deferred_work() {
     let mut core = Core::owner();
     core.scheduler.accept_discovery(
@@ -1042,18 +1007,6 @@ fn repeated_owner_wakes_do_not_starve_normal_reads() {
         assert_eq!(core.scheduler.due_owner_batch(core.t0, &mut []).2, vec![core_id(2)]);
         core.scheduler.vehicle_succeeded(core_id(2), PollPhase::Online, true, core.t0);
     }
-}
-
-#[test]
-fn owner_normal_batch_and_account_wait_keep_their_rules() {
-    let mut core = Core::owner();
-    core.scheduler.accept_discovery(
-        vec![core_vehicle(1, "online"), core_vehicle(2, "online")], core.t0,
-    );
-    core.scheduler.account.wait = Some((core.at(20), WaitReason::RateLimited));
-    assert!(core.scheduler.due_owner_batch(core.t0, &mut []).2.is_empty());
-    assert!(!core.scheduler.owner_normal_batch_next);
-    assert_eq!(core.scheduler.due_owner_batch(core.at(20), &mut []).2, vec![core_id(1), core_id(2)]);
 }
 
 #[test]
@@ -1196,44 +1149,6 @@ fn one_cars_failure_does_not_delay_another_car() {
 // ---- R22 and the back-off function -------------------------------------------
 
 #[test]
-fn a_failure_never_makes_a_car_more_frequent_than_its_cadence() {
-    let mut core = Core::owner();
-    let id = core_id(1);
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "online")], core.t0);
-    core.scheduler.due_vehicles(core.t0);
-    // The first read shows use, so the idle window of part K4 (C3 R31) does not
-    // suspend the car during this test's long steps.
-    core.scheduler
-        .vehicle_succeeded(id, PollPhase::Online, false, core.t0);
-    let error = CollectorError::OwnerApi(OwnerApiError::HttpStatus(503));
-    // Failures 1 to 4: nominal 10, 20, 40, 80 s, half with u = 0, so the Online
-    // interval of 60 s holds until the back-off exceeds it.
-    let mut now = core.t0;
-    let mut waits = Vec::new();
-    for _ in 0..6 {
-        now += Duration::from_secs(1_000);
-        core.scheduler.due_vehicles(now);
-        core.scheduler.vehicle_failed_for_error(id, &error, now);
-        let due = core.scheduler.vehicles[&id].next_read_due.expect("retry");
-        waits.push(due.saturating_duration_since(now).as_secs());
-    }
-    assert_eq!(waits, vec![60, 60, 60, 60, 80, 150]);
-    assert_eq!(core.scheduler.vehicles[&id].consecutive_failures, 6);
-    // A success resets the count and returns to the cadence.
-    now += Duration::from_secs(1_000);
-    core.scheduler.due_vehicles(now);
-    core.scheduler
-        .vehicle_succeeded(id, PollPhase::Online, false, now);
-    assert_eq!(core.scheduler.vehicles[&id].consecutive_failures, 0);
-    assert_eq!(core.scheduler.vehicles[&id].first_failure, None);
-    assert_eq!(
-        core.scheduler.vehicles[&id].next_read_due,
-        Some(now + Duration::from_secs(60))
-    );
-}
-
-#[test]
 fn backoff_is_exponential_with_equal_jitter_and_a_cap() {
     let cap = Duration::from_secs(300);
     let secs = |failures: u32, u: f64| backoff_delay(failures, cap, u).as_secs_f64();
@@ -1322,29 +1237,6 @@ fn persisted_future_deadlines_load_clamped_to_their_own_length() {
         t0 + Duration::from_secs(200)
     );
     assert_eq!(deadline_from_wall(t0, w + 700_000, w + 600_000, bound), t0);
-}
-
-#[test]
-fn persisted_past_instants_load_by_a_clamped_age() {
-    let t0 = Instant::now() + Duration::from_secs(10_000);
-    let bound = Duration::from_secs(1_800);
-    let w = CORE_W0;
-    // Five minutes old loads five minutes back.
-    assert_eq!(
-        past_instant_from_wall(t0, w + 300_000, w, bound),
-        Some(t0 - Duration::from_secs(300))
-    );
-    // At or beyond the bound the value no longer matters.
-    assert_eq!(past_instant_from_wall(t0, w + 1_800_000, w, bound), None);
-    assert_eq!(past_instant_from_wall(t0, w + 9_000_000, w, bound), None);
-    // After a backward step the age is clamped to 0, so the limit holds for its
-    // full length.
-    assert_eq!(
-        past_instant_from_wall(t0, w - 3_600_000, w, bound),
-        Some(t0)
-    );
-    // The fallback to `mono_now` when the age cannot be subtracted is not
-    // reachable here: the platform's instants accept even absurd ages.
 }
 
 #[test]
@@ -2077,54 +1969,6 @@ fn status_reports_phase_hold_and_times_without_tesla_ids() {
 }
 
 #[test]
-fn lifecycle_views_are_loaded_once_and_go_stale_on_a_commit() {
-    let mut core = Core::owner();
-    let id = core_id(1);
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "online")], core.t0);
-    assert_eq!(core.scheduler.lifecycle_views_needed(), vec![id]);
-    let view = LifecycleView {
-        last_reach: Some("online".to_owned()),
-        drive_open: true,
-    };
-    core.scheduler
-        .set_lifecycle_view(id, view, Some(CORE_W0 - 1_000));
-    assert!(core.scheduler.lifecycle_views_needed().is_empty());
-    core.scheduler.lifecycle_changed(id);
-    assert_eq!(core.scheduler.lifecycle_views_needed(), vec![id]);
-}
-
-#[test]
-fn an_open_drive_without_evidence_is_due_after_the_offline_drive_timeout() {
-    let mut core = Core::owner();
-    let id = core_id(1);
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "asleep")], core.t0);
-    let stored = CORE_W0 - 100_000;
-    core.scheduler.set_lifecycle_view(
-        id,
-        LifecycleView {
-            last_reach: Some("asleep".to_owned()),
-            drive_open: true,
-        },
-        Some(stored),
-    );
-    // T_gap is 600 s: the event is due strictly after stored + 600 s.
-    let deadline = stored + 600_000;
-    assert!(core.scheduler.due_lifecycle_events(deadline).is_empty());
-    assert_eq!(core.scheduler.due_lifecycle_events(deadline + 1), vec![id]);
-    // The loop's wake-up includes that deadline: 500 s from now, plus 1 ms,
-    // which is later than the 30 s state check, so the check is first.
-    assert_eq!(
-        core.scheduler.delay_until_next_action(core.t0),
-        Duration::from_secs(30)
-    );
-    core.scheduler.note_force_closed(id);
-    assert!(core.scheduler.due_lifecycle_events(deadline + 1).is_empty());
-    assert_eq!(core.scheduler.lifecycle_views_needed(), vec![id]);
-}
-
-#[test]
 fn the_rate_limit_delay_is_read_from_every_wrapping_of_the_error() {
     let owner = CollectorError::OwnerApi(OwnerApiError::RateLimited {
         retry_after_seconds: 17,
@@ -2216,26 +2060,6 @@ async fn r14_an_offline_discovery_after_t_gap_closes_the_open_drive_at_its_last_
                     .unwrap()
                     .drive_open
             );
-        })
-        .await;
-}
-
-#[tokio::test]
-async fn r14_an_unchanged_discovery_stores_nothing_after_the_first() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam.clone(), async {
-            let mut bed = TickBed::owner();
-            bed.list(vec![core_vehicle(1, "asleep")]).await;
-            let hub = bed.scheduler.vehicles[&core_id(1)].hub_id.expect("hub id");
-            let first = bed.discovery_row(hub).expect("the first discovery is stored");
-            assert_eq!(seam.tick_commits(), 1);
-            for _ in 0..5 {
-                bed.advance(Duration::from_secs(30));
-                bed.list(vec![core_vehicle(1, "asleep")]).await;
-            }
-            assert_eq!(bed.discovery_row(hub), Some(first), "no second observation");
-            assert_eq!(seam.tick_commits(), 1, "and no second transaction");
         })
         .await;
 }

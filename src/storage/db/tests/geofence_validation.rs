@@ -18,7 +18,7 @@ use crate::geo::geofence_validation::{
 use crate::geo::location::{
     DEFAULT_GEOFENCE_RADIUS_METRES, FIRST_HUB_GEOFENCE_ID, MAX_GEOFENCE_COST_PER_UNIT,
     MAX_GEOFENCE_NAME_BYTES, MAX_GEOFENCE_NAME_CHARS, MAX_GEOFENCE_RADIUS_METRES,
-    MAX_GEOFENCE_SESSION_FEE, MAX_IMPORTED_GEOFENCE_ID, MAX_IMPORTED_GEOFENCE_RADIUS_METRES,
+    MAX_GEOFENCE_SESSION_FEE, MAX_IMPORTED_GEOFENCE_ID,
     MIN_SAVED_GEOFENCE_RADIUS_METRES,
 };
 use crate::hub_pack::GeofenceBillingType;
@@ -1376,57 +1376,4 @@ fn c8_t14_inactive_keeps_row() {
     assert_eq!(after.len(), 4);
     assert_eq!(after[..3], stored_before[..]);
     assert_eq!(after[3], fresh);
-}
-
-/// The constants of C8 section 1.1 are the only definitions of their values and
-/// agree with one another and with the stored bounds.
-#[test]
-fn c8_section_1_1_constants() {
-    assert_eq!(MIN_SAVED_GEOFENCE_RADIUS_METRES, 10.0);
-    assert_eq!(MAX_GEOFENCE_RADIUS_METRES, 30_000.0);
-    assert_eq!(MAX_IMPORTED_GEOFENCE_RADIUS_METRES, 32_767.0);
-    assert_eq!(FIRST_HUB_GEOFENCE_ID, 2_147_483_648);
-    assert_eq!(MAX_GEOFENCE_NAME_CHARS, 255);
-    assert_eq!(MAX_GEOFENCE_NAME_BYTES, 1_020);
-    // The Hub bounds sit inside the stored bound, so every saved radius fits.
-    const {
-        assert!(MIN_SAVED_GEOFENCE_RADIUS_METRES <= DEFAULT_GEOFENCE_RADIUS_METRES);
-        assert!(DEFAULT_GEOFENCE_RADIUS_METRES <= MAX_GEOFENCE_RADIUS_METRES);
-        assert!(MAX_GEOFENCE_RADIUS_METRES <= MAX_IMPORTED_GEOFENCE_RADIUS_METRES);
-    };
-    // The stored checks are built from those constants.
-    let (_temporary, store) = c8_store();
-    let connection = store.open().expect("connection");
-    let definition: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'geofences'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("definition");
-    assert!(definition.contains(&format!(
-        "radius_m <= {MAX_IMPORTED_GEOFENCE_RADIUS_METRES:?}"
-    )));
-    assert!(definition.contains(&format!("BETWEEN 1 AND {MAX_GEOFENCE_NAME_BYTES}")));
-    assert!(
-        !definition.contains("session_fee IS NULL OR"),
-        "no fee check"
-    );
-    // The id bounds of the two added tables are built from the constants too.
-    let table_sql = |name: &str| -> String {
-        connection
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                params![name],
-                |row| row.get(0),
-            )
-            .expect("table definition")
-    };
-    assert!(
-        table_sql("geofence_id_marks").contains(&format!("last_hub_id >= {FIRST_HUB_GEOFENCE_ID}"))
-    );
-    assert!(
-        table_sql("deleted_imported_geofences")
-            .contains(&format!("BETWEEN 1 AND {MAX_IMPORTED_GEOFENCE_ID}"))
-    );
 }

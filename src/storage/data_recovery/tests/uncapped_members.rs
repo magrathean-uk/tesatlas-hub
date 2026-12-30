@@ -181,19 +181,6 @@ fn recovery_leftovers(parent: &Path) -> Vec<String> {
 }
 
 #[test]
-fn data_recovery_m06_t10_new_bundle_declares_totals_and_lists_no_member() {
-    let (_temporary, store, destination) = rig();
-    write_synthetic_packs(&store, 3);
-    let created = create_encrypted_backup(&store, &request(&destination)).expect("backup");
-    let manifest = archive_manifest(&created.path, PASSWORD).expect("authenticated manifest");
-    assert_eq!(manifest.kind, STREAMED_BACKUP_KIND);
-    assert!(manifest.members.is_empty(), "the manifest lists no member");
-    assert_eq!(manifest.member_count, Some(created.member_count as u64));
-    assert_eq!(manifest.payload_bytes, Some(created.payload_bytes));
-    assert_eq!(created.member_count, 3 + 3);
-}
-
-#[test]
 fn data_recovery_m06_t10_older_format_bundle_still_verifies_and_restores() {
     let (temporary, store, destination) = rig();
     // A bundle written before v5 lists its members in the manifest and

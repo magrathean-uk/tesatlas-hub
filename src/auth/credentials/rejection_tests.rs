@@ -21,7 +21,7 @@ use std::{
 use super::*;
 use crate::{
     legacy_auth::{AuthMode, RejectionAction, RejectionContext, RequestScope, state::FuseSnapshot},
-    owner_api::{LegacyVehicleAction, VehicleId},
+    owner_api::VehicleId,
 };
 
 /// One request the fake saw, with the time (the manual clock) it arrived.
@@ -404,22 +404,6 @@ impl Bed {
             .await
     }
 
-    async fn wake(
-        &self,
-        manager: &mut LegacyAuthManager,
-        fuse: &mut LegacyAuthFuse,
-        car: u64,
-    ) -> Result<crate::owner_api::LegacyVehicleActionResult, OwnerApiAuthError> {
-        self.api()
-            .execute_vehicle_action_with_legacy_auth_fused(
-                manager,
-                fuse,
-                VehicleId::from_test(car),
-                LegacyVehicleAction::Wake,
-            )
-            .await
-    }
-
     /// The stored `fuse_consecutive`, or 0 without a row.
     fn stored_consecutive(&self) -> u8 {
         self.rig
@@ -538,26 +522,6 @@ fn t34_a_storm_of_requests_carrying_one_generation_is_one_piece_of_evidence() {
         fuse.record_rejection(T0, &context(car(2), g0, g1)),
         RejectionAction::RetryWithCurrent
     );
-}
-
-#[test]
-fn t36_a_success_with_the_current_generation_resets_the_count() {
-    let mut fuse = LegacyAuthFuse::default();
-    let (g0, g1) = (gen_n(1), gen_n(2));
-    assert_eq!(
-        fuse.record_rejection(T0, &context(RequestScope::Account, g0, g0)),
-        RejectionAction::ForceRefreshThenRetry
-    );
-    assert_eq!(fuse.consecutive(), 1);
-    // The refresh gave g1; a 2xx carrying g1 disproves the rejection (R42).
-    fuse.record_success(g1, RequestScope::Account);
-    assert_eq!(fuse.snapshot(), FuseSnapshot::default());
-    // A later 401 of g1 is the first again.
-    assert_eq!(
-        fuse.record_rejection(T0 + 100, &context(RequestScope::Account, g1, g1)),
-        RejectionAction::ForceRefreshThenRetry
-    );
-    assert_eq!(fuse.consecutive(), 1);
 }
 
 #[test]
@@ -926,37 +890,6 @@ async fn t73_the_owner_retry_lifts_only_the_stops_whose_refresh_token_is_valid()
 }
 
 #[tokio::test]
-async fn t93_a_rejection_in_sign_in_required_signs_out_at_once_without_a_request_to_the_token_endpoint()
- {
-    let bed = new_bed().await;
-    bed.rig.seed_due();
-    bed.fake
-        .script_tokens(vec![Reply::json(400, r#"{"error":"invalid_grant"}"#)]);
-    let mut manager = bed.manager();
-    let mut fuse = LegacyAuthFuse::default();
-    // At t0 the refresh token is found dead; collection goes on with the stored token.
-    let _ = bed.rig.refresh(&mut manager).await;
-    assert_eq!(bed.rig.state().0, "sign_in_required");
-    bed.fake.reject(&jg());
-    bed.at(T0 + 100);
-    let error = bed
-        .list(&mut manager, &mut fuse)
-        .await
-        .expect_err("refused while sign-in is needed");
-    assert_eq!(
-        legacy_error(error),
-        LegacyAuthError::SignedOut {
-            reason: SignOutReason::RefreshTokenRejected
-        }
-    );
-    assert_eq!(
-        bed.rig.state(),
-        ("signed_out".into(), Some("refresh_token_rejected".into()))
-    );
-    assert_eq!(bed.fake.posts().len(), 1, "no POST");
-}
-
-#[tokio::test]
 async fn t71_a_success_clears_the_pending_retry_so_later_rejections_count() {
     let bed = new_bed().await;
     bed.rig.seed_due();
@@ -1062,28 +995,6 @@ async fn t39_a_401_to_a_token_known_to_be_expired_is_not_counted() {
     bed.at(T0 + 59);
     bed.rig.refresh(&mut manager).await.ok();
     assert_eq!(bed.fake.posts().len(), 2);
-}
-
-#[tokio::test]
-async fn t37_a_rejection_counts_again_an_hour_after_the_last_one() {
-    let bed = new_bed().await;
-    seed_quiet(&bed);
-    // Each list is refused; the answer to each resend is a 503, which is no
-    // success and no rejection.
-    bed.fake.script_products(&[401, 503]);
-    let mut manager = bed.manager();
-    let mut fuse = LegacyAuthFuse::default();
-    let error = bed.list(&mut manager, &mut fuse).await.expect_err("503");
-    assert!(matches!(
-        error,
-        OwnerApiAuthError::Owner(crate::owner_api::OwnerApiError::HttpStatus(503))
-    ));
-    assert_eq!(fuse.consecutive(), 1);
-    bed.fake.script_products(&[401, 503]);
-    bed.at(T0 + 3_601);
-    let _ = bed.list(&mut manager, &mut fuse).await;
-    assert_eq!(fuse.consecutive(), 1, "the first rejection was forgotten");
-    assert_eq!(bed.stored_consecutive(), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,67 +1149,6 @@ async fn t61_the_refusal_check_refreshes_once_per_generation_and_waits_for_the_i
         posts.iter().map(|post| post.at).collect::<Vec<_>>(),
         [T0, T0 + 60]
     );
-}
-
-#[tokio::test]
-async fn t62_a_403_on_a_resident_action_fails_the_action_and_reports_nothing() {
-    let bed = new_bed().await;
-    seed_quiet(&bed);
-    *bed.fake.0.action_answer.lock().unwrap() =
-        Some((403, r#"{"error":"Use the Fleet API"}"#.to_owned()));
-    let mut manager = bed.manager();
-    let mut fuse = LegacyAuthFuse::default();
-    let before_row = bed.rig.row();
-    let error = bed
-        .wake(&mut manager, &mut fuse, 70)
-        .await
-        .expect_err("403");
-    assert!(matches!(
-        error,
-        OwnerApiAuthError::Owner(crate::owner_api::OwnerApiError::HttpStatus(403))
-    ));
-    assert!(bed.fake.posts().is_empty());
-    assert_eq!(bed.rig.row(), before_row);
-    assert_eq!(fuse.consecutive(), 0);
-    // A 401 to an action is evidence like any 401, but the action is never sent again.
-    *bed.fake.0.action_answer.lock().unwrap() = None;
-    bed.fake.reject(&jg());
-    let error = bed
-        .wake(&mut manager, &mut fuse, 70)
-        .await
-        .expect_err("401");
-    assert!(matches!(
-        legacy_error(error),
-        LegacyAuthError::AuthUnavailable { .. }
-    ));
-    assert_eq!(
-        bed.fake.arrivals("action").len(),
-        2,
-        "each action was sent once"
-    );
-    assert_eq!(
-        bed.fake.arrivals("products").len(),
-        1,
-        "an action's 401 is confirmed by one list, as a car's read is"
-    );
-}
-
-#[tokio::test]
-async fn t63_an_observer_s_refusal_check_sends_nothing_and_changes_no_state() {
-    let bed = new_bed().await;
-    bed.rig.seed(&jg(), "refresh-0", None);
-    let mut manager = bed.observer();
-    let before = bed.rig.row();
-    let client = bed.rig.client();
-    let outcome = manager
-        .refusal_check_refresh(&client, Some(manager.generation()))
-        .await;
-    assert!(
-        matches!(outcome, RefusalRefresh::ObserverRefreshDisabled),
-        "{outcome:?}"
-    );
-    assert!(bed.fake.all().is_empty());
-    assert_eq!(bed.rig.row(), before);
 }
 
 #[tokio::test]

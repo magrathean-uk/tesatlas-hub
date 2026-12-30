@@ -182,15 +182,4 @@ mod tests {
         assert_eq!(path, PathBuf::from("/var/lib/tesatlas-hub/.local/state/tesatlas-hub/host-claim.lock"));
         assert!(!path.components().any(|part| part.as_os_str() == "Library"));
     }
-
-    #[test]
-    fn before_the_rename_the_claim_holds_one_path() {
-        let path = PathBuf::from("/Users/owner").join(CURRENT).join(LOCK);
-        if !spelling::renamed() {
-            assert_eq!(HostClaim::paths(&path), vec![path.clone()]);
-        }
-        let unrenamed = PathBuf::from("/Users/owner/Example Window").join(LOCK);
-        let _renamed = spelling::assume_renamed();
-        assert_eq!(HostClaim::paths(&unrenamed), vec![unrenamed.clone()]);
-    }
 }

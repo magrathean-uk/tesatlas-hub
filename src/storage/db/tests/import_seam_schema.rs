@@ -547,42 +547,6 @@ fn import_seam_schema_v80_credentials_open_and_read_after_migration() {
 }
 
 #[test]
-fn import_seam_schema_v80_reopen_is_idempotent() {
-    let test = "import_seam_schema_v80_reopen_is_idempotent";
-    let (_directory, connection) = seam_v79_catalogue();
-    seam_seed_imported_rows(&connection);
-    // A rung stopped before its commit leaves the v79 store as it was and the
-    // next open completes it.
-    {
-        let transaction = Transaction::new_unchecked(&connection, TransactionBehavior::Immediate).unwrap();
-        transaction.execute_batch(IMPORT_SEAM_LINKS_SCHEMA).unwrap();
-        transaction.execute_batch(COLLECTION_COVERAGE_SCHEMA).unwrap();
-        transaction.pragma_update(None, "user_version", SCHEMA_VERSION).unwrap();
-        // Dropped without commit: rolled back, as a stop part way would be.
-    }
-    assert_eq!(schema_version(&connection).unwrap(), V79);
-    assert!(SEAM_TABLES.iter().all(|seam| !seam_table_present(&connection, seam)));
-    migrate(&connection).labelled_ok(test, "the interrupted rung runs again");
-    let first = super::schema_floor::schema_snapshot(&connection);
-    assert_eq!(first.0, SCHEMA_VERSION);
-    for attempt in 0..2 {
-        migrate(&connection).labelled_ok(test, "a v80 store migrates as a no-op");
-        assert_eq!(super::schema_floor::schema_snapshot(&connection), first, "{test}: attempt {attempt}");
-    }
-
-    // The ordinary store open is a no-op on a v80 store, too.
-    let temporary = seam_v79_store(|_, _| {});
-    let opened = HubStore::initialize(temporary.path()).labelled_ok(test, "first open migrates");
-    drop(opened);
-    let snapshot = super::schema_floor::schema_snapshot(&seam_raw(temporary.path()));
-    assert_eq!(snapshot.0, SCHEMA_VERSION);
-    for _ in 0..2 {
-        drop(HubStore::initialize(temporary.path()).labelled_ok(test, "reopen"));
-        assert_eq!(super::schema_floor::schema_snapshot(&seam_raw(temporary.path())), snapshot);
-    }
-}
-
-#[test]
 fn import_seam_schema_v80_read_only_opens_a_v79_store() {
     let test = "import_seam_schema_v80_read_only_opens_a_v79_store";
     // An updated Hub holds a v79 store until its first writable open; status

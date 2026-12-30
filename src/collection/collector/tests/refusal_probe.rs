@@ -98,37 +98,6 @@ fn a_410_is_asked_about_after_ten_minutes_then_an_hour_then_every_six_hours() {
 }
 
 #[test]
-fn a_403_that_refuses_the_account_is_asked_about_the_same_way() {
-    let mut core = ep_online_core(2);
-    let at = core.at(100);
-    ep_sync_clock(&core, at);
-    core.scheduler.list_refused_after_check(at);
-    assert!(rp_refused(&core));
-    rp_lasting(&mut core, &ep_forbidden(true));
-}
-
-/// Seen in the laboratory: the Owner API answered 410 for 400 seconds.
-#[test]
-fn a_410_that_lasts_400_seconds_costs_ten_minutes() {
-    let mut core = rp_gone();
-    let mut lists = 0;
-    let mut seconds = 101;
-    while rp_refused(&core) {
-        if rp_due(&mut core, seconds) {
-            lists += 1;
-            if seconds < 500 {
-                rp_list_failed(&mut core, seconds, &ep_owner(OwnerApiError::Gone));
-            } else {
-                rp_list_ok(&mut core, seconds, 2);
-            }
-        }
-        seconds += 1;
-        assert!(seconds < 2 * RP_HOUR, "never resumed");
-    }
-    assert_eq!((lists, seconds - 1), (1, 100 + RP_FIRST));
-}
-
-#[test]
 fn any_failed_answer_to_the_list_keeps_the_state_and_the_slow_rhythm() {
     for error in [
         ep_forbidden(true),

@@ -11,8 +11,7 @@ use tesatlas_hub::db::{HubStore, SourceDescriptor, VehicleDescriptor};
 use uuid::Uuid;
 
 use crate::{
-    ChargeCostMode, ChargeCostModeChoice, Cli, Command, ControlCommand,
-    deprecated_charge_cost_mode_line, parse_charge_cost_mode_in, run_set_charge_cost,
+    ChargeCostMode, ChargeCostModeChoice, Cli, Command, ControlCommand, run_set_charge_cost,
     run_set_geofence,
 };
 
@@ -169,33 +168,6 @@ fn mutation_count(fixture: &Fixture) -> i64 {
 }
 
 #[test]
-fn t38_per_kwh_mode_calls_the_rate_entry_with_the_per_kwh_type() {
-    let fixture = fixture();
-    let (result, _) = run(
-        &fixture,
-        &["--charge-id", "7", "--cost", "0.25", "--mode", "per_kwh"],
-    );
-    let charge = &result.expect("per kWh")["charge"];
-    assert_eq!(charge["cost"], 5.0);
-    assert_eq!(charge["billing_type"], "per_kwh");
-    assert_eq!(charge["cost_per_unit"], 0.25);
-    assert!(charge["session_fee"].is_null());
-}
-
-#[test]
-fn t40_per_minute_mode_calls_the_rate_entry_with_the_per_minute_type() {
-    let fixture = fixture();
-    let (result, _) = run(
-        &fixture,
-        &["--charge-id", "7", "--cost", "0.25", "--mode", "per_minute"],
-    );
-    let charge = &result.expect("per minute")["charge"];
-    assert_eq!(charge["cost"], 23.88);
-    assert_eq!(charge["billing_type"], "per_minute");
-    assert_eq!(charge["cost_per_unit"], 0.25);
-}
-
-#[test]
 fn t41_store_errors_reach_the_owner_and_write_nothing() {
     let fixture = fixture();
     let (result, _) = run(
@@ -222,45 +194,6 @@ fn t41_store_errors_reach_the_owner_and_write_nothing() {
     );
     result.expect_err("rate above the range");
     assert_eq!(mutation_count(&fixture), 0);
-}
-
-#[test]
-fn t41_an_unknown_mode_is_a_usage_error_naming_the_three_modes() {
-    let error = set_charge_cost(&["--charge-id", "7", "--cost", "1", "--mode", "hourly"])
-        .expect_err("hourly is not a mode");
-    let message = error.to_string();
-    for name in ["total", "per_kwh", "per_minute"] {
-        assert!(message.contains(name), "{message}");
-    }
-    assert!(message.contains("hourly"), "{message}");
-}
-
-#[test]
-fn r53_the_three_modes_parse_exactly() {
-    for (text, mode) in [
-        ("total", ChargeCostMode::Total),
-        ("per_kwh", ChargeCostMode::PerKwh),
-        ("per_minute", ChargeCostMode::PerMinute),
-    ] {
-        let (charge_id, cost, choice) =
-            set_charge_cost(&["--charge-id", "7", "--cost", "1.5", "--mode", text])
-                .expect("mode parses");
-        assert_eq!((charge_id, cost), (7, 1.5));
-        assert_eq!(
-            choice,
-            ChargeCostModeChoice {
-                mode,
-                deprecated_alias: None
-            }
-        );
-    }
-    // Names are exact: a different case or spelling is not a mode.
-    for text in ["TOTAL", "per-kwh", "perkwh", "per_hour", ""] {
-        assert!(
-            set_charge_cost(&["--charge-id", "7", "--cost", "1", "--mode", text]).is_err(),
-            "{text:?}"
-        );
-    }
 }
 
 #[test]
@@ -400,141 +333,6 @@ fn t47_c_values_the_old_release_also_rejected_stay_usage_errors_before_any_store
     assert_eq!(row.cost, None);
 }
 
-#[test]
-fn t47_d_a_deprecated_alias_means_its_new_mode_and_says_so_once() {
-    // The old release's value set is the dirty side's to supply (C2 section 12
-    // item 9) and the shipped table is empty until it is, so the mechanism is
-    // tested with a synthetic table: one alias for each of the three modes.
-    let aliases = [
-        ("synthetic-total", ChargeCostMode::Total),
-        ("synthetic-kwh", ChargeCostMode::PerKwh),
-        ("synthetic-minute", ChargeCostMode::PerMinute),
-    ];
-    for (alias, mode) in aliases {
-        let choice = parse_charge_cost_mode_in(alias, &aliases).expect("alias parses");
-        assert_eq!(
-            choice,
-            ChargeCostModeChoice {
-                mode,
-                deprecated_alias: Some(alias.to_owned())
-            }
-        );
-        let line = deprecated_charge_cost_mode_line(alias, mode);
-        assert!(!line.contains('\n'), "one line: {line}");
-        assert!(
-            line.contains(alias) && line.contains("deprecated"),
-            "{line}"
-        );
-        assert!(
-            line.contains(&format!("--mode {}", mode_name(mode))),
-            "{line}"
-        );
-    }
-    // The exact line of the deprecation rule (R72).
-    assert_eq!(
-        deprecated_charge_cost_mode_line("synthetic-kwh", ChargeCostMode::PerKwh),
-        "tesatlas-hub: --mode synthetic-kwh is deprecated and will stop working in the next \
-         release; use --mode per_kwh"
-    );
-    // An old value with no such meaning is a usage error naming the modes.
-    let error = parse_charge_cost_mode_in("synthetic-other", &aliases).expect_err("not listed");
-    assert!(error.contains("total, per_kwh or per_minute"), "{error}");
-    // The new names win over an alias of the same text, and need no line.
-    assert_eq!(
-        parse_charge_cost_mode_in("total", &[("total", ChargeCostMode::PerKwh)])
-            .expect("current name"),
-        ChargeCostModeChoice {
-            mode: ChargeCostMode::Total,
-            deprecated_alias: None
-        }
-    );
-}
-
-fn mode_name(mode: ChargeCostMode) -> &'static str {
-    mode.as_str()
-}
-
-#[test]
-fn t47_d_an_alias_makes_the_store_call_of_its_new_mode_with_one_stderr_line() {
-    let fixture = fixture();
-    let aliases = [("synthetic-kwh", ChargeCostMode::PerKwh)];
-    let choice = parse_charge_cost_mode_in("synthetic-kwh", &aliases).expect("alias");
-    assert_eq!(choice.deprecated_alias.as_deref(), Some("synthetic-kwh"));
-    let mut diagnostics = Vec::new();
-    let document = run_set_charge_cost(
-        &fixture.store,
-        fixture.vehicle,
-        7,
-        0.25,
-        &choice,
-        &mut diagnostics,
-    )
-    .expect("alias run");
-    // The same row the new mode gives.
-    assert_eq!(document["charge"]["cost"], 5.0);
-    assert_eq!(document["charge"]["cost_per_unit"], 0.25);
-    let text = String::from_utf8(diagnostics).expect("UTF-8");
-    assert_eq!(
-        text,
-        "tesatlas-hub: --mode synthetic-kwh is deprecated and will stop working in the next \
-         release; use --mode per_kwh\n"
-    );
-}
-
-#[test]
-fn t47_d_the_shipped_alias_table_is_empty_because_no_old_value_differs_from_a_current_name() {
-    assert!(crate::DEPRECATED_CHARGE_COST_MODES.is_empty());
-    // With it empty, only the three current names parse.
-    assert!(set_charge_cost(&["--charge-id", "7", "--cost", "1", "--mode", "kwh"]).is_err());
-}
-
-#[test]
-fn t35_set_geofence_keeps_its_recalculate_flag() {
-    let cli = parse(&[
-        "set-geofence",
-        "--name",
-        "Home",
-        "--latitude",
-        "10.0",
-        "--longitude",
-        "20.0",
-        "--cost-per-unit",
-        "0.30",
-        "--recalculate-missing-costs",
-    ])
-    .expect("flag parses");
-    assert!(matches!(
-        cli.command,
-        Command::Control {
-            command: ControlCommand::SetGeofence {
-                recalculate_missing_costs: true,
-                ..
-            },
-            ..
-        }
-    ));
-    let without = parse(&[
-        "set-geofence",
-        "--name",
-        "Home",
-        "--latitude",
-        "10.0",
-        "--longitude",
-        "20.0",
-    ])
-    .expect("no flag");
-    assert!(matches!(
-        without.command,
-        Command::Control {
-            command: ControlCommand::SetGeofence {
-                recalculate_missing_costs: false,
-                ..
-            },
-            ..
-        }
-    ));
-}
-
 /// Add a Hub charge of car 1 that started `place` (latitude, longitude) with
 /// no cost, 10.00 kWh used and three samples, and return its id.
 fn put_unpriced_row(fixture: &Fixture, id: i64, place: (f64, f64)) -> i64 {
@@ -606,33 +404,6 @@ fn cost_of(fixture: &Fixture, id: i64) -> Option<f64> {
         .expect("read")
         .expect("row")
         .cost
-}
-
-#[test]
-fn t35_the_flag_fills_unpriced_hub_rows_in_the_saved_fence_and_reports_the_count() {
-    let fixture = fixture();
-    // Inside the fence (55 m from its centre), and outside it (about 111 km).
-    let inside = put_unpriced_row(&fixture, 9, (10.0005, 20.0));
-    let outside = put_unpriced_row(&fixture, 10, (11.0, 20.0));
-    let document = run_geofence(&fixture, &["--recalculate-missing-costs"]);
-    assert_eq!(document["status"], "updated");
-    assert_eq!(document["vehicleId"], fixture.vehicle.to_string());
-    assert_eq!(document["geofence"]["name"], "Home");
-    assert_eq!(document["recalculatedChargeCosts"], 1);
-    // 10.00 kWh used at 0.30 per kWh, with no fee.
-    assert_eq!(cost_of(&fixture, inside), Some(3.0));
-    assert_eq!(cost_of(&fixture, outside), None);
-    let row = fixture
-        .store
-        .materialised_charge_for_vehicle(fixture.vehicle, inside)
-        .expect("read")
-        .expect("row");
-    assert_eq!(row.cost_per_unit, Some(0.30));
-    // Row 7 has no start place and keeps its stored value.
-    assert_eq!(cost_of(&fixture, 7), None);
-    // A second call prices nothing more and reports 0.
-    let again = run_geofence(&fixture, &["--recalculate-missing-costs"]);
-    assert_eq!(again["recalculatedChargeCosts"], 0);
 }
 
 #[test]

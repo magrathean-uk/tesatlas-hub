@@ -2580,19 +2580,6 @@ impl VehicleScheduler {
         }
     }
 
-    /// The cars whose lifecycle view is missing or stale and must be read
-    /// before the next use (C3 R14, R40). The loops use `lifecycle_views_for_no_data`.
-    #[cfg(test)]
-    fn lifecycle_views_needed(&self) -> Vec<VehicleId> {
-        self.vehicles
-            .iter()
-            .filter(|(_, vehicle)| {
-                !vehicle.is_inactive() && (vehicle.lifecycle.is_none() || vehicle.lifecycle_stale)
-            })
-            .map(|(id, _)| *id)
-            .collect()
-    }
-
     /// Store a freshly read lifecycle view and the car's latest stored
     /// observation time (C3 R14, R40).
     fn set_lifecycle_view(

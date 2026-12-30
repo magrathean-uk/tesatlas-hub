@@ -73,11 +73,6 @@ impl VerifiedLineageDigests {
     }
 
     #[cfg(test)]
-    fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    #[cfg(test)]
     fn len(&self) -> usize {
         self.recency.len()
     }

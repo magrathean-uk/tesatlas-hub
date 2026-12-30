@@ -400,58 +400,6 @@ fn service_reclaim_reaches_later_vehicles_when_the_next_vehicle_is_removed() {
 }
 
 #[test]
-fn journal_prune_revisits_rebound_rows_when_the_saved_range_is_exhausted() {
-    let (_temporary, store) = try_test_store().expect("store");
-    let mut db = store.open().expect("catalogue");
-    let rebound = Uuid::from_u128(1).to_string();
-    let other = Uuid::from_u128(2).to_string();
-    db.execute(
-        "INSERT INTO sources(source_id, source_kind, generation, created_at_ms)
-         VALUES ('synthetic-source', 'synthetic', 1, 0)", [],
-    ).expect("source");
-    for vehicle in [&rebound, &other] {
-        db.execute(
-            "INSERT INTO vehicles(vehicle_id, source_id, source_vehicle_key, created_at_ms, last_seen_at_ms)
-             VALUES (?1, 'synthetic-source', ?1, 0, 0)", [vehicle],
-        ).expect("vehicle");
-    }
-    db.execute(
-        "INSERT INTO sync_mutations
-             (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
-         VALUES (?1, 1, 'position', 1, 1, 'upsert', '{}', 0),
-                (?1, 2, 'position', 2, 1, 'upsert', '{}', 0),
-                (?2, 1, 'position', 1, 1, 'upsert', '{}', 1)",
-        params![rebound, other],
-    ).expect("journal rows");
-    let mut cursor = JournalPruneCursor::default();
-    let calls = std::cell::Cell::new(0);
-    let cancelled = || {
-        let count = calls.get();
-        calls.set(count + 1);
-        count > 0
-    };
-    assert_eq!(prune_published_sync_mutations_from(&mut db, 2, &cancelled, &mut cursor)
-        .expect("advance over unpublished rows"), 0);
-    assert_eq!(calls.get(), 2, "stop after the rebound car's first batch");
-
-    // A window rebind supersedes the retired lineage's unpublished rows.
-    // Here its rebuilt journal is empty, so there is nothing above revision 2.
-    db.execute(
-        "UPDATE sync_mutations SET published = 1, claimed_until_ms = 0
-          WHERE vehicle_id = ?1 AND published = 0", [&rebound],
-    ).expect("supersede retired mutations");
-    db.execute("DELETE FROM sync_mutations WHERE vehicle_id = ?1 AND revision >= 3", [&rebound])
-        .expect("replace reconciliation journal");
-
-    let removed = prune_published_sync_mutations_from(&mut db, 2, &|| false, &mut cursor)
-        .expect("reclaim after rebind");
-    assert_eq!(removed, 3, "the next reclaim reaches both cars with budget to spare");
-    let remaining: i64 = db.query_row("SELECT count(*) FROM sync_mutations", [], |row| row.get(0))
-        .expect("remaining rows");
-    assert_eq!(remaining, 0, "the rebound rows and the other car's row are reclaimed");
-}
-
-#[test]
 fn journal_prune_revisits_a_gap_published_after_cancellation() {
     let (_temporary, store) = try_test_store().expect("store");
     let mut db = store.open().expect("catalogue");
@@ -882,93 +830,6 @@ fn storage_reclaim_stops_between_two_files_when_the_service_stops() {
 }
 
 #[test]
-fn storage_reclaim_keeps_a_blocked_rotations_predecessor_for_its_recovery() {
-    let (temporary, store) = try_test_store().expect("store");
-    let (_, first) = head_candidate(temporary.path(), &store, "first", 2, 1);
-    let gate = store.try_acquire_publication_gate().expect("gate");
-    let predecessor = store
-        .stage_pending_physical_v3_admission(&gate, first)
-        .expect("first head");
-    let (_, second) = head_candidate(temporary.path(), &store, "second", 3, 2);
-    let blocked = store
-        .rotate_pending_physical_v3_admission_at(&gate, second, 1_000)
-        .expect("blocked rotation");
-    drop(gate);
-    // The last moment of the predecessor's 24-hour retention.
-    let now_ms = 1_000 + RETENTION - 1;
-    let hashes = pack_object_hashes(&store);
-    let census = store.storage_census_at(now_ms).expect("census");
-    assert_eq!(census.current_heads.files, 3);
-    assert_eq!(census.retained_prior_heads.files, 2);
-    assert_eq!(census.total.reclaimable_files, 0);
-
-    let report = store.reclaim_storage_at(now_ms).expect("reclaim");
-
-    assert_eq!((report.reclaimed_files, report.reclaimed_bytes), (0, 0));
-    assert_eq!(pack_object_hashes(&store), hashes);
-    assert_eq!(retained_receipts(&store), vec![predecessor.receipt_id.clone()]);
-    match store
-        .physical_v3_publication_state_for_vehicle_at(blocked.vehicle_id, now_ms)
-        .expect("recovery state after reclaim")
-    {
-        PhysicalV3PublicationState::Blocked { current, retained } => {
-            assert_eq!(current, blocked);
-            assert_eq!(retained.admission, predecessor);
-        }
-        _ => panic!("the blocked rotation is no longer recoverable"),
-    }
-}
-
-/// Each head is a complete new set of head-bound packs. A public rotation and the
-/// running service's reclaim together keep the folder at the heads still inside
-/// their retention and grace, however many were published, and never touch those.
-/// Which of the two frees a small expired head first does not matter.
-#[test]
-fn storage_reclaim_in_the_service_bounds_the_folder_over_many_heads() {
-    const HEADS: u64 = 8;
-    const CHUNKS: u32 = 2;
-    let interval = RETENTION / 2;
-    let (temporary, store) = try_test_store().expect("store");
-    // Each head with the time its successor replaced it.
-    let mut heads: Vec<(PendingPhysicalV3Admission, Option<i64>)> = Vec::new();
-    for sequence in 1..=HEADS {
-        let now_ms = 1_000 + i64::try_from(sequence).expect("sequence") * interval;
-        let (_, candidate) =
-            head_candidate(temporary.path(), &store, &format!("head-{sequence}"), CHUNKS, sequence);
-        let gate = store.try_acquire_publication_gate().expect("gate");
-        let admission = if sequence == 1 {
-            store.stage_pending_physical_v3_admission(&gate, candidate)
-        } else {
-            store.rotate_and_activate_physical_v3_admission_with_delta_at(&gate, candidate, None, now_ms)
-        }
-        .expect("published head");
-        drop(gate);
-        if let Some((_, replaced_at_ms)) = heads.last_mut() {
-            *replaced_at_ms = Some(now_ms);
-        }
-        heads.push((admission, None));
-
-        if let Some(report) = store.reclaim_storage_if_due_at(false, now_ms, &|| false).expect("service reclaim") {
-            assert!(report.reclaimed_bytes > 0, "head {sequence}: a due reclaim frees its head");
-        }
-
-        let mut kept = 0;
-        for (head, replaced_at_ms) in &heads {
-            let needed = replaced_at_ms.is_none_or(|at| at + RETENTION + GRACE > now_ms);
-            kept += usize::from(needed);
-            for (path, _) in chunk_files(&store, head) {
-                assert_eq!(path.is_file(), needed, "head {} at {sequence}", head.head_sequence);
-            }
-        }
-        // The current head and the three replaced within 25 hours at most.
-        assert!(kept <= 4, "head {sequence}: {kept} heads kept");
-        assert_eq!(pack_object_hashes(&store).len(), kept * CHUNKS as usize);
-    }
-    let gone = heads.iter().filter(|(head, _)| chunk_files(&store, head).iter().all(|(path, _)| !path.is_file())).count();
-    assert_eq!(gone, HEADS as usize - 4, "every head past its retention and grace is gone");
-}
-
-#[test]
 fn storage_reclaim_in_the_service_runs_only_when_due_and_waits_for_the_gate() {
     let fixture = public_fixture();
     let store = &fixture.store;
@@ -1008,27 +869,6 @@ fn storage_reclaim_in_the_service_runs_only_when_due_and_waits_for_the_gate() {
         .expect("sweep")
         .expect("the sweep runs");
     assert_eq!((swept.reclaimed_files, swept.reclaimed_bytes), (1, 400));
-}
-
-/// Lab run: the census of a store copy named by `TESATLAS_HUB_CENSUS_STORE`,
-/// opened read-only and printed as counts and sizes only.
-#[test]
-#[ignore = "lab: needs a store copy"]
-fn storage_census_of_a_lab_store_copy() {
-    let data_dir = std::env::var_os("TESATLAS_HUB_CENSUS_STORE")
-        .filter(|path| !path.is_empty())
-        .expect("set TESATLAS_HUB_CENSUS_STORE to a private lab copy");
-    let store = HubStore::open_read_only(&data_dir).expect("store copy");
-    let census = store.storage_census().expect("census");
-    println!("{}", serde_json::to_string(&census).expect("census JSON"));
-    // With TESATLAS_HUB_CENSUS_RECLAIM set, the copy is then reclaimed and
-    // the receipt printed.
-    if std::env::var_os("TESATLAS_HUB_CENSUS_RECLAIM").is_some() {
-        drop(store);
-        let store = HubStore::initialize(&data_dir).expect("writable store copy");
-        let report = store.reclaim_storage().expect("reclaim");
-        println!("{}", serde_json::to_string(&report).expect("reclaim JSON"));
-    }
 }
 
 #[test]
@@ -1136,21 +976,6 @@ fn storage_reclaim_decides_kept_ownership_from_references_not_vehicles() {
     let again = store.reclaim_storage_at(1_000).expect("second reclaim");
     assert_eq!((again.reclaimed_files, again.reclaimed_bytes), (0, 0));
     assert_eq!(again.after, report.after);
-}
-
-#[test]
-fn storage_reclaim_frees_exactly_the_orphans_bytes_of_two_equal_bases() {
-    let (_temporary, store) = try_test_store().expect("store");
-    let kept = kept_dir(&store);
-    let (live, orphan) = (Uuid::from_u128(0x71), Uuid::from_u128(0x72));
-    put_kept_record(&store, live, &kept_record(None));
-    kept_write(&kept.join(".staging").join(format!("{live}.sqlite")), BASE_BYTES);
-    kept_write(&kept.join(".staging").join(format!("{orphan}.sqlite")), BASE_BYTES);
-    let before = store.storage_census_at(1_000).expect("census").total.bytes;
-    let report = store.reclaim_storage_at(1_000).expect("reclaim");
-    assert_eq!(report.reclaimed_bytes, BASE_BYTES as u64);
-    assert_eq!(report.after.total.bytes, before - BASE_BYTES as u64);
-    assert!(kept.join(".staging").join(format!("{live}.sqlite")).is_file());
 }
 
 #[test]

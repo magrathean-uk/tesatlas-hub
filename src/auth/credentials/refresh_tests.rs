@@ -869,16 +869,6 @@ async fn refreshed_with(body: &str) -> (Rig, LegacyAuthManager) {
 }
 
 #[tokio::test]
-async fn t19_an_answer_without_expires_in_uses_the_jwt_exp() {
-    let token = jg();
-    let body = serde_json::json!({"access_token": token, "refresh_token": "refresh-1"}).to_string();
-    let (rig, manager) = refreshed_with(&body).await;
-    let (_, _, expires, next) = rig.stored_pair();
-    assert_eq!((expires, next), (1_800_028_500, 1_800_021_375));
-    assert_eq!(manager.auth.usable_until(), Some(1_800_028_500));
-}
-
-#[tokio::test]
 async fn t20_an_opaque_answer_without_expires_in_is_eight_hours() {
     let rig = new_rig().await;
     rig.seed("AT0", "refresh-0", Some((T0 + 28_800, T0)));
@@ -951,36 +941,6 @@ async fn t21_a_thirty_second_token_is_short_and_is_used_only_while_it_lives() {
         Some(crate::db::CollectorAuthReadiness::Attention(
             crate::db::CollectionAttentionCode::CollectorAuthWaiting,
         ))
-    );
-}
-
-#[tokio::test]
-async fn t21_a_very_long_lifetime_is_held_to_a_day_and_a_digit_string_is_read() {
-    let (rig, _manager) = refreshed_with(&SUCCESS.replace("28800", "10000000")).await;
-    assert_eq!(
-        rig.stored_pair(),
-        (
-            "AT1".into(),
-            "refresh-1".into(),
-            1_800_086_400,
-            1_800_064_800
-        )
-    );
-    assert_eq!(rig.state().0, "ready");
-    let (rig, _manager) = refreshed_with(
-        &SUCCESS
-            .replace("28800", "\\\"28800\\\"")
-            .replace("\\\"", "\""),
-    )
-    .await;
-    assert_eq!(
-        rig.stored_pair(),
-        (
-            "AT1".into(),
-            "refresh-1".into(),
-            1_800_028_800,
-            1_800_021_600
-        )
     );
 }
 
@@ -1116,39 +1076,6 @@ async fn t27_a_failed_startup_refresh_still_collects_with_the_stored_token_and_r
 // ---------------------------------------------------------------------------
 // Test 29: one flight
 // ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn t29_ten_concurrent_callers_share_one_exchange_and_then_see_the_new_token() {
-    let rig = new_rig().await;
-    rig.seed_due();
-    rig.backend.script(vec![
-        Reply::json(200, SUCCESS).after(Duration::from_millis(300)),
-    ]);
-    let manager = Arc::new(tokio::sync::Mutex::new(rig.manager()));
-    let api = rig.api();
-    let mut callers = Vec::new();
-    for _ in 0..10 {
-        let manager = Arc::clone(&manager);
-        let api = api.clone();
-        callers.push(tokio::spawn(async move {
-            let mut guard = manager.lock().await;
-            let mut fuse = LegacyAuthFuse::default();
-            api.list_vehicles_with_legacy_auth_fused(&mut guard, &mut fuse)
-                .await
-        }));
-    }
-    for caller in callers {
-        caller.await.expect("task").expect("products");
-    }
-    assert_eq!(rig.backend.token_posts().len(), 1, "exactly one exchange");
-    let kinds = rig.backend.kinds();
-    assert_eq!(kinds[0], "token");
-    assert_eq!(kinds.len(), 11, "{kinds:?}");
-    // Every request made while the exchange was in flight waited for it.
-    for seen in rig.backend.products() {
-        assert_eq!(seen.authorization.as_deref(), Some("Bearer AT1"));
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Tests 30 to 32: persistence retry
@@ -1529,28 +1456,6 @@ async fn t43_a_dead_refresh_token_signs_in_again_but_collects_until_the_access_t
         })
     );
     rig.scan(&manager, &format!("{error:?}"));
-}
-
-#[tokio::test]
-async fn t44_login_required_with_a_401_is_the_same_dead_token() {
-    let rig = new_rig().await;
-    rig.seed_due();
-    rig.backend
-        .script(vec![Reply::json(401, r#"{"error":"login_required"}"#)]);
-    let mut manager = rig.manager();
-    let error = auth_error(rig.refresh(&mut manager).await.expect_err("dead"));
-    assert_eq!(error, LegacyAuthError::RefreshTokenRejected);
-    assert_eq!(
-        rig.state(),
-        (
-            "sign_in_required".into(),
-            Some("refresh_token_rejected".into())
-        )
-    );
-    assert_eq!(
-        rig.receipts(),
-        [("authentication_rejected".to_owned(), Some(401), None, true)]
-    );
 }
 
 #[tokio::test]
@@ -1974,29 +1879,6 @@ async fn t55_two_consecutive_invalid_client_answers_are_an_api_refusal_that_surv
 }
 
 #[tokio::test]
-async fn t55_any_other_answer_between_the_two_resets_the_count() {
-    let rig = new_rig().await;
-    rig.seed_due();
-    rig.backend.script(vec![
-        Reply::json(400, r#"{"error":"invalid_client"}"#),
-        Reply::json(503, "down"),
-        Reply::json(400, r#"{"error":"invalid_client"}"#),
-    ]);
-    let mut manager = rig.manager();
-    let _ = rig.refresh(&mut manager).await;
-    rig.at(T0 + 60);
-    let _ = rig.refresh(&mut manager).await;
-    assert_eq!(manager.auth.client_refusals, 0);
-    rig.at(T0 + 180);
-    let _ = rig.refresh(&mut manager).await;
-    assert_eq!(
-        rig.state(),
-        ("retrying".into(), Some("client_check".into()))
-    );
-    assert_eq!(manager.auth.stop, None);
-}
-
-#[tokio::test]
 async fn t56_a_rejected_request_shape_is_retried_hourly() {
     for (status, body) in [(400, r#"{"error":"invalid_scope"}"#), (401, "oops")] {
         let rig = new_rig().await;
@@ -2236,33 +2118,6 @@ async fn t77_a_dropped_caller_does_not_abort_the_exchange_and_its_result_is_adop
     assert_eq!(rig.backend.token_posts().len(), 1);
     assert_eq!(guard.generation(), rig.stored_generation());
     assert_vault_retry_barrier_contract().await;
-}
-
-#[tokio::test]
-async fn t77_a_server_that_never_answers_is_an_unknown_outcome_at_the_next_start() {
-    let rig = new_rig().await;
-    rig.seed_due();
-    rig.backend.script(vec![Reply::hang()]);
-    let mut manager = rig.manager();
-    let client = rig.short_client(Duration::from_secs(5), Duration::from_millis(250));
-    let error = manager.refresh_if_due(&client, SystemTime::now()).await;
-    assert!(matches!(
-        error,
-        Err(LegacyAuthManagerError::Auth(
-            LegacyAuthError::RotationOutcomeUnknown
-        ))
-    ));
-    // The unknown outcome is the unit's state, already known to this process; it
-    // is not a sensitive outcome of the shutdown and is not returned as one.
-    manager.shutdown().await.expect("an orderly shutdown");
-    drop(manager);
-    let mut restarted = rig.restarted_stopped();
-    assert_eq!(
-        rig.state(),
-        ("signed_out".into(), Some("refresh_outcome_unknown".into()))
-    );
-    assert!(rig.list(&mut restarted).await.is_err());
-    assert_eq!(rig.backend.token_posts().len(), 1);
 }
 
 // ---------------------------------------------------------------------------

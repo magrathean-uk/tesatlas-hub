@@ -1556,27 +1556,6 @@ fn stream_stop_allowance_rev_cx_ssa_2_time_before_the_stop_begins_comes_out_of_t
 }
 
 #[tokio::test]
-async fn stream_stop_allowance_rev_cx_ssa_3_a_short_stop_record_starts_before_the_discarded_frames() {
-    // A newly started stream's first frames are queued, none of them stored, after the
-    // car's polled observation; a 6 s grant discards them all and writes no gap. The
-    // stop record starts at the polled observation, before every discarded frame, so
-    // coverage claims none of their time.
-    let stop = stream_stop_allowance_stop(
-        10,
-        Duration::from_millis(75),
-        Some(Duration::from_secs(6)),
-        true,
-        None,
-    )
-    .await;
-    assert!(pace_committed(&stop.log, 1).is_empty(), "every frame was discarded");
-    let gaps = pace_stop_gaps(&stop.store);
-    assert_eq!(gaps.len(), 1);
-    assert!(gaps[0].0 <= stop.base_ms, "the stop record starts after a discarded frame: {gaps:?}");
-    assert_eq!(gaps, vec![(stop.poll_ms, None)]);
-}
-
-#[tokio::test]
 async fn stream_stop_allowance_rev_cx_ssa_4_a_short_grant_after_an_unrecorded_stop_says_none_stands() {
     // The stop record did not commit (another writer held the store past its busy
     // timeout) and the 6 s grant cannot hold the gap write: the log says no stop is

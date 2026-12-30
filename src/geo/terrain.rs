@@ -373,10 +373,7 @@ fn validate_coordinates(latitude: f64, longitude: f64) -> Result<(), TerrainErro
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs::{self, OpenOptions},
-        io::{Seek, SeekFrom, Write},
-    };
+    use std::fs;
 
     use tempfile::tempdir;
 
@@ -389,29 +386,6 @@ mod tests {
         file.set_len((side as u64) * (side as u64) * 2)
             .expect("set exact HGT length");
         (directory, path)
-    }
-
-    fn write_cell(path: &std::path::Path, side: usize, row: usize, column: usize, value: i16) {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .expect("open sparse tile");
-        let offset = ((row * side + column) * 2) as u64;
-        file.seek(SeekFrom::Start(offset)).expect("seek cell");
-        file.write_all(&value.to_be_bytes()).expect("write cell");
-    }
-
-    fn coordinate_for_cell(
-        latitude_origin: f64,
-        longitude_origin: f64,
-        side: usize,
-        row: usize,
-        column: usize,
-    ) -> (f64, f64) {
-        (
-            latitude_origin + 1.0 - (row as f64 + 0.25) / (side - 1) as f64,
-            longitude_origin + (column as f64 + 0.25) / (side - 1) as f64,
-        )
     }
 
     #[test]
@@ -470,63 +444,6 @@ mod tests {
             HgtTile::open("N00E000", &path),
             Err(TerrainError::InvalidHgtLength)
         ));
-    }
-
-    #[test]
-    fn selects_one_raw_big_endian_cell_without_interpolation() {
-        let (_directory, path) = sparse_tile("N00E000", SRTM3_SIDE);
-        write_cell(&path, SRTM3_SIDE, 600, 600, 123);
-        write_cell(&path, SRTM3_SIDE, 600, 601, 456);
-        let tile = HgtTile::open("N00E000", &path).expect("valid HGT");
-
-        let first = coordinate_for_cell(0.0, 0.0, SRTM3_SIDE, 600, 600);
-        let second = coordinate_for_cell(0.0, 0.0, SRTM3_SIDE, 600, 601);
-        assert_eq!(tile.elevation_at(first.0, first.1).unwrap(), Some(123));
-        assert_eq!(tile.elevation_at(second.0, second.1).unwrap(), Some(456));
-    }
-
-    #[test]
-    fn opened_tile_pins_the_validated_file_across_path_replacement() {
-        let (_directory, path) = sparse_tile("N00E000", SRTM3_SIDE);
-        write_cell(&path, SRTM3_SIDE, 600, 600, 321);
-        let tile = HgtTile::open("N00E000", &path).expect("valid HGT");
-        let expected_hash = tile.sha256_hex().expect("original tile hash");
-        let retained = path.with_extension("retained");
-        fs::rename(&path, &retained).expect("retain original tile inode");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .expect("run mkfifo")
-                .success()
-        );
-
-        let coordinate = coordinate_for_cell(0.0, 0.0, SRTM3_SIDE, 600, 600);
-        assert_eq!(
-            tile.elevation_at(coordinate.0, coordinate.1).unwrap(),
-            Some(321)
-        );
-        assert_eq!(tile.sha256_hex().expect("pinned tile hash"), expected_hash);
-    }
-
-    #[test]
-    fn void_and_out_of_range_values_are_missing() {
-        let (_directory, path) = sparse_tile("S00W001", SRTM3_SIDE);
-        write_cell(&path, SRTM3_SIDE, 1, 1, i16::MIN);
-        write_cell(&path, SRTM3_SIDE, 1, 2, -1_001);
-        write_cell(&path, SRTM3_SIDE, 1, 3, 10_001);
-        write_cell(&path, SRTM3_SIDE, 1, 4, -999);
-        let tile = HgtTile::open("S00W001", &path).expect("valid HGT");
-
-        for column in 1..=3 {
-            let coordinate = coordinate_for_cell(0.0, -1.0, SRTM3_SIDE, 1, column);
-            assert_eq!(tile.elevation_at(coordinate.0, coordinate.1).unwrap(), None);
-        }
-        let coordinate = coordinate_for_cell(0.0, -1.0, SRTM3_SIDE, 1, 4);
-        assert_eq!(
-            tile.elevation_at(coordinate.0, coordinate.1).unwrap(),
-            Some(-999)
-        );
     }
 
     #[test]

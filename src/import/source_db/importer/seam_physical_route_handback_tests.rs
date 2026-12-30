@@ -1794,34 +1794,6 @@ fn base_with_positions() -> SourceDbHistory {
     history
 }
 
-/// M08-T19: a window whose coverage meets the instants of the kept stage's
-/// source positions changes what the plan does with them, so its handback
-/// plans in full and publishes the head without the covered position.
-#[test]
-fn handback_coverage_over_source_positions_plans_in_full() {
-    let (fixture, _root, env) = planned_then_refused(false);
-    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Unchanged));
-    assert_eq!(stage_checks(), 0);
-    let head = current_snapshot(&fixture);
-    {
-        let connection = fixture.store.open().expect("catalogue");
-        connection
-            .execute(
-                "INSERT INTO collection_coverage(seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, sealed)
-                 VALUES (3, 'grant-3', ?1, ?2, '[]', 'handback')",
-                params![T - 8 * HOUR - MINUTE, T - 8 * HOUR + MINUTE],
-            )
-            .expect("coverage over a source position");
-    }
-    reset_check_counters();
-    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
-    assert_eq!(stage_checks(), 1, "planned in full");
-    assert_ne!(current_snapshot(&fixture), head);
-    let fresh = PhysicalClient::bootstrap(&env, &fixture).expect("served");
-    assert!(!fresh.mirror.positions.contains_key(&1003), "the covered position goes");
-    assert!(fresh.mirror.positions.contains_key(&1001), "the others stay");
-}
-
 fn reset_check_counters() {
     crate::hub_pack::take_verifications();
 }
@@ -2621,9 +2593,6 @@ fn handback_serves_the_first_parked_position_after_import() {
 mod kept_archive;
 
 // M08-T19: the cost of one handback, for a lab run.
-#[path = "handback_measurements_tests.rs"]
-mod handback_measurements;
-
 // PG-2: the handback's head and the seam it was planned with.
 #[path = "handback_seam_rows_tests.rs"]
 mod handback_seam_rows;

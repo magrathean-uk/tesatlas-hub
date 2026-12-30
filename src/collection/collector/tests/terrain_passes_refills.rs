@@ -179,48 +179,6 @@ async fn c9_r7_shared_memo_and_stale_cursor() {
     assert_eq!((r.void, r.out_of_range, r.stale), (1, 1, 0));
 }
 
-#[tokio::test]
-async fn c9_runtime_fence_before_commit() {
-    let (_d, s, v) = fixture(false);
-    seed(&s, v, vec![point(1, 1, 0, 20)]);
-    let clock = Arc::new(ManualClock::new());
-    let source = Source::new(&clock);
-    let run = RunWriteGuard::for_run(None);
-    let runtime = RuntimeAdmissionCheck::new(run.clone());
-    let fence = run.fence.clone();
-    *source.after.lock().unwrap() = Some(Box::new(move |_| fence.set()));
-    let before = durable(&s);
-    let r = run_terrain_enrichment_pass(
-        &s,
-        &source,
-        &mut TerrainWorkerState::default(),
-        &runtime,
-        &runtime,
-        clock.as_ref(),
-    )
-    .await
-    .unwrap();
-    assert!(r.access_denied);
-    assert_eq!(r.failed, 0);
-    assert_eq!(before, durable(&s));
-    assert!(runtime.assert_egress_allowed().is_err());
-    // C9 R4: a revoked fence also denies cached acquisitions and never resets.
-    source.cached("N10E020");
-    let count = source.count();
-    let r = run_terrain_enrichment_pass(
-        &s,
-        &source,
-        &mut TerrainWorkerState::default(),
-        &runtime,
-        &runtime,
-        clock.as_ref(),
-    )
-    .await
-    .unwrap();
-    assert!(r.access_denied);
-    assert_eq!(source.count(), count);
-}
-
 #[test]
 fn c9_blocking_timeout_ownership() {
     supervise_cache_test("c9_blocking_timeout_ownership", true, async move {

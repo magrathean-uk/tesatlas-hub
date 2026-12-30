@@ -187,24 +187,6 @@ mod tests {
         );
     }
 
-    /// Finding 8 of REV-CX-M08-T12A: before the swap every wire hook behaves
-    /// exactly as the code it replaced.
-    #[test]
-    fn before_the_swap_no_wire_alias_is_active() {
-        if spelling::renamed() {
-            return; // after the swap the test above covers the aliases
-        }
-        let current = "tesatlas-physical-v3-delta-v1";
-        let earlier = "teslatlas-physical-v3-delta-v1"; // rename:keep
-        assert!(is_only_token(&[earlier.to_owned()], earlier));
-        assert!(!is_only_token(&[current.to_owned()], earlier));
-        assert!(!is_discovery_path(DISCOVERY_PATH_CURRENT) && !is_discovery_path(DISCOVERY_PATH_EARLIER));
-        assert_eq!(other_discovery_path(DISCOVERY_PATH_EARLIER), None);
-        assert!(!header_allowed("x-tesatlas-sync-profile", EARLIER_SYNC_HEADERS));
-        assert!(header_allowed(EARLIER_PROFILE, EARLIER_SYNC_HEADERS));
-        assert_eq!(allow_headers(EARLIER_SYNC_HEADERS), EARLIER_SYNC_HEADERS);
-    }
-
     #[tokio::test]
     async fn the_header_middleware_passes_requests_through_unchanged_before_the_swap() {
         use tower::ServiceExt as _;

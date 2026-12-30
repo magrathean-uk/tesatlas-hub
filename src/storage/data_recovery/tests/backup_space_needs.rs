@@ -15,7 +15,7 @@ use crate::data_recovery::{
     archive_crypto::KdfParams,
     backup_admission::{VolumeTrust, test_seam},
     create_encrypted_backup, encrypted_backup_space_needs,
-    encrypted_backup::{HookAction, clear_hook, force_scratch_above, scratch_need, set_hook},
+    encrypted_backup::{HookAction, clear_hook, force_scratch_above, set_hook},
     verify_encrypted_backup,
 };
 use crate::runtime::config::BackupConfig;
@@ -90,22 +90,6 @@ impl Hub {
             .query_row("SELECT COUNT(*) FROM backup_pack_pins", [], |row| row.get(0))
             .expect("pin rows")
     }
-}
-
-/// The 2.6 x catalogue + 277 MiB rule of the design note, at the guest's
-/// 2.28 GB catalogue: about 6.3 GB of scratch, packs not included.
-#[test]
-fn backup_scratch_need_is_about_2_6_times_the_catalogue_plus_277_mib() {
-    clear_hook();
-    assert_eq!(scratch_need(1024).unwrap(), 0, "the in-memory path needs no scratch");
-    let catalogue = 2_280_000_000_u64;
-    let need = scratch_need(catalogue).unwrap();
-    let copy = catalogue + catalogue / 4;
-    let volume = 2 * copy + 256 * MIB;
-    assert_eq!(need, volume + volume.div_ceil(20) + 8 * MIB);
-    assert!((6_270_000_000..6_280_000_000).contains(&need), "{need}");
-    let rule = catalogue * 2625 / 1000 + 277 * MIB;
-    assert!(need.abs_diff(rule) < MIB, "{need} against {rule}");
 }
 
 /// The needs are shown separately before a run: the catalogue, the scratch

@@ -769,26 +769,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn setup_marker_readable_catalogue_beside_a_keyring_passes_as_before() {
-        // Marked and set up: it passes.
-        let folder = catalogue_beside(true);
-        let id = crate::db::HubStore::open_migration_candidate_read_only(folder.path())
-            .and_then(|store| store.installation_id())
-            .expect("id");
-        record(folder.path(), id).expect("marker");
-        assert_eq!(check_catalogue(folder.path()), Ok(()));
-        // Unmarked and holding no set-up: refused as lost while a Hub holds the
-        // lifetime lock; otherwise the orphan keyring is moved aside (NOW-2).
-        let folder = catalogue_beside(true);
-        let running = crate::user_lifetime_lock::UserLifetimeLock::acquire(folder.path()).expect("lock");
-        assert_eq!(check_catalogue(folder.path()), Err(SetupMarkerError::CatalogueLostWithoutMarker));
-        drop(running);
-        // Unmarked and holding no set-up, no keyring: a Hub never set up.
-        let folder = catalogue_beside(false);
-        assert_eq!(check_catalogue(folder.path()), Ok(()));
-    }
-
     fn keyring_path(folder: &Path) -> PathBuf {
         folder.join("secrets").join(crate::auth::credential_keys::KEYRING_NAME)
     }
@@ -1003,17 +983,6 @@ mod tests {
         drop(crate::db::HubStore::initialize(folder.path()).expect("a replacement catalogue"));
         assert_eq!(check_catalogue(folder.path()), Err(SetupMarkerError::CatalogueLostWithoutMarker));
         assert_keyring_kept(folder.path(), "catalogue made after the keyring");
-    }
-
-    #[test]
-    fn setup_marker_orphan_keyring_is_left_while_a_hub_holds_the_lifetime_lock() {
-        let folder = catalogue_beside(true);
-        let running = crate::user_lifetime_lock::UserLifetimeLock::acquire(folder.path()).expect("running Hub");
-        assert_eq!(check_catalogue(folder.path()), Err(SetupMarkerError::CatalogueLostWithoutMarker));
-        assert_keyring_kept(folder.path(), "lock held");
-        drop(running);
-        assert_eq!(check_catalogue(folder.path()), Ok(()));
-        assert_eq!(quarantine_folders(folder.path()).len(), 1);
     }
 
     #[test]

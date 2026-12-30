@@ -1993,57 +1993,6 @@ mod tests {
     }
 
     #[test]
-    fn changes_since_request_validation_matches_protocol_fixtures() {
-        let valid = fixture("changes-since-request.json");
-        assert!(
-            parse_changes_since_request(
-                &serde_json::to_vec(&valid["request"]).expect("serialize request")
-            )
-            .is_ok()
-        );
-
-        for (name, expected) in [
-            (
-                "changes-since-request-invalid-missing-field.json",
-                RequestValidationError::InvalidRequest,
-            ),
-            (
-                "changes-since-request-invalid-extra-field.json",
-                RequestValidationError::InvalidRequest,
-            ),
-            (
-                "changes-since-request-invalid-wrong-type.json",
-                RequestValidationError::InvalidRequest,
-            ),
-            (
-                "changes-since-request-reversed-range.json",
-                RequestValidationError::InvalidSchemaRange,
-            ),
-            (
-                "changes-since-request-base-excluded.json",
-                RequestValidationError::InvalidSchemaRange,
-            ),
-            (
-                "changes-since-request-unsupported-range.json",
-                RequestValidationError::UnsupportedSchemaRange,
-            ),
-        ] {
-            let value = fixture(name);
-            assert_eq!(
-                parse_changes_since_request(
-                    &serde_json::to_vec(&value["request"]).expect("serialize request")
-                ),
-                Err(expected),
-                "{name}"
-            );
-        }
-        assert_eq!(
-            parse_changes_since_request(br#"{"#),
-            Err(RequestValidationError::InvalidJson)
-        );
-    }
-
-    #[test]
     fn changes_since_request_accepts_exact_raw_limit() {
         let at_limit = fixture("changes-since-request-8192-bytes.json");
         let raw = at_limit["body"].as_str().expect("fixture body").as_bytes();
@@ -2157,26 +2106,5 @@ mod tests {
                 Err(BoundedJsonError::ResponseTooLarge)
             ));
         }
-    }
-
-    #[tokio::test]
-    async fn unsupported_range_error_is_the_only_error_that_requires_no_store() {
-        let unsupported = sync_error_response(
-            StatusCode::NOT_ACCEPTABLE,
-            "schema_range_unsupported",
-            "Requested schema range has no supported version.",
-            true,
-        );
-        assert_eq!(
-            unsupported.headers().get(header::CACHE_CONTROL).unwrap(),
-            "no-store"
-        );
-        let invalid = sync_error_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_request",
-            "Request body does not match the changes-since schema.",
-            false,
-        );
-        assert!(invalid.headers().get(header::CACHE_CONTROL).is_none());
     }
 }

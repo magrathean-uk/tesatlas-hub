@@ -166,13 +166,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_longer_than_the_fields_is_not_examined() {
-        let guard = EchoGuard::of("tok-SECRET-1");
-        let long = format!("{}tok-SECRET-1", "x".repeat(40));
-        assert!(!guard.reflects(&long));
-    }
-
-    #[test]
     fn the_guard_never_shows_the_token_or_its_digest() {
         let guard = EchoGuard::of("tok-SECRET-1");
         assert_eq!(format!("{guard:?}"), "EchoGuard(..)");

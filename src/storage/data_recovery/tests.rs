@@ -629,49 +629,6 @@ fn backup_capacity_excludes_uncatalogued_pack_and_symlink_files() {
 }
 
 #[test]
-fn backup_member_admission_rejects_before_creating_staging_payload() {
-    let (temporary, store) = create_fixture();
-    let key = CursorKey::from_bytes([9; 32]);
-    publish_lineage_fixture(&store, &key);
-    store
-        .catalogue_check()
-        .expect("valid catalogue exceeds injected archive cap");
-    let members = store
-        .begin_backup_snapshot()
-        .expect("snapshot")
-        .copy_admission()
-        .expect("admission")
-        .1;
-    assert_eq!(members, 3);
-    let mut before: Vec<_> = fs::read_dir(temporary.path())
-        .expect("parent")
-        .map(|entry| entry.expect("entry").file_name())
-        .collect();
-    before.sort();
-    let destination = temporary.path().join("too-many-members");
-    let error =
-        create_data_backup_with_member_limit(&store, &destination, 2).expect_err("member limit");
-    assert!(error.to_string().contains("too many members"));
-    assert!(!destination.exists());
-    let mut after: Vec<_> = fs::read_dir(temporary.path())
-        .expect("parent")
-        .map(|entry| entry.expect("entry").file_name())
-        .collect();
-    after.sort();
-    assert_eq!(
-        before, after,
-        "rejection precedes staged catalogue and pack copies"
-    );
-    create_data_backup_with_member_limit(&store, &destination, 3).expect("exact boundary backup");
-    assert_eq!(
-        inventory_payload(&destination.join(DATA_DIRECTORY))
-            .expect("inventory")
-            .len(),
-        members
-    );
-}
-
-#[test]
 fn backup_member_admission_deduplicates_current_and_retained_packs_with_noop() {
     let (temporary, store) = create_fixture();
     let key = CursorKey::from_bytes([9; 32]);

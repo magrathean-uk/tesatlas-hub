@@ -751,11 +751,6 @@ impl<S: StatusSink> StatusRecorder<S> {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn status(&self) -> &AuthStatus {
-        &self.current
-    }
-
     /// The sink, for tests that count its calls.
     #[cfg(test)]
     pub(crate) fn sink_for_test(&self) -> &S {
@@ -773,12 +768,6 @@ impl<S: StatusSink> StatusRecorder<S> {
     /// Whether the store holds the current status.
     pub(crate) fn is_synced(&self) -> bool {
         self.written.as_ref() == Some(&self.current.to_row())
-    }
-
-    /// When the next write attempt is due, if one is pending (R43, R39).
-    #[cfg(test)]
-    pub(crate) fn retry_due_at_ms(&self) -> Option<i64> {
-        self.next_attempt_ms
     }
 
     /// Make `status` the current one and write it if the store does not hold

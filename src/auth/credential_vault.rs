@@ -701,12 +701,6 @@ impl CredentialVault {
         let mut state = self.lock()?; state.guard_read()?;
         state.connection.inspect_fleet_refresh_receipt().map_err(Into::into)
     }
-    /// TRANSITIONAL: V2 consumes the admitted account stop through this view.
-    #[cfg(test)]
-    pub(in crate::auth) fn collector_account_stop_view(&self) -> Result<Option<(String, String, String)>, CredentialStoreError> {
-        let _state = self.lock()?;
-        self.store.collector_account_stop_view().map_err(Into::into)
-    }
     pub(crate) fn fill_rejected_access_digest(&self, generation: Uuid, digest: Uuid, fuse_generation: Option<Uuid>, consecutive: u8) -> Result<(), CredentialStoreError> {
         let mut state = self.lock()?; state.writable(false)?; state.guard_read()?;
         state.connection.fill_credential_rejected_access_digest(generation, digest, fuse_generation, consecutive)?;

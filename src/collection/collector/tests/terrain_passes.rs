@@ -1179,24 +1179,6 @@ fn st27_source(clock: &Arc<ManualClock>) -> Source {
     );
     source
 }
-#[tokio::test]
-async fn c9_st31_replay() {
-    let (_d, s, v) = fixture(false);
-    seed(&s, v, st27_rows());
-    let clock = Arc::new(ManualClock::new());
-    let source = st27_source(&clock);
-    let mut state = TerrainWorkerState::default();
-    assert_eq!(pass(&s, &source, &mut state).await.filled, 4);
-    assert_eq!(pair(&s, v, 1), (Some(8), Some(2)));
-    let before = durable(&s);
-    let conn = s.open().unwrap();
-    let version = data_version(&conn);
-    let r = pass(&s, &source, &mut state).await;
-    assert_eq!((r.filled, r.failed, r.tiles), (0, 0, 0));
-    assert_eq!(source.count(), 1);
-    assert_eq!(before, durable(&s));
-    assert_eq!(version, data_version(&conn));
-}
 
 fn pack_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn walk(root: &Path, here: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {

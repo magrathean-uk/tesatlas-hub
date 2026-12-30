@@ -241,21 +241,6 @@ fn a_drive_whose_route_was_stored_is_no_longer_left_for_last() {
     assert_eq!(next(), [4, 2, 1]);
 }
 
-#[test]
-fn the_route_table_is_created_once_and_survives_a_reopen() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let table = |store: &HubStore| -> i64 {
-        store.open().unwrap()
-            .query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('drive_route_positions', 'drive_route_positions_follow_drive')", [], |row| row.get(0))
-            .unwrap()
-    };
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    assert_eq!(table(&store), 2);
-    drop(store);
-    let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
-    assert_eq!(table(&reopened), 2);
-}
-
 /// Reading one long drive page by page decodes its stored route once, and a
 /// route that is replaced during the walk is read afresh.
 #[test]

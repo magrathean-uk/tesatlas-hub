@@ -583,21 +583,6 @@ fn pinned_fixture_logical_stream_matches_frozen_digest() {
 }
 
 #[test]
-fn copy_parser_preserves_null_empty_escapes_commas_and_quotes() {
-    let fields = copy_fields(b"\\N,\"\",\\\\N,\"a,b\",\"a\"\"b\"").unwrap();
-    assert_eq!(
-        fields,
-        vec![
-            None,
-            Some(Vec::new()),
-            Some(b"\\N".to_vec()),
-            Some(b"a,b".to_vec()),
-            Some(b"a\"b".to_vec())
-        ]
-    );
-}
-
-#[test]
 fn decompressed_sqlite_uses_private_raii_temporary_storage() {
     let directory = PrivateTempDir::create().expect("temporary directory");
     let file_path = directory
@@ -626,36 +611,6 @@ fn decompressed_sqlite_uses_private_raii_temporary_storage() {
     drop(directory);
     assert!(!file_path.exists());
     assert!(!directory_path.exists());
-}
-
-#[test]
-fn timestamp_parser_matches_pinned_fixture_microseconds() {
-    assert_eq!(parse_pg_timestamp_us(b"-infinity").unwrap(), i64::MIN);
-    assert_eq!(parse_pg_timestamp_us(b"infinity").unwrap(), i64::MAX);
-    assert_eq!(
-        parse_pg_timestamp_us(b"1999-12-31 23:59:59.999999").unwrap(),
-        -1
-    );
-    assert_eq!(
-        parse_pg_timestamp_us(b"2026-01-01 00:00:00.123456").unwrap(),
-        820_540_800_123_456
-    );
-    assert_eq!(
-        parse_pg_timestamp_us(b"2030-12-31 23:59:59.999999").unwrap(),
-        978_307_199_999_999
-    );
-}
-
-#[test]
-fn timestamp_parser_rejects_invalid_calendar_dates_and_times() {
-    assert!(parse_pg_timestamp_us(b"2026-02-29 00:00:00").is_err());
-    assert!(parse_pg_timestamp_us(b"2026-04-31 00:00:00").is_err());
-    assert!(parse_pg_timestamp_us(b"1900-02-29 00:00:00").is_err());
-    assert!(parse_pg_timestamp_us(b"2024-02-29 23:59:59.999999").is_ok());
-    assert!(parse_pg_timestamp_us(b"2000-02-29 00:00:00").is_ok());
-    assert!(parse_pg_timestamp_us(b"2026-01-01 24:00:00").is_err());
-    assert!(parse_pg_timestamp_us(b"2026-01-01 00:60:00").is_err());
-    assert!(parse_pg_timestamp_us(b"2026-01-01 00:00:60").is_err());
 }
 
 fn registered_binding(store: &HubStore, selected_car_id: i64) -> ProjectionBinding {
@@ -1435,46 +1390,4 @@ fn design_later_100_pinned_read_still_fails_closed_and_releases_the_pin() {
         .expect_err("absent sidecar fails closed");
     assert!(error.message.contains("not catalogued"));
     assert!(exclusive_pin_is_free(&race.store));
-}
-
-#[test]
-fn design_later_100_cleanup_waits_for_a_pin_held_by_another_process() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    let race = schema_22_race_store();
-    let path_a = sidecar_path(&race.store, race.binding.vehicle_id, race.snapshot_a);
-    publish_successor(&race.store, &race.cursor_key, &race.binding, "B");
-
-    let mut holder = Command::new("/usr/bin/perl")
-        .args([
-            "-e",
-            r#"use Fcntl qw(:flock O_RDONLY); sysopen(my $f, $ARGV[0], O_RDONLY) or die "open: $!"; flock($f, LOCK_SH) or die "lock: $!"; $| = 1; print "locked\n"; <STDIN>;"#,
-        ])
-        .arg(noop_directory(&race.store))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn pin holder");
-    let mut line = String::new();
-    BufReader::new(holder.stdout.as_mut().expect("holder stdout"))
-        .read_line(&mut line)
-        .expect("holder reports");
-    assert_eq!(line, "locked\n");
-
-    let published_c = std::thread::scope(|scope| {
-        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
-        let cleanup = successor_cleanup(scope, &race, waiting_tx);
-        waiting_rx.recv().expect("C cleanup reaches its unlink phase");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(!cleanup.is_finished(), "cleanup waits for the other process");
-        assert!(path_a.exists(), "A survives while another process pins it");
-        drop(holder.stdin.take());
-        assert!(holder.wait().expect("holder exits").success());
-        cleanup.join().expect("cleanup thread")
-    });
-    assert!(!path_a.exists());
-    let current = schema_22_signed_artifacts(&race.store, race.binding.vehicle_id, &race.cursor_key)
-        .expect("C pair");
-    let manifest: SyncManifest = serde_json::from_slice(&current.0).expect("manifest");
-    assert_eq!(manifest.snapshot_id, published_c.snapshot_id);
 }

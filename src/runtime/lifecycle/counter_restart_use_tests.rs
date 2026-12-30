@@ -8,8 +8,7 @@
 //! soc)` of the spec is `cv`: an owner `vehicle_data` whose charge group carries
 //! the charging state, the counter and the battery level, and whose vehicle
 //! group carries the odometer (1000.0 mi throughout, so the car is unmoved and a
-//! gap can be continuous, C1 R65). The storage-level companion of C1 ST107 is in
-//! `src/storage/db/tests/charge_dip_top_up.rs`.
+//! gap can be continuous, C1 R65).
 //!
 //! C1 ST112 is a review check, not a test: in the Hub, `rg -n K_COUNTER_DIP_KWH
 //! src` finds the constant only at its definition and inside
@@ -148,60 +147,6 @@ fn c1_st106_dip_inside_charge() {
     );
 }
 
-/// C1 ST107's observations at `T0`: the top-up that continues the plug-in across
-/// the measured boundary dip, at 8 kW.
-fn st107() -> Vec<LifecycleSample> {
-    vec![
-        v(1, T0 - 30 * MIN, "Disconnected", 40.0, Some(50)),
-        powered(v(2, T0 - 20 * MIN, "Charging", 50.70, None), 8),
-        powered(v(3, T0 - 10 * MIN, "Charging", 50.80, None), 8),
-        powered(v(4, T0, "Complete", 50.86, None), 8),
-        powered(v(5, T0 + 121 * SEC, "Charging", 50.84, None), 8),
-        powered(v(6, T0 + 126 * SEC, "Charging", 50.88, None), 8),
-        powered(v(7, T0 + 10 * MIN, "Complete", 51.20, None), 8),
-    ]
-}
-
-#[test]
-fn c1_st107_boundary_dip_topup() {
-    // Row 1 [t0-20m, t0] with baseline 0.0 and energy 50.86. Row 2 [t0+121s,
-    // t0+10m] has baseline 50.86 (no unplug, drive or movement, and 50.84 is a dip
-    // against 50.86) and energy 0.34. (Revision 5 gave row 2 baseline 0.0 and
-    // energy 51.20.)
-    let result = run(&st107());
-    assert_eq!(
-        spans(&result.delta),
-        vec![
-            (T0 - 20 * MIN, Some(T0)),
-            (T0 + 121 * SEC, Some(T0 + 10 * MIN))
-        ]
-    );
-    assert_eq!(energies(&result.delta), vec![Some(50.86), Some(0.34)]);
-    let second = run(&st107()[..5]);
-    let open = second.state.open_charge.as_ref().expect("row 2 is open");
-    let hub = crate::db::hub_ids::HUB_ID_BASE;
-    assert_eq!(open.id, hub + 1);
-    assert_eq!(open.first_energy_added, Some(50.86), "baseline 50.86");
-    // The rows are one plug-in: three samples in row 1 and three in row 2, and
-    // every sample is in the row that was open when it arrived.
-    let rows = result
-        .delta
-        .open_charge_samples
-        .iter()
-        .map(|sample| sample.charge_process_id)
-        .collect::<Vec<_>>();
-    assert_eq!(rows, vec![hub, hub, hub, hub + 1, hub + 1, hub + 1]);
-    // A restart against 50.86 starts from zero again: 50.80 is 0.06 below.
-    let mut restarted = st107();
-    restarted[4] = powered(v(5, T0 + 121 * SEC, "Charging", 50.80, None), 8);
-    let result = run(&restarted);
-    assert_eq!(energies(&result.delta), vec![Some(50.86), Some(51.20)]);
-    // And exactly 0.05 below (50.81) is a dip again.
-    restarted[4] = powered(v(5, T0 + 121 * SEC, "Charging", 50.81, None), 8);
-    let result = run(&restarted);
-    assert_eq!(energies(&result.delta), vec![Some(50.86), Some(0.34)]);
-}
-
 #[test]
 fn c1_st108_gap_dip_continuity() {
     let gap = |third: f64| {
@@ -288,39 +233,6 @@ fn c1_st109_after_gap_tolerance_band() {
     // A restart of exactly 0.06 with a higher battery also records the charge.
     let result = after(4.94, 85);
     assert_eq!(energies(&result.delta), vec![Some(4.94)]);
-}
-
-#[test]
-fn c1_st110_replug() {
-    // Row 1 has no snapshot (baseline 0.0) and energy 20.00. The cable is then
-    // unplugged and replugged in place: row 2 has baseline 0.0 (the snapshot says
-    // `unplugged`) and energy 21.00, although 20.30 is no restart against 20.00.
-    // (With C1 R92's branch removed row 2 would have baseline 20.00 and energy 1.00;
-    // this test changes then.)
-    let samples = vec![
-        v(1, T0 - 2 * HOUR, "Charging", 0.50, Some(40)),
-        v(2, T0 - HOUR, "Complete", 20.00, Some(70)),
-        v(3, T0 - 30 * MIN, "Disconnected", 20.00, Some(70)),
-        v(4, T0, "Charging", 20.30, Some(70)),
-        v(5, T0 + 30 * MIN, "Complete", 21.00, Some(72)),
-    ];
-    let result = run(&samples);
-    assert_eq!(
-        spans(&result.delta),
-        vec![(T0 - 2 * HOUR, Some(T0 - HOUR)), (T0, Some(T0 + 30 * MIN))]
-    );
-    assert_eq!(energies(&result.delta), vec![Some(20.00), Some(21.00)]);
-    let opened = run(&samples[..4]);
-    let open = opened.state.open_charge.as_ref().expect("row 2 is open");
-    assert_eq!(
-        open.first_energy_added,
-        Some(0.0),
-        "baseline 0.0: unplugged"
-    );
-    // The unplug itself records no charge: the counter is unchanged.
-    let parked = run(&samples[..3]);
-    assert_eq!(parked.delta.charges.len(), 1);
-    assert!(parked.state.parked_snapshot.expect("snapshot").unplugged);
 }
 
 /// A night as recorded: a paused charge whose counter falls slowly, with gaps

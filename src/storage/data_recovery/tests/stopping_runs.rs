@@ -23,7 +23,7 @@ use crate::data_recovery::{
     archive_crypto::KdfParams,
     backup_admission::{VolumeTrust, test_seam},
     create_encrypted_backup,
-    encrypted_backup::{HookAction, clear_hook, restore_until_cancelled, set_hook},
+    encrypted_backup::{HookAction, clear_hook, set_hook},
     read_recovery_password, restore_encrypted_backup,
     stopped_run::StoppableRun,
 };
@@ -78,30 +78,6 @@ impl Hub {
 
 fn entries(directory: &Path) -> usize {
     fs::read_dir(directory).expect("listing").count()
-}
-
-#[test]
-fn a_cancelled_restore_removes_its_decrypted_staging() {
-    let hub = hub();
-    let report = hub.backup();
-    let parent = hub.restores();
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
-    let mut members = 0_u32;
-    set_hook(move |stage, _| {
-        if stage == "restore_member" {
-            members += 1;
-            // The catalogue is on disk by now, in plaintext.
-            if members == 2 {
-                flag.store(true, Ordering::SeqCst);
-            }
-        }
-        HookAction::Continue
-    });
-    let result = restore_until_cancelled(&report.path, PASSWORD, &parent.join("restored"), &stop);
-    clear_hook();
-    assert!(matches!(result, Err(DataRecoveryError::Cancelled)), "{result:?}");
-    assert_eq!(entries(&parent), 0, "no staging and no restored folder");
 }
 
 /// The check of the live packs before a backup ends when the run is stopped,

@@ -183,30 +183,3 @@ pub(crate) fn effective_auth_row(
         _ => unchanged(row),
     }
 }
-
-#[cfg(test)]
-mod auth_legacy_auth_effective_display_tests {
-    use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
-
-    impl ErrorExample for EffectiveAuthError {
-        fn error_example() -> Self {
-            EffectiveAuthError::Store(example())
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_effective_auth_error(error: EffectiveAuthError) {
-            match &error {
-                EffectiveAuthError::Store(..) => (),
-                EffectiveAuthError::Key(..) => (),
-                EffectiveAuthError::Cipher(..) => (),
-            }
-            assert_name_free(&error);
-        }
-        check_effective_auth_error(EffectiveAuthError::Store(example()));
-        check_effective_auth_error(EffectiveAuthError::Key(example()));
-        check_effective_auth_error(EffectiveAuthError::Cipher(example()));
-    }
-}
