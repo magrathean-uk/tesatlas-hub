@@ -1160,36 +1160,6 @@ fn fix_exclusion_and_runner() {
 }
 
 #[test]
-fn tmutil_limit_is_thirty_seconds_for_each_call() {
-    // DEC-119: one `tmutil addexclusion` call takes about 11 s on Darwin 27.2,
-    // so each exclusion command is allowed 30 s. Both calls receive this fixed
-    // limit; nothing else about the exclusion changes.
-    assert_eq!(TMUTIL_RUN_LIMIT, Duration::from_secs(30));
-    let root = temp();
-    let directory = secrets(&root);
-    let (exclusion, runs) = tmutil(vec![
-        output(true, b"", false),
-        output(true, b"[Excluded] test secrets\n", false),
-    ]);
-    assert_eq!(
-        exclusion.ensure_excluded(directory.path()),
-        Ok(ExclusionState::Verified)
-    );
-    let limits = runs
-        .borrow()
-        .iter()
-        .map(|(operation, _, limit)| (operation.clone(), *limit))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        limits,
-        [
-            ("addexclusion".to_owned(), Duration::from_secs(30)),
-            ("isexcluded".to_owned(), Duration::from_secs(30)),
-        ]
-    );
-}
-
-#[test]
 fn tmutil_limit_timeout_or_failure_still_refuses_the_sign_in() {
     // The first stored credential pair creates the keyring through the
     // production adapter (`SystemBackupExclusion` on macOS). A timed-out or

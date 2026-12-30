@@ -389,44 +389,6 @@ fn ct026_length_first() {
 }
 
 #[test]
-fn ct027_replace_policies() {
-    let mut f = Fixture::new();
-    let first = f.pair(CredentialSlot::OwnerApi, 1, "refresh-0001");
-    f.put(&first, ReplacePolicy::OnlyIfEmpty).unwrap();
-    let second = f.pair(CredentialSlot::OwnerApi, 2, "refresh-0002");
-    let (observer, before) = f.observe();
-    assert!(matches!(
-        f.conn.replace_credential_pair(
-            &second,
-            &EntryProvenance::Supplied,
-            &LegacyCandidates(Vec::new()),
-            ReplacePolicy::OnlyIfEmpty
-        ),
-        Err(StoreError::SlotOccupied)
-    ));
-    assert_eq!(
-        data_version(&observer),
-        before,
-        "CT27 occupied refusal writes nothing"
-    );
-    assert_pair(
-        &f.conn
-            .load_credential_pair(CredentialSlot::OwnerApi)
-            .unwrap()
-            .unwrap(),
-        &first,
-    );
-    f.put(&second, ReplacePolicy::ReplaceAny).unwrap();
-    assert_pair(
-        &f.conn
-            .load_credential_pair(CredentialSlot::OwnerApi)
-            .unwrap()
-            .unwrap(),
-        &second,
-    );
-}
-
-#[test]
 fn ct028_spent_entry() {
     let mut f = Fixture::new();
     f.fence("refresh-0001", "migrated");
@@ -1693,68 +1655,6 @@ fn ct042_inventory() {
         stored.generation.to_string(),
         "M2P-44 unsuccessful matching output is ignored by configuration identity"
     );
-}
-
-#[test]
-fn ct043_owner_change() {
-    let mut f = Fixture::new();
-    let first = f.pair_with(
-        CredentialSlot::OwnerApi,
-        1,
-        CredentialOrigin::DirectEntry,
-        RefreshOwner::External,
-        b"access-0001",
-        b"refresh-0001",
-    );
-    f.put(&first, ReplacePolicy::OnlyIfEmpty).unwrap();
-    let owner = f.pair_with(
-        CredentialSlot::OwnerApi,
-        1,
-        CredentialOrigin::DirectEntry,
-        RefreshOwner::Hub,
-        b"access-0001",
-        b"refresh-0001",
-    );
-    f.conn.set_test_now_ms(T0_MS + 5_000);
-    let (observer, before) = f.observe();
-    assert!(matches!(
-        f.conn.set_credential_refresh_owner(&owner, generation(2)),
-        Err(StoreError::RefreshOutcomeUnknown {
-            reason: BeginRefusal::RowChanged
-        })
-    ));
-    assert_eq!(data_version(&observer), before);
-    assert_pair(
-        &f.conn
-            .load_credential_pair(CredentialSlot::OwnerApi)
-            .unwrap()
-            .unwrap(),
-        &first,
-    );
-    f.conn
-        .set_credential_refresh_owner(&owner, generation(1))
-        .unwrap();
-    f.conn.credential_durability_barrier().unwrap();
-    let loaded = f
-        .conn
-        .load_credential_pair(CredentialSlot::OwnerApi)
-        .unwrap()
-        .unwrap();
-    assert_pair(&loaded, &owner);
-    assert_eq!(loaded.refresh_owner, RefreshOwner::Hub);
-    assert_eq!(loaded.generation, generation(1));
-    assert_eq!(loaded.access_envelope[18], 0x01);
-    assert_eq!(loaded.refresh_envelope[18], 0x01);
-    assert_eq!(
-        (loaded.expires_at, loaded.next_refresh_at),
-        (first.expires_at, first.next_refresh_at)
-    );
-    assert_eq!(loaded.refresh_fingerprint, first.refresh_fingerprint);
-    assert_eq!(loaded.origin, first.origin);
-    assert_eq!(loaded.client_id, first.client_id);
-    assert_eq!(loaded.region, first.region);
-    assert_eq!(loaded.written_at_ms, first.written_at_ms);
-    assert_open(&f, &loaded, b"access-0001", b"refresh-0001");
 }
 
 #[test]

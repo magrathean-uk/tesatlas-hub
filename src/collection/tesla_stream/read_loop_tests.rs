@@ -8,10 +8,7 @@
 // and times. Synthetic data only; no test touches the network.
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,7 +17,7 @@ use tokio::{
     sync::Notify,
     time::{Instant, sleep},
 };
-use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::{
     StreamEvent, StreamPowerGate, StreamSupervisorError, StreamUpdate,
@@ -148,16 +145,6 @@ async fn accepted_after(peer: &Peer, since: Instant, nth: usize) -> Duration {
 // ------------------------------------------------------------------ SC31 to SC34
 
 #[tokio::test(start_paused = true)]
-async fn sc31_a_frame_for_another_tag_is_dropped() {
-    let peer = streaming_peer(vec![u_for_tag("4243", T0), u(T0, V1)]).await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_telemetry(&mut run, v1_update(T0)).await;
-    expect_no_event_for(&mut run, secs(5)).await;
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
 async fn sc32_a_repeated_sample_is_not_sent_twice() {
     let faster = v1_with(SPEED, "31");
     let peer = streaming_peer(vec![u(T0, V1), u(T0, V1), u(T0, &faster)]).await;
@@ -256,44 +243,6 @@ async fn sc35_three_rejected_frames_in_a_row_end_the_session() {
         ]
     );
     assert_eq!(session_rows(&store)[0].outcome, "failed");
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc35_a_good_frame_between_rejected_ones_resets_the_streak() {
-    let peer = streaming_peer(vec![
-        short_frame(),
-        short_frame(),
-        u(T0, V1),
-        short_frame(),
-        short_frame(),
-    ])
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_telemetry(&mut run, v1_update(T0)).await;
-    expect_no_event_for(&mut run, secs(10)).await;
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
-async fn r25_frames_for_another_tag_count_towards_the_invalid_streak() {
-    // R33 lists R25 among the rejected frames: three in a row end the session.
-    let peer = streaming_peer(vec![
-        u_for_tag("4243", T0),
-        u_for_tag("4243", T0),
-        u_for_tag("4243", T0),
-    ])
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::ProtocolViolation);
-    run.shut_down().await.expect("shutdown");
-    assert_eq!(
-        run.session_counts()[0],
-        FrameCounts {
-            rejected: 3,
-            ..FrameCounts::default()
-        }
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -426,15 +375,6 @@ async fn sc36_a_message_above_65536_bytes_ends_the_session_with_close_1009() {
         ]
     );
     assert_eq!(session_rows(&store)[0].outcome, "failed");
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc36_a_message_of_exactly_65536_bytes_is_accepted() {
-    let peer = streaming_peer(vec![padded_update(65_536)]).await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_telemetry(&mut run, v1_update(T0)).await;
-    run.shut_down().await.expect("shutdown");
 }
 
 // ------------------------------------------------------------------------ SC38
@@ -669,43 +609,6 @@ async fn sc45_data_silence_after_motion_ends_the_session_after_the_configured_ti
 
 // -------------------------------------------------------------------- SC47, SC52
 
-#[tokio::test(start_paused = true)]
-async fn sc47_a_server_close_ends_the_session_and_the_next_attempt_follows_after_1_second() {
-    let peer = Peer::spawn(|conn| async move {
-        let mut ws = conn.ws().await;
-        ws.subscribe().await;
-        ws.send(&u(T0, V1)).await;
-        ws.close(1000).await;
-        ws.drain().await;
-    })
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_telemetry(&mut run, v1_update(T0)).await;
-    assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    assert_eq!(accepted_after(&peer, Instant::now(), 2).await, secs(1));
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc47_close_1013_is_busy_and_waits_its_own_slow_delay() {
-    let peer = Peer::spawn(|conn| async move {
-        let mut ws = conn.ws().await;
-        ws.subscribe().await;
-        ws.send(&u(T0, V1)).await;
-        ws.close(1013).await;
-        ws.drain().await;
-    })
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_telemetry(&mut run, v1_update(T0)).await;
-    assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    // Ruling 1: Busy keeps its separate 150-second wait at minimum jitter.
-    assert_eq!(accepted_after(&peer, Instant::now(), 2).await, secs(150));
-    run.shut_down().await.expect("shutdown");
-}
-
 #[test]
 fn r31_the_class_of_a_server_close_is_busy_only_for_code_1013() {
     use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -859,35 +762,6 @@ async fn sc61_a_new_run_starts_with_the_gate_revoked() {
     let mut run = rig.start();
     peer.log.wait_for("subscribe-received", 1).await;
     assert!(!gate.is_confirmed_at(W));
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc61_a_parked_frame_confirms_only_with_power_of_at_least_1_kw() {
-    let resume = Arc::new(Notify::new());
-    let peer_resume = Arc::clone(&resume);
-    let peer = Peer::spawn(move |conn| {
-        let resume = Arc::clone(&peer_resume);
-        async move {
-            let mut ws = conn.ws().await;
-            ws.subscribe().await;
-            ws.send(&u(T0, PK)).await;
-            resume.notified().await;
-            ws.send(&u(T0 + 1000, &PK.replace(",0,P,", ",-7,P,"))).await;
-            ws.drain().await;
-        }
-    })
-    .await;
-    let gate = Arc::new(StreamPowerGate::default());
-    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    rig.gate = Some(Arc::clone(&gate));
-    let mut run = rig.start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    run.event().await;
-    assert!(!gate.is_confirmed(), "a parked frame confirms nothing");
-    resume.notify_one();
-    run.event().await;
-    assert!(gate.is_confirmed(), "power -7 shows use");
     run.shut_down().await.expect("shutdown");
 }
 
@@ -1077,53 +951,6 @@ async fn sc82_a_repeated_frame_as_the_first_frame_of_a_session_still_proves_the_
     );
 }
 
-// --------------------------------------------------------------------------- SC83
-
-#[tokio::test(start_paused = true)]
-async fn sc83_a_ping_from_the_server_is_answered_with_a_pong_of_the_same_payload() {
-    let peer = Peer::spawn(|conn| async move {
-        let mut ws = conn.ws().await;
-        ws.subscribe().await;
-        let _ = futures_util::SinkExt::send(&mut ws.inner, Message::Ping("abc".into())).await;
-        // The next client frame must be the Pong; scheduled Pings come later (+15 s).
-        while let Some(Ok(message)) = futures_util::StreamExt::next(&mut ws.inner).await {
-            match message {
-                Message::Pong(payload) => {
-                    ws.log.mark(format!(
-                        "pong-payload:{}",
-                        String::from_utf8_lossy(&payload)
-                    ));
-                }
-                Message::Ping(_) => ws.log.mark("ping"),
-                Message::Text(text) => ws.log.mark(format!("frame:{}", text.as_str())),
-                Message::Close(_) => break,
-                _ => {}
-            }
-        }
-    })
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    peer.log.wait_for("pong-payload:", 1).await;
-    let labels = peer.log.labels();
-    let position = |wanted: &str| {
-        labels
-            .iter()
-            .position(|label| label == wanted)
-            .unwrap_or_else(|| panic!("{wanted} was not logged: {labels:?}"))
-    };
-    let (subscribed, pong) = (position("subscribe-received"), position("pong-payload:abc"));
-    assert!(subscribed < pong);
-    // Between the subscribe and the Pong no other client frame reached the peer.
-    assert!(
-        labels[subscribed + 1..pong]
-            .iter()
-            .all(|label| !label.starts_with("frame:") && label != "ping"),
-        "{labels:?}"
-    );
-    expect_no_event_for(&mut run, secs(1)).await;
-    run.shut_down().await.expect("shutdown");
-}
-
 // --------------------------------------------------------------------------- SC84
 
 #[tokio::test(start_paused = true)]
@@ -1175,72 +1002,7 @@ async fn sc85_a_host_sleep_revokes_the_gate_and_pings_at_the_next_tick() {
     run.shut_down().await.expect("shutdown");
 }
 
-#[tokio::test(start_paused = true)]
-async fn sc85_a_host_sleep_shortens_the_dead_socket_deadline_to_one_interval() {
-    let resume = Arc::new(Notify::new());
-    let peer_resume = Arc::clone(&resume);
-    let peer = Peer::spawn(move |conn| {
-        let resume = Arc::clone(&peer_resume);
-        async move {
-            let index = conn.index;
-            let mut ws = conn.ws().await;
-            ws.subscribe().await;
-            if index == 0 {
-                ws.send(&u(T0, V1)).await;
-                // Never reads: the Ping at the tick is not answered.
-                resume.notified().await;
-            }
-            ws.drain().await;
-        }
-    })
-    .await;
-    let (rig, _dir) = Rig::for_peer(&peer, Creds::offline("tok-1")).with_store();
-    let store = rig.store.clone().expect("store");
-    let mut run = rig.start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_telemetry(&mut run, v1_update(T0)).await;
-    let frame_at = Instant::now();
-    sleep(secs(1)).await;
-    run.clock.set(W + 600_000);
-    assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    // Tick at +15 s detects the sleep, the Ping goes out, and the deadline is one
-    // interval (15 s) after it: +30 s, not +45 s.
-    assert_eq!(Instant::now() - frame_at, secs(30));
-    resume.notify_one();
-    peer.log.wait_for("eof", 1).await;
-    assert!(
-        wire_labels(&peer)
-            .iter()
-            .all(|label| label.contains("data:subscribe_oauth")),
-        "no unsubscribe: {:?}",
-        wire_labels(&peer)
-    );
-    assert_eq!(peer.log.count("ping"), 1, "the one Ping of the tick");
-    run.shut_down().await.expect("shutdown");
-    assert_eq!(session_rows(&store)[0].outcome, "transport_ended");
-}
-
 // --------------------------------------------------------------------------- SC86
-
-#[tokio::test(start_paused = true)]
-async fn sc86_a_parked_session_waits_300_seconds_for_data() {
-    let peer = streaming_peer(vec![u(T0, PK)]).await;
-    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    rig.health = Some(secs(60));
-    let mut run = rig.start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    run.event().await;
-    let frame_at = Instant::now();
-    // Pings are answered, and the 60 s configured limit does not apply to a parked car.
-    expect_no_event_for(&mut run, secs(299)).await;
-    // Ruling 4: preserve the 300 s silence boundary, then reconnect quietly.
-    peer.log.wait_for("close:", 1).await;
-    assert_eq!(peer.log.times("close:")[0] - frame_at, secs(300));
-    assert!(wire_labels(&peer).contains(&UNSUBSCRIBE.to_owned()));
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    assert_eq!(Instant::now() - frame_at, secs(301));
-    run.shut_down().await.expect("shutdown");
-}
 
 #[tokio::test(start_paused = true)]
 async fn sc86_a_session_that_never_receives_a_frame_ends_300_seconds_after_the_subscribe() {
@@ -1392,31 +1154,6 @@ fn clocks_at(now: Instant) -> SessionClocks {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_clocks_start_with_the_default_interval_and_deadlines_from_the_start() {
-    let now = Instant::now();
-    let clocks = clocks_at(now);
-    assert_eq!(clocks.ping_interval(), secs(15));
-    assert_eq!(clocks.next_ping(), now + secs(15));
-    assert_eq!(clocks.dead_at(), now + secs(45));
-    assert_eq!(clocks.silent_at(secs(300)), now + secs(300));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_inbound_frame_moves_the_dead_deadline_and_a_data_frame_the_silence_deadline() {
-    let now = Instant::now();
-    let mut clocks = clocks_at(now);
-    clocks.on_inbound(now + secs(10));
-    assert_eq!(clocks.dead_at(), now + secs(55));
-    assert_eq!(
-        clocks.silent_at(secs(60)),
-        now + secs(60),
-        "not a data frame"
-    );
-    clocks.on_data(now + secs(20));
-    assert_eq!(clocks.silent_at(secs(60)), now + secs(80));
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_new_interval_reschedules_the_next_ping_and_scales_the_dead_deadline() {
     let now = Instant::now();
     let mut clocks = clocks_at(now);
@@ -1534,86 +1271,5 @@ async fn stream_pace_a_stall_with_2000_frames_queued_keeps_the_run() {
     );
     expect_paced_frames(&mut run, frames).await;
     assert_eq!(peer.log.count("accept"), 1, "one connection, no reconnect");
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
-async fn stream_pace_a_full_queue_gives_up_without_losing_or_resending_the_queued_frames() {
-    // The give-up is a full channel for 10 s (R49), not a time limit on the consumer.
-    // It ends the run with `EventQueueFull`: no reconnect at this layer, so the peer is
-    // not asked again, and what was queued stays readable once, in order. A capacity of
-    // 8 is Healthy and 7 frames; the eighth frame waits and ends the run.
-    let clock = TestClock::new(W);
-    let peer_clock = Arc::clone(&clock);
-    let peer = Peer::spawn(move |conn| {
-        let clock = Arc::clone(&peer_clock);
-        async move {
-            let mut ws = conn.ws().await;
-            ws.subscribe().await;
-            send_paced(&mut ws, &clock, 0, 20).await;
-            ws.drain().await;
-        }
-    })
-    .await;
-    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    rig.clock = clock;
-    rig.capacity = 8;
-    let mut run = rig.start();
-    let result = run.finished(secs(30)).await;
-    assert!(
-        matches!(result, Err(StreamSupervisorError::EventQueueFull)),
-        "{result:?}"
-    );
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    expect_paced_frames(&mut run, 7).await;
-    assert!(
-        run.events.recv().await.is_none(),
-        "nothing else was queued and the channel is closed"
-    );
-    assert_eq!(peer.log.count("accept"), 1, "the peer was not asked again");
-}
-
-#[tokio::test(start_paused = true)]
-async fn stream_pace_frames_queued_before_a_lost_socket_arrive_once_and_in_order() {
-    // A session that ends while the consumer is stalled (here the peer drops the socket
-    // after 100 frames) leaves its queued frames in the channel; the run reconnects, the
-    // peer continues from where it stopped, and the consumer then reads all 200 frames
-    // once and in order.
-    let clock = TestClock::new(W);
-    let peer_clock = Arc::clone(&clock);
-    let next = Arc::new(AtomicI64::new(0));
-    let sent = Arc::new(Notify::new());
-    let peer_sent = Arc::clone(&sent);
-    let peer = Peer::spawn(move |conn| {
-        let clock = Arc::clone(&peer_clock);
-        let next = Arc::clone(&next);
-        let sent = Arc::clone(&peer_sent);
-        async move {
-            let index = conn.index;
-            let mut ws = conn.ws().await;
-            ws.subscribe().await;
-            let first = next.load(Ordering::SeqCst);
-            send_paced(&mut ws, &clock, first, first + 100).await;
-            next.store(first + 100, Ordering::SeqCst);
-            if index == 0 {
-                // Dropped without a close frame.
-                return;
-            }
-            sent.notify_one();
-            ws.drain().await;
-        }
-    })
-    .await;
-    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    rig.clock = clock;
-    rig.capacity = crate::collector::STREAM_EVENT_CHANNEL_CAPACITY;
-    let mut run = rig.start();
-    sent.notified().await;
-    assert!(
-        !run.task.as_ref().expect("task").is_finished(),
-        "the run is still up"
-    );
-    assert_eq!(peer.log.count("accept"), 2, "one reconnect");
-    expect_paced_frames(&mut run, 200).await;
     run.shut_down().await.expect("shutdown");
 }

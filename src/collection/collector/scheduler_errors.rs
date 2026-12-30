@@ -250,37 +250,6 @@ const fn list_class(class: ErrorClass) -> ErrorClass {
 }
 
 impl ErrorClass {
-    /// Whether the class stops or delays every car's requests (C3 R43): the
-    /// credential, rate-limit, reachability and account-state classes always;
-    /// `Transient`, `Protocol` and `ClientError` only for a list, which no car
-    /// can be checked without.
-    #[cfg(test)]
-    const fn is_account_scope(self, request: RequestKind) -> bool {
-        match self {
-            Self::Auth
-            | Self::AuthWait
-            | Self::CredentialStop
-            | Self::RateLimited
-            | Self::Unreachable
-            | Self::OwnerApiRefusal
-            | Self::ProviderRefusal
-            | Self::FleetAccess
-            | Self::Billing
-            | Self::Config
-            | Self::Locked => true,
-            Self::Transient | Self::Protocol | Self::ClientError => {
-                matches!(request, RequestKind::List)
-            }
-            Self::Unavailable
-            | Self::NotFound
-            | Self::InService
-            | Self::AccessRefused
-            | Self::MobileAccessDisabled
-            | Self::LegalPrivacy
-            | Self::GateNotConfirmed => false,
-        }
-    }
-
     /// The account classes that make the account wait (R43, R45, R47) or stop on a
     /// credential. The refusal, billing, configuration and lock classes change an
     /// account state instead (R48 to R50, `is_account_state_class`).

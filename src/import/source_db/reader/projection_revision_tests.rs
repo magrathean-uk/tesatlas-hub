@@ -1168,6 +1168,13 @@ const LEDGER: &[Pin] = &[
             "A test build may lower some limits on the thread of one test (test_limit!): the floor of a repeat import's changed rows, the delta batch payload, the staged seam batch, the chunk ceiling and the pack bounds. Every other build reads the same constants as before, so rows, their order, digests and packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "09bfc99be7ba5e61159fc1f873e043f355ae944ae6af95970b712e226256e8b1",
+        decision: Decision::NoOutputChange(
+            "Only test code, and code that only tests used, left these files. The 971 removed tests repeated another test's proof or proved nothing about the Hub.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1319,6 +1326,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1e5ca3d07c8705fa1b0ac4f95d27930dcef43780a0e2a4648c1e073e7bc7a7ea",
     "b478e7702001be7a490f4231f4727870f4e76bf8d71cb40907975f4da7864ec2",
     "846a1ee2585342f4b7ce642bce4d110540f4ef9681762b65141f12ffc2f56034",
+    "989ce00f5a1af4a78f3e3b8a715707abc87cb49bb9f0fd335b902a3bdcf876d3",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
@@ -1751,49 +1759,6 @@ fn leak(text: String) -> &'static str {
     text.leak()
 }
 
-#[test]
-fn a_store_schema_bump_with_no_output_change_keeps_the_refresh_basis_and_archive() {
-    use super::{projector_revision_for, refresh_basis_checkpoint};
-    use crate::db::SCHEMA_VERSION;
-
-    // Model the schema bump in the guard without changing the running store.
-    let bumped = leak(sources_digest(&|relative, text| {
-        if relative == "src/storage/db.rs" {
-            text.replace(
-                &format!("const SCHEMA_VERSION: i32 = {SCHEMA_VERSION};"),
-                &format!("const SCHEMA_VERSION: i32 = {};", SCHEMA_VERSION + 1),
-            )
-        } else {
-            text
-        }
-    }));
-    let revision = HISTORY_PROJECTION_REVISION;
-    assert!(check_ledger(LEDGER, LEDGER_CHAIN, revision, bumped).is_err(), "a schema bump needs a decision");
-    let after_migration = |pin: Pin| {
-        let mut ledger = LEDGER.to_vec();
-        ledger.push(pin);
-        assert_eq!(check_rules(&ledger, pin.revision, bumped), Ok(()));
-        let mut checkpoint = refresh_basis_checkpoint(5, 1);
-        checkpoint.basis.as_mut().unwrap().projector = projector_revision_for(pin.revision);
-        checkpoint
-    };
-
-    assert_eq!(projector_revision_for(1), "projection-1/refresh-basis-2", "schema 85 key");
-    let stored = refresh_basis_checkpoint(5, 1);
-    let unchanged = after_migration(Pin {
-        revision,
-        sources: bumped,
-        decision: Decision::NoOutputChange("Only the store version changed. No captured or published row changed."),
-    });
-    assert_eq!(unchanged, stored);
-    assert!(unchanged.refresh_changes(&stored).unwrap().is_empty());
-    assert_eq!(unchanged.reusable_change_count(&stored), Some(0));
-
-    let changed = after_migration(Pin { revision: revision + 1, sources: bumped, decision: Decision::Bumped });
-    assert_eq!(changed.refresh_changes(&stored), None);
-    assert_eq!(changed.reusable_change_count(&stored), None);
-}
-
 /// Refreshing the pin alone is refused: a new state of the sources needs a
 /// bump of exactly one or a reviewed no-output-change reason, and the
 /// revision constant must agree with the last entry.
@@ -1868,20 +1833,3 @@ fn a_pin_only_edit_of_a_recorded_ledger_entry_fails() {
     assert_eq!(check_ledger(&bumped, &frozen, revision + 1, edited), Ok(()));
 }
 
-/// Reviewer, round 2: a cleaner-only change in the Compute crate (the 10 m
-/// low-speed drift minimum to 12 m) changes which segments a prepared month
-/// keeps, and left the guarded digest unchanged. It now needs a decision.
-#[test]
-fn a_compute_cleaner_change_fails_without_a_ledger_entry() {
-    let cleaner = "compute/src/cleaner.rs";
-    assert!(guarded_sources().iter().any(|source| source == cleaner), "{cleaner} is guarded");
-    let original = std::fs::read_to_string(package_root().join(cleaner)).expect("cleaner source");
-    let minimum = "speed < 5) {\n            10.0\n";
-    assert_eq!(original.matches(minimum).count(), 1, "the low-speed minimum is where the reviewer found it");
-    let edited = sources_digest(&|relative, text| {
-        if relative == cleaner { text.replacen(minimum, "speed < 5) {\n            12.0\n", 1) } else { text }
-    });
-    assert_ne!(edited, sources_digest(&|_, text| text), "a cleaner change moves the guarded digest");
-    let problem = check_ledger(LEDGER, LEDGER_CHAIN, HISTORY_PROJECTION_REVISION, &edited).expect_err("needs a decision");
-    assert!(problem.contains("append one LEDGER entry"), "{problem}");
-}

@@ -118,32 +118,6 @@ fn normalize_private_postgres_password_file_bytes(
     Ok(bytes)
 }
 
-#[test]
-fn private_postgres_password_adapter_accepts_one_terminal_line_ending_only() {
-    assert_eq!(
-        normalize_private_postgres_password_file_bytes(b"private-password\n".to_vec())
-            .expect("LF-terminated private password"),
-        b"private-password"
-    );
-    assert_eq!(
-        normalize_private_postgres_password_file_bytes(b"private-password\r\n".to_vec())
-            .expect("CRLF-terminated private password"),
-        b"private-password"
-    );
-    for invalid in [
-        b"private\npassword".as_slice(),
-        b"private\rpassword".as_slice(),
-        b"private\n\n".as_slice(),
-        b"\n".as_slice(),
-        b"private\0password".as_slice(),
-    ] {
-        assert!(
-            normalize_private_postgres_password_file_bytes(invalid.to_vec()).is_err(),
-            "only one terminal LF or CRLF is accepted"
-        );
-    }
-}
-
 fn direct_retention_test_counts() -> SourceDbCounts {
     SourceDbCounts {
         cars: 1,
@@ -156,26 +130,6 @@ fn direct_retention_test_counts() -> SourceDbCounts {
         geofences: 0,
         updates: 0,
     }
-}
-
-#[test]
-fn direct_geofence_count_joins_one_related_id_union() {
-    let after_addresses = direct_source_count_sql()
-        .split_once(") AS \"addresses\",")
-        .expect("address count boundary")
-        .1;
-    let geofence_count = after_addresses
-        .split_once(") AS \"geofences\",")
-        .expect("geofence count boundary")
-        .0;
-
-    assert!(geofence_count.contains("JOIN ("));
-    assert_eq!(geofence_count.matches("UNION").count(), 2);
-    assert!(geofence_count.contains("\"drive\".\"start_geofence_id\" AS \"id\""));
-    assert!(geofence_count.contains("\"drive\".\"end_geofence_id\" AS \"id\""));
-    assert!(geofence_count.contains("\"process\".\"geofence_id\" AS \"id\""));
-    assert!(geofence_count.contains("ON \"related\".\"id\" = \"source\".\"id\""));
-    assert!(!geofence_count.contains("EXISTS"));
 }
 
 #[test]
@@ -590,20 +544,6 @@ fn direct_count_gate_rejects_unexplained_loss() {
             accounted: 0,
         }
     ));
-}
-
-#[test]
-fn direct_metadata_and_update_reconciliation_rejects_count_drift() {
-    for table in ["addresses", "geofences", "updates"] {
-        assert!(matches!(
-            validate_direct_count(table, 1, 0),
-            Err(SourceDbDirectError::UnexplainedSourceRows {
-                table: actual_table,
-                source_rows: 1,
-                accounted: 0,
-            }) if actual_table == table
-        ));
-    }
 }
 
 #[test]

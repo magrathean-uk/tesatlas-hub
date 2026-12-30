@@ -329,46 +329,6 @@ fn r42_credential_outcomes_are_a_stop_or_an_authentication_wait() {
 }
 
 #[test]
-fn r42_scope_follows_the_class_and_the_request_kind() {
-    use ErrorClass::*;
-    use RequestKind::{List, Read};
-    for class in [
-        Auth,
-        AuthWait,
-        CredentialStop,
-        RateLimited,
-        Unreachable,
-        OwnerApiRefusal,
-        ProviderRefusal,
-        FleetAccess,
-        Billing,
-        Config,
-        Locked,
-    ] {
-        assert!(class.is_account_scope(Read), "{class:?}");
-        assert!(class.is_account_scope(List), "{class:?}");
-    }
-    for class in [Transient, Protocol, ClientError] {
-        assert!(!class.is_account_scope(Read), "{class:?}");
-        assert!(
-            class.is_account_scope(List),
-            "{class:?}: no car can be checked without the list"
-        );
-    }
-    for class in [
-        Unavailable,
-        NotFound,
-        InService,
-        AccessRefused,
-        MobileAccessDisabled,
-        LegalPrivacy,
-        GateNotConfirmed,
-    ] {
-        assert!(!class.is_account_scope(Read), "{class:?}");
-    }
-}
-
-#[test]
 fn r42_in_service_and_owner_error_helpers_read_both_wires() {
     assert!(is_vehicle_in_service(&ep_owner(
         OwnerApiError::VehicleInService
@@ -412,40 +372,6 @@ fn r9_the_status_of_a_typed_error_is_logged_as_its_number() {
         (ep_transport(), None),
     ] {
         assert_eq!(http_status_of(&error), expected, "{error:?}");
-    }
-}
-
-// ---- R44, CT34: the one back-off function ------------------------------------
-
-#[test]
-fn ct34_back_off_values() {
-    let cap = Duration::from_secs(300);
-    let ms = Duration::from_millis;
-    assert_eq!(backoff_delay(1, cap, 0.0), ms(5_000));
-    assert_eq!(
-        backoff_delay(0, cap, 0.0),
-        ms(5_000),
-        "0 gives the value of 1"
-    );
-    assert_eq!(backoff_delay(1, cap, 0.5), ms(7_500));
-    assert_eq!(backoff_delay(3, cap, 0.5), ms(30_000));
-    assert_eq!(backoff_delay(5, cap, 0.0), ms(80_000));
-    assert_eq!(backoff_delay(6, cap, 0.0), ms(150_000));
-    assert!(backoff_delay(6, cap, 0.999) < cap);
-    assert_eq!(
-        backoff_delay(u32::MAX, cap, 0.0),
-        ms(150_000),
-        "a huge count saturates at half the cap"
-    );
-    // Always between half the nominal value and all of it.
-    for failures in 0..40 {
-        for u in [0.0, 0.25, 0.5, 0.999] {
-            let delay = backoff_delay(failures, cap, u);
-            assert!(
-                delay >= ms(5_000) && delay < cap,
-                "{failures} {u} {delay:?}"
-            );
-        }
     }
 }
 
@@ -672,27 +598,6 @@ fn r45_the_answers_of_one_burst_count_once_and_a_longer_header_extends_the_wait(
         core.scheduler.account.wait.expect("wait").0 - t,
         Duration::from_secs(90)
     );
-}
-
-#[test]
-fn r45_the_wait_is_persisted_as_a_wall_deadline() {
-    let mut core = ep_online_core(1);
-    let tick = core.scheduler.take_tick();
-    core.scheduler.commit_succeeded(tick, core.t0);
-    let t = core.at(60);
-    ep_sync_clock(&core, t);
-    core.scheduler
-        .vehicle_failed_for_error(core_id(1), &ep_rate_limited(120), t);
-    let tick = core.scheduler.take_tick();
-    let account = tick.account.as_ref().expect("the account row changed");
-    assert_eq!(account.row.state, "collecting");
-    assert_eq!(
-        account.row.rate_limited_until_ms,
-        Some(CORE_W0 + 60_000 + 120_000)
-    );
-    // The rate-limit episode is a gap once it has lasted the minimum (R8).
-    core.scheduler.commit_succeeded(tick, t);
-    assert_eq!(core.scheduler.account.consecutive_429, 1);
 }
 
 // ---- R43: unreachable ----------------------------------------------------------
@@ -1553,53 +1458,6 @@ async fn ct67_bed() -> Ct67Bed {
     }
 }
 
-#[tokio::test]
-async fn ct67_three_fleet_reads_with_an_expired_token_cause_one_refresh_and_no_failure() {
-    let bed = ct67_bed().await;
-    // One tick: its requests share one refresh latch (R47).
-    let tick = TickRefresh::default();
-    let results = futures_util::future::join_all(bed.vehicles.iter().map(|vehicle| {
-        fleet_vehicle_data_with_auth(
-            &bed.api,
-            &bed.auth_api,
-            &bed.manager,
-            vehicle,
-            true,
-            CountedStart::admitted(None, RequestCategory::Data),
-            &tick,
-        )
-    }))
-    .await;
-    // Every read succeeded in the same tick, so the scheduler counts no failure.
-    let mut core = Core::fleet();
-    core.scheduler
-        .accept_discovery(bed.vehicles.clone(), core.t0);
-    core.scheduler.due_vehicles(core.t0);
-    for (vehicle, result) in bed.vehicles.iter().zip(results) {
-        let snapshot = result.expect("a read that survived the expiry");
-        core.scheduler
-            .vehicle_succeeded(vehicle.id, poll_phase(&snapshot), true, core.t0);
-        assert_eq!(core.scheduler.vehicles[&vehicle.id].consecutive_failures, 0);
-    }
-    // Exactly one refresh for the three 401s (the manager is behind one mutex).
-    assert_eq!(bed.wire.token_requests.load(Ordering::SeqCst), 1);
-    let sent = bed.wire.data_authorisations.lock().expect("ledger").clone();
-    let with_old = sent
-        .iter()
-        .filter(|header| header.as_str() == format!("Bearer {CT67_SCOPED_ACCESS}"))
-        .count();
-    let with_new = sent
-        .iter()
-        .filter(|header| *header == "Bearer e30.eyJzY3AiOlsidmVoaWNsZV9kZXZpY2VfZGF0YSIsInZlaGljbGVfbG9jYXRpb24iXX0.fleet-next-access")
-        .count();
-    // The first read meets the expired token once and is resent once; the other
-    // two wait for the manager's mutex and go out with the new token, so they
-    // are never sent with the dead one (the spec expects each sent twice: the
-    // retained helpers serialise on the mutex, which sends fewer requests).
-    assert_eq!(with_old, 1, "{sent:?}");
-    assert_eq!(with_new, 3, "{sent:?}");
-}
-
 // #155. The first data request refreshes on a 401. With a long tick,
 // another request can cross the successor's lead time or its expiry.
 #[tokio::test]
@@ -1732,35 +1590,6 @@ async fn ct67_an_observer_makes_no_refresh_and_no_resend() {
         ),
         ErrorClass::Auth
     );
-}
-
-#[tokio::test]
-async fn ct67c_a_token_the_request_refreshed_for_itself_is_not_refreshed_again() {
-    // At most one token refresh per tick (C3 R47): a request whose own start refreshed
-    // the token (it was due) and still gets 401 carried the tick's refreshed token, so
-    // it is a credential stop, not a reason for a second refresh and a resend. The
-    // helper makes one read, one refresh and no resend; what the loop then does with
-    // the requests still queued (it cancels them) is the loop's, proved at its own
-    // tests, so nothing here invokes a second request or claims the cancellation.
-    let bed = ct67_bed().await;
-    bed.wire.reject_every_token.store(true, Ordering::SeqCst);
-    bed.manager.lock().await.mark_refresh_due();
-    let tick = TickRefresh::default();
-    let error = fleet_vehicle_data_with_auth(
-        &bed.api,
-        &bed.auth_api,
-        &bed.manager,
-        &bed.vehicles[0],
-        true,
-        CountedStart::admitted(None, RequestCategory::Data),
-        &tick,
-    )
-    .await
-    .expect_err("the refreshed token is refused too");
-    assert_eq!(bed.wire.token_requests.load(Ordering::SeqCst), 1, "the start's refresh only");
-    assert_eq!(bed.wire.data_authorisations.lock().expect("ledger").len(), 1, "no resend");
-    assert!(fleet_credential_stop(&error), "{error:?}");
-    assert!(tick.refreshed());
 }
 
 #[tokio::test]

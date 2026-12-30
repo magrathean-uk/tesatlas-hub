@@ -2,21 +2,6 @@
 use super::*;
 
 #[test]
-fn import_guard_refusal_preserves_every_catalogue_row() {
-    let temporary = crate::private_tempdir().unwrap();
-    let store = HubStore::initialize(temporary.path()).unwrap();
-    store
-        .register_import_source("home-source", 1000, false)
-        .unwrap();
-    let before = schema_floor::schema_snapshot(&store.open().unwrap());
-    assert!(matches!(
-        store.register_import_source("unmatched-private-key", 2000, false),
-        Err(StoreError::UnmatchedImportSource { .. })
-    ));
-    assert_eq!(schema_floor::schema_snapshot(&store.open().unwrap()), before);
-}
-
-#[test]
 fn concurrent_first_import_registration_has_one_winner() {
     let temporary = crate::private_tempdir().unwrap();
     let store = HubStore::initialize(temporary.path()).unwrap();

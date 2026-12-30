@@ -57,11 +57,6 @@ async fn gap_1_commit_held_for_120_seconds_is_one_stall() {
 }
 
 #[tokio::test]
-async fn gap_1_commit_held_for_10_seconds_is_not_a_stall() {
-    gap_1_commit_held_for(10, false).await;
-}
-
-#[tokio::test]
 async fn gap_2_commit_held_for_119_seconds_is_not_a_stall() {
     gap_1_commit_held_for(119, false).await;
 }
@@ -961,40 +956,6 @@ fn judge_an_iteration_sleep(sleep: &IterationSleep, cap: Duration) -> bool {
         );
     }
     capped
-}
-
-#[test]
-fn r56g_the_exact_remaining_check_judges_capped_sleeps_only() {
-    // R-P2F3-6. A sleep that is not capped (the planned wait is shorter than what is left
-    // of the drain interval) is ordinary: the production rule sleeps the planned wait,
-    // and the judgement must not call that a failure. The exact-remaining check belongs
-    // to the capped sleeps, where it still bites.
-    let cap = K_STREAM_DRAIN_CAP;
-    let drain_mark = Instant::now();
-    let sleep_of = |since_drain_ms: u64, planned_ms: u64, slept_ms: u64| {
-        let began = drain_mark + Duration::from_millis(since_drain_ms);
-        IterationSleep {
-            planned: Duration::from_millis(planned_ms),
-            armed: true,
-            drain_mark,
-            began,
-            slept_for: Duration::from_millis(slept_ms),
-            ended: began + Duration::from_millis(slept_ms),
-            queued: 0,
-        }
-    };
-    // Uncapped: 20 ms after the drain, 30 ms planned (80 ms left), and the loop slept 30.
-    assert!(!judge_an_iteration_sleep(&sleep_of(20, 30, 30), cap), "an uncapped sleep is not judged capped");
-    // Capped and exact: 60 ms after the drain, 100 ms planned, 40 ms slept.
-    assert!(judge_an_iteration_sleep(&sleep_of(60, 100, 40), cap));
-    // Capped and cut short, or run past the deadline: both still fail.
-    for slept_ms in [39, 41] {
-        let sleep = sleep_of(60, 100, slept_ms);
-        assert!(
-            std::panic::catch_unwind(|| judge_an_iteration_sleep(&sleep, cap)).is_err(),
-            "a capped sleep of {slept_ms} ms instead of 40 ms is a failure"
-        );
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

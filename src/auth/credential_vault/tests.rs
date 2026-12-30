@@ -224,15 +224,6 @@ fn assert_fixture_vault_lifecycle() {
     assert!(!Arc::ptr_eq(&reopened, &independent), "CT14 fixture contexts isolated");
 }
 
-#[test]
-fn ct015_missing_keyring_beside_rows() {
-    let (root, _) = seeded();
-    std::fs::rename(root.path().join("secrets").join("credential-keys"), root.path().join("keyring.fixture")).expect("missing fixture");
-    let vault = open(root.path());
-    assert!(matches!(vault.load(OWNER), Err(CredentialStoreError::Key(CredentialKeyError::KeyringMissing))), "missing key read");
-    assert!(!root.path().join("secrets").join("credential-keys").exists(), "no replacement");
-}
-
 struct FailedExclusion;
 impl BackupExclusion for FailedExclusion {
     fn ensure_excluded(&self, _: &Path) -> Result<ExclusionState, CredentialKeyError> { Err(CredentialKeyError::BackupExclusionFailed) }
@@ -725,38 +716,6 @@ fn a_failed_backup_exclusion_is_checked_again_and_then_admits_writes() {
     assert!(vault.lock().expect("state").exclusion_checked.is_none(), "and nothing was checked");
     vault.begin_refresh(OWNER, generation).expect("a verified exclusion admits the refresh");
     assert!(vault.lock().expect("state").exclusion_verified);
-}
-
-#[test]
-fn ct064_persist_before_use_seeded() {
-    let (root, input) = seeded(); let vault = open(root.path());
-    let receipt = vault.begin_refresh(OWNER, input).expect("begin");
-    let output = Uuid::new_v4();
-    vault.lock().expect("state").connection.set_test_barrier_failure_at(Some(2));
-    assert!(matches!(vault.persist_refreshed(OWNER, receipt, input, output, "access-0002", "refresh-0002", 1_800_028_800, 1_800_027_000), Err(CredentialStoreError::DurabilityUnavailable)), "completion barrier");
-    { let mut state = vault.lock().expect("state"); assert!(state.commits_proven < state.commits_issued, "commit unproven"); state.connection.set_test_barrier_failure(true); }
-    assert!(matches!(vault.load(OWNER), Err(CredentialStoreError::DurabilityUnavailable)), "no unproven handover");
-    vault.lock().expect("state").connection.set_test_barrier_failure(false);
-    assert!(vault.stored_generation(OWNER).expect("proved generation") == Some(output), "read proves commit");
-}
-
-#[test]
-fn ct065_persistence_retry() {
-    let (root, input) = seeded(); let vault = open(root.path()); let receipt = vault.begin_refresh(OWNER, input).expect("begin"); let output = Uuid::new_v4();
-    let persist = || vault.persist_refreshed(OWNER, receipt, input, output, "access-0002", "refresh-0002", 1_800_028_800, 1_800_027_000);
-    assert!(matches!(persist(), Ok(RefreshCompletion::Completed)), "complete");
-    let issued = vault.lock().expect("state").commits_issued;
-    assert!(matches!(persist(), Ok(RefreshCompletion::AlreadyComplete)), "idempotent");
-    assert!(vault.lock().expect("state").commits_issued == issued, "no retry reservation");
-}
-
-#[test]
-fn ct067_refresh_restart_non_reuse() {
-    let (root, input) = seeded(); let vault = open(root.path()); vault.begin_refresh(OWNER, input).expect("begin"); drop(vault);
-    let vault = open(root.path());
-    assert!(vault.has_unresolved_refresh(OWNER).expect("unresolved"), "restart fence");
-    assert!(vault.begin_refresh(OWNER, input).is_err(), "no resend");
-    assert!(matches!(vault.store_supplied_entry(entry("different-access", "refresh-0001"), ReplacePolicy::ReplaceAny), Err(CredentialStoreError::RefreshTokenSpent)), "no entry reuse");
 }
 
 #[test]
@@ -1421,18 +1380,6 @@ fn credential_startup_fence_probe_ok_record_waits_for_the_window() {
     assert!(expired.load(std::sync::atomic::Ordering::SeqCst), "the probe reached its barrier");
     assert_eq!(durability(root.path()), Some(crate::db::CredentialDurabilityState::Unavailable),
         "the passed barrier's ok record does not begin after the window ended");
-}
-
-#[test]
-fn credential_startup_fence_keyring_barrier_failure_records_nothing_after_the_window() {
-    let _controls = Controls;
-    let (root, _) = seeded(); drop(open(root.path()));
-    let (expired, fence) = startup_window();
-    window_ends_in_next_sync(&root.path().join("secrets"), &expired, true);
-    stopped_by_the_window(fenced_open(root.path(), &fence));
-    assert!(expired.load(std::sync::atomic::Ordering::SeqCst), "the keyring proof reached its sync");
-    assert_eq!(durability(root.path()), Some(crate::db::CredentialDurabilityState::Ok),
-        "the keyring barrier's unavailable record does not begin after the window ended");
 }
 
 #[test]

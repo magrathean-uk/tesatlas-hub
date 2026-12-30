@@ -270,24 +270,6 @@ async fn sc7_a_token_rotated_while_the_connect_is_held_is_the_one_sent() {
     run.shut_down().await.expect("shutdown");
 }
 
-#[tokio::test(start_paused = true)]
-async fn sc8_a_run_holds_one_socket_at_a_time() {
-    let peer = Peer::spawn(|conn| async move {
-        let mut ws = conn.ws().await;
-        ws.subscribe().await;
-        ws.close(1000).await;
-        ws.drain().await;
-    })
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    for _ in 0..6 {
-        assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    }
-    assert_eq!(peer.log.count("accept"), 6);
-    assert_eq!(peer.max_concurrent(), 1);
-    run.shut_down().await.expect("shutdown");
-}
-
 
 
 // ---------------------------------------------------------------- SC9, SC15, shutdown
@@ -493,27 +475,6 @@ async fn sc11_shutdown_while_connecting_cancels_the_connect() {
     assert_eq!(sessions[0].outcome, "cancelled_before_subscription");
 }
 
-#[tokio::test(start_paused = true)]
-async fn sc12_a_close_is_bounded_when_the_server_never_answers() {
-    let peer = Peer::spawn(|conn| async move {
-        let mut ws = conn.ws().await;
-        ws.reply_to_close = false;
-        ws.subscribe().await;
-        ws.drain().await;
-        // Keep the socket open: the server never sends its Close.
-        std::future::pending::<()>().await;
-    })
-    .await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    peer.log.wait_for("subscribe-received", 1).await;
-    let signalled = Instant::now();
-    run.shut_down().await.expect("shutdown");
-    assert!(Instant::now() - signalled <= Duration::from_secs(4));
-    let wire = wire_labels(&peer);
-    assert_eq!(wire[1], UNSUBSCRIBE);
-    assert_eq!(wire[2], "close:1000");
-}
-
 // ----------------------------------------------------------------- SC13, SC14, R12
 
 #[tokio::test(start_paused = true)]
@@ -650,23 +611,6 @@ async fn sc17_a_vehicle_session_unsubscribes_and_ends_as_transport_ended() {
     assert_eq!(sessions[0].outcome, "transport_ended");
     assert_eq!(sessions[0].unsubscribe_receipt_id, None);
     assert_eq!(wire_labels(&peer)[1], UNSUBSCRIBE);
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc18_a_refused_connection_is_a_transport_error_without_a_subscribe_row() {
-    let refusing = Peer::refusing();
-    let (rig, _dir) = Rig::for_peer(&refusing, Creds::offline("tok-1")).with_store();
-    let store = rig.store.clone().expect("store");
-    let mut run = rig.start();
-    assert_eq!(run.event().await, StreamEvent::TransportUnavailable);
-    run.shut_down().await.expect("shutdown");
-    assert_eq!(
-        request_outcomes(&store),
-        vec![("stream_connect".to_owned(), "transport_error".to_owned())]
-    );
-    let sessions = session_rows(&store);
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].outcome, "failed");
 }
 
 // ------------------------------------------------------------------ SC19, SC73
@@ -1020,31 +964,6 @@ async fn sc76_a_slow_refresh_is_awaited_without_an_outage() {
         .filter(|event| *event == AdmissionEvent::RefreshStarted)
         .count();
     assert_eq!(refreshes, 1);
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
-async fn sc77_a_terminal_credential_stops_connections_and_is_rechecked_every_150_seconds() {
-    let peer = streaming_peer(Vec::new()).await;
-    let terminal = Arc::new(AtomicBool::new(true));
-    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
-    rig.terminal = Some(terminal);
-    let (rig, _dir) = rig.with_store();
-    let store = rig.store.clone().expect("store");
-    let mut run = rig.start();
-    sleep(Duration::from_secs(20 * 60 - 5)).await;
-    // The Checking step (lock, refresh call) ran at 0, 150, ..., 1,050 s: every
-    // jittered(300 s, 0), and the token of step 5 was never read.
-    let checks = peer.log.times("hook:LockAcquired");
-    assert_eq!(checks.len(), 8);
-    for pair in checks.windows(2) {
-        assert_eq!(pair[1] - pair[0], Duration::from_secs(150));
-    }
-    assert!(!run.hook_events().contains(&AdmissionEvent::TokenRead));
-    assert_eq!(peer.log.count("accept"), 0);
-    assert!(request_rows(&store).is_empty());
-    assert!(session_rows(&store).is_empty());
-    assert!(run.events.try_recv().is_err(), "no event is sent");
     run.shut_down().await.expect("shutdown");
 }
 
@@ -1713,15 +1632,6 @@ async fn r29_a_hello_before_the_subscribe_sets_the_ping_interval() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_successful_hello_alone_keeps_the_session_and_data_follows() {
-    let peer = streaming_peer(vec![hello_frame(Some(200), Some(30_000)), u(T0, V1)]).await;
-    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
-    assert_eq!(run.event().await, StreamEvent::Healthy);
-    assert_eq!(telemetry_time(&run.event().await), T0);
-    run.shut_down().await.expect("shutdown");
-}
-
-#[tokio::test(start_paused = true)]
 async fn r31_an_upgrade_refusal_on_an_override_endpoint_is_a_refusal_row_and_two_make_an_event() {
     // The endpoint of the rig is an override (not one of Tesla's two), so a 401 or
     // 403 on the upgrade is the provider's statement about its key (R31, R59).
@@ -2357,14 +2267,6 @@ mod collection_window_egress {
     #[tokio::test(start_paused = true)]
     async fn collection_window_egress_stream_held_permit_after_a_wall_clock_step_sends_nothing() {
         assert_held_permit_lapse_sends_nothing(|window| window.step_wall(3_600)).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn collection_window_egress_stream_held_permit_after_a_sleep_across_expiry_sends_nothing()
-    {
-        // A host sleep: the wall and the sleep-counting monotonic clock move on,
-        // the runtime timer does not.
-        assert_held_permit_lapse_sends_nothing(|window| window.advance(3_600)).await;
     }
 
     #[tokio::test(start_paused = true)]

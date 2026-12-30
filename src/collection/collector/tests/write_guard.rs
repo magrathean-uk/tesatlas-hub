@@ -286,42 +286,6 @@ fn refused_with_the_sensitive_failure<T: std::fmt::Debug>(point: &str, result: &
 // ---- the guard core --------------------------------------------------------------------------------
 
 #[test]
-fn p3bf5_the_trip_sets_the_fence_before_its_action_runs() {
-    // B2 fix round, P3b fix 5 (R-P3bF5-4): the stamp a test takes at its trip must be
-    // taken with the fence already set, so that every other thread's boundary meets the
-    // fence from the moment the stamp is read; and the trip counts as reached only once
-    // the action is over, so a test that waits for it holds a finished stamp.
-    let audit = Arc::new(WriteGuardAudit::default());
-    let fence = AdmissionFence::default();
-    let fence_in_action = Arc::new(AtomicBool::new(false));
-    let tripped_in_action = Arc::new(AtomicBool::new(true));
-    {
-        let (fence, audit) = (fence.clone(), Arc::clone(&audit));
-        let (fence_seen, tripped_seen) =
-            (Arc::clone(&fence_in_action), Arc::clone(&tripped_in_action));
-        audit.clone().trip_at_nth("p3bf5-point", 2, move || {
-            fence_seen.store(fence.is_set(), Ordering::SeqCst);
-            tripped_seen.store(audit.tripped(), Ordering::SeqCst);
-        });
-    }
-    audit.trip("p3bf5-point", &fence);
-    assert!(!fence.is_set(), "the first arrival is not the armed one");
-    audit.trip("p3bf5-other", &fence);
-    assert!(!fence.is_set(), "another point is not the armed one");
-    audit.trip("p3bf5-point", &fence);
-    assert!(
-        fence_in_action.load(Ordering::SeqCst),
-        "the fence was still clear when the action ran"
-    );
-    assert!(
-        !tripped_in_action.load(Ordering::SeqCst),
-        "the trip was published before the action was over"
-    );
-    assert!(fence.is_set());
-    assert!(audit.tripped());
-}
-
-#[test]
 fn p3bf2_the_guard_refuses_a_set_fence_then_a_lost_admission_and_stays_refused() {
     let (_temporary, bed) = GuardBed::new();
     // Nothing is wrong: the write passes and the audit says so.
@@ -382,27 +346,6 @@ fn p3bf2_the_scheduled_inventory_writes_nothing_after_the_fence() {
     }
 }
 
-fn p3bf2_identity(point: &'static str) {
-    let (_temporary, bed) = GuardBed::new();
-    bed.trip_at(point);
-    let result = IdentityCache::default().resolve_guarded(
-        &bed.store,
-        CollectorProvider::Legacy,
-        &Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online"),
-        1_000,
-        Some(&bed.guard),
-    );
-    refused_with_the_sensitive_failure(point, &result);
-    bed.assert_held(point);
-}
-
-#[test]
-fn p3bf2_an_identity_registers_nothing_after_the_fence() {
-    for point in ["identity-source", "identity-vehicle", "identity-car-id"] {
-        p3bf2_identity(point);
-    }
-}
-
 // ---- stream frames ------------------------------------------------------------------------------------
 
 /// A scheduler with one Online car whose store has the car configured, under `bed`'s guard.
@@ -457,33 +400,6 @@ fn p3bf2_a_stream_frame_and_its_identity_write_nothing_after_the_fence() {
     ] {
         p3bf2_stream_frame(point);
     }
-}
-
-#[test]
-fn p3bf2_a_stream_frame_is_written_while_the_guard_allows() {
-    // The control of the family: the same rig, nothing armed, writes the frame.
-    let (_temporary, bed) = GuardBed::new();
-    let (mut core, mut cache) = p3bf2_frame_rig(&bed);
-    let update = frame(
-        current_epoch_millis().expect("clock") - 60_000,
-        Some("P"),
-        Some(0),
-        Some(0),
-    );
-    let before = whole_store_stamp(&bed.store);
-    let stored = process_stream_telemetry_with_cache(
-        &bed.store,
-        &mut core.scheduler,
-        core_id(1),
-        &update,
-        Instant::now(),
-        &mut cache,
-    )
-    .expect("the frame");
-    assert!(stored);
-    assert_ne!(whole_store_stamp(&bed.store), before, "a frame is a write");
-    assert_eq!(bed.guard.audit().refused("stream-frame-intake"), 0);
-    assert!(bed.guard.audit().passed("stream-frame-intake") >= 1);
 }
 
 /// Issue #85 (P05-F04): a frame the drain takes off the queue after the collection

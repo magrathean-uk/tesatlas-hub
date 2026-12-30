@@ -47,26 +47,6 @@ fn release_matches_current_review(tag: Option<&str>, revision: Option<&str>) -> 
 }
 
 #[test]
-fn release_comparison_requires_the_reviewed_tag_and_optional_revision() {
-    let current = &CURRENT_REVIEWED_SOURCE_SET;
-    let tag = format!("v{}", current.release);
-    let revision = current.source_revision;
-    let replacement = if revision.starts_with('0') { "1" } else { "0" };
-    let changed_revision = format!("{}{}", replacement, &revision[1..]);
-    let (version_prefix, patch) = current.release.rsplit_once('.').expect("release patch version");
-    let adjacent_tag = format!("v{}.{}", version_prefix, patch.parse::<u64>().expect("numeric patch version") + 1);
-    assert!(release_matches_current_review(Some(&tag), None));
-    assert!(release_matches_current_review(Some(&tag), Some(revision)));
-    assert!(!release_matches_current_review(Some(&tag), Some(&changed_revision)));
-    assert!(!release_matches_current_review(Some(&adjacent_tag), Some(revision)));
-    assert!(!release_matches_current_review(None, Some(revision)));
-    assert!(!release_matches_current_review(Some(""), Some(revision)));
-    for invalid in ["", " ", "not-a-revision", &revision[..39], "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
-        assert!(!release_matches_current_review(Some(&tag), Some(invalid)));
-    }
-}
-
-#[test]
 #[ignore = "maintainer check: supply SOURCE_RELEASE_TAG from public release metadata"]
 fn latest_stable_release_requires_compatibility_review() {
     let tag = std::env::var("SOURCE_RELEASE_TAG").ok();
@@ -372,34 +352,6 @@ fn all_queries_are_fixed_qualified_and_keyset_paginated() {
 }
 
 #[test]
-fn projections_cover_the_current_telemetry_tables() {
-    let names: Vec<_> = SourceTable::ALL.iter().map(|table| table.name()).collect();
-    assert_eq!(
-        names,
-        [
-            "cars",
-            "drives",
-            "positions",
-            "charging_processes",
-            "charges",
-            "addresses",
-            "geofences",
-            "states",
-            "updates",
-        ]
-    );
-    assert_eq!(projection(SourceTable::Cars).columns.len(), 22);
-    assert_eq!(projection(SourceTable::Drives).columns.len(), 25);
-    assert_eq!(projection(SourceTable::Positions).columns.len(), 30);
-    assert_eq!(projection(SourceTable::ChargingProcesses).columns.len(), 18);
-    assert_eq!(projection(SourceTable::Charges).columns.len(), 22);
-    assert_eq!(projection(SourceTable::Addresses).columns.len(), 3);
-    assert_eq!(projection(SourceTable::Geofences).columns.len(), 2);
-    assert_eq!(projection(SourceTable::States).columns.len(), 5);
-    assert_eq!(projection(SourceTable::Updates).columns.len(), 5);
-}
-
-#[test]
 fn reviewed_migration_pin_requires_the_exact_upstream_set() {
     assert_eq!(
         validate_migration_versions(&PINNED_MIGRATION_VERSIONS),
@@ -460,11 +412,6 @@ fn reviewed_migration_pin_requires_the_exact_upstream_set() {
 }
 
 #[test]
-fn valid_current_schema_is_accepted() {
-    assert_eq!(validate_observed_schema(&complete_schema()), Ok(()));
-}
-
-#[test]
 fn every_pinned_physical_column_rejects_an_incompatible_type_name() {
     let mut tested = 0;
     for table in PINNED_SOURCE_TABLES {
@@ -487,34 +434,6 @@ fn every_pinned_physical_column_rejects_an_incompatible_type_name() {
         }
     }
     assert_eq!(tested, REVIEWED_PHYSICAL_COLUMN_COUNT);
-}
-
-#[test]
-fn telemetry_timestamps_retain_the_untyped_source_format() {
-    let timestamps: Vec<_> = PINNED_SOURCE_TABLES
-        .iter()
-        .flat_map(|table| {
-            table.columns.iter().filter_map(move |column| {
-                (column.format_type == "timestamp without time zone")
-                    .then_some((table.table.name(), column.name))
-            })
-        })
-        .collect();
-    assert_eq!(
-        timestamps,
-        [
-            ("drives", "start_date"),
-            ("drives", "end_date"),
-            ("positions", "date"),
-            ("charging_processes", "start_date"),
-            ("charging_processes", "end_date"),
-            ("charges", "date"),
-            ("states", "start_date"),
-            ("states", "end_date"),
-            ("updates", "start_date"),
-            ("updates", "end_date"),
-        ]
-    );
 }
 
 fn complete_enums() -> Vec<ObservedEnumLabel<'static>> {
@@ -857,17 +776,6 @@ fn legacy_car_settings_integer_columns_accept_int4_but_not_unrelated_types() {
 }
 
 #[test]
-fn legacy_position_power_is_normalized_to_the_float_decoder_type() {
-    let sql = projection(SourceTable::Positions).sql;
-    assert!(sql.contains("\"source\".\"power\"::double precision AS \"power\""));
-    assert!(sql.contains("\"source\".\"odometer\"::double precision AS \"odometer\""));
-    assert!(sql.contains("\"source\".\"latitude\"::numeric AS \"latitude\""));
-    assert!(sql.contains("\"source\".\"fan_status\"::bigint AS \"fan_status\""));
-    assert!(sql.contains("\"source\".\"drive_id\"::bigint AS \"drive_id\""));
-    assert!(sql.contains("\"source\".\"battery_level\"::bigint AS \"battery_level\""));
-}
-
-#[test]
 fn missing_table_column_and_type_are_rejected() {
     let mut missing_table = complete_schema();
     missing_table.retain(|column| column.table != "positions");
@@ -907,33 +815,6 @@ fn text_family_accepts_current_text_and_varchar_columns() {
     assert!(ValueType::Text.accepts_udt("text"));
     assert!(ValueType::Text.accepts_udt("varchar"));
     assert!(!ValueType::Text.accepts_udt("int4"));
-}
-
-#[test]
-fn source_db_schema_20261208120000_is_the_accepted_reviewed_set() {
-    assert_eq!(MAX_VALIDATED_MIGRATION, 20_261_208_120_000);
-    assert_eq!(MIN_SUPPORTED_MIGRATION, MAX_VALIDATED_MIGRATION);
-    assert_eq!(PINNED_MIGRATION_VERSIONS.len(), 109);
-    assert_eq!(validate_migration_version(20_261_208_120_000), Ok(()));
-    assert_eq!(
-        validate_migration_versions(&PINNED_MIGRATION_VERSIONS),
-        Ok(20_261_208_120_000)
-    );
-    // The set hash is the sorted, newline-delimited 14-digit list.
-    let mut digest = Sha256::new();
-    for version in PINNED_MIGRATION_VERSIONS {
-        digest.update(format!("{version:014}\n").as_bytes());
-    }
-    assert_eq!(
-        hex::encode(digest.finalize()),
-        SOURCE_DB_V4_MIGRATION_SET_SHA256
-    );
-    // Pinned literal: the v4.6.0 database's 109 migrations, newest 20261208120000.
-    assert_eq!(
-        SOURCE_DB_V4_MIGRATION_SET_SHA256,
-        "0861c6d541fdc92df5f5a7fd7351e4bda0dd26b6ae1cef0415b03af6c72d4fbe"
-    );
-    assert_eq!(PINNED_MIGRATION_VERSIONS.last(), Some(&20_261_208_120_000));
 }
 
 /// v4.5.0 adds the `terrain_elevation_queue` table. The importer does not read

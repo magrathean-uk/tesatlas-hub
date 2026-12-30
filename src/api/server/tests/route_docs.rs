@@ -68,14 +68,3 @@ fn route_docs_match_the_served_routes() {
         "docs/guides/api.md and src/api/server.rs disagree; served but not documented: {undocumented:?}; documented but not served: {unserved:?}"
     );
 }
-
-#[test]
-fn route_docs_scan_rejects_a_missing_or_extra_row() {
-    let mut documented = documented_routes();
-    let removed = ("GET".to_owned(), "/v1/vehicles/{vehicle_id}/charges".to_owned());
-    assert!(documented.remove(&removed), "the charges row is documented");
-    assert_ne!(served_routes(), documented, "a missing row is detected");
-    documented.insert(removed);
-    documented.insert(("GET".to_owned(), "/v1/not-a-route".to_owned()));
-    assert_ne!(served_routes(), documented, "an extra row is detected");
-}

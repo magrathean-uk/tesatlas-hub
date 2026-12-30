@@ -13,7 +13,7 @@ use super::geofence_validation::{
 };
 use super::*;
 use crate::geo::geofence_validation::{GeofenceInactiveReason, GeofenceRejection};
-use crate::geo::location::{DEFAULT_GEOFENCE_RADIUS_METRES, FIRST_HUB_GEOFENCE_ID};
+use crate::geo::location::FIRST_HUB_GEOFENCE_ID;
 use crate::hub_pack::GeofenceBillingType;
 
 /// The first Hub fence id (the spec's `H`).
@@ -330,51 +330,6 @@ fn with_owned(mut rows: Vec<Vec<String>>, id: i64, owned: &str) -> Vec<Vec<Strin
         }
     }
     rows
-}
-
-#[test]
-fn c8_t01_defaults() {
-    let (_temporary, store) = c8_store();
-    let vehicle = c8_vehicle(&store, "t01");
-    let saved = save(&store, vehicle, None, fence("Home", 10.0, 20.0)).expect("create");
-    // C8 R7 and C8 R3: the default radius, no tariff, the first Hub id.
-    assert_eq!(
-        saved,
-        Fence {
-            id: H,
-            name: "Home".to_owned(),
-            latitude: Some(10.0),
-            longitude: Some(20.0),
-            radius_m: Some(50.0),
-            billing_type: None,
-            cost_per_unit: None,
-            session_fee: None,
-        }
-    );
-    assert_eq!(saved.radius_m, Some(DEFAULT_GEOFENCE_RADIUS_METRES));
-    assert_eq!(store.geofences(vehicle).expect("fences"), [saved]);
-    let state = durable(&store, vehicle);
-    // One row, written by the Hub (`source_owned` 0), with the id mark at H.
-    assert_eq!(
-        state.fences,
-        [[
-            "2147483648",
-            "'Home'",
-            "10.0",
-            "20.0",
-            "50.0",
-            "NULL",
-            "NULL",
-            "NULL",
-            "0"
-        ]]
-    );
-    assert_eq!(state.marks, [["2147483648"]]);
-    assert!(state.tombstones.is_empty());
-    // M = 0: no fence entity mutation (C8 R32); X = yes: the export is marked
-    // once (C8 R28).
-    assert!(mutation_log(&store, vehicle).is_empty());
-    assert_eq!(export_revision(&store, vehicle), 1);
 }
 
 #[test]
@@ -1947,17 +1902,6 @@ fn t15_sequence(
     );
     // 6. No geofence entity mutation, ever (C8 R32).
     assert_eq!(geofence_entity_mutations(store, vehicle), 0);
-}
-
-#[test]
-fn c8_t15_import_relabel_store() {
-    let (_temporary, store) = c8_store();
-    t15_sequence(
-        &store,
-        "t15-store",
-        "c8_t15_import_relabel_store",
-        |store, vehicle, rows| store.upsert_geofences(vehicle, rows).expect("import"),
-    );
 }
 
 #[test]

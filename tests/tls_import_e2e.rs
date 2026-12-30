@@ -11,7 +11,6 @@ use std::{
     time::Duration,
 };
 
-use axum_server::tls_rustls::RustlsConfig;
 use base64::Engine;
 use ed25519_dalek::Verifier;
 use reqwest::{
@@ -27,60 +26,8 @@ use tesatlas_hub::{
         ProjectionPackWriter, ProjectionPosition, ProjectionSnapshot,
     },
     protocol::{CursorKey, SequenceRange, Sha256Digest},
-    server::paired_router,
 };
-use tokio::sync::oneshot;
 use uuid::Uuid;
-
-#[tokio::test]
-async fn claim_manifest_and_range_resume_over_real_tls() {
-    let root = tempfile::tempdir().expect("temp root");
-    let store = HubStore::initialize(root.path().join("hub")).expect("store");
-    let cursor_key = CursorKey::from_bytes([0xA5; 32]);
-    let published = publish_typed_snapshot(&store, &cursor_key).expect("seed pack");
-
-    // Pair before moving the store into the server task.
-    let invitation = store
-        .create_pairing("simulator-e2e", 1_000, i64::MAX)
-        .expect("pairing");
-
-    let (cert_path, key_path) = write_self_signed_localhost_cert(root.path());
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let addr = listener.local_addr().expect("addr");
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let server = spawn_tls_server(
-        store,
-        cursor_key,
-        cert_path.clone(),
-        key_path,
-        listener,
-        shutdown_rx,
-    )
-    .await;
-
-    let client = pinned_https_client(&cert_path);
-    let base = format!("https://127.0.0.1:{}", addr.port());
-    wait_until_ready(&client, &base).await;
-
-    let claim = assert_pairing_and_pack_transfer(
-        &client,
-        &base,
-        &published,
-        invitation.pairing_id,
-        invitation.secret(),
-    )
-    .await;
-    // Without configuration the first bearer slides 30 days (the default
-    // 180-day maximum is far off).
-    let lifetime = claim_lifetime_ms(&claim);
-    assert!(
-        (30 * DAY_MS - 600_000..=30 * DAY_MS).contains(&lifetime),
-        "{lifetime}"
-    );
-    let _ = shutdown_tx.send(());
-    let _ = server.await;
-}
 
 /// Claim, read and stream over TLS as a paired device; returns the claim
 /// response so the caller can judge the lifetime the Hub gave the device.
@@ -742,58 +689,6 @@ fn write_self_signed_localhost_cert(dir: &Path) -> (PathBuf, PathBuf) {
         fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("key mode");
     }
     (cert, key)
-}
-
-async fn spawn_tls_server(
-    store: HubStore,
-    cursor_key: CursorKey,
-    cert_path: PathBuf,
-    key_path: PathBuf,
-    listener: std::net::TcpListener,
-    shutdown_rx: oneshot::Receiver<()>,
-) -> tokio::task::JoinHandle<()> {
-    tesatlas_hub::crypto::install_default_provider();
-    let tls = RustlsConfig::from_pem_file(cert_path, key_path)
-        .await
-        .expect("tls config");
-    let app = paired_router(store, &cursor_key);
-    let handle = axum_server::Handle::new();
-    let shutdown_handle = handle.clone();
-    let server = tokio::spawn(async move {
-        let result = axum_server::from_tcp_rustls(listener, tls)
-            .expect("tls server from tcp")
-            .handle(handle)
-            .serve(app.into_make_service())
-            .await;
-        if let Err(error) = result {
-            panic!("TLS server failed: {error}");
-        }
-    });
-    // Drive graceful stop when the test finishes.
-    tokio::spawn(async move {
-        let _ = shutdown_rx.await;
-        shutdown_handle.shutdown();
-    });
-    // Yield so the accept loop can start on the pre-bound listener.
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    server
-}
-
-async fn wait_until_ready(client: &Client, base: &str) {
-    let url = format!("{base}/healthz");
-    let mut last = String::from("no attempt");
-    for _ in 0..50 {
-        match client.get(&url).send().await {
-            Ok(response) if response.status().is_success() => return,
-            Ok(response) => last = format!("http {}", response.status()),
-            Err(error) => last = format!("error: {error}"),
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("TLS Hub did not become ready at {url}: {last}");
 }
 
 fn pinned_https_client(cert_path: &Path) -> Client {

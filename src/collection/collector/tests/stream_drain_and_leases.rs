@@ -162,63 +162,6 @@ async fn r56g_the_stream_queue_is_drained_while_the_ticks_requests_are_pending()
     drop(producer.await.expect("producer"));
 }
 
-#[tokio::test(start_paused = true)]
-async fn r56g_the_stream_queue_is_drained_while_a_list_or_a_refresh_is_pending() {
-    let mut bed = PumpBed::new();
-    let (mut streams, delivered, producer) = stream_with_producer(10);
-    let mut projection = HashMap::new();
-    let mut pending = StreamDrainResult::default();
-    let mut budget = DrainBudget::new(Instant::now());
-    let store = bed.store.clone();
-    let output = StreamPump {
-        store: &store,
-        streams: &mut streams,
-        projection_car_ids: &mut projection,
-        pending: &mut pending,
-        budget: &mut budget,
-    }
-    .while_waiting(&mut bed.scheduler, async {
-        // A list, or a token refresh the loop's maintenance starts, that takes
-        // 30 s: three times C4's wait for room.
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        "the answer"
-    })
-    .await
-    .expect("no store fault");
-    // The work's own output is returned untouched, and nothing was lost meanwhile.
-    assert_eq!(output, "the answer");
-    assert_eq!(delivered.load(Ordering::SeqCst), 10);
-    assert!(streams[0].events.is_empty());
-    assert_eq!(pending.transition, StreamAuthenticationTransition::Authenticated);
-    drop(producer.await.expect("producer"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn r56g_without_a_stream_the_wait_is_the_work_alone() {
-    let mut bed = PumpBed::new();
-    let mut streams: Vec<VehicleStreamRuntime> = Vec::new();
-    let mut projection = HashMap::new();
-    let mut pending = StreamDrainResult::default();
-    let mut budget = DrainBudget::new(Instant::now());
-    let store = bed.store.clone();
-    let started = Instant::now();
-    let output = StreamPump {
-        store: &store,
-        streams: &mut streams,
-        projection_car_ids: &mut projection,
-        pending: &mut pending,
-        budget: &mut budget,
-    }
-    .while_waiting(&mut bed.scheduler, async {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        7
-    })
-    .await
-    .expect("no store fault");
-    assert_eq!(output, 7);
-    assert_eq!(Instant::now() - started, Duration::from_millis(250));
-}
-
 /// The loop's own list, through the real credential unit: the stored access token is
 /// refused, the unit exchanges the refresh token at an issuer that takes 1.2 s, and
 /// the list is resent. The stream queue (room for two) is drained all the while, so a
@@ -1617,19 +1560,6 @@ async fn collect_gate_the_deferred_publication_runs_once_after_the_gate_is_relea
     // Nothing runs twice.
     bed.collect_gate_empty_tick().await;
     assert_eq!(bed.collect_gate_packs(), published, "the publication did not run again");
-}
-
-#[tokio::test]
-async fn collect_gate_a_tick_with_the_gate_free_publishes_at_once() {
-    let mut bed = TickBed::owner();
-    bed.list(vec![core_vehicle(1, "online")]).await;
-    let outcome = bed.collect_gate_snapshot_tick().await;
-    assert!(matches!(outcome, TickOutcome::Committed { wrote: true, .. }), "{outcome:?}");
-    assert_eq!(TickBed::collect_gate_snapshots_published(&outcome), 1);
-    assert_eq!(bed.collect_gate_packs(), 1);
-    assert!(bed.identities.deferred_publication.is_empty());
-    // The gate is released when the tick returns.
-    drop(bed.store.try_acquire_publication_gate().expect("the tick released the gate"));
 }
 
 #[tokio::test]

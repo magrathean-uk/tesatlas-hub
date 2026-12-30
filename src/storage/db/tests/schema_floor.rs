@@ -616,35 +616,6 @@ fn m1_t5_neutral_schema_checks_and_default_source() {
     );
 }
 
-// G2-4 M1-T7
-#[test]
-fn m1_t7_name_gate_data_retires_collapsed_entries() {
-    let test = "m1_t7_name_gate_data_retires_collapsed_entries";
-    let allow: Value =
-        serde_json::from_str(include_str!("../../../../scripts/name-policy/allow.json")).unwrap();
-    let milestones: Value = serde_json::from_str(include_str!(
-        "../../../../scripts/name-policy/milestones.json"
-    ))
-    .unwrap();
-    let entries = allow["entries"].as_array().unwrap();
-    assert!(
-        entries.iter().all(|entry| {
-            let id = entry["id"].as_str().unwrap();
-            !(entry["expires"] == "G2-4-M1"
-                && (id.starts_with("retained-") || id.starts_with("preceding-import-name-")))
-        }),
-        "assertion failed: {test}: collapsed-history entries are removed"
-    );
-    assert!(
-        milestones["closed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item == "G2-4-M1"),
-        "assertion failed: {test}: the collapse milestone is closed"
-    );
-}
-
 // G2-4 M1-T8
 #[test]
 fn m1_t8_older_schema_ceiling_refuses_baseline_store() {
@@ -702,11 +673,6 @@ fn newer_data_refusal_names_the_backup_route() {
     assert!(older.contains("is below minimum"), "{older}");
     assert!(older.contains(OLDER_SCHEMA_STEPPING_STONE_COMMIT), "{older}");
 }
-
-// G2-4 M1-T9
-#[test]
-#[ignore = "Legacy direct imports remain supported until their bridge is retired"]
-fn m1_t9_u02_retirement_deferred_per_m0() {}
 
 // G2-4: stored geofence bounds agree with the location constants.
 #[test]

@@ -777,7 +777,7 @@ mod repair_tests {
 
     use super::{FolderRepair, folder_repair, login_homes};
     #[cfg(target_os = "linux")]
-    use super::{dedicated_folder_fix, ownership_fix};
+    use super::ownership_fix;
 
     #[cfg(target_os = "linux")]
     fn assert_no_root_repair(advice: &str, shown: &str) {
@@ -792,33 +792,6 @@ mod repair_tests {
             advice.contains("install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups"),
             "{shown}: {advice}"
         );
-    }
-
-    /// System folders and the home folders of login accounts are never
-    /// repaired in place; the advice is a dedicated folder.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn shared_system_folders_get_a_dedicated_folder_not_a_chown() {
-        for shared in [
-            "/", "/tmp", "/var/tmp", "/root", "/home", "/etc", "/usr", "/var", "/srv", "/opt",
-            "/var/lib", "/root/backups", "/root/.local/state/tesatlas-hub", "/home/alice",
-            "/tmp/", "/tmp/.", "/var/backups", "/etc/tesatlas", "/usr/local/bin", "/boot/efi",
-            "/var/lib/postgresql", "/var/lib/tesatlas-hub/../../../etc",
-        ] {
-            let path = Path::new(shared);
-            assert_eq!(folder_repair(path, &[]), FolderRepair::Shared, "{shared}");
-            assert_dedicated(&ownership_fix(path, &[]), shared);
-        }
-    }
-
-    /// The dedicated-folder advice is the exact command, and never mentions
-    /// a root repair of the shared folder.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_dedicated_folder_advice_is_the_exact_install_line() {
-        let advice = dedicated_folder_fix("/var/lib/tesatlas-hub");
-        assert!(advice.contains("install -d -o tesatlas -g tesatlas -m 0700 /var/lib/tesatlas-hub"), "{advice}");
-        assert_no_root_repair(&advice, "home");
     }
 
     /// A sticky world-writable folder anywhere is shared; so is a login

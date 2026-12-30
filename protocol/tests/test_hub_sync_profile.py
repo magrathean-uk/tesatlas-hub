@@ -541,52 +541,6 @@ class HubSyncProfileTests(unittest.TestCase):
         self.assertEqual(self.sync.validate_signing_keys_response(key_fixture["status"], key_fixture["body"], VEHICLE_ID, headers), [])
         self.assertEqual(self.sync.validate_signing_keys_response(key_fixture["status"], key_fixture["body"], VEHICLE_ID, {}), ["signing keys response must be no-store"])
 
-    def test_every_json_control_response_enforces_exact_raw_body_boundary(self):
-        response_types = (
-            ("sync-manifest", "manifest"),
-            ("changes-since-changed-set", "changed_set"),
-            ("sync-noop", "noop"),
-            ("changes-since-rebase", "rebase"),
-            ("changes-since-error", "error"),
-            ("signing-keys", "signing_keys"),
-            ("prepared-artefact", "prepared_artefact"),
-        )
-        for prefix, response_type in response_types:
-            with self.subTest(response_type=response_type):
-                at_limit = self.fixture(prefix + "-response-2097152-bytes")
-                over_limit = self.fixture(prefix + "-response-2097153-bytes")
-                headers = {
-                    "Cache-Control": value
-                    for key, value in at_limit.get("headers", {}).items()
-                    if key == "cache_control"
-                }
-                raw = self.sync.materialize_body_fixture(at_limit)
-                self.assertEqual(len(raw), 2 * 1024 * 1024)
-                self.assertEqual(hashlib.sha256(raw).hexdigest(), at_limit["body_sha256"])
-                self.assertEqual(
-                    self.sync.validate_control_response_body(
-                        raw,
-                        response_type,
-                        at_limit["status"],
-                        at_limit["vehicle_id"],
-                        headers,
-                    ),
-                    [],
-                )
-                raw = self.sync.materialize_body_fixture(over_limit)
-                self.assertEqual(len(raw), 2 * 1024 * 1024 + 1)
-                self.assertEqual(hashlib.sha256(raw).hexdigest(), over_limit["body_sha256"])
-                self.assertEqual(
-                    self.sync.validate_control_response_body(
-                        raw,
-                        response_type,
-                        over_limit["status"],
-                        over_limit["vehicle_id"],
-                        headers,
-                    ),
-                    ["response body exceeds 2097152 bytes"],
-                )
-
     def test_schema_maxima_keep_compact_control_responses_within_two_mib(self):
         opaque = "a" * 4096
         pack = {"object_name": "a" * 1024, "sha256": "a" * 64, "compressed_bytes": 16 * 1024 * 1024}

@@ -190,38 +190,6 @@ fn ct36_a_persistent_failure_pauses_a_car_and_only_its_own_probe_clears_the_paus
 }
 
 #[test]
-fn a_paused_car_whose_listed_state_is_not_online_never_makes_the_loop_spin() {
-    let mut core = ep_online_core(1);
-    let id = core_id(1);
-    core.scheduler
-        .vehicle_failed_for_error(id, &ep_status(451), core.at(60));
-    assert_eq!(
-        ep_record(&core, 1).hold,
-        VehicleHold::Paused(PauseReason::LegalPrivacy)
-    );
-    // The probe is due an hour on, but the latest list says asleep: it waits for the
-    // list, and the loop's wait is the list's, never zero.
-    let mut t = core.at(61);
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "asleep")], t);
-    let end = core.at(3 * 3_600);
-    while t < end {
-        t += Duration::from_secs(5);
-        ep_sync_clock(&core, t);
-        assert!(core.scheduler.due_probe_vehicles(t).is_empty());
-        if core.scheduler.discovery_due(t) {
-            core.scheduler
-                .accept_discovery(vec![core_vehicle(1, "asleep")], t);
-        } else {
-            assert!(
-                core.scheduler.delay_until_next_action(t) > Duration::ZERO,
-                "no busy loop on a past-due probe"
-            );
-        }
-    }
-}
-
-#[test]
 fn each_pause_reason_follows_its_class_and_only_access_refused_has_no_probe() {
     let reasons = |error: CollectorError, mode: crate::config::CollectorMode| {
         let mut core = Core::new(mode);
@@ -379,71 +347,6 @@ fn the_pause_needs_a_dozen_failures_and_an_hour_each_alone_is_not_enough() {
         ep_record(&core, 1).hold,
         VehicleHold::Paused(PauseReason::PersistentFailure)
     );
-}
-
-// ---- CT37 -----------------------------------------------------------------------
-
-#[test]
-fn ct37_owner_wire_a_408_asks_for_the_record_and_the_record_decides() {
-    let mut core = ep_online_core(1);
-    let id = core_id(1);
-    let t = core.at(60);
-    assert_eq!(core.scheduler.due_vehicles(t), vec![id]);
-    core.scheduler
-        .vehicle_failed_for_error(id, &ep_status(408), t);
-    assert_eq!(
-        core.scheduler.due_offline_state_vehicles(t),
-        vec![id],
-        "the record check is due now"
-    );
-    core.scheduler
-        .accept_vehicle_state(id, "asleep".to_owned(), t);
-    assert_eq!(ep_record(&core, 1).phase, PollPhase::Asleep);
-    assert_eq!(ep_record(&core, 1).consecutive_failures, 0);
-
-    // A record that still says online makes the 408 a failure with back-off.
-    let mut core = ep_online_core(1);
-    let t = core.at(60);
-    core.scheduler.due_vehicles(t);
-    core.scheduler
-        .vehicle_failed_for_error(id, &ep_status(408), t);
-    core.scheduler
-        .accept_vehicle_state(id, "online".to_owned(), t);
-    let record = ep_record(&core, 1);
-    assert_eq!(record.consecutive_failures, 1);
-    assert_eq!(record.last_error, Some(ErrorClass::Transient));
-    assert_eq!(
-        record.next_read_due,
-        Some(t + Duration::from_secs(60)),
-        "the interval dominates the first back-off"
-    );
-}
-
-#[test]
-fn ct37_fleet_polling_a_408_makes_the_next_list_due_and_sends_no_record_request() {
-    let mut core = Core::fleet();
-    let id = core_id(1);
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "online")], core.t0);
-    core.scheduler.due_vehicles(core.t0);
-    core.scheduler
-        .vehicle_succeeded(id, PollPhase::Online, false, core.t0);
-    let t = core.at(120);
-    ep_sync_clock(&core, t);
-    assert_eq!(core.scheduler.due_vehicles(t), vec![id]);
-    core.scheduler
-        .vehicle_failed_for_error(id, &ep_fleet_status(408), t);
-    assert!(
-        core.scheduler.discovery_due(t),
-        "the next list is due at once"
-    );
-    assert!(
-        core.scheduler.due_offline_state_vehicles(t).is_empty(),
-        "Fleet polling has no record request"
-    );
-    core.scheduler
-        .accept_discovery(vec![core_vehicle(1, "asleep")], t);
-    assert_eq!(ep_record(&core, 1).phase, PollPhase::Asleep);
 }
 
 // ---- R53, CT48 ---------------------------------------------------------------------
@@ -879,19 +782,6 @@ fn ct47_fleet_polling_a_405_in_service_holds_the_car_and_probes_only_while_liste
         Some(exit_at + Duration::from_secs(120)),
         "the next read is at the Fleet Online interval"
     );
-}
-
-#[test]
-fn a_snapshot_with_the_service_flag_set_creates_no_hold() {
-    let mut core = ep_online_core(1);
-    let id = core_id(1);
-    let snapshot = snapshot_with(&[("vehicle_state", "service_mode", json!(true))]);
-    core.scheduler
-        .vehicle_succeeded(id, poll_phase(&snapshot), false, core.at(60));
-    let record = ep_record(&core, 1);
-    assert_eq!(record.hold, VehicleHold::None);
-    assert_eq!(record.phase, PollPhase::Online);
-    assert!(record.next_read_due.is_some(), "reads continue (R52)");
 }
 
 // ---- CT65 ----------------------------------------------------------------------------

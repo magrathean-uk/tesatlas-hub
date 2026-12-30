@@ -12,8 +12,7 @@ use clap::{ArgAction, CommandFactory, error::ErrorKind};
 use rusqlite::params;
 use tesatlas_hub::db::{HubStore, SourceDescriptor, VehicleDescriptor};
 use tesatlas_hub::location::{
-    DEFAULT_GEOFENCE_RADIUS_METRES, FIRST_HUB_GEOFENCE_ID, MAX_GEOFENCE_COST_PER_UNIT,
-    MAX_GEOFENCE_RADIUS_METRES, MAX_GEOFENCE_SESSION_FEE, MIN_SAVED_GEOFENCE_RADIUS_METRES,
+    DEFAULT_GEOFENCE_RADIUS_METRES, FIRST_HUB_GEOFENCE_ID,
 };
 use uuid::Uuid;
 
@@ -301,58 +300,6 @@ fn c8_t33_parse() {
         !set_options(&["--cost-per-unit", "0.3"])
             .expect("cost only")
             .clear_tariff
-    );
-}
-
-/// Whitespace-collapsed rendering of `control set-geofence --help`, so wrapping
-/// at any width cannot split a text.
-fn set_geofence_help() -> String {
-    let error = parse(&["set-geofence", "--help"]).expect_err("help is not a parse");
-    assert_eq!(error.kind(), ErrorKind::DisplayHelp);
-    error
-        .to_string()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[test]
-fn c8_t35_help() {
-    let help = set_geofence_help();
-    // C8 R39: the exact texts, built from the shared constants.
-    let expected = [
-        format!(
-            "Radius in whole metres, {MIN_SAVED_GEOFENCE_RADIUS_METRES} to {MAX_GEOFENCE_RADIUS_METRES}. Default {DEFAULT_GEOFENCE_RADIUS_METRES} for a new fence; an edit keeps the stored radius."
-        ),
-        "Unit of --cost-per-unit: per_kwh or per_minute. Default per_kwh when a cost is given and no type is stored; an edit keeps the stored type unless this is given.".to_owned(),
-        format!(
-            "Price per kWh or per minute, 0 to {MAX_GEOFENCE_COST_PER_UNIT}. An edit keeps the stored price unless this is given."
-        ),
-        format!(
-            "Flat fee per charging session, 0 to {MAX_GEOFENCE_SESSION_FEE}. An edit keeps the stored fee unless this is given."
-        ),
-        "Remove the stored billing type, cost per unit and session fee; tariff options given with this flag are applied afterwards.".to_owned(),
-        "Id of an existing fence to edit; omit to create a new fence.".to_owned(),
-    ];
-    for text in &expected {
-        assert!(help.contains(text.as_str()), "help lacks {text:?}: {help}");
-    }
-    // The same texts with the constant values written out, so a changed constant
-    // is a visible change of the help (C8 R19).
-    for literal in [
-        "Radius in whole metres, 10 to 30000. Default 50 for a new fence;",
-        "per_kwh or per_minute",
-        "0 to 99999.9999. An edit keeps the stored price",
-        "0 to 999999999999.99. An edit keeps the stored fee",
-        "Remove the stored billing type",
-    ] {
-        assert!(help.contains(literal), "help lacks {literal:?}: {help}");
-    }
-    // No default is shown for the radius or the billing type (C8 R34, C8 R35).
-    assert!(!help.contains("[default:"), "{help}");
-    assert!(
-        help.contains("--clear-tariff") && help.contains("--radius-m"),
-        "{help}"
     );
 }
 

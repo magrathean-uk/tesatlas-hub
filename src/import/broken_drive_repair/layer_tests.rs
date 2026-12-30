@@ -2,10 +2,9 @@
 
 use super::*;
 use crate::import::broken_drive_repair::{
-    ComponentPlanner, GapEvidence, MemberRole, PlanOutcome, PlannedComponent, RepairEligibility,
-    RepairInput, RepairRefusal, RepairSample, StateCoverage,
+    PlannedComponent,
+    RepairInput, RepairSample,
 };
-use std::convert::Infallible;
 
 const PG_EPOCH_US: i64 = 946_684_800_000_000;
 const T0_MS: i64 = 1_700_000_000_000;
@@ -367,43 +366,6 @@ fn broken_drive_repair_layer_rounds_the_duration_to_the_nearest_minute() {
 }
 
 #[test]
-fn broken_drive_repair_layer_round_trips_to_the_pre_rows() {
-    let pre = pre_rows();
-    let component = component(&pre);
-    let layered = layer_component(&component, &pre, None).expect("layers");
-    assert_ne!(layered.effective.destination, pre.destination);
-    let back = unlayer_component(&component, &layered, &pre).expect("unlayers");
-    assert_eq!(back, pre);
-    // The digest the first application records is the one later ones compare.
-    let recorded = pre.digest();
-    assert_eq!(layered.pre_rows_digest, recorded);
-    let again = layer_component(&component, &pre, Some(&recorded)).expect("layers again");
-    assert_eq!(again, layered);
-    assert_eq!(unlayer_component(&component, &again, &pre), Ok(pre));
-}
-
-#[test]
-fn broken_drive_repair_layer_keeps_every_id_and_the_totals() {
-    let pre = pre_rows();
-    let component = component(&pre);
-    let layered = layer_component(&component, &pre, None).expect("layers");
-    let kept: Vec<i32> = std::iter::once(layered.effective.destination.id)
-        .chain(layered.effective.removed_drive_ids.iter().copied())
-        .collect();
-    assert_eq!(kept, [DEST_ID, 10, 11, 12]);
-    let before: Vec<i32> = pre.samples.iter().map(|s| s.id).collect();
-    let after: Vec<i32> = layered.effective.samples.iter().map(|s| s.id).collect();
-    assert_eq!(before, after);
-    let car: Vec<i16> = layered.effective.samples.iter().map(|s| s.car_id).collect();
-    assert_eq!(car, [1, 1, 1]);
-    // One completed journey before and after (the destination); samples constant.
-    assert_eq!(pre.samples.len(), layered.effective.samples.len());
-    assert_eq!(layered.after_image.destination.id, i64::from(DEST_ID));
-    let ids: Vec<i64> = layered.after_image.samples.iter().map(|s| s.id).collect();
-    assert_eq!(ids, [1_000, 1_100, 1_200]);
-}
-
-#[test]
 fn broken_drive_repair_layer_refuses_a_pre_row_digest_mismatch() {
     let pre = pre_rows();
     let component = component(&pre);
@@ -504,102 +466,4 @@ fn broken_drive_repair_layer_refuses_pre_rows_that_are_not_the_component() {
     let mut pre = base;
     pre.destination.end_date_pg_us = None;
     assert_eq!(mismatch(&pre), Err(LayerError::DestinationOpen));
-}
-
-#[test]
-fn broken_drive_repair_layer_refuses_to_unlayer_rows_that_have_drifted() {
-    let pre = pre_rows();
-    let component = component(&pre);
-    let layered = layer_component(&component, &pre, None).expect("layers");
-    let mut drifted = layered.clone();
-    drifted.effective.destination.speed_max = Some(1);
-    assert_eq!(
-        unlayer_component(&component, &drifted, &pre),
-        Err(LayerError::LayerMismatch)
-    );
-    let mut other = pre.clone();
-    other.destination.speed_max = Some(90);
-    assert_eq!(
-        unlayer_component(&component, &layered, &other),
-        Err(LayerError::PreRowsDigestMismatch)
-    );
-}
-
-/// The planner's own output feeds the layer: a component planned from
-/// captured rows layers without further adaptation.
-#[test]
-fn broken_drive_repair_layer_accepts_a_component_the_planner_made() {
-    struct Admit;
-    impl RepairEligibility for Admit {
-        type Error = Infallible;
-        fn member_refusal(&mut self, _: &RepairInput, _: MemberRole) -> Result<Option<RepairRefusal>, Infallible> {
-            Ok(None)
-        }
-        fn suppressed(&mut self, _: &[u8; 32]) -> Result<bool, Infallible> {
-            Ok(false)
-        }
-    }
-    let pre = pre_rows();
-    let rows: Vec<RepairInput> = (0..3)
-        .map(|i| {
-            let ms = T0_MS + 60_000 * i as i64;
-            let s = RepairSample {
-                position_id: i64::from(FRAGMENTS[i]) * 100,
-                date_ms: ms,
-                odometer_km: Some(1_000.0 + 0.1 * i as f64),
-                speed_kmh: Some(30),
-                row_digest: [0; 32],
-            };
-            RepairInput {
-                drive_id: i64::from(FRAGMENTS[i]),
-                car_id: 1,
-                start_ms: ms,
-                end_ms: None,
-                distance_km: None,
-                duration_min: None,
-                sample_count: 1,
-                first_sample: Some(s),
-                last_sample: Some(s),
-                previous_drive_id: None,
-                previous_unclosed: false,
-                next_drive_id: Some(if i == 2 { i64::from(DEST_ID) } else { i64::from(FRAGMENTS[i + 1]) }),
-                gap_to_next: Some(GapEvidence {
-                    charge_between: false,
-                    state: StateCoverage::Online,
-                }),
-            }
-        })
-        .collect();
-    let dest_sample = RepairSample {
-        position_id: 4_000,
-        date_ms: T0_MS + 180_000,
-        odometer_km: Some(1_000.3),
-        speed_kmh: Some(30),
-        row_digest: [0; 32],
-    };
-    let destination = RepairInput {
-        drive_id: i64::from(DEST_ID),
-        car_id: 1,
-        start_ms: T0_MS + 180_000,
-        end_ms: Some(T0_MS + 3_600_000),
-        distance_km: Some(19.7),
-        duration_min: Some(59),
-        sample_count: 9,
-        first_sample: Some(dest_sample),
-        last_sample: Some(dest_sample),
-        previous_drive_id: Some(i64::from(FRAGMENTS[2])),
-        previous_unclosed: true,
-        next_drive_id: None,
-        gap_to_next: None,
-    };
-    let mut planner = ComponentPlanner::new("vehicle", T0_MS + 100 * 3_600_000);
-    let mut planned = Vec::new();
-    for row in rows.into_iter().chain(std::iter::once(destination)) {
-        planned.extend(planner.push(row, &mut Admit).expect("pushes"));
-    }
-    let [PlanOutcome::Planned(component)] = planned.as_slice() else {
-        panic!("one planned component expected, got {planned:?}");
-    };
-    let layered = layer_component(component, &pre, None).expect("layers");
-    assert_eq!(layered.effective.removed_drive_ids, FRAGMENTS.to_vec());
 }

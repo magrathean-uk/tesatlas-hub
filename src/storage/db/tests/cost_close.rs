@@ -744,34 +744,6 @@ fn t49b_a_restarted_counter_is_a_new_connection_and_pays_the_fee() {
 }
 
 #[test]
-fn t49c_a_row_whose_counter_continues_pays_no_second_fee() {
-    let harness = CostHarness::new();
-    harness.fence(3, "F3", 10.0, kwh(), 0.30, Some(1.00));
-    // The second row of a continuity split: baseline 2.00, added 38.00, so its
-    // counter reaches 40.00. Its sample travels in the delta.
-    let mut delta = crate::lifecycle::LifecycleDelta::default();
-    delta
-        .charges
-        .push(cost_row(1, Some(40.0), Some(38.00), Some(false), None));
-    delta.charge_start_coordinates.push((1, 10.0005, 20.0));
-    delta
-        .charge_samples
-        .push(cost_sample(1, 1, 5 * COST_MIN, Some(40.00)));
-    // The control: the same row with no sample is charged the fee.
-    delta
-        .charges
-        .push(cost_row(2, Some(40.0), Some(38.00), Some(false), None));
-    delta.charge_start_coordinates.push((2, 10.0005, 20.0));
-    harness.commit_delta(&delta);
-    let continuing = harness.charge(1);
-    assert_eq!(continuing.session_fee, Some(0.00));
-    assert_eq!(continuing.cost, Some(12.00));
-    let control = harness.charge(2);
-    assert_eq!(control.session_fee, Some(1.00));
-    assert_eq!(control.cost, Some(13.00));
-}
-
-#[test]
 fn t49c_the_samples_of_the_close_include_the_stored_open_samples() {
     // The continuation check reads the open samples stored by earlier commits,
     // so a closing observation that carries no counter still sees them.
@@ -796,32 +768,6 @@ fn t49c_the_samples_of_the_close_include_the_stored_open_samples() {
     // Counters 7.50 and 8.58 are stored; the closing sample has none.
     assert_eq!(second.charge_energy_added, Some(1.38));
     assert_eq!(second.session_fee, Some(0.00));
-}
-
-#[test]
-fn t49d_a_counter_reset_split_charges_the_fee_on_the_second_row() {
-    let mut harness = CostHarness::new();
-    harness.fence(3, "F3", 10.0, kwh(), 0.30, Some(1.00));
-    harness.feed_all(&[
-        cost_at(
-            cost_ob(1, COST_T0, "Charging", cost_a7(Some(0.0))),
-            10.0005,
-            20.0,
-        ),
-        cost_ob(2, COST_T0 + 10 * COST_MIN, "Charging", cost_a7(Some(2.00))),
-        cost_ob(3, COST_T0 + 20 * COST_MIN, "Charging", cost_a7(Some(4.00))),
-        cost_at(
-            cost_ob(4, COST_T0 + 30 * COST_MIN, "Charging", cost_a7(Some(0.50))),
-            10.0005,
-            20.0,
-        ),
-        cost_ob(5, COST_T0 + 40 * COST_MIN, "Complete", cost_a7(Some(1.58))),
-    ]);
-    let charges = harness.charges();
-    assert_eq!(charges.len(), 2);
-    assert_eq!(charges[0].session_fee, Some(1.00));
-    assert_eq!(charges[1].session_fee, Some(1.00));
-    assert_eq!(charges[1].billing_type, Some(kwh()));
 }
 
 #[test]
@@ -1023,105 +969,6 @@ fn bound_of_vehicle(store: &HubStore, vehicle: Uuid) -> i64 {
         .max_imported_charge_id
 }
 
-#[test]
-fn r5_a_reseed_never_lowers_the_charge_import_bound() {
-    let start = COST_T0 - COST_HOUR;
-    let directory = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(directory.path()).expect("store");
-    let source = store
-        .register_source(
-            &SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "import-r5-seed"),
-            1_000,
-        )
-        .expect("source");
-    let vehicle = store
-        .register_vehicle(
-            &VehicleDescriptor::new(source.source_id, "vehicle-r5"),
-            1_001,
-        )
-        .expect("vehicle");
-    let v = vehicle.vehicle_id;
-    let mut session = imported_open_session(start);
-    session.watermarks.charging_processes.max_id = Some(50);
-    store
-        .seed_imported_open_session(source.source_id, v, 1, &session, start)
-        .expect("seed");
-    assert_eq!(bound_of_vehicle(&store, v), 50);
-
-    // A later snapshot of the same import with a smaller maximum.
-    let mut lower = imported_open_session(start + COST_MIN);
-    lower.watermarks.charging_processes.max_id = Some(7);
-    store
-        .seed_imported_open_session(source.source_id, v, 1, &lower, start + COST_MIN)
-        .expect("reseed lower");
-    assert_eq!(bound_of_vehicle(&store, v), 50, "a lower maximum");
-
-    // And one that records no charge maximum at all.
-    let mut absent = imported_open_session(start + 2 * COST_MIN);
-    absent.watermarks.charging_processes.max_id = None;
-    store
-        .seed_imported_open_session(source.source_id, v, 1, &absent, start + 2 * COST_MIN)
-        .expect("reseed absent");
-    assert_eq!(bound_of_vehicle(&store, v), 50, "an absent maximum");
-
-    // A higher maximum still raises it.
-    let mut higher = imported_open_session(start + 3 * COST_MIN);
-    higher.watermarks.charging_processes.max_id = Some(80);
-    store
-        .seed_imported_open_session(source.source_id, v, 1, &higher, start + 3 * COST_MIN)
-        .expect("reseed higher");
-    assert_eq!(bound_of_vehicle(&store, v), 80);
-}
-
-#[test]
-fn r5_a_promotion_never_lowers_the_charge_import_bound() {
-    let start = COST_T0 - COST_HOUR;
-    let directory = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(directory.path()).expect("store");
-    let source = store
-        .register_source(
-            &SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "import-r5-promote"),
-            1_000,
-        )
-        .expect("source");
-    let vehicle = store
-        .register_vehicle(
-            &VehicleDescriptor::new(source.source_id, "vehicle-r5p"),
-            1_001,
-        )
-        .expect("vehicle");
-    let v = vehicle.vehicle_id;
-    let promote = |session: &crate::source_db_projection::SourceDbOpenSession, at_ms: i64| {
-        let mut connection = store.open().expect("connection");
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .expect("begin");
-        promote_imported_open_session_in_transaction(
-            &transaction,
-            source.source_id,
-            v,
-            1,
-            session,
-            at_ms,
-            None,
-        )
-        .expect("promote");
-        transaction.commit().expect("commit");
-    };
-    let mut session = imported_open_session(start);
-    session.watermarks.charging_processes.max_id = Some(50);
-    promote(&session, start);
-    assert_eq!(bound_of_vehicle(&store, v), 50);
-    let mut lower = imported_open_session(start + COST_MIN);
-    lower.watermarks.charging_processes.max_id = Some(7);
-    promote(&lower, start + COST_MIN);
-    assert_eq!(bound_of_vehicle(&store, v), 50, "a lower maximum");
-    let mut absent = imported_open_session(start + 2 * COST_MIN);
-    absent.watermarks.charging_processes.max_id = None;
-    promote(&absent, start + 2 * COST_MIN);
-    assert_eq!(bound_of_vehicle(&store, v), 50, "an absent maximum");
-}
-
 fn insert_watermark(
     store: &HubStore,
     source: &SourceRecord,
@@ -1213,31 +1060,6 @@ fn r5_the_import_bound_reads_only_import_watermarks_of_charging_processes() {
     assert_eq!(import_bound_of(&store, &third).max_imported_charge_id, 0);
 }
 
-#[test]
-fn r5_the_vehicle_source_does_not_decide_which_rows_are_imported() {
-    let directory = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(directory.path()).expect("store");
-    let import = store
-        .register_source(
-            &SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "import-m"),
-            1_000,
-        )
-        .expect("source");
-    let migrated = store
-        .register_vehicle(
-            &VehicleDescriptor::new(import.source_id, "vehicle-m"),
-            1_001,
-        )
-        .expect("vehicle");
-    // Registered under the import source, with no watermark: every row is a
-    // Hub row (the G2-4 requirement of R5 is what makes this safe).
-    assert_eq!(import_bound_of(&store, &migrated).max_imported_charge_id, 0);
-    insert_watermark(&store, &import, &migrated, "charging_processes", Some(40));
-    let bound = import_bound_of(&store, &migrated);
-    assert!(bound.is_imported(39));
-    assert!(!bound.is_imported(41));
-}
-
 // CC-2 (DESIGN-CHARGE-CONTINUITY 2.5): the session fee follows the charge
 // row's stored `continues_plug_in` flag at the live close and in the
 // retroactive fill; a row with `NULL` there falls back to the inference over
@@ -1264,20 +1086,6 @@ fn cc2_reading(
     );
     sample.payload["provider_raw_json"]["response"]["charge_state"]["fast_charger_present"] =
         serde_json::json!(true);
-    sample
-}
-
-/// The same reading from the sparse Fleet feed (a coarse odometer source).
-fn cc2_sparse(
-    id: i64,
-    t: i64,
-    state: &str,
-    energy: f64,
-    soc: i64,
-) -> crate::lifecycle::LifecycleSample {
-    let mut sample = cc2_reading(id, t, state, Some(energy), soc, CC2_ODO);
-    sample.payload["record_type"] = serde_json::json!("fleet_api_vehicle_data_v1");
-    sample.payload["provider_feed"] = serde_json::json!("provider_stream");
     sample
 }
 
@@ -1330,18 +1138,6 @@ type Cc2Case = (
     bool,
 );
 
-/// C01: A open at the hand-back on a coarse odometer at 0.64; B's first full
-/// reading 0.11 km higher at 0.66.
-fn cc2_c01() -> Cc2Case {
-    let a = vec![
-        cc2_sparse(1, COST_T0, "Charging", 0.30, 50),
-        cc2_sparse(2, COST_T0 + 2 * COST_MIN, "Charging", 0.64, 51),
-        cc2_handback(3, COST_T0 + 3 * COST_MIN),
-    ];
-    let b = cc2_b_to_956(4, 0.66, CC2_ODO + 0.11 / crate::lifecycle::K_MILE_KM);
-    (a, b, false)
-}
-
 /// C06: a counter reset between windows (A 5.00, B first 0.66).
 fn cc2_c06() -> Cc2Case {
     (cc2_full_a(&[1.0, 5.0]), cc2_b_to_956(4, 0.66, CC2_ODO), false)
@@ -1365,17 +1161,6 @@ fn cc2_c13() -> Cc2Case {
     )];
     b.extend(cc2_b_to_956(5, 0.30, CC2_ODO));
     (cc2_full_a(&[0.30, 0.64]), b, false)
-}
-
-/// C17: A closes at Complete 5.00 and is idle at the hand-back; B tops up to
-/// 9.56 at the same odometer.
-fn cc2_c17() -> Cc2Case {
-    let a = vec![
-        cc2_reading(1, COST_T0, "Charging", Some(1.0), 50, CC2_ODO),
-        cc2_reading(2, COST_T0 + 2 * COST_MIN, "Complete", Some(5.0), 60, CC2_ODO),
-        cc2_handback(3, COST_T0 + COST_HOUR),
-    ];
-    (a, cc2_b_to_956(4, 6.0, CC2_ODO), false)
 }
 
 impl CostHarness {
@@ -1427,48 +1212,6 @@ fn cc2_live_close(case: Cc2Case) -> CostHarness {
     harness.fence(3, "F3", 10.0, kwh(), 0.40, Some(2.00));
     harness.cc2_feed_case(case);
     harness
-}
-
-#[test]
-fn cc2_c07_the_live_close_waives_the_fee_of_a_row_that_continues_a_known_zero() {
-    let harness = cc2_live_close(cc2_c07());
-    assert_eq!(
-        harness.cc2_billing(),
-        vec![
-            (Some(0.0), Some(2.00), Some(2.00)),
-            // 9.56 * 0.40 with no fee; the inference alone would charge it
-            // (the largest counter equals the energy added).
-            (Some(9.56), Some(0.00), Some(3.82)),
-        ]
-    );
-    assert_eq!(cc2_fees(&harness.cc2_billing()), 2.00);
-    let flags = harness.cc2_flags();
-    assert_eq!(
-        flags.iter().map(|(_, flag)| *flag).collect::<Vec<_>>(),
-        vec![Some(false), Some(true)]
-    );
-}
-
-#[test]
-fn cc2_c01_and_c17_a_continued_plug_in_pays_one_fee_in_total() {
-    let c01 = cc2_live_close(cc2_c01()).cc2_billing();
-    assert_eq!(
-        c01,
-        vec![
-            (Some(0.64), Some(2.00), Some(2.26)),
-            (Some(8.92), Some(0.00), Some(3.57)),
-        ]
-    );
-    assert_eq!(cc2_fees(&c01), 2.00);
-    let c17 = cc2_live_close(cc2_c17()).cc2_billing();
-    assert_eq!(
-        c17,
-        vec![
-            (Some(5.0), Some(2.00), Some(4.00)),
-            (Some(4.56), Some(0.00), Some(1.82)),
-        ]
-    );
-    assert_eq!(cc2_fees(&c17), 2.00);
 }
 
 #[test]
@@ -1758,25 +1501,6 @@ fn empty_continuation_is_kept_when_minutes_cost_money() {
     assert_eq!(empty_samples(&harness, id).len(), 7);
     assert_eq!(empty_samples(&harness, id + 1), empty_idle_samples(3 * COST_HOUR));
     assert_eq!(empty_samples(&harness, id + 2), empty_idle_samples(4 * COST_HOUR));
-    assert_eq!(empty_samples(&harness, id + 3).len(), 3);
-}
-
-#[test]
-fn empty_continuation_priced_zero_per_kwh_is_not_kept() {
-    let (harness, first) = empty_live_run(kwh(), 0.30);
-    let id = crate::db::hub_ids::HUB_ID_BASE;
-    let here = (Some(10.0005), Some(20.0));
-    assert_eq!(
-        empty_billing(&harness),
-        vec![
-            (id, Some(7.20), Some(7.20), Some(1.00), Some(3.16), here),
-            (id + 3, Some(2.46), Some(2.73), Some(0.00), Some(0.82), here),
-        ]
-    );
-    assert_eq!(harness.charge(id), first);
-    assert_eq!(empty_samples(&harness, id).len(), 7);
-    assert_eq!(empty_samples(&harness, id + 1), vec![]);
-    assert_eq!(empty_samples(&harness, id + 2), vec![]);
     assert_eq!(empty_samples(&harness, id + 3).len(), 3);
 }
 

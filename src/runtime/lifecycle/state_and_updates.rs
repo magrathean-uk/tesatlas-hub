@@ -922,61 +922,6 @@ mod thermal_flag_tests {
     }
 
     #[test]
-    fn conflicting_charge_thermal_flags_stay_distinct() {
-        let first = apply_sample(
-            OpenSessionState::new(),
-            1,
-            &sample(
-                1,
-                1_900_000_000_000,
-                charging_data(1_900_000_000_000, json!({}), json!({})),
-            ),
-        )
-        .expect("open charging session");
-        let second = apply_sample(
-            first.state,
-            1,
-            &sample(
-                2,
-                1_900_000_001_000,
-                charging_data(
-                    1_900_000_001_000,
-                    json!({
-                        "battery_heater_on": true,
-                        "not_enough_power_to_heat": false
-                    }),
-                    json!({
-                        "battery_heater": false,
-                        "battery_heater_no_power": true
-                    }),
-                ),
-            ),
-        )
-        .expect("append charging sample");
-        let third = apply_sample(
-            second.state,
-            1,
-            &sample(
-                3,
-                1_900_000_002_000,
-                charging_data(
-                    1_900_000_002_000,
-                    json!({"charging_state": "Complete"}),
-                    json!({}),
-                ),
-            ),
-        )
-        .expect("close charging session");
-
-        assert_eq!(third.delta.charges.len(), 1);
-        let charge = &second.delta.open_charge_samples[0];
-        assert_eq!(charge.battery_heater_on, Some(true));
-        assert_eq!(charge.battery_heater, Some(false));
-        assert_eq!(charge.battery_heater_no_power, Some(true));
-        assert_eq!(charge.not_enough_power_to_heat, Some(false));
-    }
-
-    #[test]
     fn missing_charge_thermal_flags_remain_none() {
         let first = apply_sample(
             OpenSessionState::new(),

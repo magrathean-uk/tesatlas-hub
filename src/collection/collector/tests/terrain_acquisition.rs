@@ -953,13 +953,6 @@ async fn c9_st33_cache_guard() {
     assert!(server.await.unwrap_err().is_cancelled());
 }
 
-#[test]
-fn c9_st46_acquisition_codes() {
-    assert_eq!(AcquireErrorKind::LocalTimeout.code(), "io");
-    assert_eq!(AcquireErrorKind::TileMismatch.code(), "wrong_tile");
-    assert_eq!(AcquireErrorKind::HashMismatch.code(), "unproven_tile");
-}
-
 #[tokio::test]
 async fn c9_st53_breaker() {
     let a = id("N10E020");

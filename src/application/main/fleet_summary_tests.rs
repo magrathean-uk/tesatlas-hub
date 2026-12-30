@@ -178,24 +178,6 @@ fn fleet_summary_reports_a_failed_read() {
     assert_fails(std::io::BufReader::new(FailingReader), SummaryError::Read);
 }
 
-#[test]
-fn fleet_summary_has_a_distinct_diagnostic_for_each_error() {
-    let lines = [
-        SummaryError::Read,
-        SummaryError::Envelope,
-        SummaryError::Vehicle,
-        SummaryError::Limit,
-        SummaryError::Store,
-        SummaryError::Order,
-    ]
-    .map(super::fleet_summary::diagnostic);
-    for (index, line) in lines.iter().enumerate() {
-        assert!(line.starts_with("tesatlas-hub: fleet-summary "), "{line}");
-        assert!(!line.contains('\n') && line.len() <= 200, "{line}");
-        assert!(!lines[..index].contains(line), "{line}");
-    }
-}
-
 /// A writer that refuses either every write or only the flush.
 struct FailingWriter {
     accepts_writes: bool,

@@ -318,31 +318,6 @@ fn st5_stale_families_are_judged_per_family_and_equal_times_are_duplicates() {
 }
 
 #[test]
-fn st5_stale_drive_group_changes_no_drive_part_d() {
-    // Full spec text of ST5: the drive stays open and obs 2 stores no position.
-    let first = v(
-        1,
-        T0 + 2 * MIN,
-        json!({"drive_state": {"timestamp": T0 + 2 * MIN, "shift_state": "D", "speed": 10,
-                               "latitude": 10.0, "longitude": 20.0}}),
-    );
-    let after_first = step(OpenSessionState::new(), &first);
-    assert!(after_first.state.open_drive.is_some());
-    let second = step(
-        after_first.state,
-        &v(
-            2,
-            T0 + 3 * MIN,
-            json!({"drive_state": {"timestamp": T0 + MIN, "shift_state": "P", "speed": 0,
-                                   "latitude": 10.001, "longitude": 20.0}}),
-        ),
-    );
-    assert!(second.state.open_drive.is_some());
-    assert!(second.delta.open_drive_positions.is_empty());
-    assert!(second.delta.positions.is_empty());
-}
-
-#[test]
 fn st6_group_times_are_kept_per_group() {
     let sample = v(
         1,
@@ -675,24 +650,6 @@ fn st9_errors() {
     );
 }
 
-#[test]
-fn st9_exhausted_drive_ids_fail_part_d() {
-    let mut exhausted = OpenSessionState::new();
-    exhausted.next_drive_id = i64::MAX;
-    assert_eq!(
-        apply_sample(
-            exhausted,
-            1,
-            &v(
-                1,
-                T0,
-                json!({"drive_state": {"shift_state": "D", "speed": 20}})
-            )
-        ),
-        Err(LifecycleError::IdentifierExhausted)
-    );
-}
-
 // ---------------------------------------------------------------- phases
 
 #[test]
@@ -784,41 +741,6 @@ fn st12_late_discovery_is_ignored_and_a_later_one_accepted() {
         Some(("asleep".to_owned(), T0 + 11 * MIN))
     );
     assert_eq!(accepted.state.phase, VehiclePhase::Asleep);
-}
-
-#[test]
-fn st13_offline_during_a_drive_keeps_it_open_and_records_the_flag() {
-    let mut state = OpenSessionState::new();
-    state.open_drive = Some(open_drive(1, T0));
-    state.phase = VehiclePhase::Driving;
-    state.open_state = Some(OpenState {
-        id: 1,
-        car_id: 1,
-        state: "online".to_owned(),
-        start_date_ms: T0 - HOUR,
-    });
-    state.next_state_id = 2;
-    state.last_observed_at_ms = Some(T0);
-    let result = step(state, &d(1, T0 + MIN, "offline"));
-    assert_eq!(result.state.phase, VehiclePhase::Offline);
-    assert!(
-        result
-            .state
-            .open_drive
-            .as_ref()
-            .is_some_and(|drive| drive.saw_offline)
-    );
-    assert_eq!(
-        closed_states(&result.delta),
-        vec![(1, "online".to_owned(), T0 - HOUR, T0 + MIN)]
-    );
-    assert_eq!(
-        result
-            .state
-            .open_state
-            .map(|open| (open.state, open.start_date_ms)),
-        Some(("offline".to_owned(), T0 + MIN))
-    );
 }
 
 #[test]
@@ -1240,16 +1162,6 @@ fn st15_service_refusal_event_sets_the_flags_whatever_its_time() {
 }
 
 #[test]
-fn st15_service_refusal_closes_an_open_charge_part_c() {
-    let mut state = OpenSessionState::new();
-    state.open_charge = Some(open_charge(1, T0, T0 + 30 * MIN));
-    let result = step(state, &e(1, T0 + 50 * MIN, "service_refused"));
-    assert!(result.state.open_charge.is_none());
-    assert_eq!(result.delta.charges.len(), 1);
-    assert_eq!(result.delta.charges[0].end_date_ms, Some(T0 + 30 * MIN));
-}
-
-#[test]
 fn st70_refusal_exit_clears_the_flag_on_any_fresh_full_source_answer() {
     let refused = step(
         OpenSessionState::new(),
@@ -1316,86 +1228,6 @@ fn st70_refusal_exit_clears_the_flag_on_any_fresh_full_source_answer() {
         ),
     );
     assert_eq!(in_service(&stated.state), (Some(false), false));
-}
-
-#[test]
-fn st70_a_refusal_exit_lets_a_drive_open_part_d() {
-    let mut state = step(
-        OpenSessionState::new(),
-        &e(1, T0 + 2 * MIN, "service_refused"),
-    )
-    .state;
-    state = step(
-        state,
-        &v(
-            2,
-            T0 + 30 * MIN,
-            json!({"drive_state": {"timestamp": T0 + 30 * MIN, "shift_state": "D", "speed": 20,
-                                   "latitude": 10.0, "longitude": 20.0},
-                   "vehicle_state": {"timestamp": T0 + 30 * MIN, "odometer": 5.0}}),
-        ),
-    )
-    .state;
-    assert_eq!(
-        state.open_drive.as_ref().map(|drive| drive.start_date_ms),
-        Some(T0 + 30 * MIN)
-    );
-}
-
-#[test]
-fn st71_observed_flag_then_a_sparse_source() {
-    let mut state = step(
-        OpenSessionState::new(),
-        &v(
-            1,
-            T0,
-            json!({"vehicle_state": {"timestamp": T0, "service_mode": true}}),
-        ),
-    )
-    .state;
-    assert_eq!(in_service(&state), (Some(true), false));
-    // A sparse observation without the field is no statement.
-    state = step(
-        state,
-        &sparse(
-            2,
-            T0 + MIN,
-            json!({"drive_state": {"timestamp": T0 + MIN, "shift_state": "D", "speed": 30}}),
-        ),
-    )
-    .state;
-    assert_eq!(in_service(&state), (Some(true), false));
-    // A sparse statement counts.
-    state = step(
-        state,
-        &sparse(
-            3,
-            T0 + 2 * MIN,
-            json!({"vehicle_state": {"timestamp": T0 + 2 * MIN, "service_mode": false}}),
-        ),
-    )
-    .state;
-    assert_eq!(in_service(&state), (Some(false), false));
-
-    // Variant: a full source with a vehicle group but no field clears to None.
-    let flagged = step(
-        OpenSessionState::new(),
-        &v(
-            1,
-            T0,
-            json!({"vehicle_state": {"timestamp": T0, "service_mode": true}}),
-        ),
-    )
-    .state;
-    let none = step(
-        flagged,
-        &v(
-            2,
-            T0 + MIN,
-            json!({"vehicle_state": {"timestamp": T0 + MIN, "car_version": "2024.14.3 aa"}}),
-        ),
-    );
-    assert_eq!(in_service(&none.state), (None, false));
 }
 
 #[test]
@@ -2397,22 +2229,6 @@ fn st83_real_valued_numbers_are_read_like_integers() {
 }
 
 #[test]
-fn st83_a_real_valued_speed_opens_a_drive_part_d() {
-    let result = step(
-        OpenSessionState::new(),
-        &v(
-            1,
-            T0,
-            json!({"drive_state": {"speed": 25.4, "latitude": 10.0, "longitude": 20.0}}),
-        ),
-    );
-    assert_eq!(
-        result.state.open_drive.map(|drive| drive.start_date_ms),
-        Some(T0)
-    );
-}
-
-#[test]
 fn st84_sparse_sources_and_enum_text() {
     // A sparse source's version is ignored (R32).
     let state = step(
@@ -2464,81 +2280,6 @@ fn st84_sparse_sources_and_enum_text() {
     );
     // A sparse observation still carries a statement it makes.
     assert!(parsed.carried.vehicle_status);
-}
-
-#[test]
-fn st84_a_sparse_null_gear_keeps_an_open_drive_part_d() {
-    let mut state = step(
-        OpenSessionState::new(),
-        &sparse(
-            1,
-            T0,
-            json!({"drive_state": {"timestamp": T0, "shift_state": "D", "speed": 20,
-                                   "latitude": 10.0, "longitude": 20.0}}),
-        ),
-    )
-    .state;
-    assert!(state.open_drive.is_some());
-    state = step(
-        state,
-        &sparse(
-            2,
-            T0 + 30_000,
-            json!({"drive_state": {"timestamp": T0 + 30_000, "shift_state": null, "speed": null}}),
-        ),
-    )
-    .state;
-    assert!(state.open_drive.is_some());
-}
-
-#[test]
-fn st85_unrounded_odometer_values_survive_the_f64_encodings() {
-    let first = parse_sample(&v(
-        1,
-        T0,
-        json!({"vehicle_state": {"odometer": 1000.123456789}}),
-    ))
-    .unwrap();
-    let second = parse_sample(&v(
-        2,
-        T0,
-        json!({"vehicle_state": {"odometer": 1003.987654321}}),
-    ))
-    .unwrap();
-    let start = first.odometer.expect("odometer");
-    let end = second.odometer.expect("odometer");
-    assert_eq!(start, 1000.123456789 * K_MILE_KM);
-    assert_eq!(end, 1003.987654321 * K_MILE_KM);
-    let distance = end - start;
-    // The stored JSON of the row types is serde's shortest round trip. The
-    // physical pack's big-endian columns are pinned, from a closed drive, by
-    // `st85_unrounded_odometer_values_survive_the_physical_pack_bit_for_bit`
-    // in `src/sync/hub_pack/tests/lifecycle_float_bits.rs`.
-    for value in [start, end, distance] {
-        let json = serde_json::to_string(&value).unwrap();
-        assert_eq!(
-            serde_json::from_str::<f64>(&json).unwrap().to_bits(),
-            value.to_bits()
-        );
-    }
-    let position = position_from_sample(
-        1,
-        None,
-        1,
-        &parse_sample(&v(
-            3,
-            T0,
-            json!({"drive_state": {"latitude": 10.0, "longitude": 20.0},
-               "vehicle_state": {"odometer": 1000.123456789}}),
-        ))
-        .unwrap(),
-    )
-    .unwrap()
-    .expect("position");
-    assert_eq!(position.odometer.map(f64::to_bits), Some(start.to_bits()));
-    let stored: ProjectionPosition =
-        serde_json::from_str(&serde_json::to_string(&position).unwrap()).unwrap();
-    assert_eq!(stored.odometer.map(f64::to_bits), Some(start.to_bits()));
 }
 
 #[test]

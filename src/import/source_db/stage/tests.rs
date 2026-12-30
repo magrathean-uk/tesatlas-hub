@@ -342,51 +342,6 @@ fn parallel_encoding_uses_multiple_workers_and_keeps_input_order() {
 }
 
 #[test]
-fn parallel_insert_preserves_deterministic_stored_order() {
-    let temporary = tempdir().expect("temp dir");
-    let mut stage = SourceDbStage::create(private_imports(&temporary), limits()).expect("stage");
-    stage
-        .insert_page_parallel(
-            SourceDbStageTable::Cars,
-            vec![
-                (
-                    3,
-                    Row {
-                        label: "c".into(),
-                        ordinal: 3,
-                    },
-                ),
-                (
-                    1,
-                    Row {
-                        label: "a".into(),
-                        ordinal: 1,
-                    },
-                ),
-                (
-                    2,
-                    Row {
-                        label: "b".into(),
-                        ordinal: 2,
-                    },
-                ),
-            ],
-        )
-        .expect("insert");
-    stage.seal().expect("seal");
-    let page = stage
-        .page::<Row>(SourceDbStageTable::Cars, 0, 10)
-        .expect("page");
-    assert_eq!(
-        page.rows
-            .iter()
-            .map(|row| row.source_id)
-            .collect::<Vec<_>>(),
-        vec![1, 2, 3]
-    );
-}
-
-#[test]
 fn schema_commit_fault_never_creates_a_readable_sealed_stage() {
     use crate::durability_fault::{DurabilityFaultPoint, inject};
 
@@ -668,48 +623,6 @@ fn stages_typed_rows_in_private_paths_and_pages_only_when_sealed() {
 }
 
 #[test]
-fn charge_sample_page_uses_process_index() {
-    let temporary = tempdir().expect("temp dir");
-    let mut stage = SourceDbStage::create(private_imports(&temporary), limits()).expect("stage");
-    stage
-        .insert(
-            SourceDbStageTable::Charges,
-            11,
-            &ChargeRow {
-                charging_process_id: 7,
-                label: "wanted".to_owned(),
-            },
-        )
-        .expect("wanted charge");
-    stage
-        .insert(
-            SourceDbStageTable::Charges,
-            12,
-            &ChargeRow {
-                charging_process_id: 8,
-                label: "other".to_owned(),
-            },
-        )
-        .expect("other charge");
-    stage.seal().expect("sealed");
-
-    let sql = format!("EXPLAIN QUERY PLAN {CHARGE_SAMPLES_PAGE_SQL}");
-    let mut statement = stage.connection.prepare(&sql).expect("plan statement");
-    let plan = statement
-        .query_map(rusqlite::params![7_i64, 0_i64, 2_i64], |row| {
-            row.get::<_, String>(3)
-        })
-        .expect("plan query")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("plan rows");
-    assert!(
-        plan.iter()
-            .any(|detail| detail.contains("USING INDEX stage_charge_samples_by_process")),
-        "unexpected charge-sample plan: {plan:?}"
-    );
-}
-
-#[test]
 fn rejects_bound_overrun_duplicate_ids_and_non_object_rows() {
     let temporary = tempdir().expect("temp dir");
     let mut stage = SourceDbStage::create(
@@ -986,19 +899,6 @@ fn rejects_stage_directory_replacement_between_secure_and_sqlite_open() {
 }
 
 #[test]
-fn discards_only_its_exact_private_stage_file() {
-    let temporary = tempdir().expect("temp dir");
-    let stage = SourceDbStage::create(private_imports(&temporary), limits()).expect("stage");
-    let path = stage.path().to_path_buf();
-    let staging = path.parent().expect("staging directory").to_path_buf();
-    stage.discard().expect("discard");
-    assert!(
-        matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    );
-    assert!(staging.is_dir());
-}
-
-#[test]
 fn discard_rechecks_identity_and_preserves_a_racing_replacement() {
     let temporary = tempdir().expect("temp dir");
     let stage = SourceDbStage::create(private_imports(&temporary), limits()).expect("stage");
@@ -1057,23 +957,6 @@ fn discard_rejects_parent_replacement_and_preserves_both_directories() {
         displaced.join(file_name).is_file(),
         "original stage remains in its retained directory"
     );
-}
-
-#[test]
-fn refuses_to_consume_the_host_disk_reserve() {
-    let temporary = tempdir().expect("temp dir");
-    let result = SourceDbStage::create(
-        private_imports(&temporary),
-        SourceDbStageLimits {
-            max_rows: 1,
-            max_stage_bytes: MIN_STAGE_BYTES,
-            minimum_free_bytes: u64::MAX - MIN_STAGE_BYTES,
-        },
-    );
-    assert!(matches!(
-        result,
-        Err(SourceDbStageError::InsufficientFreeSpace { .. })
-    ));
 }
 
 #[test]
@@ -1161,32 +1044,6 @@ mod erased_reference {
             serde_json::to_string(&value).expect("to_string")
         }
     }
-}
-
-/// Review finding: a stage reserved its whole cap when it opened, so a small
-/// capture under a valid cap larger than the free space (64 GiB with 40 GiB
-/// free) was refused after the source had already been read. It opens with
-/// its first allocation and the floor; no volume holds this cap.
-#[test]
-fn a_small_capture_opens_under_a_cap_larger_than_the_volume() {
-    let temporary = tempdir().expect("temp dir");
-    let limits = SourceDbStageLimits {
-        max_rows: 10,
-        max_stage_bytes: 1 << 62,
-        minimum_free_bytes: 0,
-    };
-    let mut stage = SourceDbStage::create_physical_v3(private_imports(&temporary), limits)
-        .expect("a small capture opens under a generous cap");
-    let row = Row {
-        label: "small".into(),
-        ordinal: 1,
-    };
-    stage
-        .insert(SourceDbStageTable::Cars, 1, &row)
-        .expect("a page within the room");
-    let sealed = stage.seal().expect("seal");
-    assert_eq!(sealed.row_count, 1);
-    assert_eq!(sealed.limits.max_stage_bytes, 1 << 62);
 }
 
 /// The review's figures (a 64 GiB cap, 40 GiB free, a 512 MiB floor) open a

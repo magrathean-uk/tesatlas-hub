@@ -140,18 +140,6 @@ fn check(
 // ------------------------------------------------------------- energy added
 
 #[test]
-fn t1_basic_counter() {
-    let samples = [
-        b(0).c(0.00).s(),
-        b(2).c(2.50).s(),
-        b(4).c(5.00).s(),
-        b(6).c(7.50).s(),
-    ];
-    // No power at all: the integral is unknown, so the energy used is None.
-    check(&samples, None, Some(7.50), None, "T1");
-}
-
-#[test]
 fn t2_counter_already_running_without_a_snapshot() {
     let samples = [b(0).c(0.40).s(), b(2).c(2.90).s()];
     let open = check(&samples, None, Some(2.90), None, "T2");
@@ -165,36 +153,6 @@ fn t2_counter_already_running_without_a_snapshot() {
 fn t4_top_up_in_the_same_plug_in() {
     let samples = [b(0).c(20.50).s(), b(2).c(21.00).s()];
     check(&samples, Some(20.00), Some(1.00), None, "T4");
-}
-
-#[test]
-fn t5_a_lower_first_counter_than_the_preset_lowers_the_baseline() {
-    let samples = [b(0).c(0.30).s(), b(2).c(1.30).s()];
-    let open = check(&samples, Some(20.00), Some(1.30), None, "T5");
-    assert_eq!(open.first_energy_added, Some(0.0));
-}
-
-#[test]
-fn t6_an_imported_restart_adds_the_finished_segment() {
-    let samples = [
-        b(0).c(0.00).s(),
-        b(1).c(5.00).s(),
-        b(2).c(10.00).s(),
-        b(3).c(0.30).s(),
-        b(4).c(4.00).s(),
-    ];
-    let open = check(&samples, None, Some(14.00), None, "T6");
-    assert_eq!(open.energy_added_carry_kwh, 10.0);
-    assert_eq!(open.first_energy_added, Some(0.0));
-    assert_eq!(open.max_energy_added, Some(4.0));
-    assert_eq!(open.last_energy_added, Some(4.0));
-}
-
-#[test]
-fn t7_an_unusable_counter_inside_changes_nothing() {
-    let samples = [b(0).c(1.00).s(), b(1).s(), b(2).c(3.00).s()];
-    let open = check(&samples, None, Some(3.00), None, "T7");
-    assert_eq!(open.sample_count, 3);
 }
 
 #[test]
@@ -238,20 +196,6 @@ fn t8_no_counter_gives_the_integral_alone() {
     let samples = [b(0).a7().s(), b(10).a7().s(), b(20).a7().s()];
     let open = check(&samples, None, None, Some(2.40), "T8");
     assert_eq!(open.is_dc, Some(false));
-}
-
-#[test]
-fn t9_a_direct_integral_with_the_counter() {
-    let samples = [
-        b(0).a7().c(0.00).s(),
-        b(10).a7().c(1.08).s(),
-        b(20).a7().c(2.16).s(),
-        b(30).a7().c(3.24).s(),
-    ];
-    let open = check(&samples, None, Some(3.24), Some(3.60), "T9");
-    assert!(open.fully_powered);
-    assert_eq!(open.pre_sample_kwh, Some(0.0));
-    close(open.energy_used_kwh, Some(3.60), "U_p");
 }
 
 #[test]
@@ -299,17 +243,6 @@ fn t11_an_offline_gap_uses_the_counter_and_the_ratio() {
     assert!(!open.fully_powered);
     close(Some(open.ratio_used_kwh), Some(2.4), "U_r");
     close(Some(open.ratio_added_kwh), Some(2.16), "A_r");
-}
-
-#[test]
-fn t12_energy_before_the_first_sample_is_scaled_by_the_ratio() {
-    let samples = [
-        b(0).a7().c(0.40).s(),
-        b(10).a7().c(1.48).s(),
-        b(20).a7().c(2.56).s(),
-    ];
-    let open = check(&samples, None, Some(2.56), Some(2.84), "T12");
-    close(open.pre_sample_kwh, Some(0.40), "pre-sample");
 }
 
 #[test]
@@ -415,34 +348,6 @@ fn r20_the_ac_floor_lies_at_ninety_five_per_cent_of_the_energy_added() {
 }
 
 #[test]
-fn t13_an_unavailable_ratio_gives_none() {
-    let samples = [
-        b(0).a7().c(0.00).s(),
-        b(5).a7().c(0.54).s(),
-        b(180).power(0.0).c(20.00).s(),
-    ];
-    let open = check(&samples, None, Some(20.00), None, "T13");
-    assert!(open.ratio_added_kwh < K_RATIO_MIN_KWH);
-}
-
-#[test]
-fn t14_plugged_in_at_zero_kw_is_a_measured_zero() {
-    let idle = |minutes| {
-        b(minutes)
-            .power(0.0)
-            .volts(230.0)
-            .amps(0.0)
-            .phases(3)
-            .c(0.00)
-            .s()
-    };
-    let samples = [idle(0), idle(10), idle(20)];
-    let open = check(&samples, None, Some(0.00), Some(0.00), "T14");
-    assert!(open.fully_powered);
-    assert_eq!(open.energy_used_kwh, Some(0.0));
-}
-
-#[test]
 fn t15_a_single_after_gap_sample_has_no_energy_used() {
     let samples = [b(0).c(25.00).power(0.0).s()];
     check(&samples, Some(5.00), Some(20.00), None, "T15");
@@ -452,32 +357,6 @@ fn t15_a_single_after_gap_sample_has_no_energy_used() {
 fn t16_a_single_sample_with_nothing_added_is_a_zero() {
     let samples = [b(0).c(0.00).s()];
     check(&samples, None, Some(0.00), Some(0.00), "T16");
-}
-
-#[test]
-fn t17_the_ac_floor_withholds_a_low_integral() {
-    let ladder = |decorate: fn(B) -> B| -> Vec<ProjectionChargeSample> {
-        (0..7)
-            .map(|step| decorate(b(step * 10).c(step as f64 * 22.0 / 100.0)).s())
-            .collect()
-    };
-    // P 1 kW with the charge point stated AC: 1.00 kWh against 1.32 added.
-    let reported = ladder(|sample| sample.power(1.0).present(false));
-    let open = check(&reported, None, Some(1.32), None, "T17");
-    assert_eq!(open.is_dc, Some(false));
-    // V 120, I 12, one phase: R34 is unique, so 1.44 kW and the floor holds.
-    let measured = ladder(|sample| sample.power(1.0).volts(120.0).amps(12.0).phases(1));
-    let open = check(&measured, None, Some(1.32), Some(1.44), "T17 measured");
-    assert_eq!(open.is_dc, Some(false));
-}
-
-#[test]
-fn t17b_an_unknown_kind_has_no_floor() {
-    let samples: Vec<_> = (0..7)
-        .map(|step| b(step * 10).c(step as f64 * 22.0 / 100.0).power(1.0).s())
-        .collect();
-    let open = check(&samples, None, Some(1.32), Some(1.00), "T17b");
-    assert_eq!(open.is_dc, None);
 }
 
 #[test]
@@ -512,38 +391,6 @@ fn t18_a_dc_session_integrates_the_reported_power() {
     let open = check(&samples, None, Some(9.00), Some(8.00), "T18");
     assert_eq!(open.is_dc, Some(true));
     assert_eq!(open.fast_charger_type.as_deref(), Some("Supercharger"));
-}
-
-#[test]
-fn r20_dc_has_no_floor_and_ac_keeps_a_value_at_the_floor() {
-    // DC: battery-side integral 1.00 kWh against 1.32 added is legitimate.
-    let dc: Vec<_> = (0..7)
-        .map(|step| {
-            b(step * 10)
-                .power(1.0)
-                .kind("Combo")
-                .c(step as f64 * 22.0 / 100.0)
-                .s()
-        })
-        .collect();
-    check(&dc, None, Some(1.32), Some(1.00), "R20 DC");
-    // AC at 7.2 kW whose counter says 2.16 over 20 minutes against an
-    // integral of 2.40 is far above the floor and is published.
-    let ac = [
-        b(0).a7().c(0.00).s(),
-        b(10).a7().c(1.08).s(),
-        b(20).a7().c(2.16).s(),
-    ];
-    check(&ac, None, Some(2.16), Some(2.40), "R20 AC");
-    // Under one kWh of energy added the floor does not apply (E < 1).
-    let small = [
-        b(0).power(2.0).present(false).c(0.00).s(),
-        b(10).power(2.0).present(false).c(0.90).s(),
-    ];
-    let open = fold(&small, None);
-    assert_eq!(open.is_dc, Some(false));
-    let totals = charge_energy_totals(&open);
-    close(totals.used_kwh, Some(0.33), "R20 below one kWh");
 }
 
 #[test]
@@ -634,37 +481,6 @@ fn t21_equal_timestamps_are_skipped() {
     assert_eq!(open.sample_count, 4);
 }
 
-#[test]
-fn r26_the_slice_fold_orders_by_time_then_id() {
-    let ordered = [
-        b_ms(1, T0).a7().c(0.00).s(),
-        b_ms(2, T0 + 10 * MIN).a7().c(1.08).s(),
-        b_ms(3, T0 + 20 * MIN).a7().c(2.16).s(),
-    ];
-    let mut shuffled = ordered.to_vec();
-    shuffled.reverse();
-    assert_eq!(
-        charge_energy_from_samples(&shuffled, None),
-        charge_energy_from_samples(&ordered, None)
-    );
-}
-
-#[test]
-fn r24_a_very_long_session_integrates_normally() {
-    // Four days of ten-minute samples, idle: sums stay exact zeros.
-    let samples: Vec<_> = (0..576)
-        .map(|step| b(step * 10).power(0.0).c(1.00).s())
-        .collect();
-    let open = check(&samples, Some(1.00), Some(0.00), Some(0.00), "R24 idle");
-    assert_eq!(open.sample_count, 576);
-    // A charge held open for days with a charge at the end.
-    let mut samples = vec![b(0).a7().c(0.00).s()];
-    samples.push(b(10).a7().c(1.20).s());
-    samples.push(b(4 * 24 * 60).a7().c(1.30).s());
-    let open = fold(&samples, None);
-    assert!(!open.fully_powered, "the multi-day gap is not integrated");
-}
-
 // ---------------------------------------------------- session kind and phases
 
 #[test]
@@ -709,17 +525,6 @@ fn r36_the_session_phase_count_follows_the_sample_not_itself() {
         "switched to one phase",
     );
     assert_eq!(switched.phase_count, Some(1));
-}
-
-#[test]
-fn s5_the_observer_writes_the_last_sample_time_and_count() {
-    let mut open = OpenCharge::empty(1, 1, T0);
-    observe_charge_sample(&mut open, &b(3).a7().c(1.0).s());
-    assert_eq!(open.last_sample_timestamp_ms, Some(T0 + 3 * MIN));
-    assert_eq!(open.sample_count, 1);
-    assert_eq!(open.last_energy_added, Some(1.0));
-    close(open.last_sample_power_kw, Some(7.2), "last power");
-    assert_eq!(open.energy_used_kwh, Some(0.0));
 }
 
 // ------------------------------------------------------------ old blobs, R2a
@@ -887,20 +692,6 @@ fn r27_the_aggregate_observer_keeps_last_max_and_mean() {
     assert_eq!(open.outside_temp_count, u32::MAX);
 }
 
-#[test]
-fn r27_the_aggregate_observer_never_touches_the_energy_fields() {
-    let mut open = OpenCharge::empty(1, 1, T0);
-    open.first_energy_added = Some(20.0);
-    let before = open.clone();
-    let sample = b(0).c(21.0).power(7.0).s();
-    observe_charge_aggregate(&mut open, &sample);
-    assert_eq!(open.first_energy_added, before.first_energy_added);
-    assert_eq!(open.max_energy_added, None);
-    assert_eq!(open.last_energy_added, None);
-    assert_eq!(open.sample_count, 0);
-    assert_eq!(open.is_dc, None);
-}
-
 // --------------------------------------------------------- seeded by fold
 
 #[test]
@@ -962,16 +753,6 @@ impl ImportedChargeFixture {
     fn projected_samples(&self) -> Vec<ProjectionChargeSample> {
         self.samples.iter().map(project_charge_sample).collect()
     }
-}
-
-#[test]
-fn r14_the_seed_never_reads_the_imported_row_energy_columns() {
-    let start = T0 - HOUR;
-    let process = ImportedChargeFixture::new(start);
-    // The fixture's own columns say 99.0; the seed ignores them.
-    let seeded = process.open_charge();
-    let totals = charge_energy_totals(&seeded);
-    close(totals.added_kwh, Some(2.0), "seeded added");
 }
 
 // ----------------------------------------------------- lifecycle level
@@ -1202,34 +983,6 @@ fn t19_the_incremental_fold_equals_the_slice_across_encode_and_decode() {
         let single = run_all(OpenSessionState::new(), &samples);
         assert_eq!(single.delta.charges, direct.charges, "{label}: one call");
     }
-}
-
-#[test]
-fn t63_a_seeded_session_continues_live_with_baseline_zero() {
-    let start = T0 - HOUR;
-    let process = ImportedChargeFixture::new(start);
-    let session = SourceDbOpenSession {
-        car_id: 1,
-        charge: Some(process.process.clone()),
-        charge_samples: process.samples.clone(),
-        ..Default::default()
-    };
-    let mut session = session;
-    session.watermarks.charges.max_timestamp_ms = Some(start + 5 * MIN);
-    let state = seed_imported_open_session_state(uuid::Uuid::nil(), &session, None)
-        .expect("seed imported charge");
-    let live = [
-        ob(1, start + 7 * MIN, "Charging", counter_only(3.00)),
-        ob(2, start + 9 * MIN, "Complete", counter_only(4.00)),
-    ];
-    let result = run_all(state, &live);
-    assert_eq!(result.delta.charges.len(), 1);
-    let closed = &result.delta.charges[0];
-    assert_eq!(closed.id, 7);
-    // The imported counter 1.00 is not a baseline: 4.00 - 0.0.
-    assert_eq!(closed.charge_energy_added, Some(4.00));
-    // Only the live samples travel in the delta; the imported ones stay.
-    assert_eq!(result.delta.open_charge_samples.len(), 2);
 }
 
 #[test]

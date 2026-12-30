@@ -3,9 +3,6 @@
 //! The live wait route (hub-sync-v1@1.7.0): wake latency, the timeout, who may
 //! wait, the one-waiter-per-device and global bounds, what frees a slot, and
 //! discovery. Real SQLite stores and the real paired router; synthetic data.
-//! The idle-cost measurement is ignored; run it on Linux, optimised (the
-//! release profile refuses the test-only features):
-//! `CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_TEST_OPT_LEVEL=3 cargo test --lib live_wait_idle_cost -- --ignored --nocapture`.
 
 use super::pack_delivery::{Phone, authorised_get, bulk_head, pair_phone};
 use super::*;
@@ -457,45 +454,6 @@ async fn a_head_request_checks_the_route_and_does_not_wait() {
     assert_eq!(f.live.waiting(), 0);
 }
 
-/// The interim feeder: a head that moves in the catalogue wakes a waiter with
-/// no help from the publisher, within the sampler's period.
-#[tokio::test]
-async fn the_interim_sampler_wakes_a_wait_when_the_head_moves() {
-    let head = bulk_head(1, 1);
-    let live = Arc::new(LiveWait::new());
-    let state = state_for(&head.store, &head.key, &live);
-    let app = router_for_state(state, CorsPolicy::default());
-    let phone = pair_phone(&head.store, "phone");
-    let current = live.state(head.vehicle_id).live_sequence;
-    let waiting = start_wait(&app, head.vehicle_id, &format!("after_live_sequence={current}&timeout_s=20"), &phone);
-    sampled(&live, head.vehicle_id).await;
-    settle().await;
-    assert!(!waiting.is_finished());
-    let head_before = live.state(head.vehicle_id).head_sequence;
-
-    let moved = StdInstant::now();
-    head.store
-        .open()
-        .unwrap()
-        .execute("UPDATE pending_physical_v3_admissions SET head_sequence = head_sequence + 1 WHERE vehicle_id = ?1", [head.vehicle_id.to_string()])
-        .unwrap();
-    let (response, answered) = waiting.await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    // One sampler period plus a read: under a second on a quiet host. The bound
-    // here also holds when the whole suite shares a loaded host.
-    println!("interim sampler wake: {:?} after the head moved", answered.duration_since(moved));
-    assert!(answered.duration_since(moved) < Duration::from_secs(6), "woke {:?} after the head moved", answered.duration_since(moved));
-    let body = json_of(response).await;
-    assert_eq!(body["head_sequence"], head_before + 1);
-    assert_eq!(body["live_sequence"], current + 1);
-
-    // With nobody waiting the sampler stops: a later move is picked up by the
-    // next waiter's first read, which reports the change at once.
-    settle().await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(live.users(head.vehicle_id), 0);
-}
-
 /// Review H-2: on a fresh registry whose vehicle already has a head, the first
 /// wait (a caller at 0) is told the catalogue's head, not the placeholder, and
 /// the sampler that registration claimed is running, so a later wait at the
@@ -803,87 +761,4 @@ async fn discovery_names_the_wait_only_to_a_client_that_selected_1_7_0() {
     }
     let keyless_served = discovery_with(&keyless, Some("hub-sync-v1@1.7.0")).await;
     assert!(!keyless_served.iter().any(|token| token == "sync.live"), "{keyless_served:?}");
-}
-
-/// 64 idle waiters on one vehicle for twenty seconds: the CPU the process
-/// spends, from /proc (Linux).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "measurement; run on Linux, optimised, with --nocapture"]
-async fn live_wait_idle_cost() {
-    fn cpu_ticks() -> u64 {
-        let stat = std::fs::read_to_string("/proc/self/stat").expect("/proc/self/stat");
-        let fields: Vec<&str> = stat.rsplit_once(')').expect("comm").1.split_whitespace().collect();
-        fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
-    }
-    /// CPU ticks per thread name, to see which pool spends them.
-    fn thread_ticks() -> std::collections::BTreeMap<String, u64> {
-        let mut by_name = std::collections::BTreeMap::new();
-        for entry in std::fs::read_dir("/proc/self/task").expect("tasks").flatten() {
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-            let (head, tail) = stat.split_once('(').map(|(_, rest)| rest).and_then(|rest| rest.rsplit_once(')')).expect("stat");
-            let fields: Vec<&str> = tail.split_whitespace().collect();
-            *by_name.entry(head.to_owned()).or_insert(0) += fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
-        }
-        by_name
-    }
-    let f = fixture();
-    let current = f.live.state(f.vehicle_id).live_sequence;
-    let waiters = std::env::var("LIVE_WAIT_WAITERS").ok().and_then(|value| value.parse().ok()).unwrap_or(MAX_WAITERS);
-    let phones: Vec<Phone> = (0..waiters).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
-    let query = format!("after_live_sequence={current}&timeout_s=25");
-    let waits: Vec<_> = phones.iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
-    for _ in 0..200 {
-        if f.live.waiting() == waiters {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(f.live.waiting(), waiters);
-    sampled(&f.live, f.vehicle_id).await;
-    let (ticks_before, threads_before, wall) = (cpu_ticks(), thread_ticks(), StdInstant::now());
-    tokio::time::sleep(Duration::from_secs(20)).await;
-    let (ticks, seconds) = (cpu_ticks() - ticks_before, wall.elapsed().as_secs_f64());
-    // Ticks are 1/100 s, so ticks / seconds is the percentage of one core.
-    println!("{waiters} idle waiters: {ticks} ticks (1/100 s) of CPU in {seconds:.1} s = {:.2} % of one core", ticks as f64 / seconds);
-    for (name, after) in thread_ticks() {
-        let spent = after.saturating_sub(threads_before.get(&name).copied().unwrap_or(0));
-        if spent > 0 {
-            println!("  {name}: {spent} ticks");
-        }
-    }
-    println!("  still waiting: {}", f.live.waiting());
-    f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
-    for waiting in waits {
-        assert_eq!(waiting.await.unwrap().0.status(), StatusCode::OK);
-    }
-}
-
-/// What each catalogue call of a wait costs, one thread, 200 calls each.
-#[test]
-#[ignore = "measurement; run on Linux, optimised, with --nocapture"]
-fn live_wait_call_costs() {
-    let f = fixture();
-    let phone = pair_phone(&f.store, "phone");
-    let time = |name: &str, call: &dyn Fn()| {
-        let started = StdInstant::now();
-        for _ in 0..200 {
-            call();
-        }
-        println!("{name}: {:?} per call", started.elapsed() / 200);
-    };
-    time("authenticate_device", &|| {
-        f.store.authenticate_device(&phone.bearer).unwrap().unwrap();
-    });
-    time("vehicle_accessible", &|| {
-        assert!(f.store.vehicle_accessible(VehicleScope::Device(phone.device_id), f.vehicle_id, VehicleVisibility::Active).unwrap());
-    });
-    time("open (writable)", &|| {
-        drop(f.store.open().unwrap());
-    });
-    time("v2_head", &|| {
-        f.store.v2_head(f.vehicle_id).unwrap();
-    });
-    time("history_refresh_basis", &|| {
-        f.store.history_refresh_basis(f.vehicle_id).unwrap();
-    });
 }

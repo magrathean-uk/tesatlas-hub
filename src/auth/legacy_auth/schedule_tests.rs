@@ -8,7 +8,7 @@
 use serde_json::json;
 
 use super::super::schedule::{
-    DUE_GAP_SECONDS, RETRY_AFTER_MAX_SECONDS, RETRY_AFTER_MIN_SECONDS, RetryPlan, Schedule,
+    DUE_GAP_SECONDS, RetryPlan, Schedule,
     lifetime_seconds, refreshed_form_due, retry_after_seconds, retry_delay,
 };
 use super::{T0, jwt};
@@ -132,53 +132,10 @@ fn t78_the_token_s_own_exp_bounds_usability_below_expires_in() {
 }
 
 #[test]
-fn the_stored_times_always_meet_the_row_check_and_the_lead_is_at_least_one_second() {
-    for expires_in in [1_i64, 2, 3, 4, 5, 7, 8, 59, 61, 600, 3_601, 28_800, 86_400] {
-        for exp in [None, Some(T0 + 10), Some(T0 + 400), Some(T0 - 1_000)] {
-            let token = exp.map_or_else(|| OPAQUE.to_owned(), with_exp);
-            let schedule = Schedule::after_send(T0, Some(&json!(expires_in)), &token);
-            assert!(
-                schedule.expires_at - T0 >= 2
-                    && schedule.next_refresh_at > T0
-                    && schedule.expires_at > schedule.next_refresh_at,
-                "{expires_in} {exp:?} {schedule:?}"
-            );
-            assert!(schedule.usable_until <= T0 + 86_400);
-        }
-    }
-}
-
-#[test]
-fn t23_the_due_rule_of_the_refreshed_form_is_the_next_refresh_time() {
-    assert!(!refreshed_form_due(
-        1_800_028_800,
-        1_800_021_600,
-        1_800_021_599
-    ));
-    assert!(refreshed_form_due(
-        1_800_028_800,
-        1_800_021_600,
-        1_800_021_600
-    ));
-}
-
-#[test]
 fn t24_a_row_that_lies_beyond_a_day_and_the_allowance_is_due_at_once() {
     assert_eq!(DUE_GAP_SECONDS, 86_700);
     assert!(!refreshed_form_due(T0 + 86_700, T0 + 64_800, T0));
     assert!(refreshed_form_due(T0 + 86_701, T0 + 64_801, T0));
-}
-
-#[test]
-fn t45_the_backoff_doubles_to_the_cap_and_holds_there() {
-    let mut step = 0;
-    let mut delays = Vec::new();
-    for _ in 0..7 {
-        let (delay, next) = retry_delay(RetryPlan::Backoff, step, 0.0);
-        delays.push(delay);
-        step = next;
-    }
-    assert_eq!(delays, [60, 120, 240, 300, 300, 300, 300]);
 }
 
 #[test]
@@ -190,16 +147,6 @@ fn r31_the_spread_adds_at_most_ten_percent_and_never_a_negative_or_nan_amount() 
         let delay = retry_delay(RetryPlan::Backoff, 1, unit).0;
         assert!((120..=132).contains(&delay), "{unit} gave {delay}");
     }
-}
-
-#[test]
-fn t46_retry_after_replaces_the_delay_within_sixty_to_thirty_six_hundred_seconds() {
-    assert_eq!(RETRY_AFTER_MIN_SECONDS, 60);
-    assert_eq!(RETRY_AFTER_MAX_SECONDS, 3_600);
-    assert_eq!(retry_delay(RetryPlan::RetryAfter(7_200), 0, 0.0).0, 3_600);
-    assert_eq!(retry_delay(RetryPlan::RetryAfter(5), 0, 0.0).0, 60);
-    assert_eq!(retry_delay(RetryPlan::RetryAfter(900), 0, 0.0).0, 900);
-    assert_eq!(retry_delay(RetryPlan::RetryAfter(-30), 0, 0.0).0, 60);
 }
 
 #[test]

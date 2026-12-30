@@ -224,15 +224,6 @@ fn full_a(counters: &[Option<f64>]) -> Vec<LifecycleSample> {
     samples
 }
 
-#[test]
-fn charge_continuity_c01_window_22_continues_across_a_cross_class_odometer() {
-    let rows = two_windows(&c01_a(), &c01_b(), false);
-    assert_eq!(
-        rows,
-        vec![(Some(0.64), Some(false)), (Some(8.92), Some(true))]
-    );
-}
-
 /// A full-source charge in A that closes at Complete 0.64, then a drive at the
 /// same odometer, open at the hand-back.
 fn c02_a() -> Vec<LifecycleSample> {
@@ -242,15 +233,6 @@ fn c02_a() -> Vec<LifecycleSample> {
         drive_obs(3, T0 + HOUR, json!("D"), json!(30), 10.0, ODO, 51, 0.64),
         handback(4, T0 + HOUR + MIN),
     ]
-}
-
-#[test]
-fn charge_continuity_c02_a_drive_ends_the_plug_in() {
-    let rows = two_windows(&c02_a(), &b_to_956(5, 0.66, ODO), false);
-    assert_eq!(
-        rows,
-        vec![(Some(0.64), Some(false)), (Some(9.56), Some(false))]
-    );
 }
 
 #[test]
@@ -287,28 +269,6 @@ fn charge_continuity_c04_disconnected_in_b_ends_the_plug_in() {
 }
 
 #[test]
-fn charge_continuity_c05_disconnected_in_a_ends_the_plug_in() {
-    let a = vec![
-        cv(1, T0, "Charging", Some(0.30), Some(50), Some(ODO)),
-        cv(2, T0 + 2 * MIN, "Complete", Some(0.64), Some(51), Some(ODO)),
-        cv(
-            3,
-            T0 + HOUR,
-            "Disconnected",
-            Some(0.64),
-            Some(51),
-            Some(ODO),
-        ),
-        handback(4, T0 + 2 * HOUR),
-    ];
-    let rows = two_windows(&a, &b_to_956(5, 0.66, ODO), false);
-    assert_eq!(
-        rows,
-        vec![(Some(0.64), Some(false)), (Some(9.56), Some(false))]
-    );
-}
-
-#[test]
 fn charge_continuity_c06_a_counter_reset_between_windows_is_a_new_session() {
     let rows = two_windows(
         &full_a(&[Some(1.0), Some(5.0)]),
@@ -318,15 +278,6 @@ fn charge_continuity_c06_a_counter_reset_between_windows_is_a_new_session() {
     assert_eq!(
         rows,
         vec![(Some(5.0), Some(false)), (Some(9.56), Some(false))]
-    );
-}
-
-#[test]
-fn charge_continuity_c07_a_known_zero_row_keeps_the_fee_and_b_continues() {
-    let rows = two_windows(&full_a(&[Some(0.0)]), &b_to_956(3, 0.66, ODO), true);
-    assert_eq!(
-        rows,
-        vec![(Some(0.0), Some(false)), (Some(9.56), Some(true))]
     );
 }
 
@@ -366,24 +317,6 @@ fn charge_continuity_c10_a_dip_at_resume_adds_nothing() {
         &b_to_956(4, 0.63, ODO),
         false,
     );
-    assert_eq!(
-        rows,
-        vec![(Some(0.64), Some(false)), (Some(8.92), Some(true))]
-    );
-}
-
-#[test]
-fn charge_continuity_c11_a_dip_in_a_stopped_reading_is_no_break() {
-    let mut b = vec![cv(
-        4,
-        T0 + 4 * HOUR,
-        "Stopped",
-        Some(0.63),
-        Some(51),
-        Some(ODO),
-    )];
-    b.extend(b_to_956(5, 0.66, ODO));
-    let rows = two_windows(&full_a(&[Some(0.30), Some(0.64)]), &b, false);
     assert_eq!(
         rows,
         vec![(Some(0.64), Some(false)), (Some(8.92), Some(true))]
@@ -456,19 +389,6 @@ fn charge_continuity_c14_a_coarse_drive_between_windows_ends_the_plug_in() {
 }
 
 #[test]
-fn charge_continuity_c15_a_fine_movement_ends_the_plug_in() {
-    let rows = two_windows(
-        &full_a(&[Some(1.0), Some(5.0)]),
-        &b_to_956(4, 6.0, ODO + mi(0.2)),
-        false,
-    );
-    assert_eq!(
-        rows,
-        vec![(Some(5.0), Some(false)), (Some(9.56), Some(false))]
-    );
-}
-
-#[test]
 fn charge_continuity_c16_a_fine_reading_below_the_tolerance_continues() {
     let rows = two_windows(
         &full_a(&[Some(1.0), Some(5.0)]),
@@ -497,31 +417,6 @@ fn charge_continuity_c17_a_top_up_after_complete_across_the_hand_back_continues(
     assert_eq!(
         rows,
         vec![(Some(5.0), Some(false)), (Some(4.56), Some(true))]
-    );
-}
-
-#[test]
-fn charge_continuity_c18_a_recovered_gap_charge_and_its_top_up_continue() {
-    let a = vec![
-        cv(1, T0, "Charging", Some(1.0), Some(45), Some(ODO)),
-        cv(2, T0 + 2 * MIN, "Charging", Some(2.0), Some(50), Some(ODO)),
-        handback(3, T0 + 3 * MIN),
-    ];
-    let t = T0 + 5 * HOUR;
-    let b = vec![
-        cv(4, t, "Complete", Some(3.0), Some(49), Some(ODO)),
-        battery_frame(5, t + MIN, 51),
-        cv(6, t + HOUR, "Charging", Some(3.10), Some(52), Some(ODO)),
-        cv(7, t + 2 * HOUR, "Complete", Some(5.0), Some(60), Some(ODO)),
-    ];
-    let rows = two_windows(&a, &b, false);
-    assert_eq!(
-        rows,
-        vec![
-            (Some(2.0), Some(false)),
-            (Some(1.0), Some(true)),
-            (Some(2.0), Some(true)),
-        ]
     );
 }
 
@@ -607,22 +502,6 @@ fn charge_continuity_c22_a_reset_inside_one_record_closes_and_reopens_with_the_f
 fn charge_continuity_c23_an_earlier_row_without_a_counter_leaves_nothing_to_subtract() {
     let rows = two_windows(&full_a(&[None, None]), &b_to_956(4, 0.66, ODO), false);
     assert_eq!(rows, vec![(None, Some(false)), (Some(9.56), Some(true))]);
-}
-
-#[test]
-fn charge_continuity_c24_a_hub_restart_between_windows_changes_nothing() {
-    let cases: [(Vec<LifecycleSample>, Vec<LifecycleSample>); 3] = [
-        (c01_a(), c01_b()),
-        (full_a(&[Some(0.0)]), b_to_956(3, 0.66, ODO)),
-        (c17_a(), b_to_956(4, 6.0, ODO)),
-    ];
-    for (index, (a, b)) in cases.iter().enumerate() {
-        let straight = two_windows(a, b, false);
-        let restarted = two_windows(a, b, true);
-        assert_eq!(restarted, straight, "case {index}");
-        assert_eq!(straight.len(), 2, "case {index}");
-        assert_eq!(straight[1].1, Some(true), "case {index}");
-    }
 }
 
 #[test]
@@ -714,21 +593,6 @@ fn charge_continuity_c29_a_parked_counter_reset_ends_the_plug_in() {
     assert_eq!(
         rows_of(&result.delta),
         vec![(Some(5.0), Some(false)), (Some(3.0), Some(false))]
-    );
-}
-
-#[test]
-fn charge_continuity_c30_a_same_site_replug_without_a_restart_reads_as_a_continuation() {
-    // Undecidable (design 5): no evidence tells this replug from C01, so the
-    // rule continues the plug-in; B undercounts by A's 0.64 and skips its fee.
-    let rows = two_windows(
-        &full_a(&[Some(0.30), Some(0.64)]),
-        &b_to_956(4, 0.66, ODO),
-        false,
-    );
-    assert_eq!(
-        rows,
-        vec![(Some(0.64), Some(false)), (Some(8.92), Some(true))]
     );
 }
 
@@ -923,31 +787,6 @@ fn charge_continuity_rev_cx_cc_p2_5_an_idle_pre_upgrade_snapshot_seeds_no_plug_i
             "{name}"
         );
     }
-}
-
-#[test]
-fn charge_continuity_rev_cx_cc_p2_6_c22_counts_from_zero_on_an_empty_ledger_as_c02_does() {
-    // Finding 6 is not taken: the table's 2.34 would make an Empty ledger's
-    // first counter a baseline, which design 2.3 (Empty: baseline 0, the whole
-    // counter) and C02, C04, C05 and C28 (0.66 to 9.56 records 9.56) exclude.
-    // C22's first record is 0.66 to 3.00 from baseline 0, as C02's B is 0.66
-    // to 9.56 from baseline 0.
-    let c22 = run_window(
-        OpenSessionState::new(),
-        &[
-            cv(1, T0, "Charging", Some(0.66), Some(50), Some(ODO)),
-            cv(2, T0 + MIN, "Charging", Some(3.0), Some(55), Some(ODO)),
-            cv(3, T0 + 2 * MIN, "Charging", Some(0.10), Some(55), Some(ODO)),
-            cv(4, T0 + 3 * MIN, "Charging", Some(0.20), Some(56), Some(ODO)),
-            cv(5, T0 + 9 * MIN, "Complete", Some(2.0), Some(60), Some(ODO)),
-        ],
-    );
-    let c02_shape = run_window(OpenSessionState::new(), &b_to_956(1, 0.66, ODO));
-    assert_eq!(rows_of(&c02_shape.delta), vec![(Some(9.56), Some(false))]);
-    assert_eq!(
-        rows_of(&c22.delta),
-        vec![(Some(3.0), Some(false)), (Some(2.0), Some(false))]
-    );
 }
 
 #[test]

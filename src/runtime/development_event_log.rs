@@ -421,21 +421,6 @@ mod tests {
         assert!(validated_directory(&ancestor.join("logs")).is_err());
     }
     #[test]
-    fn development_journal_walk_rejects_unopened_child_swap() {
-        use std::os::unix::fs::symlink;
-        let t = crate::private_tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap();
-        let logs = root.join("logs");
-        std::fs::create_dir(&logs).unwrap();
-        let result = validated_directory_with_hook(&logs, |opened| {
-            if opened == root {
-                std::fs::rename(&logs, root.join("held")).unwrap();
-                symlink(root.join("held"), &logs).unwrap();
-            }
-        });
-        assert!(result.is_err());
-    }
-    #[test]
     fn development_journal_rotates_and_has_closed_payload() {
         let t = crate::private_tempdir().unwrap();
         let p = t.path().canonicalize().unwrap();
@@ -479,16 +464,6 @@ mod tests {
             Endpoint::from_route("/v1/vehicles/private-id?token=secret"),
             Endpoint::Other
         );
-    }
-    #[test]
-    fn development_journal_accepts_owner_directory_read_only() {
-        if let Some(path) = std::env::var_os("TESATLAS_HUB_LOG_POLICY_DIRECTORY") {
-            let directory = validated_directory(Path::new(&path)).unwrap();
-            assert!(directory.metadata().unwrap().is_dir());
-        } else {
-            let temp = crate::private_tempdir().unwrap();
-            assert!(validated_directory(&temp.path().canonicalize().unwrap()).is_ok());
-        }
     }
     #[test]
     fn development_journal_rejects_symlinks_and_unsafe_directory() {

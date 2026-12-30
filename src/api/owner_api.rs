@@ -23,8 +23,6 @@ use reqwest::{
     header::{ACCEPT, HeaderValue},
     redirect::Policy,
 };
-#[cfg(test)]
-use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
@@ -322,92 +320,6 @@ impl OwnerApi {
         ProviderSecrets::new(&[auth.access_token(), auth.refresh_token()])
             .scrub_vehicle_list(&mut vehicles);
         Ok(vehicles)
-    }
-
-    /// Execute one explicit legacy Owner API action without refresh or retry.
-    /// Test seam for the exact command wire contract.
-    #[cfg(test)]
-    pub(crate) async fn execute_vehicle_action_once(
-        &self,
-        auth: &LegacyAuth,
-        vehicle_id: VehicleId,
-        action: LegacyVehicleAction,
-    ) -> Result<LegacyVehicleActionResult, OwnerApiError> {
-        let endpoint = self.vehicle_action_endpoint(vehicle_id, action)?;
-        let body = action.request_body_bytes()?;
-        let request = self
-            .client
-            .post(endpoint)
-            .header(ACCEPT, ACCEPT_JSON.clone())
-            .header(CONTENT_TYPE, ACCEPT_JSON.clone())
-            .bearer_auth(auth.access_token())
-            .body(body);
-        self.execute_vehicle_action_request(request, action).await
-    }
-
-    #[cfg(test)]
-    fn vehicle_action_endpoint(
-        &self,
-        vehicle_id: VehicleId,
-        action: LegacyVehicleAction,
-    ) -> Result<Url, OwnerApiError> {
-        if matches!(action, LegacyVehicleAction::SetChargeLimit(percent) if !(50..=100).contains(&percent))
-        {
-            return Err(OwnerApiError::InvalidCommand);
-        }
-        self.base_url.endpoint(&format!(
-            "api/1/vehicles/{vehicle_id}/{}",
-            action.endpoint_suffix()
-        ))
-    }
-
-    #[cfg(test)]
-    async fn execute_vehicle_action_request(
-        &self,
-        request: reqwest::RequestBuilder,
-        action: LegacyVehicleAction,
-    ) -> Result<LegacyVehicleActionResult, OwnerApiError> {
-        self.execute_vehicle_action_request_with(request, action, &mut AnswerMeta::default())
-            .await
-    }
-
-    #[cfg(test)]
-    async fn execute_vehicle_action_request_with(
-        &self,
-        request: reqwest::RequestBuilder,
-        action: LegacyVehicleAction,
-        meta: &mut AnswerMeta,
-    ) -> Result<LegacyVehicleActionResult, OwnerApiError> {
-        match action {
-            LegacyVehicleAction::Wake => {
-                let envelope: ResponseEnvelope<Map<String, Value>> =
-                    self.execute_envelope_request_with(request, meta).await?;
-                if envelope.count.is_some() || envelope.response.is_empty() {
-                    return Err(OwnerApiError::InvalidCommandResponse);
-                }
-                // The wake state reaches the command line's output, so only a
-                // known state is kept; anything else (a reflected credential
-                // among them) is dropped here, before it leaves the client.
-                let state = envelope
-                    .response
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .filter(|state| known_wake_state(state))
-                    .map(str::to_owned);
-                Ok(LegacyVehicleActionResult { state })
-            }
-            _ => {
-                let envelope: ResponseEnvelope<CommandResponseWire> =
-                    self.execute_envelope_request_with(request, meta).await?;
-                if envelope.count.is_some() {
-                    return Err(OwnerApiError::InvalidCommandResponse);
-                }
-                if !envelope.response.result {
-                    return Err(OwnerApiError::CommandRejected);
-                }
-                Ok(LegacyVehicleActionResult { state: None })
-            }
-        }
     }
 
     fn vehicle_data_endpoint(&self, vehicle_id: VehicleId) -> Result<Url, OwnerApiError> {
@@ -902,35 +814,6 @@ impl LegacyVehicleAction {
         Self::FlashLights,
         Self::HonkHorn,
     ];
-
-    #[cfg(test)]
-    const fn endpoint_suffix(self) -> &'static str {
-        match self {
-            Self::Wake => "wake_up",
-            Self::ClimateStart => "command/auto_conditioning_start",
-            Self::ClimateStop => "command/auto_conditioning_stop",
-            Self::ChargeStart => "command/charge_start",
-            Self::ChargeStop => "command/charge_stop",
-            Self::SetChargeLimit(_) => "command/set_charge_limit",
-            Self::Lock => "command/door_lock",
-            Self::Unlock => "command/door_unlock",
-            Self::FlashLights => "command/flash_lights",
-            Self::HonkHorn => "command/honk_horn",
-        }
-    }
-
-    #[cfg(test)]
-    fn request_body(self) -> Value {
-        match self {
-            Self::SetChargeLimit(percent) => json!({"percent": percent}),
-            _ => json!({}),
-        }
-    }
-
-    #[cfg(test)]
-    fn request_body_bytes(self) -> Result<Vec<u8>, OwnerApiError> {
-        serde_json::to_vec(&self.request_body()).map_err(|_| OwnerApiError::InvalidCommand)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1137,14 +1020,6 @@ struct ResponseEnvelope<T> {
     count: Option<usize>,
 }
 
-#[cfg(test)]
-#[derive(Deserialize)]
-struct CommandResponseWire {
-    result: bool,
-    #[serde(default, rename = "reason")]
-    _reason: Option<String>,
-}
-
 #[derive(Deserialize)]
 struct ProductWire {
     #[serde(default)]
@@ -1268,12 +1143,6 @@ fn valid_vin(value: &str) -> bool {
         && !value
             .bytes()
             .any(|byte| matches!(byte, b'I' | b'O' | b'Q' | b'i' | b'o' | b'q'))
-}
-
-/// The vehicle states accepted by the historic wire fixture.
-#[cfg(test)]
-fn known_wake_state(value: &str) -> bool {
-    matches!(value, "online" | "asleep" | "offline" | "waking")
 }
 
 fn valid_state(value: &str) -> bool {

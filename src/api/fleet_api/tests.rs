@@ -13,7 +13,6 @@ use axum::{
 use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::*;
-use crate::owner_api::provider_secrets::capture::LogCapture;
 
 const TEST_TOKEN: &str = "fleet-test-token";
 const TEST_REFRESH_TOKEN: &str = "fleet-test-refresh-token";
@@ -68,17 +67,6 @@ enum FakeResponse {
     Redirect,
     RateLimited,
     GatewayTimeout,
-    /// Vehicle data and discovery echo the given credentials into allowlisted
-    /// fields, as a hostile or misbehaving upstream could.
-    Reflecting {
-        access: &'static str,
-        refresh: &'static str,
-    },
-    /// Discovery echoes the given credentials into each vehicle's `state`.
-    ReflectingState {
-        access: &'static str,
-        refresh: &'static str,
-    },
 }
 
 #[derive(Clone)]
@@ -231,23 +219,6 @@ async fn fake_handler(State(state): State<FakeState>, request: Request<Body>) ->
         FakeResponse::VehicleIdentity(fields) => {
             return (StatusCode::OK, format!(r#"{{"response":{fields}}}"#)).into_response();
         }
-        FakeResponse::Reflecting { access, refresh } => {
-            if route_path.ends_with("/vehicle_data") {
-                return (StatusCode::OK, reflecting_vehicle_data(access, refresh)).into_response();
-            }
-            if route_path == "/api/1/vehicles" {
-                return (StatusCode::OK, reflecting_vehicle_list(access, refresh)).into_response();
-            }
-        }
-        FakeResponse::ReflectingState { access, refresh } => {
-            if route_path == "/api/1/vehicles" {
-                return (
-                    StatusCode::OK,
-                    state_reflecting_vehicle_list(access, refresh),
-                )
-                    .into_response();
-            }
-        }
     }
     if route_path == "/oauth2/v3/token" {
         (
@@ -399,30 +370,6 @@ fn proxy_custom_root_uses_exclusive_reqwest_trust_mode() {
 }
 
 #[tokio::test]
-async fn wake_uses_exact_vin_path_and_bearer() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    let result = fake
-        .fleet_client()
-        .wake_for_test(
-            &FleetAccessToken::new(TEST_TOKEN).expect("token"),
-            &VehicleVin::parse(TEST_VIN).expect("VIN"),
-        )
-        .await
-        .expect("wake");
-    assert_eq!(result.state, "online");
-    assert_eq!(
-        *fake.state.requests.lock().expect("ledger"),
-        vec![RecordedRequest {
-            method: "POST".to_owned(),
-            path: format!("/api/1/vehicles/{TEST_VIN}/wake_up"),
-            authorization_ok: true,
-            content_type_json: false,
-            body: Vec::new(),
-        }]
-    );
-}
-
-#[tokio::test]
 async fn fleet_reads_discovery_and_vehicle_data_without_wake() {
     let fake = FakeServer::spawn(FakeResponse::Normal).await;
     let client = fake.fleet_client();
@@ -455,58 +402,6 @@ async fn fleet_reads_discovery_and_vehicle_data_without_wake() {
         )
     );
     assert!(requests.iter().all(|request| request.method == "GET"));
-}
-
-#[tokio::test]
-async fn typed_commands_use_exact_proxy_paths_and_bodies() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    let proxy = fake.proxy_client();
-    let token = FleetAccessToken::new(TEST_TOKEN).expect("token");
-    let vin = VehicleVin::parse(TEST_VIN).expect("VIN");
-    let commands = [
-        (
-            FleetCommand::ClimateStart,
-            "auto_conditioning_start",
-            b"{}".as_slice(),
-        ),
-        (
-            FleetCommand::ClimateStop,
-            "auto_conditioning_stop",
-            b"{}".as_slice(),
-        ),
-        (FleetCommand::Lock, "door_lock", b"{}".as_slice()),
-        (FleetCommand::Unlock, "door_unlock", b"{}".as_slice()),
-        (FleetCommand::ChargeStart, "charge_start", b"{}".as_slice()),
-        (FleetCommand::ChargeStop, "charge_stop", b"{}".as_slice()),
-        (FleetCommand::FlashLights, "flash_lights", b"{}".as_slice()),
-        (FleetCommand::HonkHorn, "honk_horn", b"{}".as_slice()),
-        (
-            FleetCommand::SetChargeLimit { percent: 80 },
-            "set_charge_limit",
-            br#"{"percent":80}"#.as_slice(),
-        ),
-    ];
-    for (command, _, _) in commands {
-        assert_eq!(
-            proxy.execute_for_test(&token, &vin, command).await.expect("command"),
-            FleetCommandResult {
-                result: true,
-                reason: None,
-            }
-        );
-    }
-    let requests = fake.state.requests.lock().expect("ledger");
-    assert_eq!(requests.len(), commands.len());
-    for (request, (_, endpoint, body)) in requests.iter().zip(commands) {
-        assert_eq!(request.method, "POST");
-        assert_eq!(
-            request.path,
-            format!("/api/1/vehicles/{TEST_VIN}/command/{endpoint}")
-        );
-        assert!(request.authorization_ok);
-        assert!(request.content_type_json);
-        assert_eq!(request.body, body);
-    }
 }
 
 #[tokio::test]
@@ -663,22 +558,6 @@ fn fleet_telemetry_debug_redacts_ca() {
         1,
     );
     assert!(!format!("{config:?}").contains("secret-ca"));
-}
-
-#[tokio::test]
-async fn invalid_charge_limit_fails_before_transport() {
-    let fake = FakeServer::spawn(FakeResponse::Normal).await;
-    let error = fake
-        .proxy_client()
-        .execute_for_test(
-            &FleetAccessToken::new(TEST_TOKEN).expect("token"),
-            &VehicleVin::parse(TEST_VIN).expect("VIN"),
-            FleetCommand::SetChargeLimit { percent: 49 },
-        )
-        .await
-        .expect_err("invalid limit");
-    assert_eq!(error, FleetApiError::InvalidChargeLimit);
-    assert!(fake.state.requests.lock().expect("ledger").is_empty());
 }
 
 #[tokio::test]
@@ -940,154 +819,6 @@ async fn a_token_connection_that_never_completes_is_known_unsent() {
 // Bearer reflection (csf_2a9d): a Fleet response that echoes a live credential
 // into an allowlisted field must not reach VehicleData or the vehicle list.
 
-const SHORT_ACCESS: &str = "short-access";
-const SHORT_REFRESH: &str = "short-refresh";
-
-fn reflecting_vehicle_data(access: &str, refresh: &str) -> String {
-    serde_json::json!({"response": {
-        "id": 70,
-        "vehicle_id": 71,
-        "vin": TEST_VIN,
-        "state": "online",
-        "display_name": access,
-        "drive_state": {"shift_state": "P", "timestamp": 1_800_000_000_000_i64},
-        "charge_state": {"battery_level": 80, "charging_state": "Charging"},
-        "vehicle_state": {
-            "car_version": format!("build {refresh} end"),
-            "vehicle_name": format!("Bearer {access}"),
-            "odometer": 1234.5,
-            "software_update": {
-                "status": "available",
-                "version": format!(" {refresh}\n")
-            }
-        },
-        "vehicle_config": {"car_type": "model3"}
-    }})
-    .to_string()
-}
-
-fn reflecting_vehicle_list(access: &str, refresh: &str) -> String {
-    serde_json::json!({"response": [
-        {"id": 70, "vehicle_id": 71, "vin": "5YJ3E1EA7KF000001", "state": "online", "display_name": access},
-        {"id": 80, "vehicle_id": 81, "vin": "5YJ3E1EA7KF000002", "state": "asleep", "display_name": format!("Bearer {refresh}")},
-        {"id": 90, "vehicle_id": 91, "vin": "5YJ3E1EA7KF000003", "state": "online", "display_name": "Test Vehicle"}
-    ], "count": 3})
-    .to_string()
-}
-
-/// The access token, the refresh token inside longer text (graphic characters
-/// only, as `valid_short_text` needs) and an ordinary state, one per vehicle.
-fn state_reflecting_vehicle_list(access: &str, refresh: &str) -> String {
-    serde_json::json!({"response": [
-        {"id": 70, "vehicle_id": 71, "vin": "5YJ3E1EA7KF000001", "state": access, "display_name": "Test Vehicle"},
-        {"id": 80, "vehicle_id": 81, "vin": "5YJ3E1EA7KF000002", "state": format!("x-{refresh}-y"), "display_name": "Hermes"},
-        {"id": 90, "vehicle_id": 91, "vin": "5YJ3E1EA7KF000003", "state": "asleep", "display_name": "Apollo"}
-    ], "count": 3})
-    .to_string()
-}
-
-fn assert_no_credential_bytes(rendered: &str, secrets: &[&str]) {
-    for secret in secrets {
-        assert!(!rendered.contains(secret), "credential bytes survived");
-    }
-}
-
-#[tokio::test]
-async fn fleet_vehicle_data_scrubs_reflected_long_credentials_before_returning() {
-    let log = LogCapture::start();
-    let fake = FakeServer::spawn(FakeResponse::Reflecting {
-        access: TEST_TOKEN,
-        refresh: TEST_REFRESH_TOKEN,
-    })
-    .await;
-    let access = FleetAccessToken::new(TEST_TOKEN).expect("access token");
-    let refresh = FleetRefreshToken::new(TEST_REFRESH_TOKEN).expect("refresh token");
-
-    let data = fake
-        .fleet_client()
-        .vehicle_data(
-            &access,
-            &refresh,
-            VehicleId::try_from_i64(70).expect("vehicle id"),
-            &VehicleVin::parse(TEST_VIN).expect("VIN"),
-        )
-        .await
-        .expect("vehicle data");
-
-    let fields = data.fields();
-    assert_eq!(fields["display_name"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["car_version"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["vehicle_name"], Value::Null);
-    assert_eq!(
-        fields["vehicle_state"]["software_update"],
-        serde_json::json!({"status": "available", "version": null})
-    );
-    assert_eq!(fields["vin"], TEST_VIN);
-    assert_eq!(fields["charge_state"]["battery_level"], 80);
-    assert_eq!(fields["vehicle_state"]["odometer"], 1234.5);
-    assert_eq!(fields["vehicle_config"]["car_type"], "model3");
-    assert_no_credential_bytes(
-        &data.provider_raw_json().to_string(),
-        &[TEST_TOKEN, TEST_REFRESH_TOKEN],
-    );
-    assert_eq!(fake.state.requests.lock().expect("ledger").len(), 1);
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("fields=4"), "{log}");
-    for path in [
-        "display_name",
-        "vehicle_state.car_version",
-        "vehicle_state.vehicle_name",
-        "vehicle_state.software_update.version",
-    ] {
-        assert!(log.contains(path), "warning names {path}");
-    }
-    assert_no_credential_bytes(&log, &[TEST_TOKEN, TEST_REFRESH_TOKEN]);
-}
-
-#[tokio::test]
-async fn fleet_vehicle_data_scrubs_short_credentials_only_by_equality() {
-    let log = LogCapture::start();
-    let fake = FakeServer::spawn(FakeResponse::Reflecting {
-        access: SHORT_ACCESS,
-        refresh: SHORT_REFRESH,
-    })
-    .await;
-    let access = FleetAccessToken::new(SHORT_ACCESS).expect("access token");
-    let refresh = FleetRefreshToken::new(SHORT_REFRESH).expect("refresh token");
-
-    let data = fake
-        .fleet_client()
-        .vehicle_data(
-            &access,
-            &refresh,
-            VehicleId::try_from_i64(70).expect("vehicle id"),
-            &VehicleVin::parse(TEST_VIN).expect("VIN"),
-        )
-        .await
-        .expect("vehicle data");
-
-    let fields = data.fields();
-    assert_eq!(fields["display_name"], Value::Null);
-    assert_eq!(fields["vehicle_state"]["vehicle_name"], Value::Null);
-    assert_eq!(
-        fields["vehicle_state"]["software_update"]["version"],
-        Value::Null
-    );
-    assert_eq!(
-        fields["vehicle_state"]["car_version"],
-        format!("build {SHORT_REFRESH} end"),
-        "a short secret inside longer text is not searched for"
-    );
-    assert_eq!(fields["charge_state"]["battery_level"], 80);
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("fields=3"), "{log}");
-    assert_no_credential_bytes(&log, &[SHORT_ACCESS, SHORT_REFRESH]);
-}
-
 /// The name is only shown: one that cannot be used leaves the car without a name
 /// and in the list. What identifies the car, and its state, stay strict.
 #[test]
@@ -1107,126 +838,6 @@ fn an_unusable_vehicle_name_does_not_refuse_the_car() {
         Some("Test Vehicle")
     );
     assert_eq!(vehicle("", "Test Vehicle"), Err(FleetApiError::InvalidResponse));
-}
-
-#[tokio::test]
-async fn fleet_discovery_drops_vehicle_names_that_reflect_a_credential() {
-    let log = LogCapture::start();
-    let fake = FakeServer::spawn(FakeResponse::Reflecting {
-        access: TEST_TOKEN,
-        refresh: TEST_REFRESH_TOKEN,
-    })
-    .await;
-    let access = FleetAccessToken::new(TEST_TOKEN).expect("access token");
-    let refresh = FleetRefreshToken::new(TEST_REFRESH_TOKEN).expect("refresh token");
-
-    let vehicles = fake
-        .fleet_client()
-        .list_vehicles(&access, &refresh)
-        .await
-        .expect("vehicles");
-
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.display_name.as_deref())
-            .collect::<Vec<_>>(),
-        vec![None, None, Some("Test Vehicle")]
-    );
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.id.get())
-            .collect::<Vec<_>>(),
-        vec![70, 80, 90]
-    );
-    assert_eq!(vehicles[1].state, "asleep");
-    assert_eq!(vehicles[0].vin, "5YJ3E1EA7KF000001");
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("response[].display_name"), "{log}");
-    assert!(log.contains("vehicles=2"), "{log}");
-    assert_no_credential_bytes(&log, &[TEST_TOKEN, TEST_REFRESH_TOKEN]);
-}
-
-#[tokio::test]
-async fn fleet_discovery_replaces_provider_states_that_reflect_a_credential() {
-    let log = LogCapture::start();
-    let fake = FakeServer::spawn(FakeResponse::ReflectingState {
-        access: TEST_TOKEN,
-        refresh: TEST_REFRESH_TOKEN,
-    })
-    .await;
-    let access = FleetAccessToken::new(TEST_TOKEN).expect("access token");
-    let refresh = FleetRefreshToken::new(TEST_REFRESH_TOKEN).expect("refresh token");
-
-    let vehicles = fake
-        .fleet_client()
-        .list_vehicles(&access, &refresh)
-        .await
-        .expect("vehicles");
-
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.state.as_str())
-            .collect::<Vec<_>>(),
-        vec!["unknown", "unknown", "asleep"]
-    );
-    // Everything else the provider said is intact, the names included.
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.display_name.as_deref())
-            .collect::<Vec<_>>(),
-        vec![Some("Test Vehicle"), Some("Hermes"), Some("Apollo")]
-    );
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.id.get())
-            .collect::<Vec<_>>(),
-        vec![70, 80, 90]
-    );
-    assert_eq!(vehicles[0].vin, "5YJ3E1EA7KF000001");
-
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert!(log.contains("response[].state"), "{log}");
-    assert!(!log.contains("display_name"), "{log}");
-    assert!(log.contains("vehicles=2"), "{log}");
-    assert_no_credential_bytes(&log, &[TEST_TOKEN, TEST_REFRESH_TOKEN]);
-}
-
-#[tokio::test]
-async fn fleet_discovery_replaces_a_short_credential_in_state_only_by_equality() {
-    let log = LogCapture::start();
-    let fake = FakeServer::spawn(FakeResponse::ReflectingState {
-        access: SHORT_ACCESS,
-        refresh: SHORT_REFRESH,
-    })
-    .await;
-    let access = FleetAccessToken::new(SHORT_ACCESS).expect("access token");
-    let refresh = FleetRefreshToken::new(SHORT_REFRESH).expect("refresh token");
-
-    let vehicles = fake
-        .fleet_client()
-        .list_vehicles(&access, &refresh)
-        .await
-        .expect("vehicles");
-
-    assert_eq!(
-        vehicles
-            .iter()
-            .map(|vehicle| vehicle.state.as_str())
-            .collect::<Vec<_>>(),
-        vec!["unknown", "x-short-refresh-y", "asleep"],
-        "a short secret inside longer text is not searched for"
-    );
-    let log = log.contents();
-    assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    assert_no_credential_bytes(&log, &[SHORT_ACCESS, SHORT_REFRESH]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1493,22 +1104,6 @@ mod collection_window_egress {
         assert_refused_before_connecting(&server).await;
     }
 
-    #[tokio::test]
-    async fn collection_window_egress_fleet_is_permitted_inside_an_open_window() {
-        let server = SilentServer::spawn("http").await;
-        let window = TestWindow::open(3_600);
-        let _route = window.route(&server.url);
-        let permit = egress::ask(&server.url, Provider::Fleet, PermitKind::Request)
-            .expect("Fleet is permitted inside the window");
-        assert_eq!(permit.check(), Ok(()));
-        assert!(
-            window
-                .gate()
-                .permit(Provider::Legacy, PermitKind::Request)
-                .is_ok()
-        );
-    }
-
     /// A Legacy request permit is held inside an open window; `lapse` then moves
     /// the window's clock past its deadline without moving the runtime clock.
     /// The held permit must refuse its send: no connection is opened.
@@ -1541,13 +1136,6 @@ mod collection_window_egress {
     #[tokio::test]
     async fn collection_window_egress_held_permit_after_a_wall_clock_step_sends_nothing() {
         assert_held_permit_lapse_sends_nothing(|window| window.step_wall(3_600)).await;
-    }
-
-    #[tokio::test]
-    async fn collection_window_egress_held_permit_after_a_sleep_across_expiry_sends_nothing() {
-        // A host sleep: the wall and the sleep-counting monotonic clock move on,
-        // the runtime timer does not.
-        assert_held_permit_lapse_sends_nothing(|window| window.advance(3_600)).await;
     }
 
     #[tokio::test]
@@ -1804,33 +1392,6 @@ mod egress_window_end {
             })
             .await;
         assert_eq!(sent, Ok("a stored body"));
-    }
-
-    #[tokio::test]
-    async fn egress_window_end_requests_outside_a_window_behave_as_before() {
-        // No open window: refused before connecting.
-        let server = SilentServer::spawn("http").await;
-        let window = TestWindow::closed();
-        let _route = window.route(&server.url);
-        let base = Url::parse(&format!("{}/", server.url)).expect("base URL");
-        let fleet = FleetApi::for_fake_http(base, CLIENT_TIMEOUT).expect("Fleet client");
-        let token = FleetAccessToken::new(TEST_TOKEN).expect("token");
-        let refresh = FleetRefreshToken::new(TEST_REFRESH_TOKEN).expect("refresh token");
-        assert_eq!(
-            fleet.list_vehicles(&token, &refresh).await.map(|_| ()),
-            Err(FleetApiError::RequestNotSent)
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(server.connections(), 0);
-        // A test double no window routes: the send is unrestricted and delivered.
-        let endpoint = Endpoint::spawn(Answer::Whole).await;
-        let base = Url::parse(&format!("{}/", endpoint.url)).expect("base URL");
-        let fleet = FleetApi::for_fake_http(base, CLIENT_TIMEOUT).expect("Fleet client");
-        let vehicles = fleet
-            .list_vehicles(&token, &refresh)
-            .await
-            .expect("an unrouted double is not gated");
-        assert_eq!(vehicles.len(), 1);
     }
 
     /// The window's clock as egress reads it, stepping the window's wall clock

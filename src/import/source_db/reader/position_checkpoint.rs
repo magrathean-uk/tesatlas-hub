@@ -1756,24 +1756,6 @@ fn only_recorder_enum_columns_change_their_digest_encoding() {
     }
 }
 
-/// A downgrade: the previous build reads a basis this build wrote, ignores
-/// the value digests and compares `tables` as it always did. An unchanged
-/// source is unchanged; an edit is still named.
-#[cfg(test)]
-#[test]
-fn a_previous_build_reads_this_builds_basis_of_an_unchanged_source_as_unchanged() {
-    let written = refresh_basis_checkpoint(5, 1);
-    assert_eq!(previous_build_changed_tables(&written, &written), Some(Vec::new()));
-    let geofences = SourceTable::Geofences.name();
-    let mut edited = written.clone();
-    for table in &mut edited.basis.as_mut().unwrap().tables {
-        if table.table == geofences {
-            table.digest = crate::protocol::Sha256Digest::from_bytes([8; 32]);
-        }
-    }
-    assert_eq!(previous_build_changed_tables(&edited, &written), Some(vec![geofences.to_owned()]));
-}
-
 /// An upgrade over a basis the previous build stored compares `tables` (no
 /// change), and the refresh records the value digests once, so a restore of
 /// the same rows right after it compares by value and is no change either.

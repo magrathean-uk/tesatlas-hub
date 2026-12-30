@@ -47,14 +47,11 @@ pub(crate) enum Cut {
 #[derive(Clone)]
 pub(crate) enum Script {
     Answer { status: u16, body: Vec<u8> },
-    /// GOAWAY as soon as the connection opens.
-    GoAwayFirst,
     /// RST_STREAM with this code after the whole request.
     Reset(u32),
     /// GOAWAY with this code, naming no stream, after the whole request.
     GoAway(u32),
     Close,
-    Silent,
     Partial(Cut),
 }
 
@@ -218,9 +215,6 @@ fn speak_h2(stream: &mut Stream, script: &Script, seen: &Mutex<Seen>) -> std::io
     stream.read_exact(&mut preface)?;
     seen.lock().unwrap().application_bytes += preface.len();
     frame(stream, SETTINGS, 0, 0, &[])?;
-    if matches!(script, Script::GoAwayFirst) {
-        go_away(stream, NO_ERROR)?;
-    }
     loop {
         let mut head = [0_u8; 9];
         stream.read_exact(&mut head)?;
@@ -260,7 +254,6 @@ fn answer(stream: &mut Stream, script: &Script, id: u32) -> std::io::Result<()> 
             Err(std::io::ErrorKind::ConnectionAborted.into())
         }
         Script::Close => Err(std::io::ErrorKind::ConnectionAborted.into()),
-        Script::GoAwayFirst | Script::Silent => Ok(()),
         Script::Partial(cut) => {
             frame(stream, HEADERS, END_HEADERS, id, &status_block(200))?;
             frame(stream, DATA, 0, id, br#"{"access_token":"#)?;

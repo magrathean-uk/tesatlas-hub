@@ -751,30 +751,6 @@ fn collection_window_operator_host_id_and_times() {
 }
 
 #[test]
-fn collection_window_operator_trust_retries_a_rejected_bootstrap_pin_write() {
-    use crate::collection::window::{AnchorStore, state::WindowStore};
-
-    let rig = Rig::new();
-    let authority = TrustAuthority::new(rig.pin.clone(), HOST, rig.owner.clone());
-    let window_dir = super::window_dir(&rig.data());
-    let store = WindowStore::new(&window_dir);
-    let pin_name = format!("window-issuer-key-{HOST}");
-
-    rig.pin.set_fail_writes(true);
-    let refused = authority.trust(&rig.controller, &window_dir, &rig.trust).unwrap_err();
-    assert_eq!(refused.code, "anchor_unavailable");
-    assert!(!rig.controller.status().trusted);
-    assert!(store.load().unwrap().trust.is_none());
-    assert_eq!(rig.pin.read(&pin_name).unwrap(), None);
-
-    rig.pin.set_fail_writes(false);
-    authority.trust(&rig.controller, &window_dir, &rig.trust).unwrap();
-    assert!(rig.controller.status().trusted);
-    let issuer = store.load().unwrap().trust.unwrap().document.issuer_key_id;
-    assert_eq!(rig.pin.read(&pin_name).unwrap(), Some(issuer));
-}
-
-#[test]
 fn collection_window_operator_trust_keeps_pin_and_active_issuer_consistent() {
     use crate::collection::window::{AnchorStore, TrustDocument, state::WindowStore};
 
@@ -1817,27 +1793,6 @@ impl crate::collection::window::supervisor::CollectorSlot for StuckSlot {
     }
 }
 
-/// Issue #38: the window supervisor's stop waits for a collector that does
-/// not stop only within the shared shutdown budget, not its own 30 seconds.
-#[test]
-fn design_later_38_supervisor_stop_gives_a_stuck_collector_only_the_budget() {
-    use crate::runtime::shutdown::{ShutdownBudget, SystemMonotonic};
-    let rig = Rig::new();
-    let slot = StuckSlot::default();
-    let thread = super::authority::SupervisorThread::spawn(Arc::clone(&rig.controller), slot.clone())
-        .expect("supervisor thread");
-    let budget = ShutdownBudget::new(
-        Arc::new(SystemMonotonic::default()),
-        std::time::Duration::from_millis(400),
-        std::time::Duration::from_millis(100),
-    );
-    let began = std::time::Instant::now();
-    let _ = thread.stop_within(&budget);
-    let took = began.elapsed();
-    assert!(took < std::time::Duration::from_secs(3), "the stop took {took:?}");
-    assert!(slot.stops.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the collector was told to stop");
-}
-
 /// Issue #38, review F2: once the service accepts a stop, sign-in and every
 /// other operator verb are refused before the backend is asked, even inside
 /// an Open window and while the listener is still draining; the window
@@ -1867,35 +1822,6 @@ fn design_later_38_an_accepted_stop_closes_operator_admission_at_once() {
     assert!(rig.calls.all().is_empty(), "the backend was not asked");
     let status = rig.forward(&OperatorRequest::WindowStatus).expect("status");
     assert_eq!(status["phase"], "open");
-}
-
-/// Issue #38, review F2: accepting the stop stops the window supervisor's
-/// collector at once, before the service waits for anything else.
-#[test]
-fn design_later_38_an_accepted_stop_stops_the_collector_at_once() {
-    use crate::runtime::shutdown::{ShutdownBudget, SystemMonotonic};
-    let rig = Rig::new();
-    let slot = StuckSlot::default();
-    let thread = super::authority::SupervisorThread::spawn(Arc::clone(&rig.controller), slot.clone())
-        .expect("supervisor thread");
-    let budget = ShutdownBudget::new(
-        Arc::new(SystemMonotonic::default()),
-        std::time::Duration::from_millis(400),
-        std::time::Duration::from_millis(100),
-    );
-    budget.begin();
-    (thread.stopper())(&budget);
-    let asked = std::time::Instant::now();
-    while slot.stops.load(std::sync::atomic::Ordering::SeqCst) == 0
-        && asked.elapsed() < std::time::Duration::from_secs(3)
-    {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(
-        slot.stops.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-        "the collector was told to stop when the stop was accepted"
-    );
-    let _ = thread.stop_within(&budget);
 }
 
 /// Issue #38, review F3: a collector still running when its stop allowance

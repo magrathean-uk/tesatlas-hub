@@ -5,7 +5,7 @@
 // the six service reasons ever reach HTTP. Synthetic data in temporary stores.
 
 use super::*;
-use crate::config::{CadenceRule, CadenceViolation, CollectorMode};
+use crate::config::CollectorMode;
 use crate::db::{
     CollectorAccountRow, CollectorAuthRow, CollectorGapInsert, CollectorRowsWrite,
     CollectorVehicleRow,  ReadinessContext,
@@ -440,17 +440,6 @@ fn real_pair(
     crate::auth::credential_vault::fixtures::replace_legacy_supplied_pair(store, directory, access, "refresh-0001", schedule).expect("real entry")
 }
 
-fn fault() -> CadenceViolation {
-    CadenceViolation {
-        key: "collector.request_timeout_seconds",
-        value: 121,
-        rule: CadenceRule::SecondsRange {
-            minimum: 1,
-            maximum: 120,
-        },
-    }
-}
-
 #[tokio::test]
 async fn readyz_keeps_12_bodies_for_attention_and_service_failures() {
     let temporary = crate::private_tempdir().expect("temporary store");
@@ -597,159 +586,6 @@ async fn readyz_keeps_12_bodies_for_attention_and_service_failures() {
     step_clock(&disabled_state, NOW_MS + 1_000);
     let (status, headers, body) = ready_response(&disabled).await;
     assert_strict_12(status, &headers, &body, None);
-}
-
-#[tokio::test]
-async fn cadence_readyz_preserves_attention_details_and_service_reasons() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let generation = real_pair(temporary.path(), &store, "access", None);
-    let (app, state) = readiness_app(&store, true, Some(CollectorMode::Legacy));
-    step_clock(&state, NOW_MS + 1_000);
-    // An Owner refusal and an unnotified alert gap beside the cadence fault.
-    write_rows(
-        &store,
-        &CollectorRowsWrite {
-            now_ms: NOW_MS,
-            account: Some(account("legacy", "owner_api_refused", "owner_api_refused")),
-            gap_inserts: vec![CollectorGapInsert {
-                vehicle_id: None,
-                kind: "hub_down".to_owned(),
-                started_at_ms: NOW_MS - 100_000,
-                ended_at_ms: Some(NOW_MS - 10_000),
-                alert: true,
-            }],
-            ..CollectorRowsWrite::default()
-        },
-    );
-    let view = |now_ms: i64| {
-        store.collector_readiness_view(&ReadinessContext::configured(
-            true,
-            now_ms,
-            CollectorMode::Legacy,
-            Some(fault()),
-        ))
-    };
-    let check = |expected: Option<&'static str>| {
-        let app = app.clone();
-        let state = state.clone();
-        async move {
-            drop_cache(&state);
-            let (status, headers, body) = ready_response(&app).await;
-            assert_strict_12(status, &headers, &body, expected);
-        }
-    };
-    // Absent lease: the HTTP body says absent; the shared view has the cadence
-    // first, the refusal behind it ignored, and the detail beside it.
-    check(Some("collector_absent")).await;
-    let absent = view(NOW_MS + 1_000);
-    assert_eq!(
-        absent.attention,
-        Some(crate::db::CollectionAttentionCode::CollectorCadenceInvalid)
-    );
-    assert_eq!(absent.detail, ["collector_gap_unnotified"]);
-    // A fresh wait lease is ready on the wire, the cadence is attention only.
-    let lease = store
-        .acquire_supervised_collector_lease(NOW_MS)
-        .expect("lease");
-    check(None).await;
-    let fresh = view(NOW_MS + 1_000);
-    assert_eq!(fresh.service, Ok(()));
-    assert!(fresh.running);
-    assert_eq!(
-        fresh.attention,
-        Some(crate::db::CollectionAttentionCode::CollectorCadenceInvalid)
-    );
-    // Stale, terminal and signed out keep their service reasons.
-    step_clock(&state, NOW_MS + SUPERVISED_COLLECTOR_LEASE_MS);
-    check(Some("collector_stale")).await;
-    step_clock(&state, NOW_MS + 1_000);
-    store
-        .heartbeat_supervised_collector_lease(
-            lease,
-            SupervisedCollectorState::AuthenticationTerminal,
-            NOW_MS + 500,
-        )
-        .expect("terminal lease");
-    check(Some("collector_auth_terminal")).await;
-    store
-        .heartbeat_supervised_collector_lease(lease, SupervisedCollectorState::Active, NOW_MS + 600)
-        .expect("active lease");
-    store
-        .write_collector_auth_row(
-            &CollectorAuthRow {
-                stopped_generation: Some(generation),
-                ..auth_row("signed_out", Some("access_token_rejected"), false)
-            },
-            NOW_MS,
-        )
-        .expect("signed out");
-    check(Some("collector_auth_terminal")).await;
-    let signed_out = view(NOW_MS + 1_000);
-    assert_eq!(
-        signed_out.service.err().map(|failure| failure.code),
-        Some(crate::db::ReadinessReasonCode::CollectorAuthTerminal)
-    );
-    assert_eq!(
-        signed_out.attention,
-        Some(crate::db::CollectionAttentionCode::CollectorCadenceInvalid),
-        "the cadence is attention beside the signed-out service failure"
-    );
-    // The fault's own canonical text.
-    assert_eq!(
-        fault().to_string(),
-        "collector setting collector.request_timeout_seconds = 121 must be between 1 and \
-         120 seconds inclusive"
-    );
-}
-
-#[tokio::test]
-async fn cadence_readyz_disabled_has_no_operational_cadence_error() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    write_rows(
-        &store,
-        &CollectorRowsWrite {
-            now_ms: NOW_MS,
-            account: Some(account("legacy", "cap_reached", "cap_reached")),
-            ..CollectorRowsWrite::default()
-        },
-    );
-    // Disabled collection: no lease is demanded, the body is the healthy one,
-    // and no attention or detail exists, even when a fault is supplied.
-    let (disabled, state) = readiness_app(&store, false, Some(CollectorMode::Legacy));
-    step_clock(&state, NOW_MS + 1_000);
-    let (status, headers, body) = ready_response(&disabled).await;
-    assert_strict_12(status, &headers, &body, None);
-    let disabled_view = store.collector_readiness_view(&ReadinessContext::configured(
-        false,
-        NOW_MS + 1_000,
-        CollectorMode::Legacy,
-        Some(fault()),
-    ));
-    assert_eq!(disabled_view.attention, None);
-    assert!(disabled_view.detail.is_empty());
-    assert!(!disabled_view.running);
-    // `/readyz` is never given a cadence (the production context sets none), so
-    // a Fleet-mode context and a corrected Legacy context alike carry no cadence
-    // fault: the attention is the C3 stop, never the cadence. The cadence
-    // itself is proven where it is derived, in the doctor test
-    // `cadence_doctor_describes_inactive_settings_without_attention`.
-    for context in [
-        ReadinessContext::configured(true, NOW_MS + 1_000, CollectorMode::FleetPolling, None),
-        ReadinessContext::configured(true, NOW_MS + 1_000, CollectorMode::Legacy, None),
-    ] {
-        let view = store.collector_readiness_view(&context);
-        assert_eq!(
-            view.attention,
-            Some(crate::db::CollectionAttentionCode::CollectorCapReached)
-        );
-    }
-    // The HTTP service checks of a required collector are unchanged by it.
-    let (required, required_state) = readiness_app(&store, true, Some(CollectorMode::FleetPolling));
-    step_clock(&required_state, NOW_MS + 1_000);
-    let (status, headers, body) = ready_response(&required).await;
-    assert_strict_12(status, &headers, &body, Some("collector_absent"));
 }
 
 #[tokio::test]

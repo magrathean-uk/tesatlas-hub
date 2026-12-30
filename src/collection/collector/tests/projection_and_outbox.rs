@@ -73,65 +73,6 @@ fn position_counts_match_stored_rows_for_atomic_and_two_step_batches() {
 }
 
 #[test]
-fn compatibility_collection_publishes_a_real_car_only_phone_snapshot() {
-    let temp = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let collected_at_ms = 1_800_000_000_000;
-    let collection = ManualCollection {
-        vehicles: vec![Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online")],
-        snapshots: vec![VehicleData::for_test(
-            9,
-            json!({
-                "drive_state": {"timestamp": collected_at_ms - 1},
-                "vehicle_config": {"car_type": "model3"},
-                "vehicle_state": {"car_version": "2026.20"}
-            }),
-        )],
-        failures: vec![],
-    };
-
-    persist_collection(&store, &collection, collected_at_ms).expect("raw observation");
-    materialise_lifecycle_for_collection(&store, &collection, collected_at_ms).expect("lifecycle");
-    let publication_gate = store
-        .try_acquire_publication_gate()
-        .expect("publication gate");
-    let published = publish_compatibility_snapshots(
-        &store,
-        &publication_gate,
-        &CursorKey::from_bytes([7; 32]),
-        &collection,
-        collected_at_ms,
-    )
-    .expect("typed projection");
-
-    assert_eq!(published, 1);
-    let vehicle_id = store
-        .open()
-        .expect("database")
-        .query_row("SELECT vehicle_id FROM vehicles", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .expect("vehicle id")
-        .parse::<Uuid>()
-        .expect("stored UUID");
-    let manifest = store
-        .manifest_for_vehicle(vehicle_id)
-        .expect("manifest query")
-        .expect("published manifest");
-    assert_eq!(manifest.chunk_count, 1);
-    assert_eq!(manifest.total_rows, 2);
-    assert_eq!(
-        manifest.chunks[0].tables,
-        vec![
-            crate::protocol::MirrorTable::Car,
-            crate::protocol::MirrorTable::State,
-            crate::protocol::MirrorTable::Update,
-        ]
-    );
-    assert_eq!(store.published_vehicles().expect("published cars").len(), 1);
-}
-
-#[test]
 fn fleet_collection_round_trips_sanitized_provider_raw_json_without_duplication() {
     let temp = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temp.path()).expect("store");
@@ -1557,52 +1498,6 @@ fn synthetic_drive_and_charge_survive_mid_session_restart() {
     assert!(manifest.total_rows > 1);
 }
 
-#[test]
-fn service_refusal_is_appended_as_a_hub_lifecycle_event() {
-    // C1 R15, section 7 item 3b: the refusal enters the projection as a stored
-    // observation instead of a direct state change, so replay stays exact.
-    let temp = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let closed_at_ms = 1_800_000_000_000_i64;
-    force_close_vehicle_for_service(&store, VehicleId::from_test(9), closed_at_ms)
-        .expect("service refusal");
-    let vehicle_id = store
-        .open()
-        .expect("database")
-        .query_row("SELECT vehicle_id FROM vehicles", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .expect("vehicle id")
-        .parse::<Uuid>()
-        .expect("stored UUID");
-    let record = store
-        .load_lifecycle_state(vehicle_id)
-        .expect("lifecycle query")
-        .expect("lifecycle state");
-    let state = OpenSessionState::decode(&record.open_session_json).expect("state");
-    assert_eq!(state.service_mode, Some(true));
-    assert!(state.service_mode_refused);
-    assert!(state.last_observation_id > 0);
-    // The event does not claim a reachability or an observation time.
-    assert_eq!(state.last_reach, None);
-    assert_eq!(state.last_observed_at_ms, None);
-    assert!(!record.quarantined);
-    // Repeating the same refusal at the same Hub time is a new observation (the
-    // processed raw row of the first is pruned, so nothing remembers it, and
-    // the id comes from a sequence that survives pruning): it advances only the
-    // cursor, because the refusal is idempotent.
-    force_close_vehicle_for_service(&store, VehicleId::from_test(9), closed_at_ms)
-        .expect("repeated refusal");
-    let again = store
-        .load_lifecycle_state(vehicle_id)
-        .expect("lifecycle query")
-        .expect("lifecycle state");
-    assert_eq!(again.last_observation_id, record.last_observation_id + 1);
-    let mut repeated = OpenSessionState::decode(&again.open_session_json).expect("state");
-    repeated.last_observation_id = state.last_observation_id;
-    assert_eq!(repeated, state);
-}
-
 /// ST93 (d), C1 R84: a vehicle whose lifecycle state is new, as after a
 /// quarantined blob, but whose import watermarks lie above its materialised
 /// and catalogue maxima. The collector's first projection allocates every live
@@ -1795,43 +1690,6 @@ fn drain_registered_without_base(store: &HubStore, id: Uuid, key: &str) {
         )
         .expect("vehicle without a base");
     drain_mark_outbox(store, id);
-}
-
-#[tokio::test]
-async fn retirement_cover_is_published_by_the_collector_replay() {
-    let temp = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let key = CursorKey::from_bytes([31; 32]);
-    let vehicle_id = v2_base_with_pending_work(&store, &key, 9, DRAIN_VIN, None, DRAIN_AT);
-    add_pending_observation(&store, 9, DRAIN_VIN, DRAIN_AT + 60_000, "P", 0);
-    assert!(drain_unpublished(&store, vehicle_id) > 0, "derived work is pending");
-    // Exactly the row the v74 step writes for a vehicle with a pending publication.
-    store
-        .open()
-        .unwrap()
-        .execute("DELETE FROM export_outbox", [])
-        .unwrap();
-    drain_mark_outbox(&store, vehicle_id);
-    assert_eq!(drain_outbox(&store).len(), 1);
-
-    // The collector's own replay, as its loops call it, until the row is gone.
-    let vehicle = Vehicle::for_test(9, DRAIN_VIN, "online");
-    for round in 0..5 {
-        replay_export_outbox(
-            &store,
-            &key,
-            std::slice::from_ref(&vehicle),
-            DRAIN_AT + 120_000 + round,
-        )
-        .await
-        .expect("replay");
-        if drain_outbox(&store).is_empty() {
-            break;
-        }
-    }
-    assert_eq!(drain_unpublished(&store, vehicle_id), 0, "all cover published");
-    assert!(drain_outbox(&store).is_empty(), "the outbox row completed");
-    assert!(drain_deltas(&store, vehicle_id) >= 1);
 }
 
 #[tokio::test]

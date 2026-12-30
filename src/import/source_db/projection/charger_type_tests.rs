@@ -68,19 +68,6 @@ fn ind12_no_information_types_give_null() {
     assert_eq!(projected(&samples).fast_charger_type.as_deref(), Some("NewConnector"));
 }
 
-#[test]
-fn ind12_earliest_informative_type_wins() {
-    let early = sample(90, 100, Some(" FutureConnector "), None);
-    let late = sample(10, 200, Some("Combo"), Some(50.0));
-    for samples in [vec![early.clone(), late.clone()], vec![late, early.clone()]] {
-        assert_eq!(projected(&samples).fast_charger_type.as_deref(), Some("FutureConnector"));
-    }
-    let tied = sample(80, 100, Some(" CHAdeMO "), Some(0.0));
-    for samples in [vec![early.clone(), tied.clone()], vec![tied, early]] {
-        assert_eq!(projected(&samples).fast_charger_type.as_deref(), Some("CHAdeMO"));
-    }
-}
-
 fn every_permutation(rows: &mut [SourceDbCharge], at: usize, check: &mut impl FnMut(&[SourceDbCharge])) {
     if at == rows.len() {
         check(rows);
@@ -167,28 +154,6 @@ fn ind12_three_callers_agree_on_reversed_ids() {
 }
 
 #[test]
-fn ind12_dc_evidence_anywhere_wins() {
-    let mut ac = sample(1, 100, None, Some(7.0));
-    ac.fast_charger_present = Some(false);
-    let quiet = sample(2, 150, None, None);
-    assert_eq!(projected(std::slice::from_ref(&quiet)).is_dc, None);
-    assert_eq!(projected(&[ac.clone(), quiet.clone()]).is_dc, Some(false));
-    for dc in [sample(3, 200, Some("Supercharger"), None), sample(3, 200, None, Some(58.0)), {
-        let mut row = sample(3, 200, None, None);
-        row.fast_charger_present = Some(true);
-        row
-    }] {
-        for samples in [vec![ac.clone(), quiet.clone(), dc.clone()], vec![dc, quiet.clone(), ac.clone()]] {
-            assert_eq!(projected(&samples).is_dc, Some(true));
-        }
-    }
-    assert_eq!(projected(&[sample(1, 100, Some("ACSingleWireCAN"), None)]).is_dc, Some(false));
-    for power in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(projected(&[sample(1, 100, None, Some(power))]).is_dc, None);
-    }
-}
-
-#[test]
 fn ind12_null_process_columns_stay_null() {
     let mut process = process();
     let samples = [sample(1, 50, Some("Combo"), Some(7.0)), sample(2, 250, None, Some(4.0))];
@@ -215,22 +180,6 @@ fn ind12_null_process_columns_stay_null() {
     assert_eq!((empty.start_date_ms, empty.end_date_ms), (100, Some(200)));
     process.end_date_ms = None;
     assert_eq!(project_charge(&process, 1, None, None, None, &facts).unwrap().end_date_ms, None);
-}
-
-#[test]
-fn ind12_closed_import_kind_equals_c2_t90() {
-    let mut source = super::tests::history();
-    source.charging_processes = vec![process()];
-    source.charges = vec![sample(10, 200, Some("Combo"), Some(100.0)), sample(90, 100, Some(" ACSingleWireCAN "), None)];
-    let mut ordered: Vec<_> = source.charges.iter().map(project_charge_sample).collect();
-    ordered.sort_by_key(|row| (row.timestamp_ms, row.id));
-    let expected = charge_session_kind(&ordered);
-    let imported = project_vehicle(&source, 1).unwrap();
-    let served = &imported.snapshot.charges[0];
-    assert_eq!(served.is_dc, expected.is_dc);
-    assert_eq!(served.fast_charger_type, expected.fast_charger_type);
-    assert_eq!(served.is_dc, Some(true));
-    assert_eq!(served.fast_charger_type.as_deref(), Some("ACSingleWireCAN"));
 }
 
 #[test]

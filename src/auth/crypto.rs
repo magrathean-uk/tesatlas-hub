@@ -163,7 +163,6 @@ fn der_certificate_is_ca(certificate: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::install_default_provider;
 
     fn self_signed(is_ca: rcgen::IsCa) -> String {
         let key = rcgen::KeyPair::generate().unwrap();
@@ -225,16 +224,5 @@ mod tests {
                 rustls::NamedGroup::secp384r1,
             ]
         );
-    }
-
-    #[test]
-    fn aws_lc_provider_is_available_to_tls_callers() {
-        install_default_provider();
-        let provider = rustls::crypto::CryptoProvider::get_default().expect("installed provider");
-        let _config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::clone(provider))
-            .with_safe_default_protocol_versions()
-            .expect("default protocol versions")
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth();
     }
 }

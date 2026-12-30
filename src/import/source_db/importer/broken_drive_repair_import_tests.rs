@@ -1181,43 +1181,6 @@ fn t27_r2_p1_first_import_history_repairs_are_refused_unless_every_sample_is_mat
     assert_eq!(planned, RUNS[1].destination());
 }
 
-/// P2: a fragment sample whose battery level alone changes at the source
-/// supersedes its component at the next import commit, so the head is
-/// planned again without it and served, never refused on stale pre-rows.
-#[test]
-fn broken_drive_repair_import_p2_changed_sample_field_supersedes_and_the_head_is_served() {
-    let fixture = repaired();
-    let (changed, kept) = (RUNS[0], RUNS[1]);
-    let changed_key = key_of(&fixture, changed);
-    drop(commit_successor(&fixture, Source::ChangedBattery, true));
-    assert!(!active_keys(&fixture).contains(&changed_key), "the changed run left `active`");
-    assert_eq!(active_keys(&fixture), vec![key_of(&fixture, kept)]);
-    resume_import_publications(&fixture.store, &fixture.cursor_key, &fixture.gate).expect("resume");
-    assert!(served(&fixture), "the head is planned again and served");
-}
-
-/// P2: the source corrects a run itself (fragments gone, their samples
-/// under the destination, the destination's projection the repair's
-/// after-image). The component is superseded and the corrected destination
-/// stays in Hub reads instead of the shorter pre-repair row.
-#[test]
-fn broken_drive_repair_import_p2_source_correction_equal_to_the_after_image_stays() {
-    let fixture = repaired();
-    let corrected = RUNS[0];
-    let corrected_key = key_of(&fixture, corrected);
-    let after = rows(&fixture).0[&corrected.destination()].clone();
-    assert_ne!(Some(&after), fixture.before.0.get(&corrected.destination()));
-    let mut projected = project_vehicle(&source_history(Source::Corrected), CAR).expect("projection");
-    for drive in &mut projected.snapshot.drives {
-        if drive.id == corrected.destination() {
-            *drive = after.clone();
-        }
-    }
-    commit_projected_successor(&fixture, Source::Corrected, false, projected);
-    assert!(!active_keys(&fixture).contains(&corrected_key), "the corrected run left `active`");
-    assert_eq!(rows(&fixture).0.get(&corrected.destination()), Some(&after), "the source's correction stays");
-}
-
 /// P2: a batch interrupted after its activation, whose every component an
 /// import then supersedes, is cancelled by the next call, not reported
 /// served or completed.

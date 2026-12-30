@@ -503,41 +503,6 @@ impl LegacyAuthManager {
         Ok(())
     }
 
-    /// C3 R48, R49 and C5 R43 (B2 clarification 3): the admission of a resident
-    /// action. A matching standing C3 refusal (`owner_api_refused` or
-    /// `provider_refused` for the configured mode), or a failure to read the
-    /// account row, rejects a new action before any authentication is prepared or
-    /// token is handed out. It changes no C5 state and cancels nothing already
-    /// sent: the check reads one row and returns. A unit without a Hub store has no
-    /// C3 row to consult.
-    #[cfg(test)]
-    pub(crate) fn assert_resident_admission(&self) -> Result<(), LegacyAuthManagerError> {
-        let store: Option<&CredentialVault> = match &self.persistence {
-            #[cfg(test)]
-            LegacyAuthPersistence::TestCallback(_) => None,
-            LegacyAuthPersistence::Hub(persistence) => Some(&persistence.vault),
-        };
-        let Some(store) = store else {
-            return Ok(());
-        };
-        match store.collector_account_stop_view() {
-            Ok(Some((mode, state, reason)))
-                if is_c3_refusal_state(&state) && mode == StoppedMode::of(self.mode).code() =>
-            {
-                Err(LegacyAuthError::OwnerApiRefused {
-                    reason: if reason.ends_with("client_refused") {
-                        RefusalReason::Client
-                    } else {
-                        RefusalReason::OwnerApi
-                    },
-                }
-                .into())
-            }
-            Ok(_) => Ok(()),
-            Err(_) => Err(LegacyAuthError::AuthUnavailable { retry_at: None }.into()),
-        }
-    }
-
     /// Whether a fencing attempt is unresolved in the store (R57 step 6). A
     /// reservation this process still has to close has a known result, so it is
     /// closed first; while that fails the answer is an error, never "none".

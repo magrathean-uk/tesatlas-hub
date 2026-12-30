@@ -177,21 +177,6 @@ async fn only_a_hub_with_its_cursor_key_publishes_the_manifest_verifying_key() {
 }
 
 #[test]
-fn the_capability_function_answers_all_four_key_and_authentication_combinations() {
-    use super::super::discovery::advertised_capabilities;
-
-    assert_eq!(advertised_capabilities(false, false), BASE_TOKENS);
-    assert_eq!(advertised_capabilities(true, false), CURSOR_KEY_TOKENS);
-    assert_eq!(advertised_capabilities(true, true), PAIRED_TOKENS);
-    // Paired-device authentication without a cursor key serves revoke but no
-    // history or pack routes.
-    assert_eq!(
-        advertised_capabilities(false, true),
-        ["query.vehicles", "query.current", "auth.revoke"]
-    );
-}
-
-#[test]
 fn advertised_tokens_follow_the_committed_profile_and_its_order() {
     use super::super::discovery::advertised_capabilities;
 

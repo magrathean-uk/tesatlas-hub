@@ -5,19 +5,6 @@ use super::super::{Cli, Command, macos_migration_start_request};
 use clap::error::ErrorKind;
 
 #[test]
-fn macos_has_no_install_or_service_verb() {
-    for arguments in [
-        vec!["install"],
-        vec!["service", "status"],
-        vec!["service", "start"],
-    ] {
-        let error =
-            Cli::try_parse_from(std::iter::once("tesatlas-hub").chain(arguments)).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
-    }
-}
-
-#[test]
 fn macos_keeps_preflight() {
     let cli = Cli::try_parse_from([
         "tesatlas-hub",
@@ -36,17 +23,6 @@ fn macos_keeps_preflight() {
             history_only: false
         }
     ));
-}
-
-#[test]
-fn macos_migration_start_points_to_serve() {
-    assert_eq!(
-        macos_migration_start_request(),
-        serde_json::json!({
-            "serviceStartRequested": true,
-            "next": "run tesatlas-hub serve with the same configuration",
-        })
-    );
 }
 
 /// M02-T21 (DEC-115): the service's own collector slot under a supervisor on

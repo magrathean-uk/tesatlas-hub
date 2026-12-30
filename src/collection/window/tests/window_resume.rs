@@ -207,35 +207,6 @@ fn window_resume_reboot_seen_after_expiry_hands_back_at_the_signed_expiry() {
 }
 
 #[test]
-fn window_resume_watermark_rollback_closes_running_and_at_start() {
-    let rig = Rig::new();
-    let hub = open_hub(&rig, 0, 3600);
-    rig.clock.advance(600);
-    assert_eq!(hub.tick().unwrap(), Phase::Open);
-    rig.clock.shift_wall(-3000);
-    assert_eq!(hub.tick().unwrap(), Phase::Closing);
-    assert_eq!(hub.status().close_reason, Some(CloseReason::ClockInvalid));
-    assert!(
-        hub.gate()
-            .permit(Provider::Legacy, PermitKind::Request)
-            .is_err()
-    );
-    drop(hub);
-
-    let rig = Rig::new();
-    let hub = open_hub(&rig, 0, 3600);
-    rig.clock.advance(600);
-    hub.tick().unwrap();
-    drop(hub);
-    rig.clock.shift_wall(-3000);
-    let (_, outcome) = rig.start_hub();
-    assert_eq!(
-        outcome,
-        ResumeOutcome::ClosedAtStart(CloseReason::ClockInvalid)
-    );
-}
-
-#[test]
 fn astra_p03_clock_rollback_handback_preserves_verified_coverage() {
     use super::import_seam_coverage::{coverage_row, data_dir, raw, store_with_vehicles};
 
@@ -1097,24 +1068,6 @@ fn astra_p03_restored_closing_snapshot_does_not_lower_a_newer_anchor() {
     let (hub, _) = rig.start_hub();
     assert!(permit_refused(&hub));
     assert_eq!(rig.anchor.read(&anchor_name()).unwrap(), newer);
-}
-
-#[test]
-fn astra_p03_restart_downtime_is_a_coverage_gap() {
-    let rig = Rig::new();
-    let hub = open_hub(&rig, 0, 3600);
-    rig.clock.advance(100);
-    hub.tick().unwrap();
-    drop(hub);
-    rig.clock.advance(600);
-    let (hub, outcome) = rig.start_hub();
-    assert_eq!(outcome, ResumeOutcome::Resumed(Phase::Open));
-    rig.clock.advance(100);
-    hub.close(CloseReason::OperatorClose);
-    let handback = hub.finish_close().unwrap().unwrap();
-    assert!(handback.gaps.iter().any(|gap| gap.start <= T0 + 100 && gap.end >= T0 + 700),
-        "the handback must not claim coverage while the service was stopped");
-    assert!(handback.coverage_seconds <= 200);
 }
 
 #[test]

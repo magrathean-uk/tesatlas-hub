@@ -78,13 +78,6 @@ fn import_summary_counts_packed_kept_and_withheld_from_the_seam() {
 }
 
 #[test]
-fn import_summary_without_a_seam_packs_every_session() {
-    let basis = SourceDbImportBasis::of(&[drive(1, 1, 2)], &[charge(1, 3, Some(4))]);
-    let legacy = SourceDbRouteCounts::legacy(basis, basis, None);
-    assert_eq!(legacy, SourceDbRouteCounts { packed: 2, kept: 0, withheld: 0 });
-}
-
-#[test]
 fn import_summary_withholds_a_physical_route_that_is_not_served() {
     let basis = SourceDbImportBasis { sessions: 6, range_ms: Some((1, 2)) };
     let legacy = SourceDbRouteCounts::legacy(basis, basis, Some(&plan()));

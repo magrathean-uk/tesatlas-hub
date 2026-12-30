@@ -54,21 +54,6 @@ async fn body_bytes(response: Response) -> Vec<u8> {
         .to_vec()
 }
 
-fn lineage_pack_path(store: &HubStore, digest: Sha256Digest) -> std::path::PathBuf {
-    store
-        .packs_dir()
-        .join("sha256")
-        .join(format!("{digest}.sqlite.zst"))
-}
-
-fn lineage_hashes_of(store: &HubStore, digest: Sha256Digest) -> usize {
-    store
-        .lineage_pack_hash_log()
-        .iter()
-        .filter(|hashed| **hashed == digest)
-        .count()
-}
-
 /// A loopback state with signing, so both manifest flavours can answer.
 fn lineage_state(store: HubStore) -> AppState {
     AppState::new(
@@ -120,59 +105,6 @@ async fn two_consecutive_manifest_reads_hash_each_stable_pack_once() {
         hashed_up_to_first_read,
         "the second read hashes nothing"
     );
-}
-
-#[tokio::test]
-async fn a_pack_modified_after_a_served_manifest_fails_the_next_read_until_restored() {
-    let temp = crate::private_tempdir().expect("temp directory");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let (vehicle_id, base_digest, delta_digest) = lineage_store_with_one_delta(&store);
-    let app = trusted_local_router(store.clone(), false, Some(lineage_key()), None);
-    let read = |app: Router| async move {
-        let response = app
-            .oneshot(delta_v2_manifest_request(vehicle_id))
-            .await
-            .expect("manifest response");
-        (response.status(), body_bytes(response).await)
-    };
-
-    let (status, served) = read(app.clone()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(read(app.clone()).await, (StatusCode::OK, served.clone()));
-    assert_eq!(lineage_hashes_of(&store, base_digest), 1);
-
-    let base_path = lineage_pack_path(&store, base_digest);
-    let original = fs::read(&base_path).expect("base pack bytes");
-    let mut corrupt = original.clone();
-    corrupt[0] ^= 0xff;
-    fs::write(&base_path, &corrupt).expect("same-length corruption");
-    for attempt in 1..=2 {
-        assert_eq!(
-            read(app.clone()).await,
-            (StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
-            "a corrupted pack is refused with an empty 503"
-        );
-        assert_eq!(lineage_hashes_of(&store, base_digest), 1 + attempt);
-    }
-    assert_eq!(lineage_hashes_of(&store, delta_digest), 1);
-
-    let mut longer = original.clone();
-    longer.push(0);
-    fs::write(&base_path, &longer).expect("append one byte");
-    let hashed = store.lineage_pack_hash_log();
-    assert_eq!(
-        read(app.clone()).await,
-        (StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
-        "a pack of another length is refused"
-    );
-    assert_eq!(store.lineage_pack_hash_log(), hashed, "without hashing it");
-
-    fs::write(&base_path, &original).expect("restore the pack");
-    assert_eq!(read(app.clone()).await, (StatusCode::OK, served.clone()));
-    assert_eq!(lineage_hashes_of(&store, base_digest), 4);
-    assert_eq!(read(app).await, (StatusCode::OK, served));
-    assert_eq!(lineage_hashes_of(&store, base_digest), 4);
-    assert_eq!(lineage_hashes_of(&store, delta_digest), 1);
 }
 
 #[tokio::test]

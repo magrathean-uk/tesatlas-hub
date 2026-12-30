@@ -1851,60 +1851,6 @@ fn restored_holds_come_back_with_their_probe_deadlines_and_a_removed_car_stays_r
     assert_eq!(three.reason, "first_contact_read");
 }
 
-#[test]
-fn the_account_gap_counts_are_read_by_the_loop_and_shown_in_the_status() {
-    let mut core = Core::owner();
-    assert_eq!(core.scheduler.status(core.t0).alert_gaps_unnotified, 0);
-    core.scheduler.set_alert_gap_count(2);
-    let status = core.scheduler.status(core.t0);
-    assert_eq!(status.alert_gaps_unnotified, 2);
-    assert_eq!(status.open_gaps, 0);
-    // A closed gap of the clock watch is not an open one; a stored open gap is.
-    core.scheduler.pending.gaps.push(GapRecord {
-        kind: GapKind::HostSuspended,
-        vehicle: None,
-        started_ms: CORE_W0,
-        ended_ms: Some(CORE_W0 + 1),
-        alert: true,
-    });
-    assert_eq!(core.scheduler.status(core.t0).open_gaps, 0);
-    core.scheduler.open_gaps.insert(
-        GapKey {
-            kind: GapKind::AccountLocked,
-            vehicle: None,
-        },
-        OpenGap {
-            started_ms: CORE_W0,
-            alert: false,
-            hub_id: None,
-        },
-    );
-    assert_eq!(core.scheduler.status(core.t0).open_gaps, 1);
-}
-
-#[test]
-fn the_status_publication_carries_the_latest_value() {
-    // The publication is one process-wide value, so retry if another test
-    // publishes between the send and the read.
-    let core = Core::owner();
-    let receiver = collector_status_receiver();
-    let mut status = core.scheduler.status(core.t0);
-    status.month = "K3-PUBLICATION".to_owned();
-    let mut seen = false;
-    for _ in 0..200 {
-        publish_collector_status(status.clone());
-        if receiver
-            .borrow()
-            .as_ref()
-            .is_some_and(|published| published.month == "K3-PUBLICATION")
-        {
-            seen = true;
-            break;
-        }
-    }
-    assert!(seen);
-}
-
 // ---- The supervised loop, end to end ------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

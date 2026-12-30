@@ -535,31 +535,6 @@ const FLEET_SLOT: crate::auth::credential_envelope::CredentialSlot =
     crate::auth::credential_envelope::CredentialSlot::FleetApi;
 
 #[tokio::test]
-async fn refresh_reuse_rejected_legacy_token_stops_refreshing_and_asks_for_sign_in() {
-    let rig = fence_rig(400, false).await;
-    let mut manager = rig.manager();
-    let input = rig.generation(OWNER_SLOT);
-    manager.refresh_now(&fence_client(), SystemTime::now()).await.expect_err("rejected");
-    assert_eq!(rig.calls(), 1);
-    assert!(matches!(
-        manager.status_now().stop(),
-        Some(crate::legacy_auth::state::AuthStop::SignInRequired(
-            crate::legacy_auth::SignOutReason::RefreshTokenRejected
-        ))
-    ), "a rejected refresh token raises re-login");
-    // The unit asks for nothing more, and the store refuses the input for good.
-    let _ = manager.refresh_now(&fence_client(), SystemTime::now()).await;
-    let _ = manager.refresh_if_due(&fence_client(), SystemTime::now()).await;
-    assert_eq!(rig.calls(), 1, "no retry after a rejection");
-    assert!(matches!(
-        rig.vault().begin_refresh(OWNER_SLOT, input),
-        Err(crate::auth::credential_vault::CredentialStoreError::Store(
-            crate::db::StoreError::RefreshOutcomeUnknown { reason: crate::db::BeginRefusal::TokenSpent }
-        ))
-    ));
-}
-
-#[tokio::test]
 async fn refresh_reuse_spent_legacy_token_signs_out_without_a_request() {
     let rig = fence_rig(200, false).await;
     // An earlier attempt sent the stored token and timed out with no successor: the

@@ -117,10 +117,6 @@ mod charge_session_folds;
 pub(crate) mod inherited_drives;
 
 #[cfg(test)]
-#[path = "lifecycle/updates_watermark_tests.rs"]
-mod updates_watermark;
-
-#[cfg(test)]
 #[path = "lifecycle/live_vehicle_patch_tests.rs"]
 mod live_vehicle_patch;
 

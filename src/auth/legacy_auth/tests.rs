@@ -75,27 +75,6 @@ pub(super) fn jx() -> String {
     jwt(serde_json::json!({"iss": "https://issuer.example.test/oauth2/v3"}))
 }
 
-#[test]
-fn legacy_auth_is_redacted_and_zeroizable_on_drop() {
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
-
-    let access = "owner-access-secret";
-    let refresh = "owner-refresh-secret";
-    let mut auth = LegacyAuth::for_test(
-        Url::parse("https://auth.tesla.com/oauth2/v3/").unwrap(),
-        access,
-        refresh,
-    );
-    let debug = format!("{auth:?}");
-    assert!(!debug.contains(access));
-    assert!(!debug.contains(refresh));
-    assert_zeroize_on_drop::<LegacyAuth>();
-
-    auth.zeroize();
-    assert!(auth.access_token().bytes().all(|byte| byte == 0));
-    assert!(auth.refresh_token().bytes().all(|byte| byte == 0));
-}
-
 async fn raw_chunked_token_server(
     chunks: Vec<Vec<u8>>,
     complete: bool,

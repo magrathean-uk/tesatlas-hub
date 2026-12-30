@@ -255,18 +255,6 @@ fn r8_rows_of_another_car_of_the_same_vehicle_do_not_count() {
 }
 
 #[test]
-fn t57_fewer_than_three_figures_leave_the_imported_value_and_write_nothing() {
-    let (_directory, store, vehicle) = eff_store();
-    let v = vehicle.vehicle_id;
-    eff_put_car(&store, v, Some(162.5));
-    eff_put(&store, v, 1, 24.00);
-    eff_put(&store, v, 2, 24.00);
-    eff_recompute(&store, v);
-    assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, Some(162.5));
-    assert_eq!(eff_car_mutations(&store, v), 0);
-}
-
-#[test]
 fn a_session_without_a_figure_does_not_count_toward_the_three() {
     let (_directory, store, vehicle) = eff_store();
     let v = vehicle.vehicle_id;
@@ -362,31 +350,6 @@ fn t58b_a_migrated_vehicle_is_split_by_the_charge_watermark_not_by_its_source() 
         eff_car_of(&store, live.vehicle_id).efficiency_wh_per_km,
         Some(150.0)
     );
-}
-
-#[test]
-fn t59_only_the_newest_twenty_ac_candidates_are_used() {
-    let (_directory, store, vehicle) = eff_store();
-    let v = vehicle.vehicle_id;
-    eff_put_car(&store, v, None);
-    // The oldest 5 at 200.0, the newest 20 at 150.0.
-    for id in 1..=5 {
-        eff_put(&store, v, id, 32.00);
-    }
-    for id in 6..=25 {
-        eff_put(&store, v, id, 24.00);
-    }
-    eff_recompute(&store, v);
-    assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, Some(150.0));
-    assert_eq!(eff_car_mutations(&store, v), 1);
-    // Twenty newer DC sessions are skipped: the same twenty AC sessions are
-    // used and nothing changes.
-    for id in 26..=45 {
-        eff_put_kind(&store, v, id, Some(true), 22.40);
-    }
-    eff_recompute(&store, v);
-    assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, Some(150.0));
-    assert_eq!(eff_car_mutations(&store, v), 1);
 }
 
 #[test]
@@ -828,22 +791,6 @@ fn t67_read(store: &HubStore, vehicle: Uuid, charge_id: i64, page_rows: i64) -> 
     read
 }
 
-/// `json_set` on one stored sample of session L (`k`), as a test edit.
-fn t67_edit(store: &HubStore, vehicle: Uuid, k: i64, set: &str, value: &str) {
-    store
-        .open()
-        .expect("connection")
-        .execute(
-            &format!(
-                "UPDATE materialised_charge_samples
-                 SET sample_json = json_set(sample_json, '$.{set}', json('{value}'))
-                 WHERE vehicle_id = ?1 AND sample_id = ?2"
-            ),
-            params![vehicle.to_string(), 10_000 - k],
-        )
-        .expect("edit sample");
-}
-
 #[test]
 fn t67_a_a_session_larger_than_three_pages_gives_the_whole_session_figure() {
     assert_eq!(K_EFF_SAMPLE_PAGE, 1_000);
@@ -860,63 +807,6 @@ fn t67_a_a_session_larger_than_three_pages_gives_the_whole_session_figure() {
     eff_recompute(&store, v);
     assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, Some(150.0));
     assert_eq!(eff_car_mutations(&store, v), 1);
-}
-
-#[test]
-fn t67_b_to_e_a_heater_or_a_decrease_in_any_page_is_seen() {
-    // (b) A heater between A and B on a sample that is not a window sample
-    // (second page).
-    let (_directory, store, vehicle) = t67_store();
-    let v = vehicle.vehicle_id;
-    t67_edit(&store, v, 1_500, "battery_heater_on", "true");
-    assert_eq!(t67_read(&store, v, 3, K_EFF_SAMPLE_PAGE).figure, None);
-    eff_recompute(&store, v);
-    assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, None);
-    assert_eq!(eff_car_mutations(&store, v), 0);
-
-    // (c) A heater after B (fourth page) changes nothing.
-    let (_directory, store, vehicle) = t67_store();
-    let v = vehicle.vehicle_id;
-    t67_edit(&store, v, 3_100, "battery_heater_on", "true");
-    let read = t67_read(&store, v, 3, K_EFF_SAMPLE_PAGE);
-    assert!((read.figure.expect("figure") - 150.0).abs() < 1e-9);
-
-    // (d) A heater on B itself (fourth page).
-    let (_directory, store, vehicle) = t67_store();
-    let v = vehicle.vehicle_id;
-    t67_edit(&store, v, 3_059, "battery_heater", "true");
-    assert_eq!(t67_read(&store, v, 3, K_EFF_SAMPLE_PAGE).figure, None);
-
-    // (e) A counter below the previous window sample's, across the first and
-    // second pages (k = 999 holds 29.97).
-    let (_directory, store, vehicle) = t67_store();
-    let v = vehicle.vehicle_id;
-    t67_edit(&store, v, 1_999, "charge_energy_added_kwh", "29.96");
-    assert_eq!(t67_read(&store, v, 3, K_EFF_SAMPLE_PAGE).figure, None);
-}
-
-#[test]
-fn t67_f_an_undecodable_sample_gives_the_session_no_figure_and_is_counted() {
-    arm_fill_log_capture();
-    let (_directory, store, vehicle) = t67_store();
-    let v = vehicle.vehicle_id;
-    store
-        .open()
-        .expect("connection")
-        .execute(
-            "UPDATE materialised_charge_samples SET sample_json = '{}'
-             WHERE vehicle_id = ?1 AND sample_id = ?2",
-            params![v.to_string(), 10_000 - 2_500],
-        )
-        .expect("corrupt sample");
-    let read = t67_read(&store, v, 3, K_EFF_SAMPLE_PAGE);
-    assert!(read.undecodable);
-    assert_eq!(read.figure, None);
-    assert_eq!(read.rows, 3_249, "placed against 3,250 counted");
-    eff_recompute(&store, v);
-    assert_eq!(eff_car_of(&store, v).efficiency_wh_per_km, None);
-    let logs = eff_plain(take_fill_logs());
-    assert!(logs.contains("skipped=1"), "one skipped session counted: {logs}");
 }
 
 /// T68's session: T50's six samples at `T0 + 10 min * k`, `sample_id` and

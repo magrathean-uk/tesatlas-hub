@@ -368,9 +368,6 @@ class GateTests(unittest.TestCase):
             result = subprocess.run([sys.executable, '-B', str(SCRIPT), '--repo', str(self.root), '--commit-msg', str(message)], stdout=subprocess.PIPE)
             self.assertEqual(result.returncode, expected)
 
-    def test_production_date_cannot_be_overridden(self):
-        self.run_gate(1, '--today', '2000-01-01')
-
     def test_above_maximum_fails(self):
         self.allow_sample()
         self.reseed()

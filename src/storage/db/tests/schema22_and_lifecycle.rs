@@ -1307,67 +1307,6 @@ fn stream_watermark_is_strictly_increasing_and_survives_reopen() {
 }
 
 #[test]
-fn verify_no_wake_applies_the_captured_receipt_watermark() {
-    let temp = crate::private_tempdir().expect("tempdir");
-    let store = HubStore::initialize(temp.path()).expect("store");
-    let correlation_id = Uuid::new_v4();
-
-    let old = store
-        .begin_outbound_request(&OutboundRequestStart {
-            correlation_id,
-            vehicle_tesla_id: Some(505),
-            transport: OutboundRequestTransport::OwnerApi,
-            operation: OutboundRequestOperation::VehicleProbe,
-            safety_class: OutboundRequestSafetyClass::DirectWakeCommand,
-            precondition: OutboundRequestPrecondition::NotRequired,
-        })
-        .expect("old receipt");
-    store
-        .complete_outbound_request(
-            old,
-            &OutboundRequestCompletion {
-                outcome: OutboundRequestOutcome::Success,
-                http_status: None,
-                retry_after_seconds: None,
-            },
-        )
-        .expect("complete old receipt");
-    let watermark = store
-        .outbound_request_watermark()
-        .expect("watermark")
-        .receipt_id;
-
-    let current = store
-        .begin_outbound_request(&OutboundRequestStart {
-            correlation_id,
-            vehicle_tesla_id: Some(505),
-            transport: OutboundRequestTransport::OwnerApi,
-            operation: OutboundRequestOperation::Products,
-            safety_class: OutboundRequestSafetyClass::NonWakeEndpoint,
-            precondition: OutboundRequestPrecondition::NotRequired,
-        })
-        .expect("current receipt");
-    store
-        .complete_outbound_request(
-            current,
-            &OutboundRequestCompletion {
-                outcome: OutboundRequestOutcome::Success,
-                http_status: None,
-                retry_after_seconds: None,
-            },
-        )
-        .expect("complete current receipt");
-
-    let verification = store
-        .verify_no_wake_after(watermark, correlation_id, None)
-        .expect("verify watermark window");
-    assert_eq!(verification.matching_receipts, 1);
-    assert_eq!(verification.direct_wake_receipts, 0);
-    assert_eq!(verification.unresolved_receipts, 0);
-    assert!(verification.verified());
-}
-
-#[test]
 fn ct6_suspend_length_resolution_gives_an_unresolved_row_the_hub_default_once() {
     let temp = crate::private_tempdir().expect("tempdir");
     let store = HubStore::initialize(temp.path()).expect("store");

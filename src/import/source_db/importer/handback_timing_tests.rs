@@ -153,19 +153,6 @@ fn resume_lines(lines: &[(String, u64, Option<u32>)]) -> usize {
     lines.iter().filter(|(phase, _, passes)| phase == "resume" && *passes == Some(1)).count()
 }
 
-/// Review finding 2: the sweep runs with no intent left, so it is timed.
-#[test]
-fn pg1_finding2_resume_is_timed_when_no_intent_is_left() {
-    let fixture = fixture();
-    let root = crate::private_tempdir().expect("stage root");
-    publish_kept(&fixture, root.path(), "base", &base_history(), None);
-    let (_, lines) = capture_handback_timing(|| {
-        publish_physical_after_handback(&fixture.store, &fixture.cursor_key, &fixture.gate)
-            .expect("handback publication")
-    });
-    assert_eq!(resume_lines(&lines), 1, "{lines:?}");
-}
-
 /// Review finding 2: a failed sweep still logs the time it took.
 #[test]
 fn pg1_finding2_resume_is_timed_when_the_sweep_fails() {

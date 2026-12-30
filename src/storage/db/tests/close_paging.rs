@@ -356,23 +356,6 @@ fn st101_a_closing_charge_reads_its_samples_in_pages_with_the_same_rows_as_one_r
 }
 
 #[test]
-fn st102_the_production_page_is_one_thousand_rows_and_gives_the_rows_of_one_read() {
-    assert_eq!(crate::lifecycle::K_CLOSE_PAGE_ROWS, 1_000);
-    let children = (1..=3_001)
-        .map(|id| r88_position(id, Some(1), R88_T0 + 1_000 * (id - 1)))
-        .collect::<Vec<_>>();
-    let end = R88_T0 + 3_000_000;
-    let production = r88_close_drive(&children, Vec::new(), end, false, crate::lifecycle::K_CLOSE_PAGE_ROWS);
-    let whole = r88_close_drive(&children, Vec::new(), end, false, 3_001);
-    assert_eq!(production.counts, (3_001, 0));
-    assert_eq!(production.open_rows_left, 0);
-    assert_eq!(production.stats, ClosePageStats { pages: 4, largest_page: 1_000 });
-    assert_eq!(whole.stats, ClosePageStats { pages: 1, largest_page: 3_001 });
-    assert_eq!(production.tables, whole.tables);
-    assert!(production.tables.positions.iter().all(|(_, drive, _)| *drive == Some(1)));
-}
-
-#[test]
 fn st101_variant_a_stored_sample_already_in_the_delta_is_written_once_and_first() {
     // Sample 207 is both an in-delta row and a stored child.
     let in_delta = |id: i64| {

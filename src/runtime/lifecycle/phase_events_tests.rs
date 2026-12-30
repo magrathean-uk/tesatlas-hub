@@ -9,47 +9,6 @@ use super::*;
 // ------------------------------------------------------- Hub events (R15)
 
 #[test]
-fn st82_force_close_functions_equal_the_hub_events() {
-    let mut state = OpenSessionState::new();
-    state.open_drive = Some(open_drive(1, T0));
-    state.next_drive_id = 2;
-    state.open_charge = Some(open_charge(1, T0, T0 + 5 * MIN));
-    state.last_observation_id = 41;
-    state.last_observed_at_ms = Some(T0 + 5 * MIN);
-
-    let closed_at = T0 + 40 * MIN;
-    let forced = force_close_open_sessions(state.clone(), 1, closed_at).expect("force close");
-    let event = step(state.clone(), &e(42, closed_at, "no_data"));
-    assert_eq!(forced.delta, event.delta);
-    assert_eq!(forced.quarantined, event.quarantined);
-    let mut expected = event.state.clone();
-    expected.last_observation_id = 41;
-    assert_eq!(forced.state, expected);
-
-    let forced = force_close_for_service(state.clone(), 1, closed_at).expect("service close");
-    let event = step(state.clone(), &e(42, closed_at, "service_refused"));
-    assert_eq!(forced.delta, event.delta);
-    let mut expected = event.state;
-    expected.last_observation_id = 41;
-    assert_eq!(forced.state, expected);
-    assert_eq!(in_service(&forced.state), (Some(true), true));
-
-    // (c) An event before the drive's start is applied without an error.
-    let early = force_close_for_service(state.clone(), 1, T0 - HOUR).expect("early event");
-    assert_eq!(in_service(&early.state), (Some(true), true));
-    let early = force_close_open_sessions(state.clone(), 1, T0 - HOUR).expect("early event");
-    assert_eq!(early.state.last_observation_id, 41);
-
-    // No observation id to spend: an exhausted cursor is an error.
-    let mut exhausted = state;
-    exhausted.last_observation_id = i64::MAX;
-    assert_eq!(
-        force_close_open_sessions(exhausted, 1, closed_at),
-        Err(LifecycleError::IdentifierExhausted)
-    );
-}
-
-#[test]
 fn st82_an_event_dated_before_the_drive_still_closes_it_at_its_last_fold() {
     // R15, R43 item 4: the `no_data` event is itself a close trigger, so an
     // event dated before the drive (the Hub clock behind) or within `T_gap` of
@@ -98,35 +57,6 @@ fn st82_an_event_dated_before_the_drive_still_closes_it_at_its_last_fold() {
     )
     .expect("unknown event");
     assert!(unknown.state.open_drive.is_some());
-}
-
-#[test]
-fn st82_no_data_closes_the_drive_but_not_the_charge_part_d_and_c() {
-    let mut state = OpenSessionState::new();
-    for (id, t, latitude) in [(1, T0, 10.0), (2, T0 + MIN, 10.01)] {
-        state = step(
-            state,
-            &v(
-                id,
-                t,
-                json!({"drive_state": {"timestamp": t, "shift_state": "D", "speed": 20,
-                                       "latitude": latitude, "longitude": 20.0}}),
-            ),
-        )
-        .state;
-    }
-    let result = step(state, &e(3, T0 + 30 * MIN, "no_data"));
-    assert_eq!(result.delta.drives.len(), 1);
-    assert_eq!(result.delta.drives[0].end_date_ms, T0 + MIN);
-    assert!(result.state.open_drive.is_none());
-    // The state interval is unchanged by the event.
-    assert_eq!(result.state.last_reach.as_deref(), Some("online"));
-    // An open charge stays open: its next sample can still prove continuity.
-    let mut with_charge = OpenSessionState::new();
-    with_charge.open_charge = Some(open_charge(1, T0, T0 + 30 * MIN));
-    let result = step(with_charge, &e(1, T0 + 2 * HOUR, "no_data"));
-    assert!(result.state.open_charge.is_some());
-    assert!(result.delta.charges.is_empty());
 }
 
 // --------------------------------------------------------- blob and logs

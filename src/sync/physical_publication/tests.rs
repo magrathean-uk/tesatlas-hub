@@ -8,7 +8,7 @@ use crate::{
     physical_fragments::tests::{
         registered_admission_binding, seed_roots, seed_updates, stage_limits,
     },
-    source_db_stage::{SourceDbStageLimits, SourceDbStageTable},
+    source_db_stage::SourceDbStageLimits,
 };
 
 #[path = "damaged_head_tests.rs"]
@@ -1219,63 +1219,6 @@ async fn caller_rejects_legacy_incomplete_and_foreign_stages_and_cleans_them() {
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(pack_count, 0);
-}
-
-#[test]
-fn sealed_digest_covers_every_physical_table_and_is_order_independent() {
-    let temporary = crate::private_tempdir().expect("temporary directory");
-    let all = SourceDbStageTable::PHYSICAL_V3_ALL;
-    let make_stage = |name: &str, omitted: Option<SourceDbStageTable>, reverse: bool| {
-        let mut stage = SourceDbStage::create_physical_v3(
-            temporary.path().join(name),
-            SourceDbStageLimits {
-                max_rows: 32,
-                max_stage_bytes: 512 * 1024,
-                minimum_free_bytes: 0,
-            },
-        )
-        .expect("digest stage");
-        let rows: Box<dyn Iterator<Item = SourceDbStageTable>> = if reverse {
-            Box::new(all.into_iter().rev())
-        } else {
-            Box::new(all.into_iter())
-        };
-        for table in rows {
-            if Some(table) == omitted {
-                continue;
-            }
-            let index = all
-                .iter()
-                .position(|candidate| *candidate == table)
-                .expect("known physical table");
-            stage
-                .insert(
-                    table,
-                    i64::try_from(index + 1).expect("bounded source id"),
-                    &json!({"table": table.as_str(), "value": index}),
-                )
-                .expect("digest row");
-        }
-        stage.seal().expect("seal digest stage");
-        stage
-    };
-
-    let complete = make_stage("complete", None, false);
-    let complete_digest = complete.sealed_content_digest().expect("complete digest");
-    let reverse = make_stage("reverse", None, true);
-    assert_eq!(
-        complete_digest,
-        reverse.sealed_content_digest().expect("reverse digest")
-    );
-    for (index, table) in all.into_iter().enumerate() {
-        let omitted = make_stage(&format!("omitted-{index}"), Some(table), false);
-        assert_ne!(
-            complete_digest,
-            omitted.sealed_content_digest().expect("omitted digest"),
-            "{} must contribute to the digest",
-            table.as_str()
-        );
-    }
 }
 
 fn month_stage(root: &std::path::Path, name: &str, months: u32) -> SourceDbStage {

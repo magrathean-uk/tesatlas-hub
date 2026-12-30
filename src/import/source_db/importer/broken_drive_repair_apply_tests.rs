@@ -571,17 +571,6 @@ fn damage_kept_source(store: &HubStore) {
     std::fs::write(kept_source_path(store, vehicle, &kept), b"damaged").expect("damage");
 }
 
-/// A component's recorded pre-rows.
-fn before_json(fixture: &Fixture, key: &[u8; 32]) -> Option<String> {
-    raw(fixture)
-        .query_row(
-            "SELECT before_json FROM drive_repair_changes WHERE component_key = ?1",
-            [key.as_slice()],
-            |row| row.get(0),
-        )
-        .expect("component")
-}
-
 /// P2: a fence saved around the repaired start relabels the stored
 /// destinations in place; undo still restores every drive and sample.
 #[test]
@@ -619,42 +608,6 @@ fn broken_drive_repair_apply_p2_undo_after_a_geofence_relabel_restores_the_drive
         assert_eq!(destination.distance_km, Some(9.0), "the pre-repair distance");
     }
     assert_agree(&mut setup);
-}
-
-/// P2: a retried component whose new batch is withheld keeps the pre-rows
-/// the head it was first served in, now retained, still names.
-#[test]
-fn broken_drive_repair_apply_p2_failed_retry_keeps_pre_rows_a_retained_head_names() {
-    let setup = setup();
-    let vehicle = setup.fixture.binding.vehicle_id;
-    let DriveRepairApplyOutcome::Served { .. } = apply(&setup) else {
-        panic!("batch not served");
-    };
-    let repaired_head = current_head(&setup.fixture);
-    let key = setup.keys[0];
-    let recorded = before_json(&setup.fixture, &key).expect("recorded pre-rows");
-    assert!(matches!(
-        undo(&setup, DriveRepairTarget::Component(&key)),
-        DriveRepairApplyOutcome::Compensated { served: true, .. }
-    ));
-    assert_ne!(current_head(&setup.fixture), repaired_head);
-    assert!(
-        layered_heads(&setup.fixture)[&repaired_head.to_string()].components.contains(&hex::encode(key)),
-        "the retained head names the component"
-    );
-
-    assert!(setup.fixture.store.retry_drive_repair_component(vehicle, &key).expect("retry"));
-    let plan = setup.fixture.store.plan_drive_repairs(vehicle, NOW).expect("replan");
-    assert_eq!(plan.planned_keys, vec![key]);
-    hook(DriveRepairHookPoint::AfterActivation, |store| {
-        damage_kept_source(store);
-        Ok(())
-    });
-    let DriveRepairApplyOutcome::Compensated { .. } = apply(&setup) else {
-        panic!("a withheld retry was not compensated");
-    };
-    assert!(layered_heads(&setup.fixture).contains_key(&repaired_head.to_string()));
-    assert_eq!(before_json(&setup.fixture, &key), Some(recorded), "the named pre-rows stay");
 }
 
 /// P2: a crash after the activation commit, with a kept source that can no

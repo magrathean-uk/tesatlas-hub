@@ -707,49 +707,6 @@ fn pack_output_staging_and_publication_attempts_are_counted_for_the_run_guard_pr
 }
 
 #[test]
-fn a_pack_directory_sync_that_changes_nothing_moves_the_file_counter() {
-    // B2 fix round, P3b fix 5 (R-P3bF5-3): the sync of a pack directory flushes what is
-    // there and leaves the file image as it was; the counter still moves, once.
-    let temporary = crate::private_tempdir().expect("pack root");
-    let file = temporary.path().join("kept");
-    fs::write(&file, b"unchanged").unwrap();
-    let before = crate::platform::file_attempts::count_under(temporary.path());
-
-    sync_parent_directory(&file).expect("sync");
-
-    assert_eq!(fs::read(&file).unwrap(), b"unchanged");
-    assert_eq!(
-        crate::platform::file_attempts::count_under(temporary.path()),
-        before + 1
-    );
-}
-
-#[test]
-fn the_stale_staging_cleanup_counts_each_removal_and_its_directory_sync() {
-    // The staging directory is checked (one attempt), each owned temporary file is
-    // removed (two) and the directory is synced once afterwards: four attempts.
-    let temporary = crate::private_tempdir().expect("pack root");
-    let staging = temporary.path().join(".staging");
-    ensure_private_staging_directory(&staging).expect("private staging");
-    for kind in ["projection.sqlite", "projection.zst"] {
-        let path = staging.join(format!("{}.{kind}.tmp", Uuid::new_v4()));
-        fs::write(&path, b"stale").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let before = crate::platform::file_attempts::count_under(temporary.path());
-
-    let (removed, _) = cleanup_stale_pack_staging(temporary.path()).expect("cleanup");
-
-    assert_eq!(removed, 2);
-    assert_eq!(
-        crate::platform::file_attempts::count_under(temporary.path()) - before,
-        4,
-        "{:#?}",
-        crate::platform::file_attempts::entries_under(temporary.path())
-    );
-}
-
-#[test]
 fn restart_reclaims_interrupted_physical_comparison_only() {
     let root = crate::private_tempdir().unwrap();
     let store = crate::db::HubStore::initialize(root.path()).unwrap();

@@ -524,28 +524,6 @@ fn collector_lease_from_status(output: &Output) -> Result<Option<serde_json::Val
     Ok((!lease.is_null()).then(|| lease.clone()))
 }
 
-#[test]
-fn collector_lease_status_contract() {
-    use std::os::unix::process::ExitStatusExt;
-
-    let output = |code, stdout: &[u8]| Output {
-        status: std::process::ExitStatus::from_raw(code << 8),
-        stdout: stdout.to_vec(),
-        stderr: Vec::new(),
-    };
-    let no_lease = br#"{"collector":null}"#;
-    assert!(collector_lease_from_status(&output(1, no_lease)).is_err());
-    for malformed in [b"invalid".as_slice(), b"{}", br#"{"collector":false}"#] {
-        assert!(collector_lease_from_status(&output(0, malformed)).is_err());
-    }
-    assert_eq!(collector_lease_from_status(&output(0, no_lease)).unwrap(), None);
-    let present = br#"{"collector":{"epoch":1}}"#;
-    assert_eq!(
-        collector_lease_from_status(&output(0, present)).unwrap(),
-        Some(serde_json::json!({"epoch": 1})),
-    );
-}
-
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }

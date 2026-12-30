@@ -25,8 +25,6 @@ PIN_GROUPS = {
     "negative_cases": "43c86bb1bb4f77f5e0909d2275125a3f441ce44e0b3e8a2f2dbbb79ddb547bb3",
 }
 ORIGINAL_NEGATIVE_COUNT = 12
-BASE_ID = "8284fe7aea66b79f09cfa5b2fe3ca99fc79fdac24631e06b8365aa8a0c64e5c9"
-BASE_ALIAS = "ac89a19968e0d88fe632e2cf59046dd333213da1e4ecd34f97430341bc70a0bd"
 ACCEPTED_TX_TYPES = {"v", "data", "vehicledata", "connectivity", "alerts", "errors"}
 EVENT_CLOCK_SLACK_MS = 300000
 
@@ -185,20 +183,6 @@ class ReceiverProfileTests(unittest.TestCase):
         self.assertEqual(added["envelope"]["vin"], added["envelope"]["vin"].lower())
         self.assertFalse(list(self.validator.iter_errors(added["envelope"])) == [])
 
-    def test_carried_groups_are_marked_historical(self):
-        carried = self.profile["carried_vectors"]
-        self.assertEqual(carried["status"], "historical-informative")
-        self.assertEqual(
-            carried["groups"],
-            ["identity", "negative_cases", "non_projection_envelopes", "sequence", "unicode_key_order"],
-        )
-        for group in carried["groups"]:
-            self.assertIn(group, self.vectors)
-        # The conformance corpus is the receiver-only group, never a carried one.
-        self.assertEqual(carried["normative_groups"], ["receiver_negative_envelopes"])
-        self.assertIn("receiver_negative_envelopes", self.vectors)
-        self.assertTrue(set(carried["normative_groups"]).isdisjoint(carried["groups"]))
-
     def test_positive_envelopes_validate(self):
         self.assertEqual(
             sorted(self.examples), ["alert-envelope", "error-envelope", "projected-envelope"]
@@ -239,41 +223,6 @@ class ReceiverProfileTests(unittest.TestCase):
         on_edge["timestamp_ms"] = on_edge["received_at_ms"] + 300000
         self.assertIsNone(profile_rules(on_edge))
         self.assertEqual(list(self.validator.iter_errors(on_edge)), [])
-
-    def test_identity_vectors_recompute(self):
-        identity = self.vectors["identity"]
-        domains = self.profile["hash_parameters"]["domains"]
-        stable_domain = bytes.fromhex(domains["stable_record_id"]["bytes_hex"])
-        legacy_domain = bytes.fromhex(domains["legacy_record_id"]["bytes_hex"])
-        self.assertEqual(identity["stable_record_id"], BASE_ID)
-        self.assertEqual(identity["legacy_record_id"], BASE_ALIAS)
-
-        def stable_id(envelope):
-            stable = copy.deepcopy(envelope)
-            del stable["received_at_ms"]
-            stable["version"] = 2
-            return hashlib.sha256(stable_domain + fixture_canonical(stable)).hexdigest()
-
-        def legacy_id(envelope):
-            return hashlib.sha256(legacy_domain + fixture_canonical(envelope)).hexdigest()
-
-        base = identity["base_envelope"]
-        self.assertEqual(stable_id(base), identity["stable_record_id"])
-        self.assertEqual(stable_id(identity["changed_arrival_envelope"]), BASE_ID)
-        self.assertEqual(stable_id(identity["changed_payload_envelope"]),
-                         identity["changed_payload_stable_record_id"])
-        self.assertEqual(legacy_id(base), identity["legacy_record_id"])
-        self.assertEqual(legacy_id(identity["changed_arrival_envelope"]),
-                         identity["changed_arrival_legacy_record_id"])
-        self.assertNotEqual(identity["legacy_record_id"], identity["changed_arrival_legacy_record_id"])
-        unicode_vector = self.vectors["unicode_key_order"]
-        self.assertEqual(
-            fixture_canonical(unicode_vector["envelope"]),
-            bytes.fromhex(unicode_vector["legacy_canonical_utf8_hex"]),
-        )
-        self.assertEqual(
-            legacy_id(unicode_vector["envelope"]), unicode_vector["legacy_record_id"]
-        )
 
 
 if __name__ == "__main__":

@@ -187,24 +187,6 @@ fn seam_repair_handback_operator_close_closes_the_open_drive() {
 }
 
 #[test]
-fn seam_repair_handback_expiry_closes_the_open_charge() {
-    let rig = Rig::new();
-    let hub = rig.trusted_hub();
-    let (store, vehicle, _) = store_with_vehicles(&rig);
-    let connection = store.open().unwrap();
-    assert_eq!(hub.open(&rig.grant(0, 600)).unwrap().phase, Phase::Open);
-    let first_ms = (T0 + 60) * SECOND;
-    let last_ms = collect_open_session(&store, &vehicle, false, first_ms);
-    rig.clock.advance(601);
-    assert_eq!(hub.tick().unwrap(), Phase::Closing);
-    let handback = hub.finish_close().unwrap().expect("a handback");
-    assert_eq!(handback.reason, CloseReason::Expired);
-    assert_eq!(closed(&connection, &vehicle, false), expected(first_ms, last_ms));
-    drop(admit_import(Some(&data_dir(&rig)), &home(&rig)).unwrap());
-    assert_eq!(closed(&connection, &vehicle, false), expected(first_ms, last_ms));
-}
-
-#[test]
 fn seam_repair_handback_restored_window_closes_once_on_either_path() {
     let rig = Rig::new();
     let hub = rig.trusted_hub();

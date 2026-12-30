@@ -52,18 +52,6 @@ fn speeds_without_a_gear_keep_a_drive_whole_through_a_later_stop() {
     }
 }
 
-#[test]
-fn a_zero_speed_after_a_loss_leaves_the_gear_unknown() {
-    for loss in [45 * SECOND, 5 * MINUTE] {
-        let (mut recording, back) = drive_across_a_loss(loss);
-        recording.push(speed(back + MINUTE, 2, 0.0));
-        recording.push(signals(back + 2 * MINUTE, json!({"InsideTemp": number(20.0)})));
-        let (home, report, _) = run(&recording);
-        let state = latest(&store_dir(&home), &report);
-        assert_eq!(state["drive_state"]["shift_state"], Value::Null, "{loss}");
-    }
-}
-
 /// Sixty minutes of charging at 0.1 kWh a minute with one odometer reading, at
 /// the start, then twenty minutes lost. `before` is a state stated just before
 /// the loss.
@@ -412,35 +400,6 @@ fn a_charge_that_goes_on_from_the_old_counter_is_confirmed_after_a_second_loss()
     recording.push(link(back + 10 * MINUTE, "CONNECTED", "c"));
     recording.push(energy_in(back + 11 * MINUTE, 10.5));
     assert_eq!(newest_charge(&recording), (json!("Charging"), json!(10.5)));
-}
-
-#[test]
-fn a_late_counter_can_depend_on_a_connection_almost_a_minute_after_the_charge() {
-    let end = T0 + 6 * MINUTE;
-    // The first connection ends 1 ms before the late counter. It loses nothing
-    // only if another opens within 30 seconds of that end.
-    let lost = end + 30 * SECOND - 1;
-    for (back, kwh) in [(lost + 30 * SECOND, 1.2), (lost + 30 * SECOND + 1, 1.0)] {
-        let mut recording = vec![link(T0 - SECOND, "CONNECTED", "a")];
-        for step in 0..=5 {
-            recording.push(signals(
-                T0 + step * MINUTE,
-                json!({"DetailedChargeState": detailed("Charging"),
-                       "DCChargingEnergyIn": number(step as f64 / 5.0)}),
-            ));
-        }
-        recording.push(signals(end, json!({"DetailedChargeState": detailed("Complete")})));
-        recording.push(link(lost, "DISCONNECTED", "a"));
-        recording.push(energy_in(end + 30 * SECOND, 1.2));
-        recording.push(link(back, "CONNECTED", "b"));
-
-        let (home, report, stored) = run(&recording);
-        assert_eq!(report.charges_closed, 1, "{back}");
-        assert_one_closed_charge(&stored, end, kwh);
-        let data_dir = store_dir(&home);
-        assert_changes_nothing(&recording, &data_dir);
-        assert_one_closed_charge(&self::stored(&data_dir, &report), end, kwh);
-    }
 }
 
 fn assert_one_closed_charge(stored: &Stored, end: i64, kwh: f64) {

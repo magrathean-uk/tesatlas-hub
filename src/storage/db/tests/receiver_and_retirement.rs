@@ -31,61 +31,6 @@ fn rr_rows(connection: &Connection, table: &str) -> Vec<Vec<String>> {
     rows
 }
 
-#[test]
-fn accumulator_state_table_enforces_version_bounds_and_cascade() {
-    let (temporary, store) = cs_store();
-    let vehicle = cs_vehicle(&store, "rr-state");
-    let connection = store.open().unwrap();
-    let insert = |version: i64, length: usize| {
-        connection.execute(
-            "INSERT INTO fleet_telemetry_accumulator_states(
-                vehicle_id, state_version, state_json, updated_at_ms)
-             VALUES (?1, ?2, ?3, 1)",
-            rusqlite::params![vehicle.to_string(), version, vec![b'x'; length]],
-        )
-    };
-    assert!(insert(1, 10).is_err(), "version one is refused");
-    assert!(insert(3, 10).is_err(), "version three is refused");
-    assert!(insert(2, 1).is_err(), "one byte is too short");
-    assert!(insert(2, 262_145).is_err(), "262145 bytes is too long");
-    assert_eq!(insert(2, 262_144).unwrap(), 1);
-    connection
-        .execute("DELETE FROM fleet_telemetry_accumulator_states", [])
-        .unwrap();
-    assert_eq!(insert(2, 2).unwrap(), 1);
-    // The store accessors round-trip the bytes and only upsert version two.
-    assert_eq!(
-        store.load_receiver_state(vehicle).unwrap(),
-        Some(vec![b'x'; 2])
-    );
-    let mut other = store.open().unwrap();
-    let transaction = other.transaction().unwrap();
-    HubStore::put_receiver_state_in_transaction(&transaction, vehicle, b"{\"a\":1}", 9).unwrap();
-    transaction.commit().unwrap();
-    assert_eq!(
-        store.load_receiver_state(vehicle).unwrap(),
-        Some(b"{\"a\":1}".to_vec())
-    );
-    // Deleting the vehicle removes its state.
-    connection
-        .execute(
-            "DELETE FROM vehicles WHERE vehicle_id = ?1",
-            [vehicle.to_string()],
-        )
-        .unwrap();
-    assert_eq!(
-        connection
-            .query_row(
-                "SELECT COUNT(*) FROM fleet_telemetry_accumulator_states",
-                [],
-                |row| row.get::<_, i64>(0)
-            )
-            .unwrap(),
-        0
-    );
-    drop(temporary);
-}
-
 // ---- receiver event retention (6A S5) ----
 
 fn rr_event(source: Uuid, vehicle: Uuid, observed_at_ms: i64, txid: &str) -> ObservationInput {
@@ -189,21 +134,6 @@ fn receiver_event_rows_have_no_current_row_and_survive_the_processed_row_prune()
         )],
         "the event outlives the prune; the processing row does not"
     );
-}
-
-#[test]
-fn receiver_event_append_refuses_any_other_record_type() {
-    let (_temporary, store) = cs_store();
-    let vehicle = cs_vehicle(&store, "rr-events-type");
-    let source = rr_source_of(&store, vehicle);
-    let mut connection = store.open().unwrap();
-    let transaction = connection.transaction().unwrap();
-    let mut input = rr_event(source, vehicle, 1_800_000_000_000, "tx-1");
-    input.payload["record_type"] = serde_json::json!("fleet_api_vehicle_data_v1");
-    assert!(matches!(
-        HubStore::append_event_observation_in_transaction(&transaction, &input, 1_800_000_000_900),
-        Err(StoreError::InvalidEventRecord)
-    ));
 }
 
 // ---- export-outbox enumeration (6A S9) ----

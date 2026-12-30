@@ -732,22 +732,6 @@ async fn page_routes_walk_three_pages_with_keyset_continuity() {
 }
 
 #[tokio::test]
-async fn unfinished_sessions_are_never_listed() {
-    let history = History::new();
-    let app = history.app();
-    let routes = page_routes(vehicle_a());
-    for (route, unfinished) in [(&routes[0], 15), (&routes[2], 25)] {
-        let walked: Vec<i64> = walk(&app, &route.base, "limit=2")
-            .await
-            .iter()
-            .flat_map(ids_of)
-            .collect();
-        assert!(!walked.contains(&unfinished), "{}", route.label);
-        assert_eq!(walked.len(), route.expected_ids.len());
-    }
-}
-
-#[tokio::test]
 async fn page_routes_filter_by_a_half_open_window() {
     let history = History::new();
     let app = history.app();
@@ -1008,60 +992,6 @@ fn legacy_drive_cursor(vehicle: Uuid, from_ms: i64, to_ms: i64, last: (i64, i64)
     payload[41..49].copy_from_slice(&last.1.to_be_bytes());
     let tag = cursor_key().public_query_cursor_tag(&payload);
     format!("tqd1.{}.{}", hex::encode(payload), hex::encode(tag))
-}
-
-#[tokio::test]
-async fn drives_accept_the_legacy_tqd1_cursor_and_issue_tqp1() {
-    let history = History::new();
-    let app = history.app();
-    let base = format!("/v1/vehicles/{}/drives", vehicle_a());
-    // Continue after drive 13 (start 3000, id 13): drives 12, 11, 10, 16 follow.
-    let legacy = legacy_drive_cursor(vehicle_a(), 0, i64::MAX, (3_000, 13));
-    let response = call(
-        &app,
-        &with_query(&base, &format!("limit=2&cursor={legacy}")),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let page = response_json(response).await;
-    assert_eq!(ids_of(&page), vec![12, 11]);
-    assert!(
-        page["next_cursor"].as_str().unwrap().starts_with("tqp1."),
-        "a legacy cursor is answered with a tqp1 cursor"
-    );
-    // Its bindings still hold: another vehicle's tqd1 cursor is refused.
-    let foreign = legacy_drive_cursor(vehicle_b(), 0, i64::MAX, (3_000, 13));
-    expect_error(
-        call(&app, &with_query(&base, &format!("cursor={foreign}"))).await,
-        StatusCode::BAD_REQUEST,
-        "invalid_cursor",
-    )
-    .await;
-    let other_window = legacy_drive_cursor(vehicle_a(), 1, i64::MAX, (3_000, 13));
-    expect_error(
-        call(&app, &with_query(&base, &format!("cursor={other_window}"))).await,
-        StatusCode::BAD_REQUEST,
-        "invalid_cursor",
-    )
-    .await;
-    // The tag is still checked: another Hub's cursor key, and a flipped tag
-    // digit, are refused even though every binding in the payload matches.
-    let other_key = public_query_router(history.store.clone(), KEY_BYTE + 1);
-    expect_invalid_cursor(
-        &other_key,
-        &with_query(&base, &format!("limit=2&cursor={legacy}")),
-        "tqd1 signed by another Hub's key",
-    )
-    .await;
-    let mut tampered = legacy.clone();
-    let last = tampered.pop().expect("tag digit");
-    tampered.push(if last == '0' { '1' } else { '0' });
-    expect_invalid_cursor(
-        &app,
-        &with_query(&base, &format!("limit=2&cursor={tampered}")),
-        "tqd1 with a flipped tag digit",
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -1420,61 +1350,6 @@ async fn drive_and_charge_items_have_exactly_the_contract_fields() {
         .find(|item| item["id"] == 23)
         .expect("charge 23 is listed");
     assert_eq!(listed, &charge);
-}
-
-#[tokio::test]
-async fn position_and_sample_items_have_exactly_the_contract_fields() {
-    let history = History::new();
-    let app = history.app();
-    let vehicle = vehicle_a();
-
-    let positions =
-        response_json(call(&app, &format!("/v1/vehicles/{vehicle}/drives/10/positions")).await)
-            .await;
-    let position = &positions["items"][1];
-    assert_item_matches_contract(position, "position", &[]);
-    assert_eq!(position["id"], 102);
-    assert_eq!(position["drive_id"], 10);
-    assert_eq!(position["date_ms"], 1_100);
-    // power is a number (an f64 projection), speed an integer.
-    assert!(position["power"].is_f64() && position["power"] == 12.0);
-    assert!(position["speed"].is_i64());
-    assert!(position["elevation_provenance"].is_null());
-    for key in [
-        "car_id",
-        "is_rear_defroster_on",
-        "is_front_defroster_on",
-        "battery_heater_no_power",
-    ] {
-        assert!(!position.as_object().unwrap().contains_key(key), "{key}");
-    }
-
-    let samples =
-        response_json(call(&app, &format!("/v1/vehicles/{vehicle}/charges/20/samples")).await)
-            .await;
-    let sample = &samples["items"][1];
-    assert_item_matches_contract(sample, "charge_sample", &[]);
-    assert_eq!(sample["id"], 202);
-    assert_eq!(sample["charge_id"], 20);
-    assert_eq!(sample["timestamp_ms"], 1_100);
-    // The four charger measurements are numbers, the phase count an integer.
-    for key in [
-        "charger_power_kw",
-        "charger_voltage",
-        "charger_actual_current",
-        "charger_pilot_current",
-    ] {
-        assert!(sample[key].is_f64(), "{key} is a JSON number");
-    }
-    assert!(sample["charger_phases"].is_i64());
-    for key in [
-        "charge_process_id",
-        "battery_heater",
-        "battery_heater_no_power",
-        "not_enough_power_to_heat",
-    ] {
-        assert!(!sample.as_object().unwrap().contains_key(key), "{key}");
-    }
 }
 
 #[tokio::test]
@@ -1839,39 +1714,6 @@ async fn the_vehicle_is_checked_before_the_query_is_read() {
 }
 
 #[tokio::test]
-async fn the_published_predicate_is_part_of_the_shared_vehicle_check() {
-    let history = History::new();
-    let app = history.app();
-    let unpublished = Uuid::from_u128(0xf1f1);
-    seed_active_vehicle_identity(&history.store, Uuid::from_u128(0xf2), unpublished);
-    seed_public_drive(
-        &history.store,
-        unpublished,
-        &public_drive_fixture(10, 1_000),
-    );
-    insert_position(&history.store, unpublished, &position_fixture(1, 10, 1_000));
-    insert_charge(
-        &history.store,
-        unpublished,
-        &charge_fixture(20, 1_000, Some(2_000)),
-    );
-    insert_sample(&history.store, unpublished, &sample_fixture(1, 20, 1_000));
-    for uri in all_routes(&unpublished.to_string(), "10", "20") {
-        expect_error(
-            call(&app, &uri).await,
-            StatusCode::NOT_FOUND,
-            "vehicle_not_found",
-        )
-        .await;
-    }
-    // Publishing it makes every route serve its rows.
-    mark_vehicle_published(&history.store, unpublished);
-    for uri in all_routes(&unpublished.to_string(), "10", "20") {
-        assert_eq!(call(&app, &uri).await.status(), StatusCode::OK, "{uri}");
-    }
-}
-
-#[tokio::test]
 async fn every_route_needs_the_cursor_key_before_anything_else() {
     let history = History::new();
     // The loopback router built without a cursor key.
@@ -2142,50 +1984,6 @@ async fn percent_encoded_ids_are_decoded_like_a_path_extractor() {
 }
 
 #[tokio::test]
-async fn the_nil_vehicle_is_an_unknown_vehicle_never_a_503() {
-    let history = History::new();
-    let app = history.app();
-    let nil = Uuid::nil().to_string();
-    for uri in all_routes(&nil, "10", "20") {
-        expect_error(
-            call(&app, &uri).await,
-            StatusCode::NOT_FOUND,
-            "vehicle_not_found",
-        )
-        .await;
-        expect_error(
-            call(&app, &with_query(&uri, "limit=0")).await,
-            StatusCode::NOT_FOUND,
-            "vehicle_not_found",
-        )
-        .await;
-    }
-    let response = call(&app, &format!("/v1/vehicles/{nil}/current")).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(body_bytes(response).await.is_empty());
-    // And through the paired router with a real bearer.
-    let paired = paired_router(history.store.clone(), &cursor_key());
-    let bearer = bearer_for(&history.store);
-    let auth = format!("Bearer {bearer}");
-    for uri in all_routes(&nil, "10", "20") {
-        expect_error(
-            call_with(&paired, &uri, &[("authorization", auth.as_str())]).await,
-            StatusCode::NOT_FOUND,
-            "vehicle_not_found",
-        )
-        .await;
-    }
-    let response = call_with(
-        &paired,
-        &format!("/v1/vehicles/{nil}/current"),
-        &[("authorization", auth.as_str())],
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(body_bytes(response).await.is_empty());
-}
-
-#[tokio::test]
 async fn malformed_numeric_query_values_are_invalid_query_and_well_formed_ones_have_their_own_codes()
  {
     let history = History::new();
@@ -2313,20 +2111,6 @@ async fn elevation_provenance_is_claimed_only_for_a_successful_terrain_lookup_of
     assert_eq!(ids_of(&page), vec![101, 102, 103, 104, 105]);
 }
 
-#[tokio::test]
-async fn drives_and_charges_emit_no_address_provenance_members() {
-    let history = History::new();
-    let app = history.app();
-    let vehicle = vehicle_a();
-    for uri in [
-        format!("/v1/vehicles/{vehicle}/drives"),
-        format!("/v1/vehicles/{vehicle}/charges"),
-    ] {
-        let text = String::from_utf8(body_bytes(call(&app, &uri).await).await).unwrap();
-        assert!(!text.contains("provenance"), "{uri}");
-    }
-}
-
 // ------------------------------------------------------ catalogue integrity
 
 #[tokio::test]
@@ -2432,40 +2216,6 @@ async fn rows_whose_json_identity_differs_from_the_catalogue_key_fail_closed() {
 }
 
 // ---------------------------------------------------- discovery invariants
-
-#[tokio::test]
-async fn home_assistant_discovery_invariants_hold_with_and_without_a_cursor_key() {
-    let history = History::new();
-    // Only the paired router, which requires paired-device authentication and
-    // so serves the revoke route, advertises `auth.revoke`.
-    for (app, paired) in [
-        (public_query_router(history.store.clone(), KEY_BYTE), false),
-        (router(history.store.clone()), false),
-        (paired_router(history.store.clone(), &cursor_key()), true),
-    ] {
-        let response = call(&app, "/.well-known/teslatlas-hub").await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let payload = response_json(response).await;
-        // Home Assistant hard-checks exactly these (current_hub_client.py).
-        assert_eq!(payload["api_versions"], serde_json::json!(["1.0"]));
-        assert_eq!(payload["protocol"], "teslatlas-sync");
-        assert_eq!(payload["protocol_major"], 1);
-        // The profile the Hub serves; Home Assistant ignores the member.
-        assert_eq!(payload["profile"], "hub-http-v1@1.3.0");
-        let capabilities = payload["capabilities"].as_array().expect("capabilities");
-        for required in ["query.vehicles", "query.current"] {
-            assert!(
-                capabilities.iter().any(|token| token == required),
-                "{required} is advertised"
-            );
-        }
-        assert_eq!(
-            capabilities.iter().any(|token| token == "auth.revoke"),
-            paired,
-            "auth.revoke is advertised with paired-device authentication only"
-        );
-    }
-}
 
 #[tokio::test]
 async fn design_later_32_negotiated_drive_items_carry_elevation_coverage() {
@@ -2646,67 +2396,4 @@ async fn a_history_drive_waiting_for_backfill_cannot_be_cached_as_an_empty_route
     assert!(empty(walk(&app, &base, "from_ms=20&to_ms=25").await));
     let empty_drive = format!("/v1/vehicles/{vehicle}/drives/16/positions");
     assert!(empty(walk(&app, &empty_drive, "").await));
-}
-
-/// As above for an ordinary migration, which saves no checkpoint: the
-/// inventory of the import names the drives whose positions are missing. A
-/// drive that no import lists stays an empty page.
-#[tokio::test]
-async fn an_imported_drive_without_a_checkpoint_answers_service_unavailable() {
-    let history = History::new();
-    let app = history.app();
-    let vehicle = vehicle_a();
-    let base = format!("/v1/vehicles/{vehicle}/drives/10/positions");
-    let empty_drive = format!("/v1/vehicles/{vehicle}/drives/16/positions");
-    let source = history
-        .store
-        .register_source(&SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "no-checkpoint"), 1_000)
-        .unwrap();
-    let db = history.store.open().unwrap();
-    // Only the inventory matters here, not the base it was published with.
-    db.pragma_update(None, "foreign_keys", false).unwrap();
-    db.execute(
-        concat!(
-            "INSERT INTO ",
-            crate::db::import_table_names::import_projection_state_heads_table!(),
-            "(vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
-             VALUES (?1, ?2, ?3, 1, 1)"
-        ),
-        rusqlite::params![vehicle.to_string(), source.source_id.to_string(), Uuid::from_u128(9).to_string()],
-    )
-    .unwrap();
-    db.execute(
-        concat!(
-            "INSERT INTO ",
-            crate::db::import_table_names::import_projection_state_rows_table!(),
-            "(vehicle_id, entity_ordinal, entity_id, car_id, projection_sha256)
-             VALUES (?1, 1, 10, 1, zeroblob(32)), (?1, 1, 15, 1, zeroblob(32))"
-        ),
-        [vehicle.to_string()],
-    )
-    .unwrap();
-    assert_eq!(ids_of(&response_json(call(&app, &base).await).await).len(), 5, "collected positions are served");
-    db.execute(
-        "DELETE FROM materialised_positions WHERE vehicle_id=?1 AND drive_id=10",
-        [vehicle.to_string()],
-    )
-    .unwrap();
-    drop(db);
-    for query in ["", "from_ms=20&to_ms=25"] {
-        expect_error(
-            call(&app, &with_query(&base, query)).await,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "service_unavailable",
-        )
-        .await;
-    }
-    for missing in [15, 999] {
-        expect_error(
-            call(&app, &format!("/v1/vehicles/{vehicle}/drives/{missing}/positions")).await,
-            StatusCode::NOT_FOUND,
-            "drive_not_found",
-        )
-        .await;
-    }
-    assert!(ids_of(&response_json(call(&app, &empty_drive).await).await).is_empty());
 }

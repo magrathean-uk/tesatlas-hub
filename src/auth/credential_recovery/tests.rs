@@ -169,24 +169,6 @@ fn malformed_manifest_catalogue_is_rejected_before_secrets_publication() {
     assert!(!data.join("secrets").exists());
 }
 
-#[test]
-fn cursor_key_restore_allows_an_empty_catalogue() {
-    let temporary = tempfile::tempdir().expect("temporary root");
-    let data = temporary.path().join("data");
-    let store = HubStore::initialize(&data).expect("store");
-    let recovery_key = [26; RECOVERY_ENCRYPTION_KEY_BYTES];
-    let export = temporary.path().join("empty-catalogue.tthcr");
-    write_cursor_only_export(
-        &export,
-        store.installation_id().expect("installation ID"),
-        [27; 32],
-        &recovery_key,
-    );
-
-    restore_credentials(&store, &data, &export, &recovery_key).expect("empty catalogue restore");
-    assert!(data.join("secrets/hub-cursor.key").is_file());
-}
-
 fn empty_manifest(store: &HubStore, cursor_key: &CursorKey) -> SyncManifest {
     let installation_id = store.installation_id().expect("installation ID");
     let account_id = Uuid::new_v4();

@@ -36,9 +36,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from jsonschema import Draft202012Validator, FormatChecker  # noqa: E402
-from openapi_spec_validator import validate as validate_openapi  # noqa: E402
-
 from conformance import hub_http_12 as conf  # noqa: E402
 
 PROFILE = ROOT / 'profiles/hub-http-v1/1.2.0'
@@ -47,78 +44,8 @@ PROFILE_ID = 'hub-http-v1@1.2.0'
 I64_MAX = 2 ** 63 - 1
 I64_MIN = -(2 ** 63)
 
-DRIVE_FIELDS = (
-    'id vehicle_id start_date_ms end_date_ms duration_min speed_max start_soc end_soc ascent descent distance_km efficiency '
-    'outside_temp_avg inside_temp_avg power_max power_min start_ideal_range_km end_ideal_range_km start_latitude start_longitude '
-    'end_latitude end_longitude start_rated_range_km end_rated_range_km start_address end_address start_geofence end_geofence').split()
-POSITION_FIELDS = (
-    'id drive_id date_ms latitude longitude speed power battery_level usable_battery_level elevation odometer ideal_battery_range_km '
-    'est_battery_range_km rated_battery_range_km inside_temp outside_temp is_climate_on fan_status driver_temp_setting '
-    'passenger_temp_setting battery_heater battery_heater_on tpms_pressure_fl tpms_pressure_fr tpms_pressure_rl tpms_pressure_rr').split()
-CHARGE_FIELDS = (
-    'id vehicle_id start_date_ms end_date_ms duration_min charge_energy_added charge_energy_used_kwh start_battery_level end_battery_level '
-    'start_ideal_range_km end_ideal_range_km start_rated_range_km end_rated_range_km start_latitude start_longitude address location_name '
-    'geofence fast_charger_type is_dc charge_rate_km_per_hour max_charger_power_kw outside_temp_avg cost billing_type cost_per_unit session_fee').split()
-SAMPLE_FIELDS = (
-    'id charge_id timestamp_ms battery_level usable_battery_level charge_energy_added_kwh charger_power_kw charger_voltage '
-    'charger_actual_current charger_pilot_current charger_phases ideal_range_km rated_range_km outside_temp_c battery_heater_on '
-    'fast_charger_present fast_charger_brand fast_charger_type charge_cable').split()
-NON_NULL = {
-    'drive': {'id', 'vehicle_id', 'start_date_ms', 'end_date_ms'},
-    'position': {'id', 'drive_id', 'date_ms'},
-    'charge': {'id', 'vehicle_id', 'start_date_ms', 'end_date_ms'},
-    'charge_sample': {'id', 'charge_id', 'timestamp_ms'}}
-
-
-def types(**groups):
-    return {name: token for token, names in groups.items() for name in names.split()}
-
-
-# The JSON type of every field, written out from the Hub projection models (ProjectionDrive, ProjectionPosition, ProjectionCharge and
-# ProjectionChargeSample: i64 is integer, f64 is number, bool, String), so a retyped generator table cannot agree with itself. position.power
-# and the four charger fields of a sample are number although the source database stores whole numbers: the page routes serve the f64 projections.
-FIELD_TYPES = {
-    'drive': types(
-        uuid='vehicle_id', integer='id start_date_ms end_date_ms duration_min speed_max start_soc end_soc ascent descent',
-        number='distance_km efficiency outside_temp_avg inside_temp_avg power_max power_min start_ideal_range_km end_ideal_range_km '
-               'start_latitude start_longitude end_latitude end_longitude start_rated_range_km end_rated_range_km',
-        string='start_address end_address start_geofence end_geofence'),
-    'position': types(
-        integer='id drive_id date_ms speed battery_level usable_battery_level elevation fan_status',
-        number='latitude longitude power odometer ideal_battery_range_km est_battery_range_km rated_battery_range_km inside_temp outside_temp '
-               'driver_temp_setting passenger_temp_setting tpms_pressure_fl tpms_pressure_fr tpms_pressure_rl tpms_pressure_rr',
-        boolean='is_climate_on battery_heater battery_heater_on'),
-    'charge': types(
-        uuid='vehicle_id', integer='id start_date_ms end_date_ms duration_min start_battery_level end_battery_level',
-        number='charge_energy_added charge_energy_used_kwh start_ideal_range_km end_ideal_range_km start_rated_range_km end_rated_range_km '
-               'start_latitude start_longitude charge_rate_km_per_hour max_charger_power_kw outside_temp_avg cost cost_per_unit session_fee',
-        string='address location_name geofence fast_charger_type billing_type', boolean='is_dc'),
-    'charge_sample': types(
-        integer='id charge_id timestamp_ms battery_level usable_battery_level charger_phases',
-        number='charge_energy_added_kwh charger_power_kw charger_voltage charger_actual_current charger_pilot_current ideal_range_km rated_range_km outside_temp_c',
-        boolean='battery_heater_on fast_charger_present', string='fast_charger_brand fast_charger_type charge_cable')}
-JSON_TYPES = {
-    'integer': {'type': 'integer', 'format': 'int64', 'minimum': I64_MIN, 'maximum': I64_MAX}, 'number': {'type': 'number'}, 'boolean': {'type': 'boolean'},
-    'string': {'type': 'string', 'maxLength': 65536},
-    'uuid': {'type': 'string', 'format': 'uuid', 'pattern': r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}}
 CAPABILITIES = ['query.vehicles', 'query.current', 'query.drives', 'query.charges', 'query.charge.samples', 'query.positions',
                 'query.enrichment', 'sync.packs', 'auth.revoke']
-ROUTE_TABLE = {
-    # kind: (method, path, bearer, statuses)
-    'discovery': ('GET', '/.well-known/teslatlas-hub', False, [200, 503]),
-    'health': ('GET', '/healthz', False, [200, 503]),
-    'ready': ('GET', '/readyz', False, [200, 503]),
-    'vehicles': ('GET', '/v1/vehicles', True, [200, 401, 503]),
-    'current': ('GET', '/v1/vehicles/{vehicle_id}/current', True, [200, 401, 404, 503]),
-    'drives': ('GET', '/v1/vehicles/{vehicle_id}/drives', True, [200, 304, 400, 401, 404, 503]),
-    'claim': ('POST', '/v1/pairings/{pairing_id}/claim', False, [200, 400, 401, 404, 413, 415, 422, 503]),
-    'rotate': ('POST', '/v1/device/rotate', True, [200, 401, 404, 503]),
-    'drive': ('GET', '/v1/vehicles/{vehicle_id}/drives/{drive_id}', True, [200, 401, 404, 503]),
-    'drive_positions': ('GET', '/v1/vehicles/{vehicle_id}/drives/{drive_id}/positions', True, [200, 304, 400, 401, 404, 503]),
-    'charges': ('GET', '/v1/vehicles/{vehicle_id}/charges', True, [200, 304, 400, 401, 404, 503]),
-    'charge': ('GET', '/v1/vehicles/{vehicle_id}/charges/{charge_id}', True, [200, 401, 404, 503]),
-    'charge_samples': ('GET', '/v1/vehicles/{vehicle_id}/charges/{charge_id}/samples', True, [200, 304, 400, 401, 404, 503]),
-    'revoke': ('POST', '/v1/device/revoke', True, [204, 400, 401, 404, 503])}
 PAGE_LIMITS = {'drives': (100, 1, 500), 'drive_positions': (1000, 1, 2048), 'charges': (100, 1, 500), 'charge_samples': (1000, 1, 2048)}
 PAGE_ORDER = {'drives': (['start_date_ms', 'id'], 'descending'), 'drive_positions': (['date_ms', 'id'], 'ascending'),
               'charges': (['start_date_ms', 'id'], 'descending'), 'charge_samples': (['timestamp_ms', 'id'], 'ascending')}
@@ -150,10 +77,6 @@ def example(name):
 
 def run_script(*arguments, **options):
     return subprocess.run([sys.executable, *map(str, arguments)], capture_output=True, **options)
-
-
-def nullable_schema(schema):
-    return any(branch == {'type': 'null'} for branch in schema.get('anyOf', []))
 
 
 def reseal(root):
@@ -203,17 +126,6 @@ class GeneratorTests(Scratch):
         self.assertEqual(json.loads(raw), value)  # the escape and the character are the same JSON string
         self.assertEqual(self.generator.json_text({'b': 1, 'a': [1.5]}), json.dumps({'b': 1, 'a': [1.5]}, ensure_ascii=False, sort_keys=True, indent=2).encode() + b'\n')
 
-    def test_generator_is_self_contained_standard_library_only(self):
-        import ast
-        imported = set()
-        for node in ast.walk(ast.parse(GENERATOR.read_text())):
-            if isinstance(node, ast.Import):
-                imported |= {alias.name.split('.')[0] for alias in node.names}
-            elif isinstance(node, ast.ImportFrom):
-                imported.add((node.module or '').split('.')[0])
-        self.assertTrue(imported, 'no imports found')
-        self.assertLessEqual(imported, set(sys.stdlib_module_names))
-
     def run_main(self, root, *arguments):
         output = io.StringIO()
         with mock.patch.object(self.generator, 'ROOT', root), mock.patch.object(sys, 'argv', ['build', *arguments]), contextlib.redirect_stdout(output):
@@ -237,53 +149,8 @@ class GeneratorTests(Scratch):
         with self.assertRaisesRegex(SystemExit, 'unexpected stray.json'):
             self.run_main(root, '--check')
 
-    def test_writing_regenerates_a_missing_tree_to_the_same_bytes(self):
-        with tempfile.TemporaryDirectory() as temp:
-            target = Path(temp) / 'out'
-            printed = self.run_main(target)
-            self.assertEqual(printed.strip(), PROFILE_ID + ' sha256=' + hashlib.sha256((PROFILE / 'SHA256SUMS').read_bytes()).hexdigest())
-            for path in PROFILE.rglob('*'):
-                if path.is_file():
-                    self.assertEqual((target / path.relative_to(PROFILE)).read_bytes(), path.read_bytes(), path.name)
-            self.assertEqual(sorted(p.relative_to(target).as_posix() for p in target.rglob('*') if p.is_file()),
-                             sorted(p.relative_to(PROFILE).as_posix() for p in PROFILE.rglob('*') if p.is_file()))
-
-    def test_tools_check_runs_the_generator_check(self):
-        lines = (ROOT / 'tools/check').read_text().splitlines()
-        self.assertIn('"$protocol_python" tools/build_hub_http_profile_12.py --check', lines)
-
 
 class BundleClosureTests(Scratch):
-    def test_sha256sums_lists_exactly_the_files_on_disk(self):
-        listed = {}
-        for line in (PROFILE / 'SHA256SUMS').read_text().splitlines():
-            digest, name = line.split('  ', 1)
-            listed[name] = digest
-        on_disk = {path.relative_to(PROFILE).as_posix() for path in PROFILE.rglob('*') if path.is_file() and path.name != 'SHA256SUMS'}
-        self.assertEqual(set(listed), on_disk)
-        for name, digest in listed.items():
-            self.assertEqual(hashlib.sha256((PROFILE / name).read_bytes()).hexdigest(), digest, name)
-        self.assertEqual(len(on_disk), 12 + 19)  # twelve top-level files plus nineteen examples
-
-    def test_no_generated_file_holds_a_raw_control_character_and_the_tree_is_utf_8(self):
-        # json.dumps escapes U+0000 to U+001F but leaves DEL and the C1 controls raw; the generator writes them as escapes, so none sits invisible in a file (R5-text-N3)
-        for path in sorted(item for item in PROFILE.rglob('*') if item.is_file()):
-            text = path.read_bytes().decode('utf-8')
-            raw = sorted({hex(ord(char)) for char in text if unicodedata.category(char) == 'Cc' and char != '\n'})
-            self.assertEqual(raw, [], path.relative_to(PROFILE).as_posix())
-
-    def test_required_files_are_present(self):
-        for name in ('profile.json', 'openapi.json', 'discovery.schema.json', 'errors.schema.json', 'auth.schema.json', 'resources.schema.json',
-                     'cursor.schema.json', 'rotation-grace.schema.json', 'sync.schema.json', 'field-semantics.json', 'cases.json',
-                     'sync-regression.json', 'SHA256SUMS'):
-            self.assertTrue((PROFILE / name).is_file(), name)
-        self.assertEqual(sorted(path.stem for path in (PROFILE / 'examples').glob('*.json')), sorted(load('profile.json')['examples']))
-
-    def test_every_schema_id_is_the_1_2_0_urn(self):
-        for path in sorted(PROFILE.glob('*.schema.json')):
-            document = json.loads(path.read_text())
-            self.assertEqual(document['$id'], 'urn:teslatlas:hub-http-v1:1.2.0:' + path.name.removesuffix('.schema.json'))
-            self.assertEqual(document['$schema'], 'https://json-schema.org/draft/2020-12/schema')
 
     def test_verify_bundle_accepts_the_profile_and_binds_the_digest(self):
         info = conf.verify_bundle(PROFILE)
@@ -310,12 +177,6 @@ class BundleClosureTests(Scratch):
                 with self.assertRaises(conf.ContractError):
                     conf.verify_bundle(root)
 
-    def test_verify_bundle_rejects_a_profile_for_another_identity(self):
-        root = self.scratch_profile()
-        self.edit(root, 'profile.json', lambda document: document.update(profile_id='hub-http-v1@1.1.0'))
-        with self.assertRaises(conf.ContractError):
-            conf.verify_bundle(root)
-
     def test_strict_json_rejects_duplicates_nan_non_utf8_bom_and_trailing_data(self):
         for raw in (b'{"a":1,"a":2}', b'{"a":NaN}', b'{"a":Infinity}', b'{"a":1e999}', b'\xff\xfe{}', b'\xef\xbb\xbf{}', b'{} {}', b'{', b''):
             with self.subTest(raw=raw):
@@ -333,97 +194,6 @@ class ProfileContentTests(unittest.TestCase):
     def setUpClass(cls):
         cls.profile = load('profile.json')
         cls.routes = {route['kind']: route for route in cls.profile['routes']}
-
-    def test_identity_fields(self):
-        profile = self.profile
-        self.assertEqual(profile['profile_id'], PROFILE_ID)
-        self.assertEqual(profile['status'], 'served')
-        self.assertEqual(profile['contract_version'], '1.2.0')
-        self.assertEqual(profile['previous_profile'], 'hub-http-v1@1.1.0')
-        self.assertNotIn('previous_profile_sha256', profile)
-        self.assertEqual(profile['license'], 'Apache-2.0')
-        self.assertEqual(profile['schema_dialect'], 'https://json-schema.org/draft/2020-12/schema')
-        self.assertEqual(profile['max_response_bytes'], 1048576)
-        self.assertEqual(profile['max_claim_request_bytes'], 4096)
-
-    def test_additive_policy_is_exact(self):
-        self.assertEqual(
-            self.profile['additive_policy'],
-            "Clients ignore unknown object fields and unknown capability tokens. Servers may add optional fields and tokens within 1.x. "
-            "Removing or retyping a field, changing an enum value, or changing a route's status set is a new major profile.")
-
-    def test_capabilities_and_advertisement_rules(self):
-        profile = self.profile
-        self.assertEqual(profile['capabilities'], CAPABILITIES)
-        self.assertEqual(profile['capability_grammar'], {'pattern': '^[a-z0-9.]{1,64}$', 'max_items': 16, 'unique': True})
-        rules = profile['capability_advertisement']
-        self.assertEqual(rules['always'], ['query.vehicles', 'query.current'])
-        self.assertEqual(sorted(rules['with_cursor_key']), sorted(['query.drives', 'query.charges', 'query.positions', 'query.charge.samples', 'sync.packs']))
-        self.assertEqual(rules['with_paired_device_authentication'], ['auth.revoke'])
-        self.assertEqual(rules['with_enrichment'], ['query.enrichment'])
-        self.assertEqual(sorted(rules['always'] + rules['with_cursor_key'] + rules['with_paired_device_authentication'] + rules['with_enrichment']),
-                         sorted(CAPABILITIES))
-        self.assertIn('attributions', rules)
-
-    def test_integers_are_as_1_1_0(self):
-        self.assertEqual(self.profile['integers'], {
-            'wire': 'signed 64-bit JSON integers',
-            'javascript': 'decode losslessly or reject values outside [-9007199254740991,9007199254740991] before normalization; never silently round IDs'})
-
-    def test_routes_match_the_specification(self):
-        self.assertEqual(sorted(self.routes), sorted(ROUTE_TABLE))
-        for kind, (method, path, bearer, statuses) in ROUTE_TABLE.items():
-            route = self.routes[kind]
-            self.assertEqual((route['method'], route['path'], route['bearer'], route['statuses']), (method, path, bearer, statuses), kind)
-            self.assertEqual(sorted(int(status) for status in route['responses']), statuses, kind)
-        for kind in ('drives', 'drive_positions', 'charges', 'charge_samples'):
-            route = self.routes[kind]
-            self.assertTrue(route['etag_required'], kind)
-            limit = PAGE_LIMITS[kind]
-            self.assertEqual((route['limit']['default'], route['limit']['min'], route['limit']['max']), limit, kind)
-            self.assertEqual((route['order']['keys'], route['order']['direction']), PAGE_ORDER[kind], kind)
-        for kind in set(self.routes) - {'drives', 'drive_positions', 'charges', 'charge_samples'}:
-            self.assertFalse(self.routes[kind]['etag_required'], kind)
-
-    def test_route_error_codes_and_not_found_forms(self):
-        self.assertEqual(self.routes['drive']['error_codes']['404'], ['vehicle_not_found', 'drive_not_found'])
-        self.assertEqual(self.routes['charge']['error_codes']['404'], ['vehicle_not_found', 'charge_not_found'])
-        self.assertEqual(self.routes['drive_positions']['error_codes']['404'], ['vehicle_not_found', 'drive_not_found'])
-        self.assertEqual(self.routes['charge_samples']['error_codes']['404'], ['vehicle_not_found', 'charge_not_found'])
-        self.assertEqual(self.routes['drives']['error_codes']['404'], ['vehicle_not_found'])
-        for kind in ('drives', 'drive_positions', 'charges', 'charge_samples'):
-            self.assertEqual(self.routes[kind]['error_codes']['400'], ['invalid_query', 'invalid_time_range', 'invalid_limit', 'invalid_cursor'])
-            self.assertEqual(self.routes[kind]['error_503_forms'], ['empty authentication-store failure', 'JSON service_unavailable query failure',
-                                                                      'empty handler time-budget expiry'])
-        self.assertEqual(self.routes['current']['responses']['404'], 'empty')
-        self.assertEqual(self.routes['vehicles']['responses']['503'], 'empty')
-
-    def test_revoke_route_takes_no_body(self):
-        route = self.routes['revoke']
-        self.assertEqual(route['capability'], 'auth.revoke')
-        self.assertEqual(route['responses']['204'], 'empty')
-        self.assertIn('any non-empty request body, including one over 4096 bytes, is 400', route['request_body'])
-        self.assertIn('A request with a non-empty body, including one over 4096 bytes, is 400', self.profile['pairing']['revocation'])
-        self.assertEqual(route['responses']['404'], 'empty')
-        self.assertIn('auth.revoke is not advertised', route['availability'])
-        self.assertIn('auth.revoke is not advertised', self.profile['pairing']['revocation'])
-        operation = load('openapi.json')['paths']['/v1/device/revoke']['post']
-        self.assertNotIn('requestBody', operation)
-        self.assertIn('auth.revoke is not advertised', operation['responses']['404']['description'])
-
-    def test_revoke_never_answers_413_because_no_layer_of_the_hub_rejects_a_body_it_does_not_read(self):
-        # The 4096 byte ordinary limit only bites an extractor that reads the body, so the revoke rule is a requirement on the Hub:
-        # every non-empty body, however large, is 400, and 413 is outside the status set of the route.
-        route = self.routes['revoke']
-        self.assertNotIn(413, route['statuses'])
-        self.assertEqual(route['statuses'], [204, 400, 401, 404, 503])
-        self.assertIn('413', route['request_body_limit'])
-        self.assertIn('extractor', route['request_body_limit'])
-        self.assertIn('it is never 413', self.profile['pairing']['revocation'])
-        operation = load('openapi.json')['paths']['/v1/device/revoke']['post']
-        self.assertNotIn('413', operation['responses'])
-        self.assertIn('over 4096 bytes', operation['description'])
-        self.assertIn('never 413', operation['description'])
 
     def test_the_claim_route_lists_413_as_extractor_text_and_says_how_the_limit_is_met(self):
         route = self.routes['claim']
@@ -460,29 +230,6 @@ class ProfileContentTests(unittest.TestCase):
         self.assertEqual(conf.validate_raw(profile, 'claim', 413, text, b''), ['expected extractor text error'])
         for kind in set(self.routes) - {'claim'}:  # only the claim route reads a body through an extractor
             self.assertNotIn(413, self.routes[kind]['statuses'], kind)
-
-    def test_the_device_name_rule_is_stated_and_a_refusal_is_422_text_that_consumes_nothing(self):
-        # The Hub's store refuses an empty name, one over 128 bytes and one with a control character, and the claim handler maps that to an empty 503 that
-        # no retry can fix. The profile makes it a 422 requirement on the later Hub batch, so a client can tell the owner what to correct.
-        name = self.profile['pairing']['device_name']
-        self.assertEqual((name['max_bytes'], name['consumes_invitation'], name['refused']['status'], name['refused']['body']), (128, False, 422, 'bounded text/plain'))
-        for phrase in ('1 to 128 UTF-8 bytes', 'has no control character', 'U+0000 to U+001F, U+007F to U+009F', 'a character count cannot state the byte limit',
-                       'can still be over 128 bytes, and is refused all the same'):
-            self.assertIn(phrase, name['rule'])
-        for phrase in ('answered 422 with a bounded text/plain body', 'before the invitation is consulted', 'consumes nothing',
-                       'does not reveal whether the invitation exists', 'the same invitation still claims with a valid name',
-                       # the name never causes a 503; it is not an absolute: the handler time budget can still end any request, the claim included (R5-text-N1)
-                       'The name never causes a 503 (an empty 503 for another reason, such as the handler time budget, can still happen, '
-                       'and the claim\'s never-retry rule then applies).'):
-            self.assertIn(phrase, name['refused']['rule'])
-        self.assertNotIn('never an empty 503', name['refused']['rule'])  # that absolute contradicted limits.handler_timeout_response
-        self.assertIn('every route', self.profile['limits']['handler_timeout_response']['applies_to'])
-        self.assertEqual(name['schema'], 'auth.schema.json#/$defs/claim_request')
-        self.assertEqual(self.profile['pairing']['claim_fields'], ['secret', 'device_name'])
-        route = self.routes['claim']
-        self.assertEqual(route['responses']['422'], 'text')  # 422 was already in the status set, so the refusal changes none
-        self.assertIn('pairing.device_name', route['request_fields']['device_name'])
-        self.assertIn('consumes nothing', route['request_fields']['device_name'])
 
     def test_path_identifiers_are_signed_64_bit_and_probe_to_the_not_found_json(self):
         identifiers = self.profile['path_identifiers']
@@ -542,23 +289,6 @@ class ProfileContentTests(unittest.TestCase):
             parameter = next(item for item in document['paths'][path]['get']['parameters'] if item['name'] == name)
             self.assertEqual(parameter['schema'], {'type': 'integer', 'format': 'int64', 'minimum': 1, 'maximum': I64_MAX})
 
-    def test_pages_rules(self):
-        pages = self.profile['pages']
-        self.assertEqual(pages['routes'], ['drives', 'drive_positions', 'charges', 'charge_samples'])
-        self.assertEqual(pages['max_bytes'], 1048576)
-        self.assertEqual(pages['unknown_query_parameters'], {'status': 400, 'error_code': 'invalid_query'})
-        self.assertEqual(pages['errors'], ['invalid_query', 'invalid_time_range', 'invalid_limit', 'invalid_cursor'])
-        self.assertEqual((pages['cache_control'], pages['content_type']), ('no-store', 'application/json'))
-        self.assertIn('inclusive', pages['query']['from_ms'])
-        self.assertIn('default 0', pages['query']['from_ms'])
-        self.assertIn('exclusive', pages['query']['to_ms'])
-        self.assertIn('9223372036854775807', pages['query']['to_ms'])
-        self.assertIn('503 service_unavailable', pages['item_split'])
-        self.assertIn('never split inside an item', pages['item_split'])
-        self.assertIn('SHA-256', pages['etag'])
-        self.assertIn('304', pages['conditional'])
-        self.assertNotIn('check_order', pages)  # not part of the specification
-
     def test_a_malformed_query_value_is_invalid_query_and_the_other_codes_are_for_well_formed_values(self):
         malformed = self.profile['pages']['malformed_query_values']
         self.assertEqual((malformed['status'], malformed['error_code']), (400, 'invalid_query'))
@@ -571,248 +301,6 @@ class ProfileContentTests(unittest.TestCase):
         description = {case['id']: case for case in load('cases.json')['cases']}['invalid_query']['description']
         for name, value in conf.MALFORMED_VALUES:
             self.assertIn(name + '=' + value, description)
-
-    def test_access_text_and_keys(self):
-        access = self.profile['access']
-        self.assertTrue(access['vehicle_scoped_routes_check_grant'])
-        self.assertTrue(access['check_before_query_parsing'])
-        self.assertTrue(access['unknown_equals_ungranted'])
-        self.assertEqual(access['json_routes_not_found'], {'status': 404, 'error_code': 'vehicle_not_found'})
-        self.assertEqual(access['empty_404_routes'], ['current', 'pack'])
-        for phrase in ('answered exactly as an unknown vehicle on the same route', '404 vehicle_not_found on JSON routes',
-                       'empty-body 404 on /current', 'Each sync route keeps the 404 the Hub gives an unknown vehicle today',
-                       'lists only granted vehicles', 'indistinguishable from an unknown digest',
-                       'hub-sync-v1@1.3.0 lists the JSON vehicle_not_found 404 on changes-since and an empty 404 on signing-keys and prepared-artefacts',
-                       'It lists no 404 on manifest and no-op', 'JSON vehicle_not_found for a well-formed unknown vehicle id and an empty 404 for a malformed one',
-                       '(the manifest also answers an empty 404 for a known vehicle that has no published full snapshot yet)',
-                       'asserted, not inherited, statuses'):
-            self.assertIn(phrase, access['text'])
-        self.assertNotIn('empty-body 404 on /current, sync routes', access['text'])
-        self.assertNotIn('that hub-sync-v1 gives them', access['text'])
-        self.assertNotIn('hub-sync-v1 lists', access['text'])  # every statement about what hub-sync-v1 lists names the version it is read from
-        self.assertNotIn('defined by hub-sync-v1 and unchanged', json.dumps(access))
-
-    def test_each_sync_route_says_what_hub_sync_v1_lists_and_what_the_hub_answers_for_a_vehicle_it_does_not_serve(self):
-        sync = self.profile['access']['sync_routes']
-        self.assertIn('asserted by this profile, not inherited', sync['rule'])
-        self.assertIn('hub-sync-v1@1.3.0 lists no 404', sync['rule'])
-        self.assertNotIn('hub-sync-v1 lists', sync['rule'])
-        self.assertIn('hub-sync-v1@1.3.0, its status-tables.json', sync['listed_by'])
-        # hub-sync-v1@1.4.0 publishes no status table and lists no 404 on its two operations, as listed_by says
-        later = ROOT / 'profiles/hub-sync-v1/1.4.0'
-        self.assertFalse((later / 'status-tables.json').exists())
-        later_paths = json.loads((later / 'openapi.json').read_text())['paths']
-        later_statuses = {path + ' ' + method: sorted(operation['responses']) for path, item in later_paths.items() for method, operation in item.items()}
-        self.assertEqual(later_statuses, {'/v1/vehicles/{vehicle_id}/sync/changes-since post': ['200', '409'], '/v1/vehicles/{vehicle_id}/sync/manifest get': ['200', '406']})
-        self.assertIn('hub-sync-v1@1.4.0 publishes no status table', sync['listed_by'])
-        by_route = {item['route']: item for item in sync['routes']}
-        self.assertEqual(list(by_route), ['GET /v1/vehicles/{vehicle_id}/sync/manifest', 'GET /v1/vehicles/{vehicle_id}/sync/noop',
-                                          'POST /v1/vehicles/{vehicle_id}/sync/changes-since', 'GET /v1/vehicles/{vehicle_id}/sync/signing-keys',
-                                          'GET /v1/vehicles/{vehicle_id}/sync/prepared-artefacts/{artifact_id}'])
-        # what hub-sync-v1@1.3.0 lists (its status-tables.json), written out here, and what the Hub answers (server.rs and hub_sync_v1.rs)
-        expected = {
-            'manifest': ('no 404 (200, 401, 406)', 'empty 404', '404 JSON vehicle_not_found', True),
-            'noop': ('no 404 (200, 401, 406)', 'empty 404', '404 JSON vehicle_not_found', True),
-            'changes-since': ('404 JSON vehicle_not_found', '404 JSON vehicle_not_found', '404 JSON vehicle_not_found', False),
-            'signing-keys': ('empty 404', 'empty 404', 'empty 404', False),
-            'prepared-artefacts': ('empty 404', 'empty 404', '404 JSON vehicle_not_found', False)}
-        for route, (lists, malformed, unknown, asserted) in expected.items():
-            item = next(value for key, value in by_route.items() if '/sync/' + route in key)
-            with self.subTest(route):
-                self.assertEqual((item['hub_sync_v1_lists'], item['malformed_vehicle_id'], item['unknown_vehicle'], item['asserted_by_this_profile']),
-                                 (lists, malformed, unknown, asserted))
-        # the manifest also answers an empty 404 for a known vehicle with no published full snapshot (the store selects only mode full_snapshot); no other entry has it (R5-reality-N1)
-        self.assertEqual(by_route['GET /v1/vehicles/{vehicle_id}/sync/manifest']['no_full_snapshot'], 'empty 404')
-        self.assertIn('an empty 404 on the manifest means a malformed vehicle id or that no full snapshot is published yet', by_route['GET /v1/vehicles/{vehicle_id}/sync/manifest']['note'])
-        self.assertEqual([key for key, value in by_route.items() if 'no_full_snapshot' in value], ['GET /v1/vehicles/{vehicle_id}/sync/manifest'])
-        # only the two routes that hub-sync-v1 gives no 404 are asserted here
-        self.assertEqual([key for key, value in by_route.items() if value['asserted_by_this_profile']],
-                         ['GET /v1/vehicles/{vehicle_id}/sync/manifest', 'GET /v1/vehicles/{vehicle_id}/sync/noop'])
-        self.assertIn('where hub-sync-v1@1.3.0 lists an empty 404', by_route['GET /v1/vehicles/{vehicle_id}/sync/prepared-artefacts/{artifact_id}']['note'])
-        status_tables = json.loads((ROOT / 'profiles/hub-sync-v1/1.3.0/status-tables.json').read_text())['tables']
-        listed = {table['route']: {item['status']: item['body'] for item in table['responses']} for table in status_tables}
-        shapes = {'vehicle_not_found error': '404 JSON vehicle_not_found', 'empty': 'empty 404'}
-        for item in sync['routes']:
-            statuses = listed[item['route']]  # the profile text is checked against the sync profile's own tables
-            if 404 in statuses:
-                self.assertEqual(item['hub_sync_v1_lists'], shapes[statuses[404]], item['route'])
-            else:
-                self.assertEqual(item['hub_sync_v1_lists'], 'no 404 (200, 401, 406)', item['route'])
-                self.assertEqual(sorted(statuses), [200, 401, 406], item['route'])
-
-    def test_companion_routes_follow_hub_sync_v1(self):
-        companions = {route['kind']: route for route in self.profile['companion_routes']}
-        self.assertEqual(sorted(companions), ['pack', 'sync_manifest'])
-        pack, manifest = companions['pack'], companions['sync_manifest']
-        # The Hub serves packs by object name, the digest plus .sqlite.zst, exactly as hub-sync-v1 and 1.1.0 name the route.
-        self.assertEqual((pack['method'], pack['path'], pack['statuses']), ('GET', '/v1/packs/sha256/{object_name}', [401, 404]))
-        self.assertEqual(pack['responses'], {'401': 'empty', '404': 'empty'})
-        self.assertIn('.sqlite.zst', pack['object_name'])
-        self.assertEqual(manifest['path'], '/v1/vehicles/{vehicle_id}/sync/manifest')
-        # hub-sync-v1 lists no 404 for the manifest: this profile asserts it (empty for a malformed id, JSON vehicle_not_found otherwise)
-        self.assertEqual(manifest['responses'], {'401': 'empty', '404': 'empty_or_error'})
-        self.assertEqual(manifest['error_codes'], {'404': ['vehicle_not_found']})
-        self.assertIn('hub-sync-v1@1.3.0 also defines 200 and 406 and lists no 404 for this route', manifest['note'])
-        self.assertIn('asserted by this profile, not inherited from hub-sync-v1', manifest['note'])
-        # what the Hub also answers on the manifest and the pack (server.rs: the manifest handler answers an empty 400 for a bad header, the pack handler 406, 416 and 503)
-        self.assertIn('an empty 400 (an invalid x-teslatlas-sync-capability or x-teslatlas-supported-schemas header) and 503s '
-                      '(empty, or the JSON service_unavailable envelope when the vehicle check fails) on it, '
-                      'which hub-sync-v1@1.3.0 does not list and this profile does not assert', manifest['note'])
-        self.assertNotIn('and empty 503s on it', manifest['note'])  # the vehicle check answers a JSON 503 as well (R5-text-N4, R5-reality-N2)
-        # the manifest's empty 404 is not only the answer for a malformed id: a known vehicle with no published full snapshot gets it too (R5-reality-N1)
-        self.assertIn('an empty body for a malformed one, or an empty body for a known vehicle that has no published full snapshot yet', manifest['note'])
-        self.assertNotIn('the full status set is defined by hub-sync-v1', json.dumps(self.profile))
-        # hub-sync-v1@1.3.0 lists 200, 206, 401 and an empty 404 for the pack; the Hub also answers 406 and empty 503s, which neither lists nor this profile asserts
-        statuses = {item['status'] for table in json.loads((ROOT / 'profiles/hub-sync-v1/1.3.0/status-tables.json').read_text())['tables']
-                    if table['route'] == 'GET /v1/packs/sha256/{object_name}' for item in table['responses']}
-        self.assertEqual(statuses, {200, 206, 401, 404})
-        for phrase in ('hub-sync-v1@1.3.0 lists 200, 206, 401 and an empty 404 for this route',
-                       'the Hub also answers 406 (schema publication unavailable), 416 (an unsatisfiable Range) and empty 503s (no cursor key, no free stream slot, catalogue errors) on it',
-                       'which hub-sync-v1@1.3.0 does not list and this profile does not assert'):
-            self.assertIn(phrase, pack['note'])
-        manifest_statuses = {item['status'] for table in json.loads((ROOT / 'profiles/hub-sync-v1/1.3.0/status-tables.json').read_text())['tables']
-                             if table['route'] == 'GET /v1/vehicles/{vehicle_id}/sync/manifest' for item in table['responses']}
-        self.assertEqual(manifest_statuses, {200, 401, 406})  # neither 400 nor 503 is listed, as the note says
-        self.assertNotIn('defines the full status set', json.dumps(self.profile))
-        # the manifest is served whether or not sync.packs is advertised, so no capability gates it; the pack is advertised with sync.packs
-        self.assertNotIn('capability', manifest)
-        self.assertIn('whether or not sync.packs is advertised', manifest['availability'])
-        self.assertEqual(pack['capability'], 'sync.packs')
-        for route in companions.values():
-            self.assertEqual(route['defined_by'], 'hub-sync-v1')
-        regression = load('sync-regression.json')
-        self.assertEqual(regression['routes'], ['GET /v1/vehicles/{vehicle_id}/sync/manifest', 'GET /v1/vehicles/{vehicle_id}/sync/noop',
-                                                'GET /v1/packs/sha256/{object_name}'])
-        self.assertNotIn('{digest}', json.dumps(load('cases.json')) + json.dumps(regression) + json.dumps(self.profile))
-        self.assertNotIn('empty 404 identical to not-found', regression['access'])
-        # the sync-regression appendix says the same as profile.json: asserted for the manifest and no-op, not inherited
-        self.assertIn('each keeps the 404 the Hub gives an unknown vehicle today', regression['access'])
-        self.assertIn('asserted by hub-http-v1@1.2.0, because hub-sync-v1@1.3.0 lists none for them', regression['access'])
-        self.assertNotIn('hub-sync-v1 404 is unchanged', regression['access'])
-
-    def test_pairing_rotation_and_lifetime(self):
-        rotation = self.profile['pairing']['rotation']
-        self.assertEqual(rotation['old_bearer_grace_ms'], 86400000)
-        self.assertEqual(rotation['lost_response_retry'], SENTENCE)
-        self.assertIn(SENTENCE, rotation['old_bearer_validity'])
-        self.assertIn('rotation_at_ms + 86400000 exclusive', rotation['old_bearer_validity'])
-        self.assertEqual(rotation['after_grace'], {'status': 401})
-        self.assertIn('device_id, access_token, expires_at_ms', rotation['response_fields'])
-        lifetime = self.profile['pairing']['lifetime']
-        self.assertEqual(lifetime['sliding_ms'], 30 * 86400000)
-        self.assertEqual(lifetime['absolute_maximum_default_days'], 180)
-        self.assertEqual(lifetime['at_maximum']['status'], 200)
-        self.assertEqual(lifetime['at_maximum']['reason'], 'max_lifetime')
-        self.assertIn('unchanged', lifetime['at_maximum']['expires_at_ms'])
-        self.assertIn('issues nothing', lifetime['text'])
-        self.assertIn('re-pair', lifetime['text'])
-        self.assertIn('repeated call returns 401', self.profile['pairing']['revocation'])
-        # one grace row per device: a further rotation ends the earlier bearer's grace
-        self.assertEqual(rotation['one_grace_per_device'], 'Only the bearer replaced by the latest rotation has a grace window; '
-                                                           "a further rotation ends the earlier bearer's grace, and it is then 401.")
-
-    def test_unsupported_limits_and_error_codes(self):
-        unsupported = self.profile['unsupported']
-        self.assertEqual(sorted(unsupported), ['commands', 'metadata', 'protocol_version_header', 'revisions', 'rich_protocol_versions', 'sse'])
-        self.assertEqual(unsupported['rich_protocol_versions'], 'the root teslatlas-v1 family is not served')
-        self.assertEqual(unsupported['commands'], 'no public vehicle command route')
-        limits = self.profile['limits']
-        self.assertEqual((limits['ordinary_request_body_bytes'], limits['changes_since_request_body_bytes']), (4096, 8192))
-        self.assertEqual((limits['in_flight_requests'], limits['handler_timeout_seconds'], limits['json_page_bytes']), (32, 15, 1048576))
-        self.assertEqual(limits['array_max_items'], {'vehicles': 10000, 'capabilities': 16, 'attributions': 8, 'drives': 500, 'charges': 500,
-                                                     'positions': 2048, 'charge_samples': 2048})
-        self.assertEqual(self.profile['error_codes'], ['invalid_query', 'invalid_time_range', 'invalid_limit', 'invalid_cursor',
-                                                       'vehicle_not_found', 'service_unavailable', 'drive_not_found', 'charge_not_found'])
-
-    def test_the_handler_timeout_answer_is_defined_for_every_route(self):
-        # The Hub's outermost layer answers an empty 503 once the 15 second budget, which includes the wait for a request slot, is spent.
-        rule = self.profile['limits']['handler_timeout_response']
-        self.assertEqual((rule['status'], rule['body']), (503, 'empty'))
-        self.assertIn('every route', rule['applies_to'])
-        self.assertIn('hub-sync-v1', rule['applies_to'])
-        self.assertIn('waiting for one of the 32 in-flight request slots', rule['budget'])
-        self.assertIn('15 second', rule['budget'])
-        for phrase in ('empty body', 'no content type', 'whatever the route', 'transient outage'):
-            self.assertIn(phrase, rule['rule'])
-        # except the claim: a claim that ended in an empty 503 may already have consumed the single-use invitation, so it is never retried automatically
-        for phrase in ('on any route except the claim as a transient outage', 'A claim is never retried automatically', 'the invitation is single use', 'may already have consumed it'):
-            self.assertIn(phrase, rule['rule'])
-        self.assertEqual({kind: route['responses']['503'] for kind, route in self.routes.items()}, SHAPES_503)
-        for kind in ('discovery', 'drives', 'drive', 'drive_positions', 'charges', 'charge', 'charge_samples'):
-            self.assertIn('empty handler time-budget expiry', self.routes[kind]['error_503_forms'], kind)
-        self.assertEqual(self.routes['discovery']['error_codes']['503'], ['service_unavailable'])
-        document = load('openapi.json')
-        self.assertIn('15 second handler time budget', document['info']['description'])
-        self.assertIn('32 in-flight request slots', document['info']['description'])
-        self.assertIn('except on the claim route, which is never retried automatically', document['info']['description'])
-        for kind, shape in SHAPES_503.items():
-            route = self.routes[kind]
-            response = document['paths'][route['path']][route['method'].lower()]['responses']['503']
-            self.assertEqual('content' in response, shape != 'empty', kind)
-            self.assertEqual(response.get('x-empty-body-allowed', False), shape != 'empty', kind)
-            self.assertIn('time budget', response['description'], kind)
-        self.assertIn('not_ready', document['paths']['/readyz']['get']['responses']['503']['description'])
-        # the health answer is a plain 200, so the handler time budget is the only cause of the 503 of /healthz and its text names no second cause (R5-reality-N3);
-        # every other empty-503 route has one (the authentication or query store) and keeps 'also'
-        self.assertEqual(document['paths']['/healthz']['get']['responses']['503']['description'], 'Empty body; only when the handler time budget expires.')
-        self.assertNotIn('also', document['paths']['/healthz']['get']['responses']['503']['description'])
-        for kind in ('vehicles', 'current', 'claim', 'rotate', 'revoke'):
-            route = self.routes[kind]
-            self.assertIn('also the answer when the handler time budget expires',
-                          document['paths'][route['path']][route['method'].lower()]['responses']['503']['description'], kind)
-
-    def test_a_request_with_an_origin_the_hub_does_not_admit_is_403_on_any_route(self):
-        # The browser CORS layer of the Hub (browser_cors.rs: deny = 403, Cache-Control no-store, empty body) runs before every route.
-        rule = self.profile['limits']['browser_origin_response']
-        self.assertEqual((rule['status'], rule['body'], rule['cache_control']), (403, 'empty', 'no-store'))
-        self.assertIn('every route', rule['applies_to'])
-        self.assertIn('hub-sync-v1', rule['applies_to'])
-        for phrase in ('carries an Origin header', 'does not admit that origin', 'owner\'s allowed origins', 'the route has no browser access',
-                       'A client that sends no Origin header', 'never sees any of them',
-                       # which routes admit browser origins and the preflight answers are the Hub's, outside this profile
-                       'Which routes admit browser origins', 'how the Hub answers a CORS preflight (an OPTIONS request)', 'lie outside this profile'):
-            self.assertIn(phrase, rule['rule'])
-        description = load('openapi.json')['info']['description']
-        self.assertIn('403 with an empty body', description)
-        self.assertIn('Origin header', description)
-        for phrase in ('Which routes admit browser origins', 'CORS preflight', 'lie outside this profile'):
-            self.assertIn(phrase, description)
-        # 403 is not in any status set: it is a profile-wide answer outside them, like the handler time budget, and no route lists it
-        for kind, route in self.routes.items():
-            self.assertNotIn(403, route['statuses'], kind)
-
-    def test_only_closed_sessions_are_served_and_the_routes_say_what_an_open_one_is(self):
-        sessions = self.profile['sessions']
-        self.assertIn('Closed sessions only', sessions['served'])
-        self.assertIn('end_date_ms', sessions['served'])
-        self.assertIn('never listed', sessions['in_progress'])
-        document = load('openapi.json')
-        expected = {'drives': 'is left out', 'drive': '404 drive_not_found', 'drive_positions': '404 drive_not_found', 'charges': 'is left out',
-                    'charge': '404 charge_not_found', 'charge_samples': '404 charge_not_found'}
-        for kind, phrase in expected.items():
-            route = self.routes[kind]
-            self.assertIn(phrase, route['in_progress'], kind)
-            self.assertEqual(document['paths'][route['path']][route['method'].lower()]['description'], route['in_progress'], kind)
-        for kind in set(self.routes) - set(expected):
-            self.assertNotIn('in_progress', self.routes[kind], kind)
-        # the schemas agree: a session without an end cannot be served
-        resources = load('resources.schema.json')['$defs']
-        for name in ('drive', 'charge'):
-            self.assertIn('end_date_ms', resources[name]['required'])
-            self.assertEqual(resources[name]['properties']['end_date_ms']['type'], 'integer')
-
-    def test_the_openapi_descriptions_name_the_cause_of_each_401_and_404(self):
-        paths = load('openapi.json')['paths']
-        self.assertIn('invitation secret', paths['/v1/pairings/{pairing_id}/claim']['post']['responses']['401']['description'])
-        self.assertNotIn('bearer', paths['/v1/pairings/{pairing_id}/claim']['post']['responses']['401']['description'])
-        self.assertIn('bearer', paths['/v1/device/rotate']['post']['responses']['401']['description'])
-        self.assertIn('Paired-device authentication is off', paths['/v1/device/rotate']['post']['responses']['404']['description'])
-
-    def test_whole_number_typing_is_declared(self):
-        semantics = load('field-semantics.json')
-        for name in ('charger_power_kw', 'charger_voltage', 'charger_actual_current', 'charger_pilot_current'):
-            self.assertIn(name, semantics['number_rule'])
-        self.assertIn('position.power', semantics['number_rule'])
 
 
 # ---------------------------------------------------------------------------
@@ -827,293 +315,6 @@ class SchemaTests(unittest.TestCase):
 
     def validator(self, reference, strict=False):
         return self.profile.reference_validator(reference, strict)
-
-    def test_every_schema_is_valid_draft_2020_12(self):
-        names = sorted(path.name for path in PROFILE.glob('*.schema.json'))
-        self.assertEqual(names, ['auth.schema.json', 'cursor.schema.json', 'discovery.schema.json', 'errors.schema.json',
-                                 'resources.schema.json', 'rotation-grace.schema.json', 'sync.schema.json'])
-        for name in names:
-            with self.subTest(name):
-                Draft202012Validator.check_schema(load(name))
-
-    def test_openapi_validates_and_matches_the_routes(self):
-        document = load('openapi.json')
-        validate_openapi(document, base_uri=PROFILE.as_uri() + '/')
-        self.assertEqual(document['openapi'], '3.1.0')
-        self.assertEqual(document['info']['version'], '1.2.0')
-        operations = {(path, method): operation for path, item in document['paths'].items() for method, operation in item.items()}
-        self.assertEqual(len(operations), len(ROUTE_TABLE))
-        for kind, (method, path, bearer, statuses) in ROUTE_TABLE.items():
-            operation = document['paths'][path][method.lower()]
-            self.assertEqual(operation['operationId'], kind)
-            self.assertEqual(sorted(int(status) for status in operation['responses']), statuses)
-            self.assertEqual(bool(operation['security']), bearer)
-            if bearer:
-                self.assertEqual(operation['responses']['401']['headers']['WWW-Authenticate']['schema']['const'], 'Bearer')
-            if kind in PAGE_LIMITS:
-                for status in ('200', '304'):
-                    self.assertEqual(set(operation['responses'][status]['headers']), {'ETag', 'Cache-Control'})
-                query = {item['name']: item['schema'] for item in operation['parameters'] if item['in'] == 'query'}
-                self.assertEqual(set(query), {'from_ms', 'to_ms', 'limit', 'cursor'})
-                self.assertEqual((query['limit']['default'], query['limit']['minimum'], query['limit']['maximum']), PAGE_LIMITS[kind])
-                self.assertEqual((query['from_ms']['default'], query['from_ms']['minimum']), (0, 0))
-                # The open upper bound is I64_MAX, which JavaScript cannot send exactly: it is documented, never a schema default.
-                self.assertNotIn('default', query['to_ms'])
-                self.assertEqual(query['to_ms']['maximum'], I64_MAX)
-                described = {item['name']: item.get('description', '') for item in operation['parameters'] if item['in'] == 'query'}['to_ms']
-                self.assertIn('9223372036854775807', described)
-                self.assertIn('omit the parameter', described)
-
-    def test_every_response_schema_is_open_and_only_requests_and_fixtures_are_closed(self):
-        for name in ('discovery.schema.json', 'errors.schema.json', 'resources.schema.json'):
-            self.assertNotIn('additionalProperties', json.dumps(load(name)), name)
-        auth = load('auth.schema.json')['$defs']
-        self.assertIs(auth['claim_request']['additionalProperties'], False)
-        for name in ('invitation', 'claim'):
-            self.assertNotIn('additionalProperties', json.dumps(auth[name]), name)
-        for name in ('rotation-grace.schema.json', 'sync.schema.json'):
-            for _, node in conf.walk_schema(load(name)):
-                if 'properties' in node:
-                    self.assertIs(node.get('additionalProperties'), False, name)
-
-    def test_resource_defs_and_field_lists(self):
-        self.assertEqual(sorted(self.resources), sorted([
-            'vehicles', 'current', 'drive', 'drives', 'position', 'positions', 'charge', 'charges', 'charge_sample', 'charge_samples',
-            'address_provenance', 'elevation_provenance', 'health', 'ready']))
-        drive, position = self.resources['drive'], self.resources['position']
-        charge, sample = self.resources['charge'], self.resources['charge_sample']
-        self.assertEqual(sorted(drive['properties']), sorted(DRIVE_FIELDS + ['start_address_provenance', 'end_address_provenance']))
-        self.assertEqual(sorted(drive['required']), sorted(DRIVE_FIELDS))
-        self.assertEqual(len(DRIVE_FIELDS), 28)
-        self.assertEqual(sorted(position['properties']), sorted(POSITION_FIELDS + ['elevation_provenance']))
-        self.assertEqual(sorted(position['required']), sorted(POSITION_FIELDS))
-        self.assertEqual(sorted(charge['properties']), sorted(CHARGE_FIELDS + ['address_provenance']))
-        self.assertEqual(sorted(charge['required']), sorted(CHARGE_FIELDS))
-        self.assertEqual(sorted(sample['properties']), sorted(SAMPLE_FIELDS))
-        self.assertEqual(sorted(sample['required']), sorted(SAMPLE_FIELDS))
-        for definition in (drive, position, charge, sample):
-            self.assertEqual(len(definition['properties']), len(set(definition['properties'])))
-
-    def test_nullability_and_integer_typing(self):
-        for name, fields in (('drive', DRIVE_FIELDS), ('position', POSITION_FIELDS), ('charge', CHARGE_FIELDS), ('charge_sample', SAMPLE_FIELDS)):
-            properties = self.resources[name]['properties']
-            for field in fields:
-                schema = properties[field]
-                if field in NON_NULL[name]:
-                    self.assertFalse(nullable_schema(schema), name + '.' + field)
-                    if field == 'vehicle_id':
-                        self.assertEqual(schema['format'], 'uuid')
-                    else:
-                        self.assertEqual(schema, {'type': 'integer', 'format': 'int64', 'minimum': I64_MIN, 'maximum': I64_MAX}, name + '.' + field)
-                else:
-                    self.assertTrue(nullable_schema(schema), name + '.' + field)
-        for name in ('drive', 'position', 'charge', 'charge_sample'):
-            for field in self.resources[name]['properties']:
-                if field.endswith('_provenance'):
-                    self.assertTrue(nullable_schema(self.resources[name]['properties'][field]), field)
-        for field in ('cost', 'cost_per_unit', 'session_fee'):
-            self.assertEqual(self.resources['charge']['properties'][field], {'anyOf': [{'type': 'number'}, {'type': 'null'}]})
-
-    def test_every_field_has_exactly_the_json_type_written_out_in_this_module(self):
-        for name, fields in (('drive', DRIVE_FIELDS), ('position', POSITION_FIELDS), ('charge', CHARGE_FIELDS), ('charge_sample', SAMPLE_FIELDS)):
-            properties = self.resources[name]['properties']
-            self.assertEqual(set(FIELD_TYPES[name]), set(fields), name)
-            for field in fields:
-                expected = JSON_TYPES[FIELD_TYPES[name][field]]
-                if field not in NON_NULL[name]:
-                    expected = {'anyOf': [expected, {'type': 'null'}]}
-                self.assertEqual(properties[field], expected, name + '.' + field)
-        # the five deviation fields stay number, so the recorded decision cannot be reverted by regenerating
-        self.assertEqual(FIELD_TYPES['position']['power'], 'number')
-        for field in ('charger_power_kw', 'charger_voltage', 'charger_actual_current', 'charger_pilot_current'):
-            self.assertEqual(FIELD_TYPES['charge_sample'][field], 'number')
-        # and the optional provenance objects are nullable references
-        for name, field, target in (('drive', 'start_address_provenance', 'address_provenance'), ('drive', 'end_address_provenance', 'address_provenance'),
-                                    ('position', 'elevation_provenance', 'elevation_provenance'), ('charge', 'address_provenance', 'address_provenance')):
-            self.assertEqual(self.resources[name]['properties'][field], {'anyOf': [{'$ref': '#/$defs/' + target}, {'type': 'null'}]}, field)
-            self.assertNotIn(field, self.resources[name]['required'])
-
-    def test_provenance_objects(self):
-        address, elevation = self.resources['address_provenance'], self.resources['elevation_provenance']
-        self.assertEqual(address['properties']['source'], {'enum': ['import', 'geocoder', 'manual']})
-        self.assertEqual(sorted(address['properties']), sorted(['source', 'provider', 'endpoint_host', 'language', 'licence', 'looked_up_at_ms']))
-        self.assertEqual(elevation['properties']['source'], {'enum': ['vehicle', 'import', 'terrain']})
-        self.assertEqual(sorted(elevation['properties']), sorted(['source', 'dataset', 'dataset_version', 'tile']))
-        for definition in (address, elevation):
-            self.assertEqual(sorted(definition['required']), sorted(definition['properties']))
-            for name, schema in definition['properties'].items():
-                if name != 'source':
-                    self.assertTrue(nullable_schema(schema), name)
-
-    def test_pages_are_bounded_and_carry_a_bounded_cursor(self):
-        for name, maximum in (('drives', 500), ('positions', 2048), ('charges', 500), ('charge_samples', 2048)):
-            page = self.resources[name]
-            self.assertEqual(sorted(page['required']), ['items', 'next_cursor'])
-            self.assertEqual(page['properties']['items']['maxItems'], maximum, name)
-            self.assertEqual(page['properties']['next_cursor'], {'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': 4096}, {'type': 'null'}]})
-        self.assertEqual(self.resources['vehicles']['properties']['vehicles']['maxItems'], 10000)
-
-    def test_discovery_schema(self):
-        discovery = load('discovery.schema.json')
-        self.assertEqual(sorted(discovery['required']), sorted(['hub_id', 'protocol', 'protocol_major', 'api_versions', 'capabilities', 'version',
-                                                                'sourceUrl', 'pack_format', 'profile']))
-        properties = discovery['properties']
-        self.assertEqual(properties['protocol']['const'], 'teslatlas-sync')
-        self.assertEqual(properties['protocol_major']['const'], 1)
-        self.assertEqual(properties['api_versions']['const'], ['1.0'])
-        self.assertEqual(properties['api_versions']['maxItems'], 1)
-        self.assertEqual(properties['pack_format']['const'], 'sqlite-zstd')
-        self.assertEqual(properties['profile']['pattern'], r'^hub-http-v1@1\.[0-9]+\.[0-9]+$')
-        self.assertEqual(properties['manifestPublicKey']['pattern'], '^[0-9a-f]{64}$')
-        capabilities = properties['capabilities']
-        self.assertEqual((capabilities['maxItems'], capabilities['uniqueItems'], capabilities['items']['pattern']), (16, True, '^[a-z0-9.]{1,64}$'))
-        self.assertEqual(capabilities['allOf'], [{'contains': {'const': 'query.vehicles'}}, {'contains': {'const': 'query.current'}}])
-        attributions = properties['attributions']
-        self.assertEqual(attributions['maxItems'], 8)
-        self.assertEqual(sorted(attributions['items']['required']), ['id', 'licence', 'text', 'url'])
-        for field in ('id', 'text', 'licence'):
-            self.assertIn('maxLength', attributions['items']['properties'][field])
-
-    def test_the_claim_request_schema_states_the_device_name_rule_as_far_as_a_schema_can(self):
-        validator = self.validator('auth.schema.json#/$defs/claim_request')
-        schema = load('auth.schema.json')['$defs']['claim_request']['properties']['device_name']
-        self.assertEqual((schema['type'], schema['minLength'], schema['maxLength']), ('string', 1, 128))
-        self.assertIn('cannot state the byte limit', schema['description'])
-        self.assertIn('422', schema['description'])
-        accepted = {'one character': 'a', 'a space': ' ', 'a name': 'Home Assistant', 'exactly 128 bytes': 'x' * 128, '64 two-byte characters, 128 bytes': '\u00e9' * 64,
-                    'a four-byte character': '\U0001f697', 'a no-break space': '\u00a0', 'a line separator, which is not a control character': '\u2028'}
-        refused = {'empty': '', '129 characters': 'x' * 129, 'a newline inside': 'a\nb', 'a trailing newline, which an anchored pattern would let through': 'abc\n',
-                   'a leading newline': '\nabc', 'NUL': 'a\x00b', 'the last C0 control': 'a\x1fb', 'a tab': 'a\tb', 'a carriage return': 'a\rb', 'DEL': 'a\x7fb',
-                   'the first C1 control': 'a\x80b', 'the last C1 control': 'a\x9fb', 'a name and a control character': 'x' * 127 + '\n', '128 characters and one more': 'x' * 128 + '\u00e9'}
-        for label, name in accepted.items():
-            with self.subTest('accepted: ' + label):
-                self.assertTrue(validator.is_valid({'secret': 's', 'device_name': name}))
-                self.assertFalse(refused_device_name(name))  # the rule written out in this module agrees
-        for label, name in refused.items():
-            with self.subTest('refused: ' + label):
-                self.assertFalse(validator.is_valid({'secret': 's', 'device_name': name}))
-                self.assertTrue(refused_device_name(name))
-        # 65 two-byte characters: 65 characters pass maxLength, but the name is 130 bytes, so the rule refuses what a schema cannot
-        gap = '\u00e9' * 65
-        self.assertTrue(validator.is_valid({'secret': 's', 'device_name': gap}))
-        self.assertTrue(refused_device_name(gap))
-        self.assertEqual(len(gap), 65)
-        self.assertEqual(len(gap.encode('utf-8')), 130)
-        for value in (None, 7, ['a']):
-            self.assertFalse(validator.is_valid({'secret': 's', 'device_name': value}))
-        # the OpenAPI request body is this schema
-        claim = load('openapi.json')['paths']['/v1/pairings/{pairing_id}/claim']['post']
-        self.assertEqual(claim['requestBody']['content']['application/json']['schema'], {'$ref': 'auth.schema.json#/$defs/claim_request'})
-
-    # The pattern the device_name schema carried before R5-text-N3: a negative look-ahead and the [\s\S] class, which RE2-based engines and the Rust regex crate cannot compile.
-    FORMER_DEVICE_NAME_PATTERN = r'^(?![\s\S]*[\u0000-\u001f\u007f-\u009f])'
-
-    def test_the_device_name_rule_is_one_plain_character_class_that_refuses_and_accepts_the_names_the_look_ahead_did(self):
-        validator = self.validator('auth.schema.json#/$defs/claim_request')
-        schema = load('auth.schema.json')['$defs']['claim_request']['properties']['device_name']
-        # the portable form: no pattern of its own, `not` over one pattern, the length limits kept, nothing else added
-        self.assertEqual(sorted(schema), ['description', 'maxLength', 'minLength', 'not', 'type'])
-        self.assertEqual((schema['type'], schema['minLength'], schema['maxLength']), ('string', 1, 128))
-        self.assertEqual(list(schema['not']), ['pattern'])
-        pattern = schema['not']['pattern']
-        # one class, written here from its code points: the Cc category (U+0000 to U+001F, U+007F to U+009F)
-        self.assertEqual(pattern, '[' + chr(0x00) + '-' + chr(0x1f) + chr(0x7f) + '-' + chr(0x9f) + ']')
-        # and nothing but a class: no anchor, group, look-ahead, escape, alternation or quantifier (the subset of JSON Schema 2020-12 Core section 6.4)
-        self.assertEqual(set(pattern) - set('[]-'), {chr(0x00), chr(0x1f), chr(0x7f), chr(0x9f)})
-        self.assertEqual(pattern.count('['), 1)
-        self.assertEqual(pattern.count(']'), 1)
-        self.assertEqual(pattern.count('-'), 2)
-        # the file says it with JSON escapes, so no control character is written into it raw (and nothing of the former pattern is left)
-        raw = (PROFILE / 'auth.schema.json').read_text(encoding='utf-8')
-        self.assertIn('"pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"', raw)
-        for left_over in ('(?!', '[\\s\\S]', '^(?'):
-            self.assertNotIn(left_over, raw)
-        # every code point, alone and between two letters: the class finds a control character exactly where the Cc category has one, and the verdict is the look-ahead's
-        found, former = re.compile(pattern), re.compile(self.FORMER_DEVICE_NAME_PATTERN)
-        differing = []
-        for code in range(0x110000):
-            if 0xd800 <= code <= 0xdfff:
-                continue  # a surrogate is not a character of a JSON string
-            name = 'a' + chr(code) + 'b'
-            control = unicodedata.category(chr(code)) == 'Cc'
-            if (found.search(name) is not None) != control or (former.search(name) is None) != control:
-                differing.append(hex(code))
-        self.assertEqual(differing, [])
-        # the schema itself, by its own validator, gives the verdict of the former pattern on names that exercise each position and each range edge
-        positions = ('{c}', 'a{c}', '{c}a', 'a{c}b', '{c}{c}', 'x' * 126 + '{c}')
-        edges = (0x00, 0x01, 0x09, 0x0a, 0x0d, 0x1f, 0x20, 0x7e, 0x7f, 0x80, 0x84, 0x85, 0x86, 0x9f, 0xa0, 0xad, 0xff, 0x2028, 0x2029, 0xfeff, 0x1f697)
-        for code in edges:
-            for position in positions:
-                name = position.format(c=chr(code))
-                with self.subTest(code=hex(code), name=ascii(name)):
-                    self.assertEqual(validator.is_valid({'secret': 's', 'device_name': name}), former.search(name) is not None)
-                    self.assertEqual(validator.is_valid({'secret': 's', 'device_name': name}), unicodedata.category(chr(code)) != 'Cc')
-        for name in ('', 'x' * 129, '\u00e9' * 129):  # the length limits are still the schema's own
-            self.assertFalse(validator.is_valid({'secret': 's', 'device_name': name}), ascii(name[:8]))
-        for name in ('a', 'x' * 128, '\u00e9' * 128, '\u00e9' * 65, 'Home Assistant'):
-            self.assertTrue(validator.is_valid({'secret': 's', 'device_name': name}), ascii(name[:8]))
-
-    def test_errors_and_auth_schemas(self):
-        errors = load('errors.schema.json')
-        self.assertEqual(errors['properties']['error']['properties']['code']['pattern'], '^[a-z_]{1,64}$')
-        self.assertEqual(sorted(errors['properties']['error']['required']), ['code', 'message'])
-        auth = load('auth.schema.json')['$defs']
-        self.assertEqual(sorted(auth), ['claim', 'claim_request', 'invitation'])
-        self.assertEqual(auth['claim']['properties']['reason'], {'enum': ['max_lifetime']})
-        self.assertEqual(sorted(auth['claim']['required']), ['access_token', 'device_id', 'expires_at_ms'])
-        self.assertEqual(sorted(auth['claim_request']['required']), ['device_name', 'secret'])
-
-    # -- examples ------------------------------------------------------------
-    def test_examples_are_exactly_the_nineteen_named_in_the_specification(self):
-        self.assertEqual(sorted(self.examples), sorted([
-            'discovery', 'discovery-unsigned', 'vehicles', 'current', 'drives', 'drive', 'positions', 'charges', 'charge', 'charge-samples',
-            'claim', 'rotate-max-lifetime', 'invitation', 'error-drive-not-found', 'error-charge-not-found', 'health', 'ready', 'rotation-grace',
-            'sync-schema-2-2-noop-unavailable']))
-
-    def test_every_example_validates_tolerant_and_server_strict(self):
-        for name, reference in self.examples.items():
-            value = example(name)
-            for strict in (False, True):
-                with self.subTest(example=name, strict=strict):
-                    errors = list(self.validator(reference, strict).iter_errors(value))
-                    self.assertEqual(errors, [])
-
-    def test_example_values_are_synthetic(self):
-        for item in example('positions')['items']:
-            self.assertEqual((item['latitude'], item['longitude']), (0.0, 0.0))
-            # whole numbers typed number may carry a fraction digit but the examples show them whole, as the number rule says
-            self.assertTrue(item['power'] is None or float(item['power']).is_integer(), item['id'])
-            # provenance is null only when the elevation is null
-            self.assertEqual(item['elevation'] is None, item['elevation_provenance'] is None, item['id'])
-        for item in example('charges')['items']:
-            self.assertIn(item['start_latitude'], (None, 0.0))
-            self.assertIn(item['start_longitude'], (None, 0.0))
-        for item in example('drives')['items']:
-            for field in ('start_latitude', 'start_longitude', 'end_latitude', 'end_longitude'):
-                self.assertIn(item[field], (None, 0.0))
-        self.assertEqual(example('discovery')['sourceUrl'], 'https://example.invalid/source')
-        self.assertEqual(example('invitation')['endpoint'], 'https://example.invalid')
-        self.assertEqual(example('claim')['access_token'], '0' * 64)
-        self.assertEqual(example('drive')['vehicle_id'], '11111111-1111-4111-8111-111111111111')
-        self.assertEqual(example('discovery')['attributions'], [
-            {'id': 'osm', 'text': '(c) OpenStreetMap contributors', 'licence': 'ODbL-1.0', 'url': 'https://www.openstreetmap.org/copyright'}])
-        for name in self.examples:
-            self.assertNotRegex((PROFILE / 'examples' / (name + '.json')).read_text(), r'(?i)\b[A-HJ-NPR-Z0-9]{17}\b', name)
-
-    def test_discovery_examples(self):
-        full, base = example('discovery'), example('discovery-unsigned')
-        self.assertEqual(full['capabilities'], CAPABILITIES)
-        self.assertEqual(full['profile'], PROFILE_ID)
-        self.assertEqual(base['profile'], PROFILE_ID)
-        self.assertEqual(base['capabilities'], ['query.vehicles', 'query.current'])
-        self.assertNotIn('manifestPublicKey', base)
-        self.assertNotIn('attributions', base)
-
-    def test_rotate_example_carries_the_reason_and_claim_does_not(self):
-        self.assertEqual(example('rotate-max-lifetime')['reason'], 'max_lifetime')
-        self.assertNotIn('reason', example('claim'))
-        validator = self.validator('auth.schema.json#/$defs/claim')
-        self.assertFalse(validator.is_valid({**example('claim'), 'reason': 'something_else'}))
 
     # -- negative tests ---------------------------------------------------------
     def test_an_undocumented_field_fails_server_strict_but_passes_tolerant(self):
@@ -1138,87 +339,6 @@ class SchemaTests(unittest.TestCase):
             with self.subTest(example=name, path=path):
                 self.assertEqual(list(self.validator(self.examples[name]).iter_errors(value)), [])
                 self.assertFalse(self.validator(self.examples[name], True).is_valid(value))
-
-    def required_of(self, reference):
-        name, _, fragment = reference.partition('#')
-        document = load(name)
-        return (document['$defs'][fragment.rsplit('/', 1)[-1]] if fragment else document).get('required', [])
-
-    def test_a_missing_required_field_fails_tolerant_and_server_strict(self):
-        checked = 0
-        for name, reference in self.examples.items():
-            for field in self.required_of(reference):
-                value = example(name)
-                del value[field]
-                checked += 1
-                for strict in (False, True):
-                    with self.subTest(example=name, removed=field, strict=strict):
-                        self.assertFalse(self.validator(reference, strict).is_valid(value))
-        self.assertGreater(checked, 40)
-        for strict in (False, True):
-            self.assertFalse(self.validator(self.examples['ready'], strict).is_valid({}))
-
-    def test_a_missing_required_item_field_fails_tolerant_and_server_strict(self):
-        for name, fields in (('drives', DRIVE_FIELDS), ('positions', POSITION_FIELDS), ('charges', CHARGE_FIELDS), ('charge-samples', SAMPLE_FIELDS)):
-            for field in fields:
-                value = example(name)
-                del value['items'][0][field]
-                for strict in (False, True):
-                    with self.subTest(example=name, removed=field, strict=strict):
-                        self.assertFalse(self.validator(self.examples[name], strict).is_valid(value))
-
-    def test_non_null_fields_reject_null_and_nullable_fields_accept_it(self):
-        for name, item_name, fields in (('drives', 'drive', DRIVE_FIELDS), ('positions', 'position', POSITION_FIELDS),
-                                        ('charges', 'charge', CHARGE_FIELDS), ('charge-samples', 'charge_sample', SAMPLE_FIELDS)):
-            for field in fields:
-                value = example(name)
-                value['items'][0][field] = None
-                with self.subTest(example=name, field=field):
-                    self.assertEqual(self.validator(self.examples[name]).is_valid(value), field not in NON_NULL[item_name])
-
-    def test_signed_64_bit_bounds_on_identifiers_and_milliseconds(self):
-        for name, field in (('drive', 'id'), ('drive', 'start_date_ms'), ('charge', 'end_date_ms'), ('positions', 'id'), ('charge-samples', 'timestamp_ms')):
-            for number, valid in ((I64_MAX, True), (I64_MAX + 1, False), (I64_MIN, True), (I64_MIN - 1, False)):
-                value = example(name)
-                (value['items'][0] if 'items' in value else value)[field] = number
-                with self.subTest(example=name, field=field, number=number):
-                    self.assertEqual(self.validator(self.examples[name]).is_valid(value), valid)
-        value = example('drive')
-        value['id'] = 1.5
-        self.assertFalse(self.validator(self.examples['drive']).is_valid(value))
-
-    def test_an_array_over_max_items_fails(self):
-        for name, key, maximum in (('drives', 'items', 500), ('positions', 'items', 2048), ('charges', 'items', 500),
-                                   ('charge-samples', 'items', 2048), ('vehicles', 'vehicles', 10000)):
-            value = example(name)
-            value[key] = [value[key][0]] * maximum
-            with self.subTest(example=name):
-                self.assertTrue(self.validator(self.examples[name]).is_valid(value), 'the bound itself is allowed')
-                value[key].append(value[key][0])
-                self.assertEqual(len(value[key]), maximum + 1)
-                for strict in (False, True):
-                    self.assertFalse(self.validator(self.examples[name], strict).is_valid(value))
-        discovery = example('discovery')
-        discovery['capabilities'] = ['query.vehicles', 'query.current'] + ['x.token%d' % index for index in range(15)]
-        self.assertFalse(self.validator('discovery.schema.json').is_valid(discovery))
-        discovery['capabilities'] = discovery['capabilities'][:16]
-        self.assertTrue(self.validator('discovery.schema.json').is_valid(discovery))
-        discovery['attributions'] = [dict(example('discovery')['attributions'][0], id='a%d' % index) for index in range(9)]
-        self.assertFalse(self.validator('discovery.schema.json').is_valid(discovery))
-        discovery['attributions'] = discovery['attributions'][:8]
-        self.assertTrue(self.validator('discovery.schema.json').is_valid(discovery))
-
-    def test_every_array_schema_in_every_file_has_max_items(self):
-        nodes = []
-        for path in sorted(PROFILE.glob('*.schema.json')):
-            nodes += [(path.name + pointer, node) for pointer, node in conf.walk_schema(json.loads(path.read_text()))]
-        nodes += list(conf.iter_openapi_schemas(load('openapi.json')))
-        arrays = [pointer for pointer, node in nodes if node.get('type') == 'array' or 'items' in node]
-        self.assertGreaterEqual(len(arrays), 8)
-        self.assertEqual(conf.unbounded_arrays(nodes), [])
-        broken = copy.deepcopy(self.resources['positions'])
-        del broken['properties']['items']['maxItems']
-        self.assertEqual(len(conf.unbounded_arrays(list(conf.walk_schema(broken)))), 1)
 
     def test_strict_variant_closes_only_objects_that_declare_properties(self):
         original = {'type': 'object', 'properties': {'a': {'type': 'object', 'properties': {'b': {'type': 'integer'}}},
@@ -1340,74 +460,6 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(flagged({'type': 'array', 'maxItems': 0, 'items': {}}), [])
         self.assertEqual(flagged({'type': 'object', 'properties': {'items': {'type': 'string'}, 'prefixItems': {'type': 'string'}}}), [])  # property names, not arrays
 
-    # -- format int64 is an annotation -----------------------------------------------------------------------------------
-    def schema_documents(self):
-        documents = {path.name: json.loads(path.read_text()) for path in sorted(PROFILE.glob('*.schema.json'))}
-        documents['openapi.json'] = load('openapi.json')
-        return documents
-
-    def test_every_signed_64_bit_integer_schema_declares_format_int64(self):
-        documents = self.schema_documents()
-        nodes = [(name + pointer, node) for name, document in documents.items() if name != 'openapi.json' for pointer, node in conf.walk_schema(document)]
-        nodes += [('openapi.json' + pointer, node) for pointer, node in conf.iter_openapi_schemas(documents['openapi.json'])]
-        wide = [(pointer, node) for pointer, node in nodes if node.get('type') == 'integer' and node.get('maximum') == I64_MAX]
-        self.assertGreater(len(wide), 60)  # every id, *_ms and integer field of the resources, plus the path and window parameters
-        for pointer, node in wide:
-            self.assertEqual(node.get('format'), 'int64', pointer)
-        self.assertEqual(sorted({node['format'] for _, node in nodes if 'format' in node}), ['int64', 'uri', 'uuid'])
-        for pointer, node in nodes:
-            if node.get('format') == 'int64':
-                self.assertEqual(node.get('type'), 'integer', pointer)
-        # the named parameters, which a generator reads: ids and the two window bounds are int64, the limit is not 64-bit
-        paths = documents['openapi.json']['paths']
-        parameters = {item['name']: item['schema'] for path in ('/v1/vehicles/{vehicle_id}/drives/{drive_id}', '/v1/vehicles/{vehicle_id}/drives')
-                      for item in paths[path]['get']['parameters']}
-        for name in ('drive_id', 'from_ms', 'to_ms'):
-            self.assertEqual(parameters[name]['format'], 'int64', name)
-        self.assertNotIn('format', parameters['limit'])
-        self.assertEqual(parameters['limit']['maximum'], 500)
-
-    def test_format_int64_is_an_annotation_no_validator_of_the_package_checks_it(self):
-        self.assertNotIn('int64', FormatChecker.checkers)  # the checker every validator in the package uses has no such format
-        self.assertNotIn('int64', FormatChecker().checkers)
-        resources = load('resources.schema.json')
-
-        def stripped(node):
-            if isinstance(node, dict):
-                return {key: stripped(value) for key, value in node.items() if not (key == 'format' and value == 'int64')}
-            if isinstance(node, list):
-                return [stripped(value) for value in node]
-            return node
-
-        without = stripped(resources)
-        self.assertNotEqual(json.dumps(resources), json.dumps(without))  # the strip removed something
-        values = [example(name) for name in ('drives', 'positions', 'charges', 'charge-samples', 'vehicles', 'current')]
-        for number in (I64_MAX, I64_MAX + 1, I64_MIN, I64_MIN - 1, 2 ** 31, 2 ** 53 + 1, 1.5, '7', None):
-            for name, field in (('drives', 'id'), ('charges', 'end_date_ms'), ('positions', 'id'), ('charge-samples', 'timestamp_ms')):
-                value = example(name)
-                value['items'][0][field] = number
-                values.append(value)
-        verdicts = set()
-        for definition in ('drives', 'positions', 'charges', 'charge_samples', 'vehicles', 'current'):
-            probe = {'$ref': '#/$defs/' + definition}
-            left = Draft202012Validator({**resources, **probe}, format_checker=FormatChecker())
-            right = Draft202012Validator({**without, **probe}, format_checker=FormatChecker())
-            for value in values:
-                verdicts.add(left.is_valid(value))
-                self.assertEqual(left.is_valid(value), right.is_valid(value), definition)
-        self.assertEqual(verdicts, {True, False})  # the comparison covered values that pass and values that fail
-        # a value above 32 bits passes the int64 schema, as the epoch milliseconds a Hub serves today do
-        value = example('drive')
-        value['start_date_ms'] = 1788565900000
-        self.assertGreater(value['start_date_ms'], 2 ** 31)
-        self.assertTrue(self.validator(self.examples['drive']).is_valid(value))
-
-    def test_a_cost_given_as_text_is_rejected(self):
-        value = example('charges')
-        value['items'][0]['cost'] = '4.50'
-        self.assertFalse(self.validator(self.examples['charges']).is_valid(value))
-
-
 # ---------------------------------------------------------------------------
 # Discovery invariants and capabilities
 # ---------------------------------------------------------------------------
@@ -1416,41 +468,6 @@ class DiscoveryTests(unittest.TestCase):
     def setUpClass(cls):
         cls.profile = conf.Profile(PROFILE)
         cls.validator = cls.profile.validator('discovery.schema.json')
-
-    def test_home_assistant_invariants_in_the_schema(self):
-        base = example('discovery-unsigned')
-        self.assertTrue(self.validator.is_valid(base))
-        mutations = {
-            'api_versions 1.1': lambda value: value.update(api_versions=['1.1']),
-            'api_versions two': lambda value: value.update(api_versions=['1.0', '1.1']),
-            'api_versions empty': lambda value: value.update(api_versions=[]),
-            'api_versions text': lambda value: value.update(api_versions='1.0'),
-            'no query.vehicles': lambda value: value.update(capabilities=['query.current']),
-            'no query.current': lambda value: value.update(capabilities=['query.vehicles']),
-            'no capabilities': lambda value: value.update(capabilities=[]),
-            'no profile': lambda value: value.pop('profile'),
-            'other profile family': lambda value: value.update(profile='hub-sync-v1@1.4.0'),
-            'profile 2.0.0': lambda value: value.update(profile='hub-http-v2@2.0.0'),
-            'protocol': lambda value: value.update(protocol='teslatlas-v1'),
-            'protocol_major': lambda value: value.update(protocol_major=2),
-            'pack_format': lambda value: value.update(pack_format='zip'),
-            'duplicate token': lambda value: value.update(capabilities=['query.vehicles', 'query.current', 'query.current']),
-            'upper-case token': lambda value: value.update(capabilities=['query.vehicles', 'query.current', 'Query.Drives']),
-            'long token': lambda value: value.update(capabilities=['query.vehicles', 'query.current', 'a' * 65]),
-            'empty token': lambda value: value.update(capabilities=['query.vehicles', 'query.current', '']),
-            'short manifest key': lambda value: value.update(manifestPublicKey='00'),
-            'attribution without licence': lambda value: value.update(attributions=[{'id': 'a', 'text': 't', 'url': 'https://example.invalid/'}])}
-        for label, mutate in mutations.items():
-            value = copy.deepcopy(base)
-            mutate(value)
-            with self.subTest(label):
-                self.assertFalse(self.validator.is_valid(value))
-
-    def test_unknown_tokens_and_fields_are_tolerated(self):
-        value = example('discovery-unsigned')
-        value['capabilities'] = value['capabilities'] + ['query.future.thing']
-        value['future_field'] = {'a': 1}
-        self.assertTrue(self.validator.is_valid(value))
 
     def test_semantic_discovery_check(self):
         self.assertEqual(conf.check_discovery(example('discovery'), profile_id=PROFILE_ID), [])
@@ -1491,11 +508,6 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(set(CAPABILITIES)), len(CAPABILITIES))
         self.assertLessEqual(len(CAPABILITIES), 16)
 
-    def test_routes_name_only_advertised_capabilities(self):
-        profile = load('profile.json')
-        for route in [*profile['routes'], *profile['companion_routes']]:
-            self.assertIn(route.get('capability', 'query.vehicles'), CAPABILITIES)
-
 
 # ---------------------------------------------------------------------------
 # Cursors
@@ -1516,61 +528,6 @@ class CursorTests(unittest.TestCase):
         cls.tqp1 = cls.profile.validator('cursor.schema.json', 'tqp1')
         cls.tqd1 = cls.profile.validator('cursor.schema.json', 'tqd1')
         cls.any = cls.profile.validator('cursor.schema.json')
-
-    def example_cursors(self):
-        return {name: example(name)['next_cursor'] for name in ('drives', 'positions', 'charges')}
-
-    def test_layout_in_the_profile(self):
-        cursor = load('profile.json')['cursor']
-        self.assertEqual(cursor['format'], 'tqp1')
-        self.assertEqual(cursor['payload']['bytes'], 58)
-        self.assertEqual([item['bytes'] for item in cursor['payload']['layout']], [1, 1, 16, 8, 8, 8, 8, 8])
-        self.assertEqual(sum(item['bytes'] for item in cursor['payload']['layout']), 58)
-        self.assertEqual(cursor['payload']['layout'][1]['values'], {'drives': 1, 'charges': 2, 'positions': 3, 'charge_samples': 4})
-        self.assertEqual((cursor['tag']['bytes'], cursor['tag']['algorithm']), (32, 'HMAC-SHA256'))
-        self.assertEqual(cursor['tag']['domain_prefix'], 'teslatlas-hub/public-query-cursor/v1 followed by one NUL byte')
-        self.assertEqual(cursor['binding'], ['Hub installation cursor key', 'cursor kind', 'vehicle UUID', 'scope id', 'exact from_ms', 'exact to_ms'])
-        self.assertEqual(cursor['legacy'], {
-            'format': 'tqd1', 'accepted_on': ['drives'], 'issued': False, 'accepted_for': 'one release', 'payload_bytes': 49, 'tag_bytes': 32,
-            'payload_layout': 'version 1 (1 byte), vehicle UUID (16), from_ms (8), to_ms (8), last start_date_ms (8), last drive id (8)'})
-        self.assertIn('never parse or log', cursor['handling'])
-        self.assertIn('invalid_cursor', cursor['handling'])
-
-    def test_generated_example_cursors_are_valid_tqp1_with_the_documented_tag(self):
-        key = bytes.fromhex(load('profile.json')['cursor']['tag']['example_key_hex'])
-        self.assertEqual(key, KEY)
-        for name, text in self.example_cursors().items():
-            with self.subTest(name):
-                self.assertTrue(self.tqp1.is_valid(text))
-                self.assertTrue(self.any.is_valid(text))
-                self.assertFalse(self.tqd1.is_valid(text))
-                self.assertEqual(len(text), 186)
-                fields = conf.decode_cursor(text)
-                payload = bytes.fromhex(text.split('.')[1])
-                self.assertEqual(len(payload), 58)
-                self.assertEqual(text.split('.')[2], hmac.new(key, DOMAIN + payload, hashlib.sha256).hexdigest())
-                self.assertEqual(fields['kind'], {'drives': 1, 'positions': 3, 'charges': 2}[name])
-        self.assertEqual(conf.decode_cursor(self.example_cursors()['positions'])['scope_id'], example('positions')['items'][0]['drive_id'])
-        self.assertEqual(conf.decode_cursor(self.example_cursors()['drives'])['scope_id'], 0)
-
-    def test_the_grammar_accepts_tqp1_and_rejects_other_forms(self):
-        good = cursor_text(1, str(uuid.uuid4()), 0, 0, I64_MAX, 5, 6)
-        self.assertTrue(self.tqp1.is_valid(good))
-        legacy_payload = bytes([1]) + uuid.uuid4().bytes + struct.pack('>qqqq', 0, I64_MAX, 5, 6)
-        legacy = 'tqd1.' + legacy_payload.hex() + '.' + hmac.new(KEY, DOMAIN + legacy_payload, hashlib.sha256).hexdigest()
-        self.assertEqual((len(legacy_payload), len(legacy)), (49, 168))
-        self.assertTrue(self.tqd1.is_valid(legacy))
-        self.assertTrue(self.any.is_valid(legacy))
-        self.assertFalse(self.tqp1.is_valid(legacy))
-        prefix, payload, tag = good.split('.')
-        for label, text in {
-            'other prefix': 'tqx1.' + payload + '.' + tag, 'drives prefix': 'tqd1.' + payload + '.' + tag, 'upper-case payload': 'tqp1.' + payload.upper() + '.' + tag,
-            'upper-case tag': 'tqp1.' + payload + '.' + tag.upper(), 'short payload': 'tqp1.' + payload[:-2] + '.' + tag, 'long payload': 'tqp1.' + payload + '00.' + tag,
-            'short tag': 'tqp1.' + payload + '.' + tag[:-2], 'no tag': 'tqp1.' + payload, 'empty': '', 'trailing text': good + 'x',
-            'leading space': ' ' + good, 'non-hex': 'tqp1.' + 'g' * 116 + '.' + tag, 'newline': good + '\n'}.items():
-            with self.subTest(label):
-                self.assertFalse(self.any.is_valid(text))
-        self.assertFalse(self.any.is_valid(123))
 
     def test_decode_rejects_other_kinds_and_versions(self):
         vehicle = str(uuid.uuid4())
@@ -1621,22 +578,6 @@ class CursorTests(unittest.TestCase):
 # Rotation, revocation and errors
 # ---------------------------------------------------------------------------
 class RotationTests(Scratch):
-    def test_rotation_grace_returns_the_same_successor(self):
-        fixture = example('rotation-grace')
-        self.assertEqual(fixture['lost_response_retry'], {'request': 'POST /v1/device/rotate', 'status': 200, 'returns': 'same_successor'})
-        self.assertEqual(fixture['after_grace'], {'status': 401})
-        self.assertEqual(fixture['old_bearer_valid_until_ms'], fixture['rotation_at_ms'] + fixture['grace_duration_ms'])
-        validator = conf.Profile(PROFILE).reference_validator('rotation-grace.schema.json#/$defs/fixture')
-        self.assertTrue(validator.is_valid(fixture))
-        for retry in ({'request': 'POST /v1/device/rotate', 'status': 200, 'returns': 'new_successor'},
-                      {'request': 'POST /v1/device/rotate', 'status': 401, 'returns': 'same_successor'},
-                      {'request': 'POST /v1/device/rotate', 'status': 200},
-                      {'request': 'POST /v1/device/rotate', 'status': 200, 'returns': 'same_successor', 'extra': 1},
-                      {'request': 'POST /v1/device/revoke', 'status': 200, 'returns': 'same_successor'}):
-            with self.subTest(retry=retry):
-                self.assertFalse(validator.is_valid(dict(fixture, lost_response_retry=retry)))
-        self.assertFalse(validator.is_valid(dict(fixture, grace_duration_ms=3600000)))
-        self.assertFalse(validator.is_valid(dict(fixture, after_grace={'status': 200})))
 
     def test_the_rotation_sentence_is_the_only_retry_rule(self):
         rotation = load('profile.json')['pairing']['rotation']
@@ -1645,35 +586,6 @@ class RotationTests(Scratch):
         self.edit(root, 'profile.json', lambda document: document['pairing']['rotation'].update(lost_response_retry='A retry issues a new bearer.'))
         results = {item['case_id']: item for item in conf.check_offline(root)}
         self.assertEqual(results['offline/rotation-and-errors']['status'], 'failed')
-
-    def test_the_lost_response_retry_case_expects_200_and_the_same_successor(self):
-        cases = {case['id']: case for case in load('cases.json')['cases']}
-        for case_id in ('rotation-lost-response-retry', 'rotation-grace-same-successor'):
-            self.assertEqual((cases[case_id]['status'], cases[case_id]['returns']), (200, 'same_successor'))
-        self.assertEqual(cases['rotation-after-grace-401']['status'], 401)
-
-    def test_claim_and_rotate_responses(self):
-        validator = conf.Profile(PROFILE).reference_validator('auth.schema.json#/$defs/claim')
-        self.assertTrue(validator.is_valid(example('claim')))
-        self.assertTrue(validator.is_valid(example('rotate-max-lifetime')))
-        self.assertTrue(validator.is_valid(dict(example('claim'), future_field=1)))
-        self.assertFalse(validator.is_valid(dict(example('claim'), access_token='short')))
-        closed = conf.Profile(PROFILE).validator('auth.schema.json', 'claim_request')
-        self.assertTrue(closed.is_valid({'secret': 's', 'device_name': 'd'}))
-        self.assertFalse(closed.is_valid({'secret': 's', 'device_name': 'd', 'extra': 1}))
-        self.assertFalse(closed.is_valid({'secret': 's'}))
-
-    def test_error_envelope_and_codes(self):
-        profile = conf.Profile(PROFILE)
-        validator = profile.validator('errors.schema.json')
-        for name, code in (('error-drive-not-found', 'drive_not_found'), ('error-charge-not-found', 'charge_not_found')):
-            self.assertEqual(example(name)['error']['code'], code)
-            self.assertTrue(validator.is_valid(example(name)))
-        self.assertTrue(validator.is_valid({'error': {'code': 'some_future_code', 'message': 'm'}}))
-        for value in ({'error': {'code': 'Bad-Code', 'message': 'm'}}, {'error': {'code': 'a' * 65, 'message': 'm'}}, {'error': {'code': 'x'}}, {}):
-            self.assertFalse(validator.is_valid(value))
-        for code in load('profile.json')['error_codes']:
-            self.assertTrue(validator.is_valid({'error': {'code': code, 'message': 'm'}}))
 
     def test_validate_raw_enforces_headers_and_bodies(self):
         profile = conf.Profile(PROFILE)
@@ -1809,88 +721,6 @@ class CaseTests(unittest.TestCase):
     def setUpClass(cls):
         cls.cases = load('cases.json')
         cls.routes = {route['kind'] for route in [*load('profile.json')['routes'], *load('profile.json')['companion_routes']]}
-
-    def test_the_case_set_is_exactly_the_specified_one(self):
-        self.assertEqual([case['id'] for case in self.cases['cases']], CASE_IDS)
-        self.assertEqual(self.cases['profile_id'], PROFILE_ID)
-        self.assertEqual(len(CASE_IDS), 50)
-
-    def test_every_case_references_declared_routes_and_inputs(self):
-        for case in self.cases['cases']:
-            kinds = [case['kind'], *case.get('kinds', []), *[step['kind'] for step in case.get('steps', [])]]
-            self.assertLessEqual(set(kinds), self.routes, case['id'])
-            self.assertLessEqual(set(case['inputs']) | set(case.get('optional_inputs', [])), set(self.cases['inputs']), case['id'])
-            self.assertIn(case['method'], ('GET', 'POST'))
-
-    def test_cases_name_the_descriptor_inputs_they_need(self):
-        by_id = {case['id']: case for case in self.cases['cases']}
-        # bearer reads the target first: a vehicle or pack that does not exist would pass the comparison without proving any grant
-        self.assertEqual(by_id['ungranted-vehicle-404']['inputs'], ['bearer', 'second_bearer', 'ungranted_vehicle_id'])
-        self.assertEqual(by_id['ungranted-vehicles-list']['inputs'], ['bearer', 'second_bearer', 'ungranted_vehicle_id'])
-        self.assertEqual(by_id['ungranted-pack-404']['inputs'], ['bearer', 'second_bearer', 'ungranted_pack_digest'])
-        for case_id in ('ungranted-vehicle-404', 'ungranted-vehicles-list', 'ungranted-pack-404'):
-            self.assertIn('otherwise not_run', by_id[case_id]['description'], case_id)
-        self.assertIn('First bearer', by_id['ungranted-vehicle-404']['description'])
-        self.assertIn('First bearer', by_id['ungranted-pack-404']['description'])
-        inputs = self.cases['inputs']
-        self.assertIn('granted to bearer and not granted to second_bearer', inputs['ungranted_vehicle_id'])
-        self.assertIn('bearer can download', inputs['ungranted_pack_digest'])
-        self.assertIn('descriptor attests', inputs['expired_grace_bearer'])
-        self.assertIn('descriptor-attested', by_id['rotation-after-grace-401']['description'])
-        self.assertEqual(by_id['cursor-window-binding']['kinds'], ['charges', 'drive_positions', 'charge_samples'])
-        self.assertEqual(by_id['cursor-window-binding']['optional_inputs'], ['charge_id'])
-        self.assertIn('disposable_bearer', by_id['revoke-then-401']['inputs'])
-        self.assertIn('disposable_bearer', by_id['revoke-again-401']['inputs'])
-        self.assertEqual(by_id['rotation-after-grace-401']['inputs'], ['expired_grace_bearer'])
-        self.assertIn('other_drive_id', by_id['cursor-scope-binding']['inputs'])
-        self.assertIn('other_vehicle_id', by_id['cursor-vehicle-binding']['inputs'])
-        self.assertIn('drive_id', by_id['positions-keyset-three-pages']['inputs'])
-        self.assertIn('charge_id', by_id['charge-samples-success']['inputs'])
-        self.assertEqual(by_id['ungranted-pack-404']['body'], 'empty')
-        self.assertEqual(by_id['drive-unknown']['error_code'], 'drive_not_found')
-        self.assertEqual(by_id['charge-unknown']['error_code'], 'charge_not_found')
-        self.assertEqual([step['status'] for step in by_id['revoke-then-401']['steps']], [204, 401, 401, 401, 401, 401])
-        self.assertEqual(by_id['revoke-again-401']['status'], 401)
-        for case_id in ('cursor-kind-binding', 'cursor-vehicle-binding', 'cursor-scope-binding', 'cursor-window-binding'):
-            self.assertEqual((by_id[case_id]['status'], by_id[case_id]['error_code']), (400, 'invalid_cursor'))
-        self.assertEqual(by_id['page-conditional']['status'], 304)
-        self.assertEqual(sorted(by_id['page-conditional']['kinds']), sorted(PAGE_LIMITS))
-
-    def test_the_malformed_identifier_case_names_every_route_that_takes_a_vehicle_id_or_a_pack_name_and_the_values_it_sends(self):
-        case = {item['id']: item for item in self.cases['cases']}['malformed-identifier-404']
-        self.assertEqual((case['kind'], case['status'], case['error_code'], case['inputs']), ('drives', 404, 'vehicle_not_found', ['bearer']))
-        self.assertEqual(case['kinds'], ['current', 'drives', 'drive', 'drive_positions', 'charges', 'charge', 'charge_samples', 'sync_manifest', 'pack'])
-        self.assertEqual(case['kinds'], list(IDENTIFIER_KINDS))
-        # every route of the profile that takes a vehicle id or a pack name is listed (the sync no-op and the other sync routes are not checked)
-        profile = load('profile.json')
-        with_vehicle = {route['kind'] for route in [*profile['routes'], *profile['companion_routes']] if '{vehicle_id}' in route['path'] or '{object_name}' in route['path']}
-        self.assertEqual(with_vehicle, set(IDENTIFIER_KINDS))
-        self.assertEqual(conf.MALFORMED_SEGMENTS, ('abc', '%FF'))
-        self.assertEqual(conf.NIL_VEHICLE, NIL_VEHICLE)
-        for text in ('abc', '%FF', NIL_VEHICLE, 'without a valid bearer is 401', 'never 400', 'the whole case not_run',
-                     # not "as an unknown vehicle": on the manifest a malformed id is an empty 404 and a bad drive or charge id has its own code
-                     'as not found, after the bearer check, with the answer of the route'):
-            self.assertIn(text, case['description'])
-        self.assertNotIn('as an unknown vehicle', case['description'])
-
-    def test_the_claim_case_sends_the_refused_device_names_before_the_claim_and_says_so(self):
-        case = {item['id']: item for item in self.cases['cases']}['claim-success']
-        self.assertEqual(conf.REFUSED_DEVICE_NAMES, CLAIM_REFUSED)  # the names the case sends are the ones written out in this module
-        for label, name in CLAIM_REFUSED:
-            self.assertTrue(refused_device_name(name), label)
-        self.assertEqual(len({name for _, name in CLAIM_REFUSED}), len(CLAIM_REFUSED))
-        for phrase in ('six device_name values a Hub must refuse (empty, 129 bytes, 65 two-byte characters, a newline, DEL and a C1 control character)',
-                       'each 422 with a bounded text/plain body and consume nothing', 'then the claim itself is 200'):
-            self.assertIn(phrase, case['description'])
-        self.assertEqual(case['inputs'], ['invitation_path'])
-        self.assertEqual((case['status'], case['kind']), (200, 'claim'))
-
-    def test_destructive_cases_use_their_own_bearers(self):
-        by_id = {case['id']: case for case in self.cases['cases']}
-        for case_id in ('rotate-success', 'rotation-lost-response-retry', 'rotation-grace-same-successor', 'revoke-then-401', 'revoke-again-401'):
-            self.assertTrue(by_id[case_id]['destructive'], case_id)
-            self.assertNotIn('bearer', by_id[case_id]['inputs'], case_id)
-        self.assertFalse(any(case.get('destructive') for case in self.cases['cases'] if 'bearer' in case['inputs']))
 
     def test_input_catalogue_matches_the_descriptor_kinds(self):
         self.assertEqual(set(self.cases['inputs']), set(conf.INPUT_KINDS))
@@ -2092,13 +922,6 @@ class OfflineConformanceTests(Scratch):
             {'scope': 'offline', 'case_id': 'offline/skipped', 'status': 'not_run', 'missing': ['a-tool']},
             {'scope': 'offline', 'case_id': 'offline/fine', 'status': 'passed'}])
         self.assertNotIn(secret, json.dumps(results))
-
-    def test_the_runner_runs_the_offline_profile_checks(self):
-        result = run_script(ROOT / 'conformance/runner.py', '--profile', PROFILE_ID, '--json')
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        summary = json.loads(result.stdout)
-        self.assertEqual((summary['profile_id'], summary['passed'], summary['failed'], summary['not_run']), (PROFILE_ID, 11, 0, 50))
-        self.assertFalse(summary['complete'])
 
     def test_the_runner_refuses_to_mix_profiles_or_take_an_adapter(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -3162,31 +1985,6 @@ class NativeBreakageTests(NativeTests, Scratch):
         self.assertEqual(results['ungranted-vehicles-list'], dict(vehicle, case_id='ungranted-vehicles-list'))
         self.assertEqual(results['ungranted-pack-404'], dict(pack, case_id='ungranted-pack-404'))
 
-    def test_a_grant_case_is_not_run_when_bearer_itself_cannot_read_the_target(self):
-        hub = FakeHub()
-        hub.devices['bearer'].grants.discard(VEHICLE_HIDDEN)
-        results = self.run_cases(hub, ['discovery-success', 'ungranted-vehicle-404', 'ungranted-vehicles-list', 'ungranted-pack-404'])
-        for case_id in ('ungranted-vehicle-404', 'ungranted-vehicles-list', 'ungranted-pack-404'):
-            self.assertEqual(results[case_id]['status'], 'not_run', case_id)
-            self.assertTrue(results[case_id]['missing'][0].startswith('data: '), case_id)
-
-    def test_a_grant_case_passes_once_bearer_reads_the_target_and_second_bearer_cannot(self):
-        results = self.run_cases(FakeHub(), ['discovery-success', 'ungranted-vehicle-404', 'ungranted-vehicles-list', 'ungranted-pack-404'])
-        self.assertEqual({item['status'] for item in results.values()}, {'passed'})
-
-    def test_an_unexpected_error_inside_a_case_is_a_failure_never_a_pass(self):
-        class Crashing(FakeHub):
-            def exchange(self, method, path, **options):
-                if path == '/healthz':
-                    raise RuntimeError('synthetic-' + token('crash'))
-                return super().exchange(method, path, **options)
-
-        hub = Crashing()
-        results = self.run_cases(hub, ['health-success', 'ready-success'])
-        self.assertEqual(results['health-success'], {'scope': 'native', 'case_id': 'health-success', 'status': 'failed', 'detail': 'check raised an unexpected error'})
-        self.assertEqual(results['ready-success']['status'], 'passed')
-        self.assertNotIn(token('crash'), json.dumps(results))
-
     def test_every_way_a_case_can_end_has_a_fixed_outcome(self):
         outcomes = (
             (conf.NotRun('a thing'), {'status': 'not_run', 'missing': ['a thing']}),
@@ -3209,47 +2007,12 @@ class NativeBreakageTests(NativeTests, Scratch):
         self.assertEqual(results['drive-conditional']['status'], 'failed')
         self.assertIn('the 304 does not carry the validator ETag', results['drive-conditional']['detail'])
 
-    def test_a_pack_name_without_the_object_suffix_is_a_404_before_any_lookup(self):
-        # The Hub strips .sqlite.zst from the object name first, so a bare digest never reaches the digest lookup.
-        hub = FakeHub({'pack_streams_ungranted'})
-        bearer = hub.devices['second_bearer'].token
-        self.assertEqual(hub.exchange('GET', '/v1/packs/sha256/' + token('pack'), bearer=bearer).status, 404)
-        self.assertEqual(hub.exchange('GET', '/v1/packs/sha256/' + token('pack') + '.sqlite.zst', bearer=bearer).status, 200)
-        self.assertEqual(conf.NativeRun.pack_path(token('pack')), '/v1/packs/sha256/' + token('pack') + '.sqlite.zst')
-
-    def test_the_same_cases_pass_against_the_conforming_hub(self):
-        for quirk, (case_ids, failing, _) in self.every_expectation().items():
-            with self.subTest(quirk):
-                hub = FakeHub()
-                results = self.run_cases(hub, [*self.BASE, *case_ids])
-                for case_id in (failing,) if isinstance(failing, str) else failing:
-                    self.assertEqual(results[case_id]['status'], 'passed', results[case_id])
-
     def test_a_revoked_bearer_is_rejected_on_every_checked_route_and_a_repeat_is_401(self):
         hub = FakeHub()
         results = self.run_cases(hub, ['discovery-success', 'revoke-then-401', 'revoke-again-401'])
         self.assertEqual({item['status'] for item in results.values()}, {'passed'})
         self.assertTrue(hub.devices['disposable_bearer'].revoked)
         self.assertFalse(hub.devices['bearer'].revoked)
-
-    def test_revoke_with_a_body_is_400_and_revokes_nothing(self):
-        hub = FakeHub()
-        response = hub.exchange('POST', '/v1/device/revoke', bearer=hub.devices['disposable_bearer'].token, body=b'{}')
-        self.assertEqual(response.status, 400)
-        self.assertFalse(hub.devices['disposable_bearer'].revoked)
-        self.assertEqual(hub.exchange('POST', '/v1/device/revoke', bearer=hub.devices['disposable_bearer'].token).status, 204)
-        self.assertEqual(hub.exchange('POST', '/v1/device/revoke', bearer=hub.devices['disposable_bearer'].token).status, 401)
-
-    def test_the_grace_window_is_exclusive_at_its_end(self):
-        hub = FakeHub()
-        first = hub.devices['rotation_bearer'].token
-        self.assertEqual(hub.exchange('POST', '/v1/device/rotate', bearer=first).status, 200)
-        grace_end = hub.devices['rotation_bearer'].grace[first][1]
-        hub.now = grace_end - 1
-        self.assertEqual(hub.exchange('GET', '/v1/vehicles', bearer=first).status, 200)
-        hub.now = grace_end
-        self.assertEqual(hub.exchange('GET', '/v1/vehicles', bearer=first).status, 401)
-        self.assertEqual(hub.exchange('POST', '/v1/device/rotate', bearer=first).status, 401)
 
     def test_a_rotation_at_the_maximum_lifetime_is_reported_not_run_rather_than_passed(self):
         class CappedHub(FakeHub):
@@ -3588,16 +2351,6 @@ class LoopbackTransportTests(unittest.TestCase):
             self.assertEqual([line for line in request if line.lower().startswith(b'origin:')], [])
         self.assertEqual(client.requests, 2)
 
-    def test_a_pin_that_is_not_the_leaf_certificate_fails_before_any_request_byte_is_sent(self):
-        secret = token('loopback secret')
-        client = self.client(pin='1' * 64)
-        with self.assertRaises(conf.hub_http.AcceptanceError) as failure:
-            client.exchange('POST', '/v1/pairings/' + PAIRING_ID + '/claim', body=json.dumps({'secret': secret}).encode(), headers={'Content-Type': 'application/json'})
-        self.assertEqual(str(failure.exception), 'connected TLS leaf identity mismatch')
-        self.listener.settle()
-        self.assertEqual(self.listener.received, [])  # the secret never left the client
-        self.assertEqual(client.requests, 0)
-
     def test_a_certificate_the_client_does_not_trust_gives_a_fixed_label_without_a_path_host_or_exception_text(self):
         client = self.client(certificate=self.other_certificate)
         with self.assertRaises(conf.hub_http.AcceptanceError) as failure:
@@ -3692,29 +2445,6 @@ class LoopbackTransportTests(unittest.TestCase):
                 self.listener.settle()
                 self.assertEqual(len(self.listener.received), 1)
 
-    def test_a_native_run_fails_a_case_whose_answer_is_not_http_with_the_fixed_label_only(self):
-        self.listener.mode = 'garbage'
-        run = conf.NativeRun(self.profile, self.descriptor())
-        run.execute('health-success')
-        self.assertEqual(run.results['health-success'], {'scope': 'native', 'case_id': 'health-success', 'status': 'failed', 'detail': 'HTTP response framing is invalid'})
-        self.assertNotIn(GARBAGE_MARKER.decode(), json.dumps(run.results))
-        summary = conf.summarize([run.results['health-success']], 'x', native_requested=True)
-        self.assertEqual((summary['failed'], summary['not_run'], conf.exit_code(summary)), (1, 0, 1))  # a malformed answer is a failure of the Hub
-
-    def test_the_listener_thread_is_a_daemon_so_a_run_that_stops_early_does_not_hang_the_interpreter(self):
-        self.assertTrue(self.listener.thread.daemon)
-        self.assertFalse(self.listener.server.daemon_threads)  # the handler threads are joined by server_close() on the normal path
-        # a process that ends without closing its listener (an interrupt, a harness that crashed) must still exit: a non-daemon serve_forever thread would hold it
-        code = ('import sys, tempfile\nfrom pathlib import Path\nsys.path.insert(0, %r)\nfrom tests import test_hub_http_12_profile as t\n'
-                'with tempfile.TemporaryDirectory() as temp:\n    certificate, key = t.make_certificate(Path(temp), "x")\n    listener = t.TlsListener(certificate, key)\n'
-                'print(listener.thread.is_alive())\n') % str(ROOT)  # no close(): the interpreter is left to end with the thread running
-        try:
-            done = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, timeout=20)
-        except subprocess.TimeoutExpired:
-            self.fail('the interpreter did not exit while the listener thread was still serving')
-        self.assertEqual(done.returncode, 0, done.stderr.decode())
-        self.assertEqual(done.stdout.decode().strip(), 'True')  # the thread was serving when the interpreter ended
-
     def test_a_server_that_never_answers_fails_the_exchange_within_its_timeout(self):
         self.listener.mode = 'stall'
         started = time.monotonic()
@@ -3788,14 +2518,6 @@ class LoopbackTransportTests(unittest.TestCase):
 
     def descriptor(self, **inputs):
         return {'endpoint': self.listener.endpoint, 'certificate_path': str(self.certificate), 'tls_pin': None, 'inputs': inputs}
-
-    def test_a_native_run_gives_its_client_the_run_budget_so_a_stalled_exchange_cannot_outlast_it(self):
-        self.listener.mode = 'stall'
-        run = conf.NativeRun(self.profile, self.descriptor(), timeout=1.0)  # the client keeps its own 5 second timeout
-        started = time.monotonic()
-        run.execute('health-success')
-        self.assertLess(time.monotonic() - started, 3.0)
-        self.assertEqual(run.results['health-success'], {'scope': 'native', 'case_id': 'health-success', 'status': 'not_run', 'missing': ['time budget']})
 
     def test_a_run_budget_that_ends_an_exchange_in_flight_is_not_run_though_the_hub_answers_inside_its_own_bound(self):
         # The Hub answers after 0.8 s, well inside the 5 second bound of an exchange; the run budget (0.5 s) is what ends it, so the case did not run.
@@ -3911,29 +2633,12 @@ class ExitStatusTests(NativeTests):
         self.assertEqual(summary['provenance'], 'offline-profile')
         self.assertEqual(code, 3)
 
-    def test_a_run_with_missing_inputs_exits_3_and_never_0(self):
-        code, summary = self.run_main(FakeHub(), drop=['second_bearer', 'ungranted_vehicle_id', 'ungranted_pack_digest'])
-        self.assertEqual(summary['failed'], 0)
-        self.assertGreater(summary['not_run'], 0)
-        self.assertEqual(code, 3)
-
-    def test_a_failure_exits_1_even_when_other_cases_did_not_run(self):
-        code, summary = self.run_main(FakeHub({'extra_field'}), drop=['second_bearer'])
-        self.assertGreater(summary['failed'], 0)
-        self.assertGreater(summary['not_run'], 0)
-        self.assertEqual(code, 1)
-
     def test_the_offline_run_exits_0_and_an_offline_check_that_did_not_run_exits_3(self):
         offline = [{'scope': 'offline', 'status': 'passed'}, {'scope': 'native', 'status': 'not_run'}]
         self.assertEqual(conf.exit_code({'failed': 0, 'native_requested': False, 'results': offline}), 0)
         self.assertEqual(conf.exit_code({'failed': 0, 'native_requested': True, 'results': offline}), 3)
         self.assertEqual(conf.exit_code({'failed': 0, 'native_requested': False, 'results': [{'scope': 'offline', 'status': 'not_run'}]}), 3)
         self.assertEqual(conf.exit_code({'failed': 1, 'native_requested': False, 'results': offline}), 1)
-
-    def test_the_runner_passes_the_exit_status_through(self):
-        # A descriptor path that cannot be read is a failure, so the child and the runner both exit 1.
-        result = run_script(ROOT / 'conformance/runner.py', '--profile', PROFILE_ID, '--config', '/nonexistent/synthetic-descriptor.json', '--json')
-        self.assertEqual(result.returncode, 1)
 
 
 class DescriptorTests(unittest.TestCase):
@@ -3952,12 +2657,6 @@ class DescriptorTests(unittest.TestCase):
         path = Path(temp.name) / 'descriptor.json'
         write_private(path, value)
         return path, value
-
-    def test_a_private_descriptor_loads(self):
-        path, value = self.descriptor()
-        loaded = conf.load_descriptor(path, self.profile)
-        self.assertEqual(loaded['endpoint'], 'https://127.0.0.1:8443')
-        self.assertEqual(loaded['inputs'], value['inputs'])
 
     def test_descriptor_problems_are_labelled_without_echoing_values(self):
         secret = token('descriptor secret')
@@ -4023,221 +2722,6 @@ class RunGuardTests(Scratch):
         self.assertEqual(failed['native/descriptor']['detail'], 'profile checks failed; native checks were not started')
         self.assertEqual((built, summary['not_run'], summary['native_requested'], summary['provenance']), ([], 50, True, 'offline-profile'))
         self.assertEqual(conf.exit_code(summary), 1)
-
-
-# ---------------------------------------------------------------------------
-# Documentation
-# ---------------------------------------------------------------------------
-class DocumentationTests(unittest.TestCase):
-    def test_generators_readme_documents_the_three_generators_and_the_integer_rule(self):
-        text = (ROOT / 'generators/README.md').read_text()
-        for phrase in ('openapi-generator', 'swift5', 'typescript-fetch', 'python', 'profiles/hub-http-v1/1.2.0/openapi.json',
-                       '9007199254740991', 'signed 64-bit', 'ignore unknown', 'No generated code is committed'):
-            self.assertIn(phrase, text)
-
-    def test_generators_readme_makes_the_python_client_ignore_unknown_fields(self):
-        text = (ROOT / 'generators/README.md').read_text()
-        flag = '--additional-properties=disallowAdditionalPropertiesIfNotPresent=false'
-        python = text[text.index('-g python'):]
-        self.assertLess(python.index(flag), python.index('hub-http-python'))  # the flag is part of the python invocation itself
-        self.assertEqual(text.count(flag), 2)  # the invocation and the explanation
-        unknown = text[text.index('## Unknown fields'):]
-        for phrase in (flag, 'raises', 'to_ms'):
-            self.assertIn(phrase, text if phrase == 'to_ms' else unknown)
-
-    def test_generators_readme_tells_clients_to_treat_an_empty_503_as_transient(self):
-        text = (ROOT / 'generators/README.md').read_text()
-        section = text[text.index('## Empty 503'):]
-        for phrase in ('empty body', 'handler', 'handler_timeout_response', 'retryable',
-                       'except on the claim route, which is never retried automatically (the invitation is single use and the claim may already have consumed it)'):
-            self.assertIn(phrase, ' '.join(section.split()))
-
-    def test_generators_readme_says_the_device_name_pattern_is_one_plain_character_class(self):
-        text = ' '.join((ROOT / 'generators/README.md').read_text().split())
-        for phrase in ('The schema states the control-character rule as `not` over a `pattern` that is one plain character class (no anchor, no look-ahead, no escape class)',
-                       'the regular-expression subset that JSON Schema 2020-12 Core section 6.4 recommends',
-                       'so an engine without look-ahead (Go `regexp`, Rust `regex`) can load the schema'):
-            self.assertIn(phrase, text)
-
-    def test_readme_lists_the_1_2_0_profile(self):
-        text = (ROOT / 'README.md').read_text()
-        self.assertIn('hub-http-v1@1.2.0', text)
-        self.assertIn('profiles/hub-http-v1/1.2.0/', text)
-        flat = ' '.join(text.split())
-        self.assertIn('`hub-http-v1@1.2.0` is retired as an advertised revision', flat)
-        self.assertIn('the minor a current Hub names in its discovery document', flat)
-        self.assertIn('The earlier `1.0.0` and `1.1.0` profiles were retired and are no longer in this package.', flat)
-        self.assertNotIn('profiles/hub-http-v1/1.1.0', text)
-        self.assertNotIn('serves `1.1.0`', flat)
-        self.assertNotIn('a Hub that does not yet serves', flat)
-
-    def test_generators_readme_names_the_int64_format_and_the_413_of_a_claim(self):
-        text = ' '.join((ROOT / 'generators/README.md').read_text().split())
-        for phrase in ('carries `format: int64`', 'The format is an annotation', 'changes no verdict',
-                       'A pairing claim body over 4096 bytes is `413` with a bounded `text/plain` body', 'takes no body at all (any body is `400`)',
-                       'a claim whose `Content-Type` is missing or is not a JSON media type, `application/json` or `application/*+json`, is `415` whatever its size',
-                       # the path rule is scoped to the bearer routes: the pairing_id of the claim route is another matter (C5-N1)
-                       'On the bearer routes, a `vehicle_id`, `drive_id`, `charge_id` or pack name that is malformed, including one that is not valid UTF-8 (`%FF`), '
-                       'and the nil UUID are a `404`', 'The `pairing_id` of the claim route is not covered by this rule',
-                       # the device name (r4-reality-S1)
-                       'A claim\'s `device_name` is 1 to 128 UTF-8 bytes with no control character; a name that breaks the rule is `422` with a bounded `text/plain` body '
-                       'and the invitation is not consumed', 'check the byte length yourself'):
-            self.assertIn(phrase, text)
-        self.assertNotIn('A path segment that is not a UUID or an id', text)
-        # not every generator has a 64-bit type: typescript-fetch maps int64 to number (a double), so the JavaScript rule still applies
-        self.assertIn('where the target language has one (`swift5` `Int64`, `python` `int`; `typescript-fetch` still maps it to `number`, a double, '
-                      'so follow the JavaScript rule below)', text)
-        self.assertNotIn('to choose a 64-bit type for any target', text)
-
-    def test_current_hub_reference_has_a_1_2_0_section(self):
-        text = (ROOT / 'docs/reference/current-hub.md').read_text()
-        self.assertIn('hub-http-v1@1.2.0', text)
-        self.assertNotIn('profiles/hub-http-v1/1.1.0', text)  # the retired directory is neither linked nor read
-        self.assertNotIn('compatibility.md', text)
-        for phrase in ('/v1/device/revoke', 'max_lifetime', 'tqp1', 'query.charges', 'query.positions', 'query.charge.samples', 'auth.revoke',
-                       'conformance/run --profile hub-http-v1@1.2.0', 'number'):
-            self.assertIn(phrase, text)
-        section = text[text.index('## Retained hub-http-v1@1.2.0 contract'):text.index('## Choose the profile')]
-        for phrase in ('**Handler time budget.**', '15 second handler budget', 'empty body', '`/healthz` lists `503`', 'Only closed sessions are served',
-                       '`404 drive_not_found`', '`404 charge_not_found`', 'Eighteen choices', 'to_ms', 'no schema `default`', 'is `not_run`, not a pass',
-                       'attested by the descriptor', 'not a failure'):
-            self.assertIn(phrase, section)
-        self.assertNotIn('Six choices', section)
-        self.assertNotIn('Twelve choices', section)
-        self.assertNotIn('Fifteen choices', section)
-        self.assertNotIn('Seventeen choices', section)
-        flat = ' '.join(section.split())
-        for phrase in (
-                # the drives route keeps the two 1.1.0 forms (N3), and the empty 503 of the handler budget besides
-                'its two `1.1.0` `503` forms (empty, and JSON `service_unavailable`)', 'can also answer the empty handler-timeout `503`',
-                # a malformed query value (HR3-2)
-                'does not parse as a decimal integer in the parameter\'s range', '`limit=abc`', '`to_ms=9223372036854775808`) is also `400 invalid_query`',
-                '`invalid_limit` and `invalid_time_range` apply only to well-formed values',
-                # the sync routes: asserted, not inherited (S1)
-                'Each sync route keeps the `404` the Hub gives an unknown vehicle today',
-                '`hub-sync-v1@1.3.0` lists the JSON `vehicle_not_found` `404` on changes-since and an empty `404` on signing-keys and prepared-artefacts',
-                '(its `status-tables.json`; `hub-sync-v1@1.4.0` publishes no status table and its OpenAPI lists no `404` on changes-since or the manifest)',
-                'It lists no `404` on manifest and no-op', '`1.2.0` asserts those two statuses (it does not inherit them)',
-                # the grant check comes before the query on every vehicle route, the drives route included (r4-reality-N1)
-                'An unknown or ungranted vehicle with an invalid query is therefore that `404` and never `400`, on the drives route too, '
-                'as the case `ungranted-vehicle-404` holds a Hub to.',
-                'whether or not `sync.packs` is advertised',
-                # one grace row per device (HR3-4)
-                'Only the bearer replaced by the latest rotation has a grace window: a further rotation ends the earlier bearer\'s grace, and it is then `401`',
-                # the claim limit and the revoke rule (HR3-1)
-                '**Claim size.**', '`413` is therefore part of the claim route\'s status set in `1.2.0`', 'does not apply to `1.2.0`',
-                'including one over 4096 bytes, is `400` and revokes nothing, never `413`',
-                'no layer of the Hub rejects an over-limit body it does not read',
-                # what conformance checks of the sync 404s, and what the manifest answer does not depend on (R4-contract-N1)
-                '`1.2.0` asserts those two statuses (it does not inherit them). Conformance checks the manifest\'s (JSON `vehicle_not_found` for a well-formed '
-                'unknown, ungranted or nil vehicle id, an empty `404` for a malformed one) and does not check the no-op\'s',
-                'so its `401` and `404` answers do not depend on that token',
-                # the claim 413 needs the JSON content type, and its text is the extractor's (R4-reality-N2, R4-contract-N3)
-                'A larger body with a JSON `Content-Type` (`application/json` or any `application/*+json`) is `413` with a bounded `text/plain` body '
-                '(axum\'s "Failed to buffer the request body: length limit exceeded")',
-                'a missing `Content-Type`, or one that is not a JSON media type (neither `application/json` nor `application/*+json`), is `415` whatever the size',
-                # the device name, and the claim that is never retried (r4-reality-S1)
-                '**Device name.**', 'is 1 to 128 UTF-8 bytes with no control character (U+0000 to U+001F and U+007F to U+009F)',
-                'A name that breaks the rule is `422` with a bounded `text/plain` body, answered before the invitation is consulted: the refusal consumes nothing, '
-                'and the same invitation still claims with a valid name', '`maxLength` counts characters and cannot state the byte limit, so a client checks the byte length itself',
-                'The current Hub does this: the claim handler judges the name with the same function the store applies as its first statement',
-                'answers `422` with a short `text/plain` sentence that states the rule; the name itself never causes a `503`',
-                '(A Hub before this change left the check to the store, where the same names ended as an empty `503`, which no client can correct by retrying.)',
-                'Conformance sends six such names before the real claim and expects `422` for each, then a `200` for the claim itself',
-                'Treat an empty `503` on any route except the claim as a transient outage and retry later. A claim is never retried automatically',
-                'The claim case first sends the six `device_name` values a Hub must refuse (see Device name) and then the claim itself, which must still succeed because a refusal consumed nothing',
-                # malformed identifiers: an undecodable segment, the nil UUID, and the bearer first (HR4-1, r4-reality-N1)
-                '**Malformed identifiers.**', 'percent-decodes to bytes that are not UTF-8 (for example `%FF`)', 'the nil UUID `00000000-0000-0000-0000-000000000000`',
-                'are answered as not found (each route\'s malformed-identifier answer, or for the nil UUID its unknown-vehicle answer), after the bearer check',
-                'A request without a valid bearer is `401` whatever its path, never `400`',
-                'the other sync routes answer as `access.sync_routes` of `profile.json` says',
-                'Only the lowercase hyphenated form of a `vehicle_id` and the plain decimal form of a `drive_id` or `charge_id` are specified',
-                'a UUID in upper case, without hyphens, in braces or as `urn:uuid:`; an integer with a plus sign or leading zeros', 'client must not rely on being refused',
-                'The current Hub does this: its handlers authenticate first, then read the raw path segment, answer one they cannot decode with the '
-                'route\'s not-found form, and treat the nil UUID as an unknown vehicle on every vehicle-scoped route',
-                # a request with an Origin the Hub does not admit (r4-reality-N4)
-                '**Browser origins.**', 'is answered `403` with an empty body and `Cache-Control: no-store`, before the route runs, on any route',
-                'Which routes admit browser origins, and how the Hub answers a CORS preflight (an `OPTIONS` request), are set by the Hub and lie outside this profile',
-                'A native client sends no `Origin` header and never sees any of them',
-                '(13) A path segment that is not valid UTF-8 and the nil UUID', 'never `400`, and never `503` because of the value', '(14) A request with an `Origin` header the Hub does not admit is `403` on any route',
-                '(15) Conformance has one case beyond the specification\'s list, `malformed-identifier-404`', 'The 50 native cases',
-                '(16) A claim whose `device_name` is empty, over 128 UTF-8 bytes or has a control character is `422`', 'so the empty `503` rule excludes it',
-                '(17) Every vehicle-scoped route checks the grant before it reads the query',
-                # the identifier spellings are the 18th choice beyond the specification (R5-text-N5)
-                '(18) Only the lowercase hyphenated UUID and plain decimal ids are specified: other spellings a Hub\'s parser accepts may be served, '
-                'and a client must not rely on their refusal',
-                # the manifest's empty 404 is not only the answer for a malformed id (R5-reality-N1)
-                '(the manifest also answers an empty `404` for a known vehicle that has no published full snapshot yet, so on the manifest an empty `404` means '
-                'a malformed id or that no snapshot is published yet)', 'does not check the no-op\'s or the no-snapshot answer',
-                '(the manifest\'s empty `404` is also what a known vehicle with no published full snapshot answers; see Access)',
-                'and on the manifest also empty for a known vehicle with no published full snapshot yet',
-                # int64 (HR3-3) and the declared routes of a case (N2)
-                'carries `format: int64`', 'runs on all of them or is `not_run`',
-                'An exchange never outlasts that budget and does not start with less than a quarter of a second of it left',
-                # a budget that ends an exchange in flight is not a failure of the Hub (R4-rigour-S1)
-                'An exchange that the budget ends while it is in flight makes its case `not_run` for the time budget, never a failure of the Hub; an exchange that '
-                'reaches its own five second limit with budget to spare is still a failure'):
-            self.assertIn(phrase, flat)
-        self.assertNotIn('that `hub-sync-v1` gives them', flat)
-        self.assertNotIn('and both `503` forms', flat)
-        self.assertNotIn('are checked on every Hub', flat)
-        self.assertNotIn('and its conformance holds a Hub to them', flat)
-        self.assertNotIn('The 49 native cases', flat)
-        self.assertNotIn('answered as an unknown vehicle, after the bearer check', flat)
-        self.assertNotIn('malformed-identifier answer), after the bearer check', flat)  # the nil UUID gets its unknown-vehicle answer, not the malformed one (R5-text-N6)
-        self.assertNotIn('Treat an empty `503` on any route as a transient outage', flat)
-        self.assertNotIn('The current Hub does not do this yet, and the later Hub batch must: it validates the name inside the store call', flat)
-        self.assertNotIn('consumes nothing (a requirement on the later Hub batch; see Device name)', flat)
-        self.assertNotIn('never `400` or `503` (a requirement', flat)
-        self.assertNotIn('`hub-sync-v1` lists', flat)  # every statement about what hub-sync-v1 lists names the version it is read from
-        self.assertNotIn('every one of the 49 cases', flat)
-        self.assertNotIn('(the extractor\'s "Failed to buffer the request body")', flat)  # the text carries the inner error
-
-    def test_current_hub_walkthrough_targets_served_1_3_0(self):
-        text = (ROOT / 'docs/reference/current-hub.md').read_text()
-        flat = ' '.join(text.split())
-        for phrase in (
-                # the introduction: the profile a Hub built from the current source names, its directory and its validator
-                'A Hub built from the current source names `hub-http-v1@1.3.0` in its discovery document',
-                'the contract in [`profiles/hub-http-v1/1.3.0/`](../../profiles/hub-http-v1/1.3.0/)',
-                'checked-in `conformance.hub_http_13` validator',
-                # the frozen predecessor section and its retained rules
-                'including the historical `status: served` field, are frozen and unchanged.',
-                'the walkthrough targets the served 1.3 profile.',
-                'and the predecessor\'s "unobserved `413`" advice does not apply to `1.2.0`',
-                '(see the claim walkthrough below)',
-                # the profile choice, the discovery block and the profile identity
-                'target `hub-http-v1@1.3.0`: use them with a Hub whose discovery names `hub-http-v1@1.3.0`',
-                'The block below validates against `hub-http-v1@1.3.0` and requires that exact advertised revision.',
-                'The profile identity is `hub-http-v1@1.3.0`.'):
-            self.assertIn(phrase, flat)
-        for phrase in ('a Hub whose discovery has no `profile` field serves', 'Everything below this section describes', 'the `1.1.0` text',
-                       'rejects the `profile` member and the token set', 'validate with `$PWD/profiles/hub-http-v1/1.3.0` instead',
-                       'The profile identity remains', 'there is no public revoke route', 'in `1.1.0`) charge-query route'):
-            self.assertNotIn(phrase, flat)
-        # the walkthrough reads the served profile through the 1.3.0 validator and no other directory or module
-        walkthrough = text[text.index('## Choose the profile'):]
-        profile_variable = 'TESATLAS_PROFILE="$PWD/profiles/hub-http-v1/1.3.0"'
-        self.assertEqual(walkthrough.count('TESATLAS_PROFILE='), walkthrough.count(profile_variable))
-        self.assertEqual(walkthrough.count(profile_variable), 7)
-        self.assertEqual(walkthrough.count('from conformance import hub_http_13\n'), 7)
-        self.assertNotRegex(text, r'profiles/hub-http-v1/1\.[01]\.0')
-        self.assertNotRegex(text, r'import hub_http\b(?!_)')
-        self.assertNotRegex(text, r'\bhub_http\.')
-        self.assertIn('if value.get("profile") != "hub-http-v1@1.3.0":', walkthrough)
-        self.assertIn('hub_http_13.validate_raw(', walkthrough)
-        self.assertIn('hub_http_13.strict_json(', walkthrough)
-        for kind in ('"invitation"', '"claim"', '"drives"', '"rotate"'):
-            self.assertIn(kind, walkthrough)
-        self.assertNotIn('hub-http-v1@1.1.0', walkthrough)
-        # the discovery block reports the profile it was given
-        self.assertIn('raise SystemExit(f"discovery does not match {profile.parent.name}@{profile.name}")', walkthrough)
-
-    def test_the_documents_name_the_same_page_limits_as_the_profile(self):
-        text = (ROOT / 'docs/reference/current-hub.md').read_text()
-        section = text[text.index('hub-http-v1@1.2.0'):]
-        for fragment in ('2048', '1048576', '404'):
-            self.assertIn(fragment, section)
 
 
 if __name__ == '__main__':

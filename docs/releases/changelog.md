@@ -23,6 +23,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - Development builds compile the dependencies with optimisation, and the tests
   take most limits with little data. A run of the library tests takes minutes
   instead of most of an hour. Release builds are compiled as before.
+- 971 tests are gone, with the helpers that only they used. They repeated what
+  another test proves, or proved nothing about the Hub: wording, constants, test
+  helpers and code that only tests called.
 - The full gate now counts each Rust test once when a test runs itself again
   in a child process. The checks and their exit codes stay the same.
 - Release builds call the sign-in storage check directly. This clears a

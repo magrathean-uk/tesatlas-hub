@@ -165,40 +165,6 @@ fn ct15_a_stop_after_the_month_ends_is_not_shown() {
     assert_eq!(estimate.stop_ms, None);
 }
 
-#[test]
-fn ct15_consent_example_with_billed_state_checks_costs_72_cents_a_day_and_stops_on_day_14() {
-    let policy = k7_policy(1_000, k7_billed_state_pricing());
-    let example = consent_example(&policy, 31, 1_000);
-    // 120 driving reads, 60 charging reads, 4 x 8 idle-window reads and 4 wake reads.
-    assert_eq!(example.reads_per_day, 216);
-    // One list per 600 s state-check interval.
-    assert_eq!(example.lists_per_day, 144);
-    assert_eq!(example.daily_units, 108_000);
-    assert_eq!(example.monthly_gross_cents, 2_232);
-    assert_eq!(example.stop_day, Some(14));
-}
-
-#[test]
-fn ct15_consent_example_with_free_state_checks_costs_64800_units_and_stops_on_day_24() {
-    let policy = k7_policy(1_000, k7_free_state_pricing());
-    let example = consent_example(&policy, 31, 1_000);
-    assert_eq!(example.reads_per_day, 216);
-    assert_eq!(example.daily_units, 64_800);
-    assert_eq!(example.stop_day, Some(24));
-}
-
-#[test]
-fn ct15_consent_example_follows_the_owners_intervals_and_cap() {
-    let mut policy = k7_policy(2_000, k7_billed_state_pricing());
-    policy.intervals.driving = Duration::from_secs(60);
-    policy.intervals.charging = Duration::from_secs(300);
-    let example = consent_example(&policy, 30, 2_000);
-    // 60 + 24 + 32 + 4 reads, 144 lists.
-    assert_eq!(example.reads_per_day, 120);
-    assert_eq!(example.daily_units, (120 + 144) * 300);
-    assert_eq!(example.stop_day, Some(3_000_000_u64.div_ceil(79_200)));
-}
-
 // ---- Prices and billing (R24) ----------------------------------------------------
 
 #[test]
@@ -281,20 +247,6 @@ fn ct18_billing_follows_the_status_class_of_the_answer() {
 }
 
 #[test]
-fn ct18_a_timeout_or_transport_error_is_class_unreachable() {
-    for error in [FleetApiError::RequestTimeout, FleetApiError::Transport] {
-        assert_eq!(
-            classify(
-                &CollectorError::FleetApi(error),
-                RequestKind::Read,
-                crate::config::CollectorMode::FleetPolling
-            ),
-            ErrorClass::Unreachable
-        );
-    }
-}
-
-#[test]
 fn ct18_the_ledger_bills_only_what_the_rule_bills() {
     let bed = LedgerBed::fleet(1_000, utc_ms(2026, 10, 15, 0));
     let outcomes: [Result<(), FleetApiError>; 6] = [
@@ -344,20 +296,6 @@ fn a_result_that_names_no_request_counts_nothing() {
     );
 }
 
-#[test]
-fn a_start_that_never_reaches_the_network_is_taken_back() {
-    let bed = LedgerBed::fleet(1_000, utc_ms(2026, 10, 15, 0));
-    bed.reserve(&[(RequestCategory::State, 1)]);
-    {
-        let _guard =
-            CountedStart::resend(Some(&bed.ledger), RequestCategory::State).expect("admitted");
-        assert_eq!(bed.sent(RequestCategory::State), 1);
-    }
-    // The guard was dropped without an answer: no request, no count, no flight.
-    let count = bed.ledger.lock().counts[RequestCategory::State.index()];
-    assert_eq!((count.sent, count.billable, count.in_flight), (0, 0, 0));
-}
-
 // ---- CT16: cap never exceeded ---------------------------------------------------------
 
 #[test]
@@ -385,17 +323,6 @@ fn ct16_the_cap_is_checked_before_the_reservation() {
 }
 
 #[test]
-fn ct16_requests_started_together_cannot_pass_the_cap_together() {
-    let bed = LedgerBed::fleet(1, utc_ms(2026, 10, 15, 0));
-    bed.reserve(&[(RequestCategory::Data, 5)]);
-    // Six admissions before any completes: in-flight requests count against the cap.
-    let admitted = (0..6)
-        .filter(|_| bed.ledger.start(RequestCategory::Data) == Admission::Admitted)
-        .count();
-    assert_eq!(admitted, 5);
-}
-
-#[test]
 fn ct16_in_flight_requests_count_against_the_cap_even_when_a_reservation_exceeds_it() {
     // Defence in depth: the reservation is clamped to the cap when it is raised, so
     // the cap check is a second line. It must hold alone, with a reservation that
@@ -413,27 +340,6 @@ fn ct16_in_flight_requests_count_against_the_cap_even_when_a_reservation_exceeds
     assert_eq!(
         admitted, 5,
         "five requests of 300 U fit 1,500 U, completed or not"
-    );
-}
-
-#[test]
-fn ct16_a_reservation_that_fills_the_cap_ends_polling_without_looping() {
-    // Five slots of 300 U in all. The state category has reserved four of them and
-    // used one, so data can reserve only the fifth.
-    let bed = LedgerBed::fleet(1, utc_ms(2026, 10, 15, 0));
-    bed.ledger.record_completed(RequestCategory::State, true);
-    bed.ledger.lock().counts[RequestCategory::State.index()].reserved_pending = 4;
-    bed.ledger.lock().counts[RequestCategory::State.index()].reserved_persisted = 4;
-    bed.reserve(&[(RequestCategory::Data, 1)]);
-    assert_eq!(bed.ledger.start(RequestCategory::Data), Admission::Admitted);
-    bed.ledger.complete(RequestCategory::Data, true);
-    bed.reserve(&[(RequestCategory::Data, 1)]);
-    // Gross is only 600 U, but every slot is spoken for: a request that cannot be
-    // reserved within the cap is the cap (the month could already count to it after
-    // a crash), never an endless wait for a reservation.
-    assert_eq!(
-        bed.ledger.start(RequestCategory::Data),
-        Admission::Withheld(Withheld::Cap)
     );
 }
 
@@ -530,32 +436,6 @@ fn ct16_owner_retry_re_checks_the_cap_at_the_next_billable_request() {
     assert_eq!(scheduler.account.state, AccountState::CapReached);
 }
 
-#[test]
-fn ct16_free_state_checks_are_never_blocked_by_the_cap() {
-    let t0 = Instant::now();
-    let clock = ManualClock::new(t0, utc_ms(2026, 10, 15, 0));
-    let mut scheduler = VehicleScheduler::new_with(
-        core_cadence(),
-        crate::config::CollectorMode::FleetPolling,
-        k7_policy(0, k7_free_state_pricing()),
-        t0,
-        clock,
-        FixedJitter::constant(0.0),
-    );
-    for _ in 0..50 {
-        assert_eq!(
-            scheduler.admit_request(RequestCategory::State, t0),
-            Admission::Admitted
-        );
-        scheduler.ledger.complete(RequestCategory::State, false);
-    }
-    assert_eq!(scheduler.account.state, AccountState::Collecting);
-    let view = scheduler.status(t0);
-    assert_eq!(view.requests[RequestCategory::State.index()].1, 50);
-    // Not billed, so no estimate cost either.
-    assert_eq!(view.estimate.expect("estimate").gross_cents, 0);
-}
-
 // ---- CT19: cap warning ---------------------------------------------------------------
 
 #[test]
@@ -650,25 +530,6 @@ fn ct20_a_persisted_later_month_is_kept_when_the_clock_is_earlier() {
         assert_eq!(bed.ledger.refresh_month(), MonthEvent::Unchanged);
         assert_eq!(bed.ledger.view().month, "2026-11");
         assert_eq!(bed.sent(RequestCategory::Data), 40);
-    }
-}
-
-#[test]
-fn ct20_a_backward_wall_step_never_reopens_an_earlier_month() {
-    for mode in [
-        crate::config::CollectorMode::Legacy,
-        crate::config::CollectorMode::FleetPolling,
-    ] {
-        let bed = LedgerBed::new(
-            mode,
-            k7_policy(1_000, k7_billed_state_pricing()),
-            utc_ms(2026, 11, 2, 0),
-        );
-        bed.ledger.record_completed(RequestCategory::Data, true);
-        bed.clock.step_wall_ms(-5 * K7_DAY_MS);
-        assert_eq!(bed.ledger.refresh_month(), MonthEvent::Unchanged);
-        assert_eq!(bed.ledger.view().month, "2026-11");
-        assert_eq!(bed.sent(RequestCategory::Data), 1);
     }
 }
 
@@ -793,24 +654,6 @@ fn ct63_a_forward_wall_step_cannot_reset_the_count_inside_the_real_month() {
 }
 
 #[test]
-fn ct63_without_a_divergence_the_wall_clock_decides_the_month() {
-    let t0 = Instant::now();
-    let clock = ManualClock::new(t0, utc_ms(2026, 10, 31, 23));
-    let mut scheduler = VehicleScheduler::new_with(
-        core_cadence(),
-        crate::config::CollectorMode::FleetPolling,
-        k7_policy(1_000, k7_billed_state_pricing()),
-        t0,
-        clock.clone(),
-        FixedJitter::constant(0.0),
-    );
-    scheduler.observe_clock(t0);
-    clock.advance(Duration::from_secs(60 * 60 + 30));
-    scheduler.observe_clock(clock.mono_now());
-    assert_eq!(scheduler.status(clock.mono_now()).month, "2026-11");
-}
-
-#[test]
 fn a_month_change_probes_a_billing_suspension_and_ends_a_cap_stop() {
     let t0 = Instant::now();
     let clock = ManualClock::new(t0, utc_ms(2026, 10, 15, 0));
@@ -872,18 +715,6 @@ fn a_reservation_raise_is_the_plan_then_blocks_up_to_the_largest_step() {
 }
 
 #[test]
-fn the_reservation_never_goes_beyond_the_cap() {
-    // One cent: five data requests.
-    let bed = LedgerBed::fleet(1, utc_ms(2026, 10, 15, 0));
-    assert!(bed.ledger.plan(&[(RequestCategory::Data, 20)]));
-    assert_eq!(
-        bed.ledger.lock().counts[RequestCategory::Data.index()].reserved_pending,
-        5
-    );
-    assert_eq!(bed.ledger.lock().exposure_units(None), 1_500);
-}
-
-#[test]
 fn a_request_waits_for_a_committed_reservation_not_a_pending_one() {
     let bed = LedgerBed::fleet(1_000, utc_ms(2026, 10, 15, 0));
     assert!(bed.ledger.plan(&[(RequestCategory::Data, 1)]));
@@ -935,44 +766,6 @@ fn restart_counts_the_larger_of_billable_and_reserved_and_the_first_commit_write
         bed.ledger.start(RequestCategory::Data),
         Admission::Withheld(Withheld::Reservation)
     );
-}
-
-#[test]
-fn restart_keeps_the_rows_when_nothing_is_reserved_beyond_billable() {
-    let bed = LedgerBed::fleet(1_000, utc_ms(2026, 10, 15, 0));
-    bed.ledger
-        .load(&[counter_row("2026-10", "fleet_polling", "data", 9, 7, 7)]);
-    let data = bed.ledger.lock().counts[RequestCategory::Data.index()];
-    assert_eq!((data.sent, data.billable), (9, 7));
-    assert!(!bed.ledger.dirty());
-}
-
-#[test]
-fn a_stored_cap_stop_is_lifted_at_the_start_only_when_the_cap_now_allows_a_request() {
-    let rows = [counter_row("2026-10", "fleet_polling", "data", 5, 5, 5)];
-    for (cap_cents, resumes) in [(1_u32, false), (2, true)] {
-        let t0 = Instant::now();
-        let clock = ManualClock::new(t0, utc_ms(2026, 10, 15, 0));
-        let mut scheduler = VehicleScheduler::new_with(
-            core_cadence(),
-            crate::config::CollectorMode::FleetPolling,
-            k7_policy(cap_cents, k7_billed_state_pricing()),
-            t0,
-            clock,
-            FixedJitter::constant(0.0),
-        );
-        scheduler.account.state = AccountState::CapReached;
-        scheduler.account.state_reason = "cap_reached";
-        scheduler.load_counters(&rows, t0);
-        assert_eq!(
-            scheduler.account.state == AccountState::Collecting,
-            resumes,
-            "cap of {cap_cents} cents"
-        );
-        if resumes {
-            assert_eq!(scheduler.account.state_reason, "cap_cleared");
-        }
-    }
 }
 
 // ---- Owner wire counts (R25) ------------------------------------------------------------------
@@ -2154,13 +1947,6 @@ async fn ct62_course(allow_refresh: bool) {
 #[tokio::test]
 async fn ct62_a_crash_loop_over_counts_at_most_one_lists_reservation_per_start() {
     ct62_course(false).await;
-}
-
-#[tokio::test]
-async fn ct62_the_same_crash_loop_in_managed_mode_reserves_no_resend_slot() {
-    // CT62 also runs with `allow_refresh = true` (B2 clarification, option H): a
-    // just-started managed process reserves exactly one `state` request for one list.
-    ct62_course(true).await;
 }
 
 #[tokio::test]

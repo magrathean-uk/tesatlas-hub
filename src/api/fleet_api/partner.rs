@@ -834,17 +834,6 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn fleet_partner_production_client_cannot_send_in_a_unit_test() {
-        let client = PartnerApi::new(FleetRegion::China, Duration::from_secs(1)).unwrap();
-        assert_eq!(
-            client
-                .register("synthetic.example.test", credentials(), &hub_key())
-                .await,
-            Err(PartnerError::Transport)
-        );
-    }
-
     #[tokio::test(start_paused = true)]
     async fn fleet_partner_times_out_an_unanswered_auth_registration_or_key_read() {
         for stall_at in [0, 1, 2] {

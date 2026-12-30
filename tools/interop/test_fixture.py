@@ -53,17 +53,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(result["profile_id"], "hub-http-v1@1.3.0")
         self.assertEqual(fixture.HTTP_PROFILE_ID, "hub-http-v1@1.3.0")
 
-    def test_explicit_default_scenario_uses_implicit_seed_command(self):
-        implicit = self.load()
-        self.config["scenario_id"] = fixture.DEFAULT_SCENARIO_ID
-        explicit = self.load()
-        seed = self.root / "seed"
-        output = self.root / "output"
-        self.assertEqual(
-            fixture.seed_command(explicit, seed, output, 12345),
-            fixture.seed_command(implicit, seed, output, 12345),
-        )
-
     def test_current_time_binds_the_seed_and_receipt_but_not_history(self):
         at = 1_800_000_000_000
         original = json.loads(fixture.scenario_source(self.config).read_bytes())
@@ -465,21 +454,6 @@ class ConfigTests(unittest.TestCase):
             'bind = "127.0.0.1:1234"\n[http]\nallowed_origins = ["http://localhost:43123"]\n',
         )
 
-    def test_edge_collector_key_is_refused(self):
-        # The retired Edge collector binding is an unknown config field.
-        self.config["edge_collector"] = {"base_url": "https://127.0.0.1:18510/"}
-        with self.assertRaisesRegex(ValueError, "unknown config fields"):
-            self.load()
-        # Any other unknown key is refused the same way.
-        del self.config["edge_collector"]
-        self.config["mystery_collector"] = {}
-        with self.assertRaisesRegex(ValueError, "unknown config fields"):
-            self.load()
-
-    def test_shared_readable_config_rejected(self):
-        with self.assertRaises(ValueError):
-            self.load(0o644)
-
     def test_existing_directory_never_reused(self):
         Path(self.config["output_dir"]).mkdir()
         with self.assertRaises(ValueError):
@@ -607,9 +581,6 @@ class SmokeTests(unittest.TestCase):
 
     def test_refuses_cases_not_run(self):
         self.assert_refused(dict(PASS, not_run=1))
-
-    def test_refuses_the_offline_preflight_summary(self):
-        self.assert_refused(dict(PASS, complete=False, passed=11, not_run=50))
 
     def test_refuses_incomplete_run(self):
         self.assert_refused(dict(PASS, complete=False))

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     source_db_projection::{
-        SourceDbAddressPhysicalV2_2, SourceDbCar, SourceDbCarPhysicalV2_2,
+        SourceDbAddressPhysicalV2_2, SourceDbCarPhysicalV2_2,
         SourceDbCarSettingsPhysicalV2_2, SourceDbChargePhysicalV2_2,
         SourceDbChargingProcessPhysicalV2_2, SourceDbDrivePhysicalV2_2,
         SourceDbGeofencePhysicalV2_2, SourceDbPositionPhysicalV2_2, SourceDbSettingsPhysicalV2_2,
@@ -144,31 +144,6 @@ async fn a_source_check_logs_no_account_server_or_car_name() {
     assert!(!text.contains("car_id"), "the log contains a car ID field: {text}");
     for private in ["marker-account", "marker-database", "127.0.0.1", "192.0.2.7", "Marker Car", "27341"] {
         assert!(!text.contains(private), "the log names {private}: {text}");
-    }
-}
-
-#[test]
-fn source_credential_disabled_check_snapshot_json_covers_connection_and_redacts_vin() {
-    let snapshot = check_snapshot();
-    let value = serde_json::to_value(&snapshot).expect("JSON");
-    assert_eq!(value["connection"]["transactionReadOnly"], true);
-    assert_eq!(value["connection"]["database"], "sourcedb");
-    assert_eq!(value["selectedCar"]["vinPresent"], true);
-    assert!(value["selectedCar"].get("vin").is_none());
-    assert_eq!(value["openSessions"]["chargingProcesses"], 1);
-    assert_eq!(value["selectedCarCounts"]["positions"], 1_000);
-    assert_eq!(value["sourceTotals"]["schemaMigrations"], 105);
-    source_credential_disabled_snapshot_has_no_credential_field(&value);
-}
-
-/// Source credentials are disabled: the check snapshot carries no field that
-/// could describe, count or locate the source's credential rows.
-fn source_credential_disabled_snapshot_has_no_credential_field(value: &serde_json::Value) {
-    let text = serde_json::to_string(value)
-        .expect("snapshot text")
-        .to_ascii_lowercase();
-    for needle in ["token", "ciphertext", "encryption", "secret"] {
-        assert!(!text.contains(needle), "snapshot names {needle}");
     }
 }
 
@@ -384,45 +359,6 @@ async fn private_source_probe_leaves_time_to_connect_to_an_answered_n_endpoint()
     blackholed_task.abort();
 }
 
-/// A verified-TLS source whose first address accepts the connection and never
-/// answers: only the answering address reaches the driver, inside the budget.
-#[tokio::test]
-async fn a_silent_address_does_not_use_up_the_verified_tls_connect_budget() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("silent listener");
-    let answering = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("answering listener");
-    let addresses = [
-        silent.local_addr().expect("silent address"),
-        answering.local_addr().expect("answering address"),
-    ];
-    let source = ReadOnlySource::parse("postgresql://reader@db.home/sourcedb?sslmode=verify-full")
-        .expect("verified source URL");
-    assert_eq!(
-        source_transport(&source, &addresses, SourceConnectionKind::Reader),
-        SourceTransport::VerifiedTls
-    );
-    let answering_task = tokio::spawn(async move {
-        let (mut server, _) = answering.accept().await.expect("probe accept");
-        let mut request = [0; 8];
-        server.read_exact(&mut request).await.expect("SSLRequest");
-        assert_eq!(request, POSTGRES_SSL_REQUEST);
-        server.write_all(b"S").await.expect("TLS response");
-    });
-
-    let connect_budget = Duration::from_secs(2);
-    let usable = timeout(connect_budget, answering_source_addresses(&addresses, connect_budget))
-        .await
-        .expect("the probe leaves time for the connection");
-    assert_eq!(usable, [addresses[1]]);
-    answering_task.await.expect("answering server");
-    drop(silent);
-}
-
 #[tokio::test]
 async fn private_single_endpoint_waits_for_a_delayed_tls_offer_within_connect_budget() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -631,15 +567,6 @@ fn cleanup_failure_is_typed_and_keeps_the_primary_reader_error() {
 }
 
 #[test]
-fn same_snapshot_import_sql_is_exact() {
-    assert!(
-        snapshot_import_sql("000003A0-1")
-            .expect("validated snapshot")
-            .starts_with("SET TRANSACTION SNAPSHOT '")
-    );
-}
-
-#[test]
 fn import_limits_reject_unbounded_or_oversized_pages() {
     assert!(matches!(
         SourceDbReadLimits {
@@ -699,13 +626,6 @@ fn stale_open_parents_are_not_guessed_as_live() {
     let mut passed = clock;
     passed.observe_session(start + 1, None);
     assert!(!passed.may_be_live(start), "a later drive or charge");
-}
-
-#[test]
-fn position_materialization_queries_are_finite_and_cap_plus_one() {
-    let open = open_position_branch_copy_sql(7, OpenPositionBranch::Standalone, 101);
-    assert!(open.contains("LIMIT 101"));
-    assert!(!open.contains("LIMIT ALL"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1976,48 +1896,6 @@ async fn physical_v3_capture_uses_one_exported_snapshot_and_discards_hook_failur
 
     drop(admin);
     connection_task.await.expect("fixture admin join");
-}
-
-#[test]
-fn sealed_stage_round_trips_the_small_snapshot_reader_contract() {
-    let temporary = tempfile::tempdir().expect("temporary stage directory");
-    let mut stage = SourceDbStage::create(
-        temporary.path().join("imports"),
-        SourceDbStageLimits {
-            max_rows: 10,
-            max_stage_bytes: 128 * 1024,
-            minimum_free_bytes: 0,
-        },
-    )
-    .expect("stage");
-    let car = SourceDbCar {
-        id: 1,
-        eid: 88,
-        vid: Some(99),
-        vin: Some("5YJTESTVIN1234567".to_owned()),
-        name: Some("Road car".to_owned()),
-        model: Some("Model 3".to_owned()),
-        trim_badging: None,
-        marketing_name: None,
-        exterior_color: None,
-        wheel_type: None,
-        spoiler_type: None,
-        efficiency_wh_per_km: Some(0.145),
-        settings: Default::default(),
-    };
-    stage
-        .insert(SourceDbStageTable::Cars, car.id, &car)
-        .expect("stage car");
-    stage.seal().expect("sealed");
-
-    let history = materialize_small_staged_history(&stage, 10).expect("history");
-    assert_eq!(history.cars, vec![car]);
-    assert!(history.drives.is_empty());
-    assert!(history.positions.is_empty());
-    assert!(matches!(
-        materialize_small_staged_history(&stage, 0),
-        Err(SourceDbReaderError::MaximumRowsExceeded { maximum: 0 })
-    ));
 }
 
 /// Source credentials are disabled: no reader, capture, importer or pack

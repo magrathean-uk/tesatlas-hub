@@ -65,12 +65,6 @@ pub(crate) fn position(filled: bool) -> SourceDbPositionPhysicalV2_2 {
     }
 }
 
-#[test]
-fn source_db_canonical_json_physical_position_bytes_match_two_pass() {
-    assert_identical(&position(true));
-    assert_identical(&position(false));
-}
-
 #[derive(Serialize)]
 struct Inner {
     zeta: u8,

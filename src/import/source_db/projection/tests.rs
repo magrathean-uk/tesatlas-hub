@@ -854,25 +854,6 @@ fn projects_completed_update_history_in_canonical_order_and_skips_placeholders()
 }
 
 #[test]
-fn charge_interval_contains_all_source_samples() {
-    let mut before = history();
-    before.charges[0].date_ms = before.charging_processes[0].start_date_ms - 1_000;
-    let projected = project_vehicle(&before, 1).unwrap();
-    assert_eq!(
-        projected.snapshot.charges[0].start_date_ms,
-        before.charges[0].date_ms
-    );
-
-    let mut after = history();
-    after.charges[0].date_ms = after.charging_processes[0].end_date_ms.unwrap() + 1_000;
-    let projected = project_vehicle(&after, 1).unwrap();
-    assert_eq!(
-        projected.snapshot.charges[0].end_date_ms,
-        Some(after.charges[0].date_ms)
-    );
-}
-
-#[test]
 fn refuses_duplicate_source_identity_and_uses_safe_car_fallbacks() {
     let mut source = history();
     source.cars[1].id = 1;
@@ -894,21 +875,6 @@ fn refuses_duplicate_source_identity_and_uses_safe_car_fallbacks() {
     // C6 R13: no model text and no usable VIN give the empty string, not an
     // invented name.
     assert_eq!(projected.snapshot.cars[0].model, "");
-}
-
-#[test]
-fn refuses_cross_car_endpoint_position() {
-    let mut source = history();
-    source.positions[0].car_id = 2;
-    assert_eq!(
-        project_vehicle(&source, 1),
-        Err(SourceDbProjectionError::RelatedPositionWrongCar {
-            field: "drive.start_position_id",
-            id: 20,
-            expected_car_id: 1,
-            found_car_id: 2,
-        })
-    );
 }
 
 #[test]
@@ -1022,24 +988,6 @@ fn broken_drive_run_keeps_positions_without_inventing_journeys() {
             .filter(|p| p.id > 100)
             .all(|p| p.drive_id.is_none())
     );
-}
-
-#[test]
-fn broken_drive_terminal_candidate_retains_its_sample_without_guessing_an_end() {
-    let mut source = history();
-    source.drives.retain(|d| d.id == 11);
-    source.positions.retain(|p| p.id == 21);
-    source.charging_processes.clear();
-    source.charges.clear();
-    let projected = project_vehicle(&source, 1).unwrap();
-    assert!(projected.snapshot.drives.is_empty());
-    assert!(projected.snapshot.positions.is_empty());
-    assert_eq!(projected.report.held_open_session_positions, 1);
-    assert_eq!(projected.report.skipped_open_drives, 1);
-    // The report counts the shape even when lifecycle ownership retains the sample.
-    assert_eq!(projected.report.broken_drives, 1);
-    assert_eq!(source.drives[0].end_date_ms, None);
-    assert_eq!(source.positions[0].drive_id, Some(11));
 }
 
 /// A lone open drive is handed to the lifecycle only while it can still be

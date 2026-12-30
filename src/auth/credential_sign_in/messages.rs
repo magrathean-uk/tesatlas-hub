@@ -270,17 +270,4 @@ mod tests {
         }
         assert_eq!(CredentialCommandError::fleet_discovery("window_closed").to_string(), CredentialCommandError::new("window_closed").to_string());
     }
-
-    #[test]
-    fn cleanup_messages_use_only_a_positive_decimal_gigabyte_shortfall() {
-        assert!(credential_owner_message("credential_purge_pending", None, None, None).is_none());
-        assert!(credential_owner_message("credential_purge_pending", None, Some(0), None).is_none());
-        let message = credential_owner_message("credential_purge_pending", None, Some(1_000_000_001), None).expect("shortfall");
-        assert!(message.contains("2 GB"));
-        let zero = credential_owner_message("backup_waits_for_credential_cleanup", None, Some(0), None).expect("backup wait");
-        assert!(!zero.contains("GB"));
-        let blocked = credential_owner_message("backup_waits_for_credential_cleanup", Some("blocked"), Some(9_000_000_000), None).expect("blocked wait");
-        assert!(blocked.ends_with("Sign in again."));
-        assert!(!blocked.contains("GB"));
-    }
 }

@@ -221,24 +221,6 @@ sys.stdout.write(str(status))
         self.assertFalse(self.log.exists())
         self.assertNotIn("private-token", result.stdout + result.stderr)
 
-    def test_missing_body_bearing_curl_output_is_rejected(self):
-        self.missing_output=True
-        result=self.run_probe()
-        self.assertNotEqual(result.returncode,0)
-        self.assertEqual(json.loads(result.stdout)['status'],'failed')
-
-    def test_reduced_discovery_capabilities_skip_optional_drives(self):
-        """A Hub without query.drives still supports the minimal current-Hub slice."""
-        self.reduced_capabilities = True
-        result = self.run_probe()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        receipt = json.loads(result.stdout)
-        self.assertEqual(receipt["status"], "passed")
-        self.assertEqual(receipt["operations"], ["discovery", "vehicles", "current"])
-        calls = self.logged_calls()
-        self.assertEqual(len(calls), 3)
-        self.assertTrue(all("/drives" not in call[-1] for call in calls))
-
     def test_equal_drive_bounds_fail_before_any_transport(self):
         """Current-Hub requires a half-open drive window with from_ms < to_ms."""
         self.write_config(from_ms=50, to_ms=50)

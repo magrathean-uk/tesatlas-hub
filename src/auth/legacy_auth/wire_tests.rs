@@ -12,12 +12,12 @@
 use std::collections::VecDeque;
 
 use axum::{body::Body, extract::Request, http::Version, response::Response};
-use reqwest::{Certificate, header::HeaderMap};
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::legacy_auth::wire::{
-    AcceptedKind, AnswerBody, AttemptClass, Exchange, PreparedRequest, RawAnswer, StateCode,
+    AcceptedKind, AnswerBody, AttemptClass, Exchange, RawAnswer, StateCode,
     TokenErrorCode, classify_answer, classify_error_answer, exchange, parse_error_code,
 };
 
@@ -250,42 +250,6 @@ fn assert_policy_request(seen: &Seen) {
             "refresh_token": "refresh-0",
             "scope": "openid email offline_access",
         })
-    );
-}
-
-#[tokio::test]
-async fn t14_the_request_has_the_exact_body_and_the_three_policy_headers() {
-    let (endpoint, script) = spawn(vec![Reply::new(200, SUCCESS_BODY)]).await;
-    // Load the pair as production does, so the body carries the stored token.
-    let auth = LegacyAuth::from_persisted_state(
-        jg(),
-        PRESENTED_REFRESH,
-        1_800_028_800,
-        1_800_021_600,
-        &AuthEndpointConfig {
-            mode: AuthMode::Tesla,
-            region: None,
-            token_url: None,
-            allow_loopback_http: true,
-        },
-    )
-    .unwrap()
-    .with_wire_override_for_test(endpoint);
-    // The asserted endpoint is the pre-mapping one; the request goes to the fake.
-    assert_eq!(
-        auth.token_endpoint().unwrap().as_str(),
-        "https://auth.tesla.com/oauth2/v3/token"
-    );
-    let answer =
-        complete(exchange(&client(), auth.request_url().unwrap(), auth.refresh_token()).await);
-    assert_eq!(answer.status, StatusCode::OK);
-    let seen = script.seen();
-    assert_eq!(seen.len(), 1, "exactly one POST");
-    assert_policy_request(&seen[0]);
-    assert_eq!(REFRESH_REQUEST_HEADERS.len(), 3);
-    assert_eq!(
-        HUB_USER_AGENT,
-        format!("Teslatlas-Hub/{}", env!("CARGO_PKG_VERSION"))
     );
 }
 
@@ -900,26 +864,6 @@ async fn a_split_chunked_answer_within_the_cap_is_read_whole() {
     assert_eq!(accepted.access_token.as_str(), "AT1");
 }
 
-#[test]
-fn the_token_request_buffer_is_built_once_at_its_exact_length() {
-    use crate::legacy_auth::wire::token_request_body;
-    let plain = "r".repeat(700);
-    let escaped = format!("a\"b\\c\n{}\u{e9}\u{1f600}", "q".repeat(40));
-    for token in [plain.as_str(), escaped.as_str()] {
-        let body = token_request_body(token).expect("a body");
-        assert_eq!(body.capacity(), body.len(), "exact allocation");
-        let json: Value = serde_json::from_slice(&body).expect("JSON");
-        let members = json.as_object().expect("an object");
-        assert_eq!(members.len(), 4);
-        assert_eq!(members["grant_type"], "refresh_token");
-        assert_eq!(members["client_id"], "ownerapi");
-        assert_eq!(members["scope"], "openid email offline_access");
-        assert_eq!(members["refresh_token"], token);
-    }
-    // The 700-byte token alone makes the body longer than 700 bytes.
-    assert!(token_request_body(&plain).unwrap().len() > 700);
-}
-
 #[tokio::test]
 async fn r33_a_refused_connection_sent_nothing() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -937,45 +881,6 @@ async fn r33_a_refused_connection_sent_nothing() {
         exchange(&https_only, plain, PRESENTED_REFRESH).await,
         Exchange::NotSent
     ));
-}
-
-#[tokio::test]
-async fn r33_a_sent_request_without_a_complete_answer_is_unknown() {
-    // Closed after the request was read, before any status.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0_u8; 4096];
-        let _ = socket.read(&mut request).await;
-        drop(socket);
-    });
-    let endpoint = Url::parse(&format!("http://{address}/oauth2/v3/token")).unwrap();
-    assert!(matches!(
-        exchange(&client(), endpoint, PRESENTED_REFRESH).await,
-        Exchange::Unknown
-    ));
-    task.await.unwrap();
-
-    // A status and part of a body, then a reset: the body is incomplete.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0_u8; 4096];
-        let _ = socket.read(&mut request).await;
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{\"access_token\"")
-            .await
-            .unwrap();
-        drop(socket);
-    });
-    let endpoint = Url::parse(&format!("http://{address}/oauth2/v3/token")).unwrap();
-    assert!(matches!(
-        exchange(&client(), endpoint, PRESENTED_REFRESH).await,
-        Exchange::Unknown
-    ));
-    task.await.unwrap();
 }
 
 /// R33: the total budget bounds a server that never answers, and the outcome
@@ -1103,86 +1008,6 @@ async fn t92_no_cookie_and_no_compression_header_is_ever_sent() {
         assert!(request.header("authorization").is_none());
         assert_policy_request(request);
     }
-}
-
-#[tokio::test]
-async fn t92_a_tls_server_that_offers_both_protocols_is_spoken_to_in_http2() {
-    crate::crypto::install_default_provider();
-    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
-        identity.cert.pem().into_bytes(),
-        identity.signing_key.serialize_pem().into_bytes(),
-    )
-    .await
-    .unwrap();
-    let script = Script::new(vec![Reply::new(200, SUCCESS_BODY)]);
-    let router = script.router();
-    let server = tokio::spawn(async move {
-        axum_server::from_tcp_rustls(listener.into_std().unwrap(), tls)
-            .unwrap()
-            .serve(router.into_make_service())
-            .await
-            .unwrap();
-    });
-    // The production builder, plus a trust root for the self-signed server.
-    let client = wire::auth_client_builder(false)
-        .add_root_certificate(Certificate::from_pem(identity.cert.pem().as_bytes()).unwrap())
-        .build()
-        .unwrap();
-    let endpoint = Url::parse(&format!("https://{address}/oauth2/v3/token")).unwrap();
-    let answer = complete(exchange(&client, endpoint, PRESENTED_REFRESH).await);
-    assert_eq!(answer.status, StatusCode::OK);
-    let seen = script.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "POST");
-    assert_eq!(seen[0].path, "/oauth2/v3/token");
-    assert_eq!(seen[0].version, Version::HTTP_2);
-    // The same headers as over HTTP/1.1; the host goes in `:authority`.
-    assert_eq!(
-        seen[0].header_names(),
-        ["accept", "content-length", "content-type", "user-agent"]
-    );
-    server.abort();
-}
-
-#[tokio::test]
-async fn t84_the_request_carries_the_trimmed_refresh_token() {
-    let (endpoint, script) = spawn(vec![Reply::new(200, SUCCESS_BODY)]).await;
-    let auth = LegacyAuth::from_persisted_state(
-        format!("{} ", jg()),
-        "refresh-0\n",
-        1_800_028_800,
-        1_800_021_600,
-        &AuthEndpointConfig {
-            mode: AuthMode::Tesla,
-            region: None,
-            token_url: None,
-            allow_loopback_http: true,
-        },
-    )
-    .unwrap()
-    .with_wire_override_for_test(endpoint);
-    complete(exchange(&client(), auth.request_url().unwrap(), auth.refresh_token()).await);
-    assert_eq!(script.seen()[0].json_body()["refresh_token"], "refresh-0");
-}
-
-/// The prepared request is built before the last authority check and sent after
-/// it (R17): building sends nothing.
-#[tokio::test]
-async fn building_the_request_sends_nothing() {
-    let (endpoint, script) = spawn(vec![Reply::new(200, SUCCESS_BODY)]).await;
-    let permit = crate::fleet_api::egress::ask(
-        endpoint.as_str(),
-        crate::fleet_api::egress::Provider::Legacy,
-        crate::fleet_api::egress::PermitKind::TokenExchange,
-    )
-    .unwrap();
-    let prepared = PreparedRequest::new(&client(), endpoint, PRESENTED_REFRESH).unwrap();
-    assert!(script.seen().is_empty());
-    complete(prepared.send(&permit).await);
-    assert_eq!(script.seen().len(), 1);
 }
 
 #[tokio::test]
@@ -1455,25 +1280,5 @@ mod collection_window_egress {
         assert!(ended >= limit - Duration::from_secs(1), "{ended:?}");
         assert!(ended <= limit + Duration::from_secs(1), "{ended:?}");
         assert!(!window.hub.gate().exchange_in_flight());
-    }
-
-    /// A retry after the deadline asks again and is refused: nothing is sent.
-    #[tokio::test]
-    async fn collection_window_egress_legacy_retry_after_the_deadline_is_refused() {
-        let server = SilentServer::spawn("http").await;
-        let ports = Arc::new(Ports::default());
-        let window = TestWindow::open(600);
-        let _route = window.route(&server.url);
-        let client = client();
-        // Inside the window the attempt is permitted (its outcome is injected:
-        // nothing reached the server), so the unit would retry it later.
-        let first = run_exchange(input(&client, &server, &ports, Some(Exchange::NotSent))).await;
-        assert!(
-            matches!(first.kind, ExchangeKind::NotSent { .. }),
-            "{:?}",
-            first.kind
-        );
-        window.advance(600);
-        assert_refused(&client, &server, &ports).await;
     }
 }

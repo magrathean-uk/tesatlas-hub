@@ -11,30 +11,7 @@ use super::always_on::{always_on, hub_drive, seals};
 use super::import_seam_coverage::{data_dir, raw, store_with_vehicles};
 use super::support::{Rig, T0};
 use crate::collection::window::Phase;
-use crate::db::{DELIVERY_STALL_LIMIT_MS, HubStore};
-
-const HOUR_MS: i64 = 60 * 60 * 1000;
-
-#[test]
-fn a_drive_sealed_hours_after_it_ended_waits_from_the_seal() {
-    let rig = Rig::new();
-    let (store, _a, b) = store_with_vehicles(&rig);
-    let db = || raw(&data_dir(&rig));
-    let vehicle: Uuid = b.parse().unwrap();
-    let start = T0 * 1000;
-    let hub = always_on(&rig);
-    assert_eq!(hub.tick(), Ok(Phase::Open));
-
-    hub_drive(&db(), &b, 1, start + 60_000, start + 100_000);
-    rig.clock.advance(6 * 60 * 60);
-    assert_eq!(hub.tick(), Ok(Phase::Open));
-    assert!(hub.take_coverage_sealed());
-    let sealed_at = start + 6 * HOUR_MS;
-    let delivery = store.car_delivery(vehicle).expect("delivery");
-    assert_eq!(delivery.not_since_ms, Some(sealed_at), "{delivery:?}");
-    assert!(!delivery.stalled(sealed_at + DELIVERY_STALL_LIMIT_MS));
-    assert!(delivery.stalled(sealed_at + DELIVERY_STALL_LIMIT_MS + 1));
-}
+use crate::db::HubStore;
 
 #[test]
 fn a_wait_that_cannot_be_noted_stops_no_seal_and_is_noted_by_a_later_look() {

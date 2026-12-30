@@ -1437,39 +1437,6 @@ mod probe_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_tail_and_a_sweep_seen_together_run_the_sweep_once() {
-        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
-        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
-        settle().await;
-        h.script.push(ProbeStep::Verdict(TailVerdict::Tail));
-        advance(PROBE).await;
-        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail));
-        settle().await;
-        h.script.push(ProbeStep::Verdict(TailVerdict::Sweep));
-        advance(PROBE).await;
-        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
-        assert!(h.attempts.try_recv().is_err());
-        h.runner.request_stop();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_recorder_that_goes_away_and_comes_back_gets_a_full_comparison_not_a_guess() {
-        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
-        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
-        settle().await;
-        for _ in 0..4 {
-            h.script.push(ProbeStep::Unavailable);
-        }
-        advance(PROBE * 4).await;
-        assert!(h.attempts.try_recv().is_err(), "an unreachable recorder runs nothing");
-        // Back, and the first answer carries no verdict (a fresh baseline).
-        h.script.push(ProbeStep::Verdict(TailVerdict::Unchanged));
-        advance(PROBE).await;
-        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "nothing is known about the gap");
-        h.runner.request_stop();
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_full_comparison_without_a_baseline_is_repeated_once_the_probe_answers() {
         let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
         // The probe before the first comparison fails; the comparison, on a

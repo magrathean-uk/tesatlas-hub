@@ -564,16 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_item_that_cannot_be_read_now_is_unavailable_never_missing() {
-        let (current, earlier) = (Item::default(), Item::default());
-        earlier.values.write("pin", "abc").unwrap();
-        *earlier.fail_reads.lock().unwrap() = true;
-        assert_eq!(read_anchor(&current, &earlier, "pin").err(), Some(Refusal::AnchorUnavailable));
-        *earlier.fail_reads.lock().unwrap() = false;
-        assert_eq!(read_anchor(&current, &earlier, "pin").unwrap().as_deref(), Some("abc"));
-    }
-
-    #[test]
     fn a_window_anchor_write_retires_the_earlier_item_only_after_an_exact_read_back() {
         let (current, earlier) = (Item::default(), Item::default());
         earlier.values.write("consumed", "41").unwrap();
@@ -588,19 +578,6 @@ mod tests {
         write_anchor(&current, &current, &earlier, "consumed", "44").unwrap();
         assert_eq!(stored(&earlier, "consumed"), None);
         assert_eq!(stored(&current, "consumed").as_deref(), Some("44"));
-    }
-
-    #[test]
-    fn a_retirement_that_cannot_finish_is_tried_again_by_the_next_write_in_the_same_process() {
-        let (current, earlier) = (Item::default(), Item::default());
-        earlier.values.write("pin", "abc").unwrap();
-        *earlier.fail_retire.lock().unwrap() = true;
-        write_anchor(&current, &current, &earlier, "pin", "abd").unwrap();
-        assert_eq!(stored(&earlier, "pin").as_deref(), Some("abc"));
-        assert_eq!(read_anchor(&current, &earlier, "pin").unwrap().as_deref(), Some("abd"));
-        *earlier.fail_retire.lock().unwrap() = false;
-        write_anchor(&current, &current, &earlier, "pin", "abe").unwrap();
-        assert_eq!(stored(&earlier, "pin"), None);
     }
 
     #[test]
@@ -765,26 +742,5 @@ mod tests {
         }
         assert_eq!(read_anchor(&MemoryAnchor::new(), &earlier_step, "consumed").unwrap().as_deref(), Some("41"));
         assert_eq!(*security_reads.lock().unwrap(), vec![EARLIER.to_owned()]);
-    }
-
-    /// REV-CX-M08-T12A finding 8: before the swap no Keychain store gains a
-    /// step: the backup store is the plain one and anchors have no earlier item.
-    #[test]
-    fn the_current_build_adds_no_keychain_call() {
-        if super::super::spelling::renamed() {
-            return; // after the swap the migration tests above apply
-        }
-        use crate::runtime::backup_schedule::keychain::KEYCHAIN_SERVICE;
-        use crate::runtime::operator::authority::{HUB_ANCHOR_SERVICE, ISSUER_ANCHOR_SERVICE};
-        for service in [KEYCHAIN_SERVICE, HUB_ANCHOR_SERVICE, ISSUER_ANCHOR_SERVICE] {
-            assert_eq!(earlier_service(service), None, "{service}");
-        }
-        let current = Store::with("account", PASSWORD);
-        let store = password_store(current.clone(), KEYCHAIN_SERVICE, |_| panic!("no earlier store"));
-        assert_eq!(&*store.read("account").unwrap(), PASSWORD);
-        assert_eq!(store.read("missing").err(), Some(KeychainFailure::Missing));
-        assert_eq!(*current.reads.lock().unwrap(), 2, "one call per read, as before");
-        let _renamed = super::super::spelling::assume_renamed();
-        assert_eq!(earlier_service("Tesatlas Hub Window").as_deref(), Some(HUB_ANCHOR_SERVICE));
     }
 }

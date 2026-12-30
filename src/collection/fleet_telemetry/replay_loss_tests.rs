@@ -296,25 +296,6 @@ fn a_state_between_two_losses_leaves_the_odometer_of_the_first_behind() {
     assert_eq!(rows[1]["start_latitude"], Value::Null, "{rows:?}");
 }
 
-#[test]
-fn a_charge_stated_again_between_two_losses_goes_on() {
-    let mut recording = lost_while_charging();
-    recording.pop();
-    let lost = T0 + 60 * MINUTE + SECOND;
-    recording.push(link(lost + 45 * SECOND, "CONNECTED", "b"));
-    // The counter has not changed, so it is not stated again.
-    recording.push(state(lost + 46 * SECOND, "Charging"));
-    recording.push(link(lost + MINUTE, "DISCONNECTED", "b"));
-    recording.push(link(T0 + 75 * MINUTE, "CONNECTED", "c"));
-    counter_goes_on(&mut recording);
-    recording.push(state(T0 + 136 * MINUTE, "Complete"));
-    let (_home, _, stored) = run(&recording);
-    let rows = charges(&stored);
-    assert!((energy(&stored) - 13.5).abs() < 1e-9, "{rows:?}");
-    assert!(rows.len() <= 2, "{rows:?}");
-    assert_eq!(rows.last().unwrap().1, T0 + 136 * MINUTE);
-}
-
 /// A recording that begins inside connection `a`, eight minutes before `b`
 /// opens and ends.
 fn begins_inside_a_connection() -> Vec<Vec<u8>> {

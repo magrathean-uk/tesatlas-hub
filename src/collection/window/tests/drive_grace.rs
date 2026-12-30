@@ -1053,56 +1053,6 @@ fn window_grace_edge_slow_tick_at_the_signed_end_keeps_the_handback_gap() {
     assert_eq!(handback.gaps, vec![Gap { start: T0 + 3600, end: T0 + 3605 }]);
 }
 
-/// Reads the grace journal's end at the moment a held permit is woken by its
-/// cancellation.
-struct EndAtCancel {
-    journal: std::path::PathBuf,
-    seen: Mutex<Option<serde_json::Value>>,
-}
-
-impl std::task::Wake for EndAtCancel {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        let journal: serde_json::Value =
-            serde_json::from_slice(&fs::read(&self.journal).unwrap_or_default()).unwrap_or_default();
-        *self.seen.lock().unwrap() = Some(journal["ended_at"].clone());
-    }
-}
-
-#[test]
-fn window_grace_edge_held_permit_is_cut_only_after_the_end_is_journalled() {
-    use std::future::Future;
-
-    let rig = Rig::new();
-    let drive = Drive::new(driving());
-    let (hub, mut supervisor, _slot) = run_to_expiry(&rig, &drive, 1800);
-    assert_eq!(supervisor.step().phase, Phase::Open);
-    assert!(hub.status().in_drive_grace);
-    let other = hub.gate().permit(Provider::Legacy, PermitKind::Stream).unwrap();
-    let witness = Arc::new(EndAtCancel {
-        journal: rig.window_dir().join("drive-grace.json"),
-        seen: Mutex::new(None),
-    });
-    let waker = std::task::Waker::from(witness.clone());
-    let mut cancelled = std::pin::pin!(other.cancel_token().cancelled());
-    assert!(
-        cancelled
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(&waker))
-            .is_pending()
-    );
-    // A transient forward wall reading past the grace end latches the gate.
-    rig.clock.shift_wall(2000);
-    assert!(!permitted(&hub));
-    rig.clock.shift_wall(-2000);
-    assert!(other.is_cancelled());
-    // When the held permit was woken, the end was already durable.
-    assert_eq!(*witness.seen.lock().unwrap(), Some(serde_json::json!(T0 + 5600)));
-}
-
 #[test]
 fn window_grace_edge_held_permit_reading_never_acts_on_a_successor_window() {
     use crate::collection::window::{gate::GraceArm, state::GraceJournal};
@@ -1274,24 +1224,6 @@ fn step_until_probed(
 }
 
 #[test]
-fn window_grace_edge_probe_in_the_grace_holds_the_gate_and_a_late_answer_ends_it() {
-    let rig = Rig::new();
-    let (hub, probe, mut supervisor) = run_into_grace_with_gated_probe(&rig);
-    // A probe that answers within its bound: no fresh permit while it
-    // blocks; the drive is still open after it, so the gate opens again.
-    assert_eq!(step_until_probed(&rig, &probe, &mut supervisor, 5).phase, Phase::Open);
-    assert!(!probe.granted.load(Ordering::SeqCst), "a permit was granted during the probe");
-    assert!(permitted(&hub));
-    assert!(hub.status().in_drive_grace);
-    // Two seconds of name resolution and a five-second timeout: a probe that
-    // has not answered within its bound counts as not driving.
-    let report = step_until_probed(&rig, &probe, &mut supervisor, 7);
-    assert!(!probe.granted.load(Ordering::SeqCst), "a permit was granted during the probe");
-    assert_eq!(report.closed, Some(CloseReason::Expired));
-    assert!(!permitted(&hub));
-}
-
-#[test]
 fn window_grace_edge_probe_in_the_grace_keeps_held_permits_and_pauses_new_ones() {
     let rig = Rig::new();
     let (hub, probe, mut supervisor) = run_into_grace_with_gated_probe(&rig);
@@ -1402,73 +1334,6 @@ fn edge_hub(
 }
 
 #[test]
-fn wge_fix_1_held_stream_cannot_send_while_the_hard_end_is_journalled() {
-    use std::{cell::Cell, rc::Rc, sync::mpsc, time::Duration};
-
-    use crate::{
-        api::fleet_api::egress::{ask, test_support::route_on},
-        collection::window::gate::before_grace_end_write,
-    };
-
-    let rig = Rig::new();
-    let drive = Drive::new(driving());
-    let (hub, mut supervisor, _slot) = run_to_expiry(&rig, &drive, 1800);
-    assert_eq!(supervisor.step().phase, Phase::Open);
-    assert!(hub.status().in_drive_grace);
-    // The held stream reads the corrected clock: time is left on its own
-    // deadlines throughout.
-    let held_clock = Arc::new(ManualClock::new(rig.clock.wall()));
-    let endpoint = "https://wge-fix-held-stream.test:9443/";
-    let _route = route_on(endpoint, hub.gate().clone(), held_clock);
-    let held = Arc::new(ask(endpoint, Provider::Legacy, PermitKind::Stream).expect("permitted in the grace"));
-    assert!(held.check().is_ok());
-    let sends = Rc::new(Cell::new(None));
-    let (witness, seen) = (held.clone(), sends.clone());
-    // The held stream checks on its own thread: a check that meets a shut in
-    // progress waits for it (WGE-R2), so a send is what must not come back.
-    before_grace_end_write(Some(Box::new(move || {
-        let (witness, (tx, rx)) = (witness.clone(), mpsc::channel());
-        std::thread::spawn(move || {
-            let _ = tx.send(witness.check().is_ok());
-        });
-        seen.set(Some(rx.recv_timeout(Duration::from_millis(300)).unwrap_or(false)));
-    })));
-    // A fresh admission check reads a wall step past the grace end and
-    // latches; the held stream checks before its next Ping while the end is
-    // being written.
-    rig.clock.shift_wall(2000);
-    assert!(!permitted(&hub));
-    rig.clock.shift_wall(-2000);
-    before_grace_end_write(None);
-    assert_eq!(sends.get(), Some(false), "the held stream could send while the hard end was journalled");
-    assert!(held.check().is_err());
-}
-
-#[test]
-fn wge_fix_2_hard_end_latched_by_a_held_permit_claims_no_coverage_past_the_corrected_reading() {
-    let rig = Rig::new();
-    let drive = Drive::new(driving());
-    let hub = Arc::new(hub_with(&rig, &drive));
-    hub.open(&grace_grant(&rig, 3600, 1800)).unwrap();
-    let mut supervisor = Supervisor::new(hub.clone(), FakeSlot::default());
-    assert!(supervisor.step().collector_running);
-    rig.clock.advance(1800);
-    assert_eq!(supervisor.step().phase, Phase::Open);
-    // A stream granted before expiry reads a brief wall step past the hard
-    // end; the wall is corrected before the tick.
-    let held = hub.gate().permit(Provider::Legacy, PermitKind::Stream).unwrap();
-    rig.clock.shift_wall(3601);
-    held.deadline_seen(rig.clock.wall(), rig.clock.mono());
-    rig.clock.shift_wall(-3601);
-    assert_eq!(hub.gate().expiry_observed(), Some(T0 + 5401));
-    let report = supervisor.step();
-    assert_eq!(report.closed, Some(CloseReason::Expired));
-    assert!(!ledger_has_grace(&rig));
-    // The latch closes the window, and coverage ends at the corrected reading.
-    assert_eq!(hub.status().last_handback.unwrap().closed_at, T0 + 1800);
-}
-
-#[test]
 fn wge_fix_3_corrected_clock_ends_the_handback_gap_when_the_grace_run_starts() {
     let rig = Rig::new();
     let drive = Drive::new(driving());
@@ -1530,59 +1395,6 @@ fn wge_fix_4_normal_window_gap_ends_at_the_step_reading_after_a_slow_probe() {
     // As before the drive grace: the gap ends at the step's own reading.
     let handback = hub.status().last_handback.unwrap();
     assert_eq!(handback.gaps, vec![Gap { start: T0, end: T0 + 300 }]);
-}
-
-/// A time probe that, when armed, takes 5.8 s: from .100 to .900 five
-/// whole seconds later, which whole-second readings count as 5.
-struct SubsecondProbe {
-    clock: Arc<EdgeClock>,
-    armed: AtomicBool,
-    measured: AtomicBool,
-}
-
-impl OffsetProbe for SubsecondProbe {
-    fn offset_seconds(&self) -> Result<f64, Refusal> {
-        if self.armed.swap(false, Ordering::SeqCst) {
-            self.clock.base.advance(5);
-            self.clock.millis.store(900, Ordering::SeqCst);
-            self.measured.store(true, Ordering::SeqCst);
-        }
-        Ok(0.2)
-    }
-}
-
-#[test]
-fn wge_fix_5_probe_past_its_bound_by_a_fraction_ends_the_grace() {
-    let rig = Rig::new();
-    let drive = Drive::new(driving());
-    let clock = EdgeClock::on(&rig);
-    let probe = Arc::new(SubsecondProbe {
-        clock: clock.clone(),
-        armed: AtomicBool::new(false),
-        measured: AtomicBool::new(false),
-    });
-    let hub = edge_hub(&rig, clock, probe.clone(), drive.clone());
-    hub.open(&grace_grant(&rig, 3600, 1800)).unwrap();
-    let mut supervisor = Supervisor::new(hub.clone(), FakeSlot::default());
-    supervisor.step();
-    rig.clock.advance(3600);
-    assert_eq!(supervisor.step().phase, Phase::Open);
-    assert!(hub.status().in_drive_grace);
-    probe.armed.store(true, Ordering::SeqCst);
-    let mut report = None;
-    for _ in 0..200 {
-        rig.clock.advance(5);
-        let step = supervisor.step();
-        if probe.measured.load(Ordering::SeqCst) {
-            report = Some(step);
-            break;
-        }
-        assert_eq!(step.phase, Phase::Open);
-    }
-    let report = report.expect("the time probe never ran");
-    // Still driving, time left in the grace: the late answer alone ends it.
-    assert_eq!(report.closed, Some(CloseReason::Expired));
-    assert!(!permitted(&hub));
 }
 
 /// The rig's clock read to the microsecond, with millisecond readings

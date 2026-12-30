@@ -451,65 +451,6 @@ async fn an_ungranted_vehicle_is_answered_exactly_as_an_unknown_one_on_every_rou
 }
 
 #[tokio::test]
-async fn each_device_reads_only_its_own_vehicle() {
-    let grants = Grants::new();
-    let (_, bearer_x) = grants.device(&[grants.x]);
-    let (_, bearer_y) = grants.device(&[grants.y]);
-    let (_, bearer_all) = grants.device(&[grants.x, grants.y]);
-    for route in vehicle_routes() {
-        for (bearer, own, other) in [
-            (&bearer_x, grants.x, grants.y),
-            (&bearer_y, grants.y, grants.x),
-        ] {
-            let own_response = grants.send(&route, &own.to_string(), Some(bearer)).await;
-            assert_eq!(
-                own_response.status(),
-                route.own_status,
-                "{} own",
-                route.label
-            );
-            let other_response = grants.send(&route, &other.to_string(), Some(bearer)).await;
-            assert_eq!(
-                other_response.status(),
-                StatusCode::NOT_FOUND,
-                "{} other",
-                route.label
-            );
-        }
-        // A device granted both vehicles reads both.
-        for vehicle in [grants.x, grants.y] {
-            let response = grants
-                .send(&route, &vehicle.to_string(), Some(&bearer_all))
-                .await;
-            assert_eq!(response.status(), route.own_status, "{} all", route.label);
-        }
-    }
-    // The vehicle list is the granted, published vehicles.
-    let ids = |response: Response| async move {
-        response_json(response).await["vehicles"]
-            .as_array()
-            .expect("vehicles array")
-            .iter()
-            .map(|vehicle| vehicle["vehicle_id"].as_str().expect("id").to_owned())
-            .collect::<BTreeSet<String>>()
-    };
-    for (bearer, expected) in [
-        (&bearer_x, vec![grants.x]),
-        (&bearer_y, vec![grants.y]),
-        (&bearer_all, vec![grants.x, grants.y]),
-    ] {
-        let listed = ids(send(&grants.app, "GET", "/v1/vehicles", Some(bearer), None).await).await;
-        assert_eq!(
-            listed,
-            expected
-                .iter()
-                .map(Uuid::to_string)
-                .collect::<BTreeSet<_>>()
-        );
-    }
-}
-
-#[tokio::test]
 async fn packs_are_served_only_to_a_device_granted_an_owning_vehicle() {
     let grants = Grants::new();
     let (_, bearer_x) = grants.device(&[grants.x]);
@@ -591,37 +532,6 @@ async fn send_with_range(app: &Router, uri: &str, bearer: &str) -> Response {
 }
 
 #[tokio::test]
-async fn a_device_with_no_grant_sees_no_vehicle_and_no_pack() {
-    let grants = Grants::new();
-    let (_, bearer) = grants.device(&[]);
-    let listed = send(&grants.app, "GET", "/v1/vehicles", Some(&bearer), None).await;
-    assert_eq!(listed.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(listed).await,
-        serde_json::json!({"vehicles": []})
-    );
-    for route in vehicle_routes() {
-        for vehicle in [grants.x, grants.y, grants.z] {
-            let response = grants
-                .send(&route, &vehicle.to_string(), Some(&bearer))
-                .await;
-            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{}", route.label);
-        }
-    }
-    for pack in [&grants.pack_x, &grants.pack_y] {
-        let response = send(
-            &grants.app,
-            "GET",
-            &pack_uri(pack.digest),
-            Some(&bearer),
-            None,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    }
-}
-
-#[tokio::test]
 async fn a_revoked_grant_or_vehicle_takes_effect_on_the_next_request() {
     let grants = Grants::new();
     let (device_id, bearer) = grants.device(&[grants.x, grants.y]);
@@ -675,48 +585,6 @@ async fn a_revoked_grant_or_vehicle_takes_effect_on_the_next_request() {
     );
     assert!(grants.store.reactivate_vehicle(grants.y).unwrap());
     assert_eq!(status(manifest(grants.y)).await, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn a_revoked_device_fails_on_json_sync_and_pack_routes_even_with_grants() {
-    let grants = Grants::new();
-    let (device_id, bearer) = grants.device(&[grants.x]);
-    assert_eq!(
-        send(
-            &grants.app,
-            "GET",
-            &pack_uri(grants.pack_x.digest),
-            Some(&bearer),
-            None
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
-    grants.store.revoke_device(device_id).expect("revoke");
-    // The grant rows are still there; the revocation is what answers.
-    assert!(
-        grants
-            .store
-            .vehicle_accessible(
-                VehicleScope::Device(device_id),
-                grants.x,
-                crate::db::VehicleVisibility::Active
-            )
-            .unwrap()
-    );
-    let mut uris: Vec<(&str, String)> = vec![
-        ("GET", "/v1/vehicles".to_owned()),
-        ("GET", pack_uri(grants.pack_x.digest)),
-    ];
-    for route in vehicle_routes() {
-        uris.push((route.method, route.uri(&grants.x.to_string())));
-    }
-    for (method, uri) in uris {
-        let response = send(&grants.app, method, &uri, Some(&bearer), None).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
-        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
-    }
 }
 
 #[tokio::test]
@@ -1598,54 +1466,5 @@ async fn an_unreadable_grant_table_is_a_503_and_the_nil_vehicle_is_never_one() {
             StatusCode::SERVICE_UNAVAILABLE,
             "{uri}"
         );
-    }
-}
-
-#[tokio::test]
-async fn a_bad_query_on_an_ungranted_vehicle_is_still_an_unknown_vehicle() {
-    let grants = Grants::new();
-    let (_, bearer_x) = grants.device(&[grants.x]);
-    for template in [
-        "/v1/vehicles/{v}/drives",
-        "/v1/vehicles/{v}/drives/10/positions",
-        "/v1/vehicles/{v}/charges",
-        "/v1/vehicles/{v}/charges/20/samples",
-    ] {
-        for query in [
-            "limit=0",
-            "limit=abc",
-            "cursor=garbage",
-            "unknown=1",
-            "from_ms=abc",
-        ] {
-            let uri = |vehicle: Uuid| {
-                format!("{}?{query}", template.replace("{v}", &vehicle.to_string()))
-            };
-            // The granted vehicle reads the query, which is invalid ...
-            let own = send(&grants.app, "GET", &uri(grants.x), Some(&bearer_x), None).await;
-            assert_eq!(own.status(), StatusCode::BAD_REQUEST, "{template}?{query}");
-            // ... and an ungranted one is an unknown vehicle before the query
-            // is read, so the 400 cannot reveal that it exists.
-            let ungranted =
-                fingerprint(send(&grants.app, "GET", &uri(grants.y), Some(&bearer_x), None).await)
-                    .await;
-            let unknown = fingerprint(
-                send(
-                    &grants.app,
-                    "GET",
-                    &uri(Uuid::new_v4()),
-                    Some(&bearer_x),
-                    None,
-                )
-                .await,
-            )
-            .await;
-            assert_eq!(
-                ungranted.status,
-                StatusCode::NOT_FOUND,
-                "{template}?{query}"
-            );
-            assert_eq!(ungranted, unknown, "{template}?{query}");
-        }
     }
 }

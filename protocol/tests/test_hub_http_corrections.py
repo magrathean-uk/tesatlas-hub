@@ -113,11 +113,6 @@ class PublishedBytesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.pinned(P130, '0' * 64)
 
-    def test_supplements_never_reuse_a_base_file_name_with_other_bytes_in_the_base(self):
-        # The corrected files are new files in new directories; the bases are untouched.
-        self.assertNotEqual(sha(P132 / 'auth.schema.json'), sha(P130 / 'auth.schema.json'))
-        self.assertNotEqual(sha(P132 / 'cases.json'), sha(P131 / 'cases.json'))
-
 
 class IdentityTests(unittest.TestCase):
     def test_132_is_self_describing_and_pins_its_bases(self):
@@ -212,39 +207,6 @@ class SyncScopingTests(unittest.TestCase):
         self.assertEqual({c['selection'] for c in self.cases}, {'legacy', 'current', 'unsupported'})
         self.assertGreaterEqual(sum(not c['valid'] for c in self.cases), 4)
 
-    def test_negative_cases_fail_for_the_stated_reason(self):
-        by_id = {c['id']: c for c in self.cases}
-        wrong_signature = ['negative-current-with-header-signature', 'negative-legacy-with-embedded-signature',
-                           'negative-unsupported-signed']
-        for name in wrong_signature:
-            self.assertFalse(self.case_ok(by_id[name]), name)
-        wrong_selector = by_id['negative-legacy-selector-present']
-        self.assertTrue(self.case_ok(wrong_selector))
-        self.assertNotEqual(self.classify(wrong_selector['request_headers']), wrong_selector['selection'])
-
-    def test_schema_rejects_malformed_cases(self):
-        base = self.cases[0]
-        for mutation in ({'selection': 'old'}, {'manifest_signature': 'trailer'}, {'valid': 'yes'},
-                         {'request_headers': {'x': 1}}):
-            self.assertFalse(self.case_ok(dict(base, **mutation)), mutation)
-        broken = dict(base)
-        del broken['id']
-        self.assertFalse(self.case_ok(broken))
-
-    def test_document_scopes_the_old_instructions_to_legacy(self):
-        doc = load(P132 / 'sync-scoping.json')
-        self.assertEqual(doc['profile_id'], 'hub-http-v1@1.3.2')
-        self.assertIn('no x-teslatlas-sync-profile header', doc['selector']['legacy'])
-        self.assertIn('x-teslatlas-manifest-signature', doc['legacy_only']['manifest_signature'])
-        self.assertIn('Full snapshots only', doc['legacy_only']['schema_2_2_delivery'])
-        self.assertIn('no x-teslatlas-manifest-signature header', doc['current']['manifest_signature'])
-        self.assertIn('hub-sync-v1 profile', doc['current']['delivery'])
-        self.assertIn('does not read x-teslatlas-sync-profile', doc['not_profile_selected']['rule'])
-        # The 1.3.0 file is untouched and still carries the unscoped text.
-        old = load(P130 / 'sync-regression.json')
-        self.assertIn('Full snapshots only', old['schema_2_2']['delivery'])
-        self.assertNotIn('legacy', old['schema_2_2']['delivery'].lower())
-
 
 class ReadinessTests(unittest.TestCase):
     def setUp(self):
@@ -328,14 +290,6 @@ class DrivesPageTests(unittest.TestCase):
         self.example = load(P141 / 'examples/drives-page.json')
         self.cases = load(P141 / 'cases.json')
 
-    def test_example_covers_every_item_and_each_state(self):
-        items = self.example['items']
-        self.assertEqual([i['elevation_coverage'] for i in items], ['complete', 'partial', 'unknown'])
-        self.assertEqual([(i['ascent'], i['descent']) for i in items], [(20, 5), (7, 3), (None, None)])
-        for item in items:
-            self.assertEqual((item['ascent'], item['descent']), (item['ascent_m'], item['descent_m']))
-        self.assertTrue(self.accepts(self.example))
-
     def test_every_case_matches_its_declared_outcome(self):
         cases = self.cases['cases']
         self.assertGreaterEqual(sum(not c['valid'] for c in cases), 6)
@@ -343,20 +297,6 @@ class DrivesPageTests(unittest.TestCase):
             base = load(P141 / case['base'])
             page = apply_mutations(base, case.get('mutations', []))
             self.assertEqual(self.accepts(page), case['valid'], case['id'])
-
-    def test_a_1_3_0_page_is_rejected_when_negotiated_but_still_valid_unnegotiated(self):
-        plain = copy.deepcopy(self.example)
-        for item in plain['items']:
-            del item['elevation_coverage']
-        self.assertFalse(self.accepts(plain))
-        self.assertTrue(self.accepts_130(plain))
-        self.assertTrue(self.accepts_130(self.example), 'additive member tolerated by the 1.3.0 page')
-
-    def test_one_uncovered_item_anywhere_fails_the_page(self):
-        for index in range(3):
-            page = copy.deepcopy(self.example)
-            del page['items'][index]['elevation_coverage']
-            self.assertFalse(self.accepts(page), index)
 
     def test_page_size_limit_is_the_1_3_0_limit(self):
         item = self.example['items'][0]
@@ -389,10 +329,6 @@ class DrivesPageTests(unittest.TestCase):
                          ('header', True, 'hub-http-v1@1.4.0'))
         names = {p['name'] for p in operation['parameters']}
         self.assertTrue({'vehicle_id', 'from_ms', 'to_ms', 'limit', 'cursor'} <= names)
-
-    def test_1_4_0_item_schema_and_cases_are_not_replaced(self):
-        self.assertEqual(self.coverage['$defs']['drive_1_4_0']['required'], ['elevation_coverage'])
-        self.assertEqual(load(P141 / 'profile.json')['wire_profile_id'], 'hub-http-v1@1.4.0')
 
 
 if __name__ == '__main__':

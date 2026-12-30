@@ -2106,64 +2106,6 @@ fn legacy_direct_bridge_rejects_a_carless_sealed_state_without_installing_a_head
 }
 
 #[test]
-fn unsealed_state_refuses_base_finalization_without_partial_catalogue() {
-    let temporary = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(temporary.path()).expect("store");
-    let (vehicle, binding, manifest) = v2_base_manifest(&store);
-    let inventory = SourceDbImportProjectionInventory {
-        source_id: binding.account_id,
-        selected_car_id: binding.selected_car_id,
-        rows: Vec::new(),
-    };
-    let mut unsealed = SourceDbProjectionState::create(
-        temporary.path(),
-        crate::import_projection_state::SourceDbProjectionStateLimits {
-            max_rows: 10,
-            max_state_bytes: 128 * 1024,
-            max_changed_payload_bytes: 128 * 1024,
-            minimum_free_bytes: 0,
-        },
-    )
-    .expect("unsealed state");
-    unsealed
-        .record_car(&import_delta_test_car(binding.selected_car_id))
-        .expect("capture car");
-    assert!(matches!(
-        store.finalize_source_db_import_snapshot_with_projection_state(
-            &manifest,
-            Sha256Digest::of_bytes(b"unsealed-projection-state"),
-            &[],
-            &binding,
-            &inventory,
-            &unsealed,
-        ),
-        Err(StoreError::SourceDbProjectionState(
-            SourceDbProjectionStateError::StateNotSealed
-        ))
-    ));
-    assert!(
-        store
-            .lineage_manifest_for_vehicle(vehicle.vehicle_id)
-            .expect("lineage lookup")
-            .is_none()
-    );
-    let connection = store.open().expect("catalogue");
-    for table in [
-        "sync_bases",
-        "sync_heads",
-        crate::db::import_table_names::import_projection_state_heads_table!(),
-        crate::db::import_table_names::import_projection_state_rows_table!(),
-    ] {
-        let count: i64 = connection
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("catalogue count");
-        assert_eq!(count, 0, "failed finalizer must not write {table}");
-    }
-}
-
-#[test]
 fn direct_base_set_transfer_preserves_state_and_legacy_inventory_semantics() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");

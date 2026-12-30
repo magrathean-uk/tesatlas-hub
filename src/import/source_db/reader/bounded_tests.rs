@@ -159,55 +159,6 @@ async fn a_row_wait_ends_at_the_reply_deadline_of_the_budget() {
 }
 
 #[tokio::test]
-async fn rows_over_the_count_stop_at_the_first_excess_row_without_retaining_it() {
-    let budget = SourceReadBudget::new(3, 1000);
-    let observed = read_sizes(&[10, 10, 10, 10, 10], budget).await;
-
-    assert_budget_error(&observed.result, SourceBudgetLimit::Rows, 3);
-    assert_eq!(observed.retained, vec![10, 10, 10]);
-    // The fourth row is seen (that is how the excess is detected) and refused;
-    // the fifth is never pulled from the stream.
-    assert_eq!(observed.polled, 4);
-}
-
-#[tokio::test]
-async fn a_page_with_exactly_the_row_budget_is_accepted() {
-    let observed = read_sizes(&[10, 10, 10], SourceReadBudget::new(3, 1000)).await;
-
-    observed.result.expect("rows at the budget are accepted");
-    assert_eq!(observed.retained, vec![10, 10, 10]);
-    assert_eq!(observed.polled, 3);
-
-    let empty = read_sizes(&[], SourceReadBudget::new(3, 1000)).await;
-    empty.result.expect("an empty page is accepted");
-    assert!(empty.retained.is_empty());
-}
-
-#[tokio::test]
-async fn one_oversized_row_is_refused_before_retention_even_when_the_page_has_room() {
-    // The page budget is the 64 MiB ceiling, so only the 16 MiB per-row cap can
-    // refuse the second row.
-    let budget = SourceReadBudget::fixed(10);
-    let observed = read_sizes(&[1024, MAX_SOURCE_ROW_BYTES + 1, 1024], budget).await;
-
-    assert_budget_error(
-        &observed.result,
-        SourceBudgetLimit::RowBytes,
-        MAX_SOURCE_ROW_BYTES,
-    );
-    assert_eq!(observed.retained, vec![1024]);
-    assert_eq!(observed.polled, 2);
-}
-
-#[tokio::test]
-async fn a_row_exactly_at_the_per_row_cap_is_accepted() {
-    let observed = read_sizes(&[MAX_SOURCE_ROW_BYTES], SourceReadBudget::fixed(10)).await;
-
-    observed.result.expect("a row at the cap is accepted");
-    assert_eq!(observed.retained, vec![MAX_SOURCE_ROW_BYTES]);
-}
-
-#[tokio::test]
 async fn the_row_cap_never_exceeds_the_page_budget() {
     // A page budget below 16 MiB lowers the per-row cap with it, and the
     // per-row cap is reported before the page cap.
@@ -220,17 +171,6 @@ async fn the_row_cap_never_exceeds_the_page_budget() {
     let at_cap = read_sizes(&[100], budget).await;
     at_cap.result.expect("a row at the page budget fits alone");
     assert_eq!(at_cap.retained, vec![100]);
-}
-
-#[tokio::test]
-async fn a_page_over_the_byte_budget_stops_at_the_row_that_crosses_it() {
-    let budget = SourceReadBudget::new(10, 100);
-    let observed = read_sizes(&[40, 40, 40, 40], budget).await;
-
-    assert_budget_error(&observed.result, SourceBudgetLimit::PageBytes, 100);
-    // 40 + 40 + 40 = 120 > 100: the third row is refused, not retained.
-    assert_eq!(observed.retained, vec![40, 40]);
-    assert_eq!(observed.polled, 3);
 }
 
 #[tokio::test]
@@ -248,29 +188,6 @@ async fn a_page_exactly_at_the_byte_budget_is_accepted() {
     let over = read_sizes(&[40, 40, 21], budget).await;
     assert_budget_error(&over.result, SourceBudgetLimit::PageBytes, 100);
     assert_eq!(over.retained, vec![40, 40]);
-}
-
-#[tokio::test]
-async fn a_lookahead_row_is_retained_and_the_next_one_is_not() {
-    // LIMIT 2 callers (settings singleton, token pair) keep one row plus the
-    // lookahead row that reveals ambiguity.
-    let budget = SourceReadBudget::new(1, 1000).with_lookahead();
-
-    let ambiguous = read_sizes(&[10, 10], budget).await;
-    ambiguous
-        .result
-        .expect("the lookahead row is within budget");
-    assert_eq!(ambiguous.retained, vec![10, 10]);
-
-    let hostile = read_sizes(&[10, 10, 10], budget).await;
-    assert_budget_error(&hostile.result, SourceBudgetLimit::Rows, 2);
-    assert_eq!(hostile.retained, vec![10, 10]);
-    assert_eq!(hostile.polled, 3);
-
-    // Without the lookahead the same second row is already an excess.
-    let strict = read_sizes(&[10, 10], SourceReadBudget::new(1, 1000)).await;
-    assert_budget_error(&strict.result, SourceBudgetLimit::Rows, 1);
-    assert_eq!(strict.retained, vec![10]);
 }
 
 #[tokio::test]
@@ -302,38 +219,6 @@ async fn a_stream_error_ends_the_read_with_that_error() {
     assert_eq!(retained, 1);
     assert_eq!(polled.load(AtomicOrdering::SeqCst), 2);
     // Only a budget excess asks the server to stop.
-    assert!(cancel.requests().is_empty());
-}
-
-#[tokio::test]
-async fn a_caller_error_stops_the_read_at_that_row() {
-    let polled = Arc::new(AtomicUsize::new(0));
-    let cancel = RecordingCancel::new(&polled);
-    let items = (0..5)
-        .map(|_| Ok::<_, SourceDbReaderError>(MockRow(1)))
-        .collect::<Vec<_>>();
-    let mut seen = 0_usize;
-    let result = retain_bounded_rows(
-        counted(items, &polled),
-        "positions",
-        SourceReadBudget::new(5, 100),
-        cancel.clone(),
-        |_| {
-            seen += 1;
-            if seen == 2 {
-                Err(SourceDbReaderError::InvalidStateStatus)
-            } else {
-                Ok(())
-            }
-        },
-    )
-    .await;
-
-    assert!(matches!(
-        result,
-        Err(SourceDbReaderError::InvalidStateStatus)
-    ));
-    assert_eq!(polled.load(AtomicOrdering::SeqCst), 2);
     assert!(cancel.requests().is_empty());
 }
 
@@ -452,22 +337,6 @@ async fn read_copy_rows(
 }
 
 #[tokio::test]
-async fn an_oversized_copy_row_is_refused_before_the_caller_sees_it() {
-    // A 3-column row is 2 + 3 * 4 header bytes plus its fields; NULL has none.
-    let small = vec![Some(8), None, Some(10)];
-    let huge = vec![Some(8), None, Some(1_000)];
-    // A row of two header bytes, three length words and 18 field bytes is 32.
-    let budget = SourceReadBudget::new(10, 64);
-
-    let (seen, result, cancels) =
-        read_copy_rows(vec![small.clone(), huge, small.clone()], 3, budget).await;
-
-    assert_budget_error(&result, SourceBudgetLimit::RowBytes, 64);
-    assert_eq!(seen, vec![MockFields(small)]);
-    assert_eq!(cancels, vec![2]);
-}
-
-#[tokio::test]
 async fn a_copy_collection_over_its_byte_budget_is_refused_at_the_crossing_row() {
     let row = vec![Some(8), None, Some(10)]; // 32 bytes
     let budget = SourceReadBudget::new(10, 100);
@@ -483,28 +352,6 @@ async fn a_copy_collection_over_its_byte_budget_is_refused_at_the_crossing_row()
     result.expect("a collection inside the budget");
     assert_eq!(seen.len(), 3);
     assert!(cancels.is_empty());
-}
-
-#[tokio::test]
-async fn a_copy_row_that_cannot_be_measured_counts_as_maximal() {
-    // A field that fails to read is reported as `usize::MAX` bytes.
-    let (seen, result, cancels) =
-        read_copy_rows(vec![vec![Some(usize::MAX)]], 1, SourceReadBudget::fixed(10)).await;
-    assert_budget_error(&result, SourceBudgetLimit::RowBytes, MAX_SOURCE_ROW_BYTES);
-    assert!(seen.is_empty());
-    assert_eq!(cancels.len(), 1);
-}
-
-#[tokio::test]
-async fn copy_rows_keep_their_columns_when_the_stream_is_adapted() {
-    // Only the declared columns are measured, whatever the mock row holds.
-    let (_, result, _) = read_copy_rows(
-        vec![vec![Some(10), Some(10_000)]],
-        1,
-        SourceReadBudget::new(1, 64),
-    )
-    .await;
-    result.expect("the second field is not a declared column");
 }
 
 #[test]

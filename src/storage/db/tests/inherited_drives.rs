@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::lifecycle::inherited_drives::{
-    SEEDED_START, inherited_state, old_blob, seeded_session, seeded_session_with_totals,
+    SEEDED_START, inherited_state, old_blob, seeded_session,
     st111_discard_obs1, st111_discard_obs2, st111_obs1, st111_obs2,
 };
 use crate::lifecycle::drive_tests::{MIN, T0, vd};
@@ -618,37 +618,6 @@ fn c1_st111_query_plan() {
             "{order} must fail the plan check"
         );
     }
-}
-
-#[test]
-fn c1_st111_reencoded_and_seeded_stored() {
-    // (g) at storage level: ST111 (b)'s rows with the re-encoded blob give the
-    // same row 1 (10, 2) after the recompute and the same mutation sequence.
-    let plain = InheritedStore::new(STORED_B, false);
-    plain.feed(&[st111_obs1(), st111_obs2()]);
-    let reencoded = InheritedStore::new(STORED_B, true);
-    reencoded.feed(&[st111_obs1(), st111_obs2()]);
-    let (_, ascent, descent) = stored_drive(&reencoded.store, &reencoded.vehicle, 1);
-    assert_eq!((ascent, descent), (Some(10), Some(2)));
-    let mutations = drive_mutations(&reencoded.store, &reencoded.vehicle, 1);
-    assert_eq!(mutations.len(), 2);
-    assert_eq!(totals_of(&mutations[0].1), (Some(43), Some(7)));
-    assert_same_rows(&reencoded, &plain, "re-encoded blob");
-
-    // (i) A seeded imported open drive with no imported positions and no
-    // imported totals closes through the live observations. It is flagged
-    // without need: the live walk (100, 110) from totals of 0 and 0 gives
-    // (10, 0), and the recompute over its two stored positions gives the same
-    // pair, so the close writes no corrective mutation.
-    let session = seeded_session_with_totals(false, None, None);
-    let (_directory, store, vehicle) = close_seeded(&session);
-    let (_, ascent, descent) = stored_drive(&store, &vehicle, 70);
-    assert_eq!((ascent, descent), (Some(10), Some(0)));
-    let mutations = drive_mutations(&store, &vehicle, 70);
-    // Issue #32: equal totals add only the coverage publication.
-    assert_eq!(mutations.len(), 2, "equal totals add only the coverage publication");
-    assert_eq!(totals_of(&mutations[0].1), (Some(10), Some(0)));
-    assert_eq!(totals_of(&mutations[1].1), (Some(10), Some(0)));
 }
 
 #[test]

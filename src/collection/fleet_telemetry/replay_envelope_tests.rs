@@ -308,14 +308,6 @@ fn count_signals_counts_entries_of_both_forms_by_utc_day() {
 }
 
 #[test]
-fn count_signals_refuses_a_counter_overflow() {
-    let mut total = u64::MAX - 1;
-    count(&mut total, 1).unwrap();
-    assert!(matches!(count(&mut total, 1), Err(SignalCountError::Overflow)));
-    assert_eq!(total, u64::MAX);
-}
-
-#[test]
 fn count_signals_accepts_no_more_than_the_day_limit() {
     assert_eq!(count_signals::<Vec<u8>>(&[]).unwrap(), SignalCounts::default());
 

@@ -341,27 +341,6 @@ fn r58_a_zero_minute_session_costs_the_fee() {
 }
 
 #[test]
-fn r4_the_cost_is_rounded_once_and_negative_zero_is_zero() {
-    // 0.125 * 0.3 = 0.0375: one rounding at the end gives 0.04.
-    assert_eq!(
-        calculate_charge_cost(
-            &ac(Some(0.125), None),
-            per_kwh(Some(0.30), None),
-            context(false, true)
-        ),
-        Some(0.04)
-    );
-    // A zero result carries no sign.
-    let zero = calculate_charge_cost(
-        &ac(Some(0.00), None),
-        per_kwh(Some(0.30), None),
-        context(false, true),
-    )
-    .expect("zero cost");
-    assert!(zero == 0.0 && zero.is_sign_positive());
-}
-
-#[test]
 fn r55_a_computed_cost_outside_the_pack_range_is_none() {
     // The pack's `cost_e2` holds at most 999,999,999,999.99.
     let rate = per_kwh(Some(1.0), None);

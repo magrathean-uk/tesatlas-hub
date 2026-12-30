@@ -807,46 +807,6 @@ fn charge_followup_unchanged_import_does_not_write_charge_samples() {
     assert_eq!(store_samples(&fixture.store, vehicle), samples);
 }
 
-#[test]
-fn charge_followup_legacy_owner_price_survives_a_null_reimport() {
-    let fixture = fixture();
-    let vehicle = fixture.binding.vehicle_id;
-    let mut source_priced = source_process(22, T + HOUR, T + HOUR + MINUTE);
-    source_priced.cost = Some(4.20);
-    let mut history = charge_history(
-        vec![source_process(21, T, T + MINUTE), source_priced],
-        vec![],
-    );
-    import(&fixture, &history, T + 2 * HOUR);
-    fixture
-        .store
-        .set_charge_cost(vehicle, 21, 18.40)
-        .expect("owner price");
-    publish_sync_mutations_ahead_of_packs(
-        &fixture.store,
-        &fixture.gate,
-        &fixture.cursor_key,
-        vehicle,
-    )
-    .expect("publish the owner's price");
-    assert!(!live_heads(&fixture.store, vehicle).is_empty());
-
-    let fixture = upgrade_legacy_charge_fixture(fixture);
-
-    history.charging_processes[1].cost = None;
-    import(&fixture, &history, T + 3 * HOUR);
-    let cost = |id| {
-        fixture
-            .store
-            .materialised_charge_for_vehicle(vehicle, id)
-            .expect("read charge")
-            .expect("materialised charge")
-            .cost
-    };
-    assert_eq!(cost(21), Some(18.40));
-    assert_eq!(cost(22), Some(4.20));
-}
-
 fn upgrade_legacy_charge_fixture(mut fixture: Fixture) -> Fixture {
     fixture
         .store

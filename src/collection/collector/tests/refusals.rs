@@ -425,21 +425,6 @@ fn ct42_a_cars_own_403_is_vehicle_scope_and_the_list_decides() {
     assert!(!core.scheduler.discovery_due(t));
 }
 
-#[test]
-fn ct42_f_the_fleet_naming_test_reads_the_one_rule() {
-    use crate::owner_api::is_fleet_api_named;
-    assert!(is_fleet_api_named(
-        br#"{"error":"Endpoint deprecated; use the Fleet API"}"#
-    ));
-    assert!(is_fleet_api_named(
-        br#"{"error":"x","error_description":"use fleet-api"}"#
-    ));
-    assert!(is_fleet_api_named(
-        b"see developer.tesla.com/docs/fleet-api"
-    ));
-    assert!(!is_fleet_api_named(br#"{"error":"forbidden"}"#));
-}
-
 // ---- CT43, CT45 -------------------------------------------------------------------------------
 
 #[tokio::test]

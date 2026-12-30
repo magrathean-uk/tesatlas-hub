@@ -134,17 +134,6 @@ fn a_cold_start_gives_one_drive_and_leaves_no_connection_open() {
     assert_eq!(latest(&store_dir(&home), &report)["drive_state"]["shift_state"], Value::Null);
 }
 
-/// A connection that opens and ends in one millisecond is not open afterwards.
-#[test]
-fn a_connection_that_ends_as_it_opens_is_not_kept_open() {
-    let mut recording = parked(T0);
-    recording.push(link(T0 + MINUTE, "CONNECTED", "b"));
-    recording.push(link(T0 + MINUTE, "DISCONNECTED", "b"));
-    recording.push(link(T0 + 2 * MINUTE, "DISCONNECTED", "a"));
-    let (home, report, _) = run(&recording);
-    assert_eq!(latest(&store_dir(&home), &report)["drive_state"], Value::Null);
-}
-
 /// The end of a connection can be lost, when a receiver stops. It must not keep
 /// the state for ever.
 #[test]

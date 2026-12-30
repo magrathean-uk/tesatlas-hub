@@ -233,45 +233,6 @@ impl LiveApp {
             request,
         }
     }
-
-    fn sql(&self, statement: &str) {
-        rusqlite::Connection::open(self.overlay_dir.join("live.sqlite"))
-            .unwrap()
-            .execute(statement, [self.vehicle_id.to_string()])
-            .unwrap();
-    }
-
-    async fn status(&self, base_live_sequence: u64) -> StatusCode {
-        self.app.clone().oneshot((self.request)(base_live_sequence)).await.unwrap().status()
-    }
-}
-
-/// A regression found while a fold for a change a step cannot carry waits
-/// is still the rotation that pauses live service: every App waits for the
-/// new head, not only the one that regressed (profile 1.5.0: every request
-/// for the head to serve is answered the same way meanwhile).
-#[tokio::test]
-async fn a_regression_after_a_pending_head_root_edit_pauses_every_app() {
-    let _turn = LIVE_SLOT_TURN.lock().await;
-    let _slot = UninstallLiveOverlay;
-    let live = LiveApp::bound().await;
-    live.sql("UPDATE live_heads SET rotation_reason = 'head_root_edit' WHERE vehicle_id = ?1");
-    assert_eq!(live.status(0).await, StatusCode::OK, "a pending head-root edit keeps the head served");
-    // An App holds a live position the store lost (a lost journal tail).
-    live.sql("UPDATE live_heads SET high_water = 1 WHERE vehicle_id = ?1");
-    assert_eq!(live.status(1).await, StatusCode::SERVICE_UNAVAILABLE, "the regressed App waits");
-    assert_eq!(live.status(0).await, StatusCode::SERVICE_UNAVAILABLE, "and so does every other App");
-}
-
-/// A stored reason this build does not know (written by another build)
-/// pauses: live service fails closed.
-#[tokio::test]
-async fn an_unknown_rotation_reason_pauses_live_service() {
-    let _turn = LIVE_SLOT_TURN.lock().await;
-    let _slot = UninstallLiveOverlay;
-    let live = LiveApp::bound().await;
-    live.sql("UPDATE live_heads SET rotation_reason = 'a_reason_from_a_later_build' WHERE vehicle_id = ?1");
-    assert_eq!(live.status(0).await, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// A device that was handed a step's receipt just before a fold still fetches

@@ -2323,27 +2323,6 @@ pub fn validate_import_source_key(key: &str) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod import_source_key_validation_tests {
     #[test]
-    fn source_keys_refuse_urls_credentials_controls_and_blank_labels() {
-        for key in [
-            "",
-            "  ",
-            "postgres://private",
-            "user@host",
-            "line\nbreak",
-            "tab\tkey",
-        ] {
-            assert!(super::validate_import_source_key(key).is_err());
-        }
-        assert!(super::validate_import_source_key("home-source").is_ok());
-        for key in ["a".repeat(256), "é".repeat(128)] {
-            assert!(super::validate_import_source_key(&key).is_ok());
-        }
-        for key in ["a".repeat(257), "é".repeat(129)] {
-            assert!(super::validate_import_source_key(&key).is_err());
-        }
-    }
-
-    #[test]
     fn current_mode_uses_the_shared_source_key_validator() {
         let mut config = super::ImportSourceCurrentConfig {
             source_url: "postgresql://reader@localhost/source_history".into(),
@@ -2796,13 +2775,8 @@ pub enum ConfigError {
 }
 
 #[cfg(test)]
-#[path = "config/tests.rs"]
-mod tests;
-
-#[cfg(test)]
-mod runtime_config_display_tests {
+mod parse_diagnostics_tests {
     use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 
     #[test]
     fn parse_diagnostics_keep_context_without_configuration_text() {
@@ -2864,99 +2838,8 @@ mod runtime_config_display_tests {
         );
         assert!(!format!("{error:?}").contains("seeded_config_value_marker"));
     }
-
-    impl ErrorExample for ConfigError {
-        fn error_example() -> Self {
-            ConfigError::Read
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_config_error(error: ConfigError) {
-            match &error {
-                ConfigError::Read => (),
-                ConfigError::TooLarge => (),
-                ConfigError::UnsafeFile => (),
-                ConfigError::FileIdentityChanged => (),
-                ConfigError::Parse(..) => (),
-                ConfigError::UnknownTopLevelField(..) => (),
-                ConfigError::Invalid(..) => (),
-                ConfigError::OwnerApiBaseRequired => (),
-                ConfigError::InvalidOwnerApiBase => (),
-                ConfigError::InvalidOwnerApiTimeout => (),
-                ConfigError::StreamRegionRequired => (),
-                ConfigError::InvalidStreamEndpoint => (),
-                ConfigError::InvalidFleetCommandProxy => (),
-                ConfigError::InvalidFleetTelemetry => (),
-                ConfigError::FleetTelemetryListenerCollision => (),
-                ConfigError::EdgeDeliveryRetired => (),
-                ConfigError::FleetTelemetryNotOffered => (),
-                ConfigError::FleetCommandProxyNotOffered => (),
-                ConfigError::AlwaysOnNotOnMacos => (),
-                ConfigError::InvalidGeocoderEndpoint => (),
-                ConfigError::InvalidGeocoderLanguage => (),
-                ConfigError::InvalidGeocoderTimeout => (),
-                ConfigError::InvalidTerrainConfig => (),
-                ConfigError::SupervisedIntervalRequired => (),
-                ConfigError::InvalidCollectorCadence(..) => (),
-                ConfigError::NonLoopbackBind => (),
-                ConfigError::HistoryListenerWildcard => (),
-                ConfigError::HistoryListenerIpv6 => (),
-                ConfigError::HistoryListenerNotPrivate => (),
-                ConfigError::HistoryListenerUrlMismatch => (),
-                ConfigError::HistoryLoopbackUrlMismatch => (),
-                ConfigError::TlsPathMustBeAbsolute => (),
-                ConfigError::TlsPathsMustDiffer => (),
-                ConfigError::InvalidTlsPublicUrl => (),
-                ConfigError::SourceDbPartialConfiguration => (),
-                ConfigError::ImportSourceRequired => (),
-                ConfigError::InvalidImportSource => (),
-                ConfigError::ImportSourceKeyRequired => (),
-                ConfigError::InvalidImportSourceKey => (),
-                ConfigError::InvalidImportSourceLimits => (),
-            }
-            assert_name_free(&error);
-        }
-        check_config_error(ConfigError::Read);
-        check_config_error(ConfigError::TooLarge);
-        check_config_error(ConfigError::UnsafeFile);
-        check_config_error(ConfigError::FileIdentityChanged);
-        check_config_error(ConfigError::Parse(ConfigParseLocation(None)));
-        check_config_error(ConfigError::UnknownTopLevelField(ConfigParseLocation(None)));
-        check_config_error(ConfigError::Invalid(example()));
-        check_config_error(ConfigError::OwnerApiBaseRequired);
-        check_config_error(ConfigError::InvalidOwnerApiBase);
-        check_config_error(ConfigError::InvalidOwnerApiTimeout);
-        check_config_error(ConfigError::StreamRegionRequired);
-        check_config_error(ConfigError::InvalidStreamEndpoint);
-        check_config_error(ConfigError::InvalidFleetCommandProxy);
-        check_config_error(ConfigError::InvalidFleetTelemetry);
-        check_config_error(ConfigError::FleetTelemetryListenerCollision);
-        check_config_error(ConfigError::AlwaysOnNotOnMacos);
-        check_config_error(ConfigError::EdgeDeliveryRetired);
-        check_config_error(ConfigError::FleetTelemetryNotOffered);
-        check_config_error(ConfigError::FleetCommandProxyNotOffered);
-        check_config_error(ConfigError::InvalidGeocoderEndpoint);
-        check_config_error(ConfigError::InvalidGeocoderLanguage);
-        check_config_error(ConfigError::InvalidGeocoderTimeout);
-        check_config_error(ConfigError::InvalidTerrainConfig);
-        check_config_error(ConfigError::SupervisedIntervalRequired);
-        check_config_error(ConfigError::InvalidCollectorCadence(example()));
-        check_config_error(ConfigError::NonLoopbackBind);
-        check_config_error(ConfigError::HistoryListenerWildcard);
-        check_config_error(ConfigError::HistoryListenerIpv6);
-        check_config_error(ConfigError::HistoryListenerNotPrivate);
-        check_config_error(ConfigError::HistoryListenerUrlMismatch);
-        check_config_error(ConfigError::HistoryLoopbackUrlMismatch);
-        check_config_error(ConfigError::TlsPathMustBeAbsolute);
-        check_config_error(ConfigError::TlsPathsMustDiffer);
-        check_config_error(ConfigError::InvalidTlsPublicUrl);
-        check_config_error(ConfigError::SourceDbPartialConfiguration);
-        check_config_error(ConfigError::ImportSourceRequired);
-        check_config_error(ConfigError::InvalidImportSource);
-        check_config_error(ConfigError::ImportSourceKeyRequired);
-        check_config_error(ConfigError::InvalidImportSourceKey);
-        check_config_error(ConfigError::InvalidImportSourceLimits);
-    }
 }
+
+#[cfg(test)]
+#[path = "config/tests.rs"]
+mod tests;

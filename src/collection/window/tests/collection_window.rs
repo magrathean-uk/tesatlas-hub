@@ -242,28 +242,6 @@ fn collection_window_valid_grant_opens_and_gates() {
 }
 
 #[test]
-fn collection_window_future_grant_pends_then_opens() {
-    let rig = Rig::new();
-    let hub = rig.trusted_hub();
-    let status = hub.open(&rig.grant(600, 3600)).unwrap();
-    assert_eq!(status.phase, Phase::Pending);
-    assert!(
-        hub.gate()
-            .permit(Provider::Legacy, PermitKind::Request)
-            .is_err()
-    );
-    rig.clock.advance(300);
-    assert_eq!(hub.tick().unwrap(), Phase::Pending);
-    rig.clock.advance(301);
-    assert_eq!(hub.tick().unwrap(), Phase::Open);
-    assert!(
-        hub.gate()
-            .permit(Provider::Legacy, PermitKind::Request)
-            .is_ok()
-    );
-}
-
-#[test]
 fn collection_window_stops_at_expiry_without_operator() {
     let rig = Rig::new();
     let hub = Arc::new(rig.trusted_hub());

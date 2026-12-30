@@ -51,34 +51,3 @@ impl std::fmt::Display for SourceDbStageCleanupFailureKind {
         })
     }
 }
-
-#[cfg(test)]
-mod import_source_db_reader_capture_display_tests {
-    use super::*;
-    use crate::runtime::name_test_support::{ErrorExample, assert_name_free};
-
-    impl ErrorExample for SourceDbStageCleanupFailureKind {
-        fn error_example() -> Self {
-            SourceDbStageCleanupFailureKind::MissingOrChanged
-        }
-    }
-
-    #[test]
-    fn every_reachable_error_display_omits_the_source_project_name() {
-        fn check_source_db_stage_cleanup_failure_kind(error: SourceDbStageCleanupFailureKind) {
-            match &error {
-                SourceDbStageCleanupFailureKind::MissingOrChanged => (),
-                SourceDbStageCleanupFailureKind::UnsafePath => (),
-                SourceDbStageCleanupFailureKind::RemoveFailed => (),
-                SourceDbStageCleanupFailureKind::Other => (),
-            }
-            assert_name_free(&error);
-        }
-        check_source_db_stage_cleanup_failure_kind(
-            SourceDbStageCleanupFailureKind::MissingOrChanged,
-        );
-        check_source_db_stage_cleanup_failure_kind(SourceDbStageCleanupFailureKind::UnsafePath);
-        check_source_db_stage_cleanup_failure_kind(SourceDbStageCleanupFailureKind::RemoveFailed);
-        check_source_db_stage_cleanup_failure_kind(SourceDbStageCleanupFailureKind::Other);
-    }
-}

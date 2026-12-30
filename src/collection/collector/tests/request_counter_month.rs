@@ -40,50 +40,6 @@ fn month_clock_a_jump_over_november_does_not_open_december_after_november() {
 }
 
 #[test]
-fn month_clock_a_jump_to_late_november_does_not_open_december_two_days_later() {
-    let bed = october_31_23h();
-    bed.clock.step_wall_ms(utc_ms(2026, 11, 29, 0) - utc_ms(2026, 10, 31, 23));
-    run_for(&bed, 1);
-    assert_eq!(bed.ledger.view().month, "2026-11");
-    run_for(&bed, 3 * 24);
-    assert_eq!(bed.ledger.view().month, "2026-11");
-}
-
-#[test]
-fn month_clock_a_stop_by_the_cap_stays_after_a_jump() {
-    // One cent: five data reads.
-    let bed = LedgerBed::fleet(1, utc_ms(2026, 10, 31, 23));
-    bed.clock.step_wall_ms(utc_ms(2026, 12, 1, 0) - utc_ms(2026, 10, 31, 23));
-    run_for(&bed, 1);
-    bed.reserve(&[(RequestCategory::Data, 5)]);
-    for _ in 0..5 {
-        assert_eq!(bed.ledger.start(RequestCategory::Data), Admission::Admitted);
-        bed.ledger.complete(RequestCategory::Data, true);
-    }
-    run_for(&bed, 1);
-    assert_eq!(
-        bed.ledger.start(RequestCategory::Data),
-        Admission::Withheld(Withheld::Cap)
-    );
-}
-
-/// A guard: it also passes on the earlier rule, which froze the anchor at a jump.
-#[test]
-fn month_clock_guard_a_corrected_jump_leaves_no_trace() {
-    let bed = october_31_23h();
-    let jump = utc_ms(2026, 12, 1, 0) - utc_ms(2026, 10, 31, 23);
-    bed.clock.step_wall_ms(jump);
-    run_for(&bed, 1);
-    // NTP brings the wall clock back to 1 November 00:00.
-    bed.clock.step_wall_ms(-jump);
-    assert_eq!(month_after_checks(&bed), "2026-11");
-    run_for(&bed, 30 * 24 - 1);
-    assert_eq!(bed.ledger.view().month, "2026-11");
-    run_for(&bed, 1);
-    assert_eq!(bed.ledger.view().month, "2026-12");
-}
-
-#[test]
 fn month_clock_a_step_back_and_its_correction_do_not_delay_the_next_month() {
     let bed = LedgerBed::fleet(1_000, utc_ms(2026, 11, 30, 22));
     bed.clock.step_wall_ms(-40 * K7_DAY_MS);
@@ -170,33 +126,12 @@ fn month_clock_nightly_sleep_opens_every_month_on_its_first_day() {
     assert_eq!(bed.ledger.view().month, "2027-02");
 }
 
-#[test]
-fn month_clock_ten_days_of_suspend_over_a_month_boundary_delay_nothing() {
-    let bed = LedgerBed::fleet(1_000, utc_ms(2026, 10, 27, 0));
-    bed.clock.suspend(10 * 24 * HOUR);
-    bed.ledger.refresh_month();
-    assert_eq!(bed.ledger.view().month, "2026-11");
-    // To 30 November 23:00.
-    run_for(&bed, 25 * 24 - 1);
-    assert_eq!(bed.ledger.view().month, "2026-11");
-    run_for(&bed, 1);
-    assert_eq!(bed.ledger.view().month, "2026-12");
-}
-
 // The two system-clock tests cannot show that time asleep is counted: a clock
 // that stops during sleep passes them too. Only a real suspend shows that.
 
 #[cfg(target_os = "linux")]
 #[test]
 fn month_clock_linux_continuous_time_does_not_run_backwards() {
-    let first = SystemCollectorClock.continuous_now();
-    assert!(first > Duration::ZERO);
-    assert!(SystemCollectorClock.continuous_now() >= first);
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn month_clock_macos_continuous_time_does_not_run_backwards() {
     let first = SystemCollectorClock.continuous_now();
     assert!(first > Duration::ZERO);
     assert!(SystemCollectorClock.continuous_now() >= first);

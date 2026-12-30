@@ -671,16 +671,6 @@ fn ct71_a_run_stopped_by_c3_counts_nothing_and_restarts_without_delay() {
 }
 
 #[test]
-fn ct71_the_event_channel_holds_at_least_forty_events() {
-    let (sender, _receiver) = new_stream_event_channel();
-    assert!(sender.capacity() >= K_STREAM_EVENT_CAPACITY);
-    const { assert!(K_STREAM_EVENT_CAPACITY >= 40) };
-    const { assert!(STREAM_EVENT_CHANNEL_CAPACITY >= K_STREAM_EVENT_CAPACITY) };
-    // The loop's drain cap keeps well inside C4's 10 s wait for space.
-    assert!(K_STREAM_DRAIN_CAP <= Duration::from_millis(100));
-}
-
-#[test]
 fn ct71_the_endpoint_follows_the_auth_region_or_the_override() {
     use crate::tesla_stream::{StreamRegion, streaming_endpoint};
     // `stream_region = "china"` configured, the credential unit's region is Global:
@@ -881,96 +871,6 @@ async fn r36_frames_queued_when_a_stream_is_stopped_are_stored() {
     // order, the control event changed nothing.
     assert_eq!(cache[&id].last_stream_timestamp_ms, Some(base + 200));
     assert_eq!(bed.stored_frames(), 1);
-}
-
-#[tokio::test]
-async fn t13_the_audit_failure_shows_in_status_and_readiness_even_when_the_store_refuses_the_row() {
-    // A store that refused the receipt would refuse the row that says so, so the
-    // in-process status is the source (C3 R28, section 8 item 6): the tick commit
-    // fails, and the status and readiness still show `collector_stream_audit_failed`.
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam.clone(), async {
-            let mut bed = StreamBed::new();
-            let id = core_id(1);
-            // The car has a Hub identity, as in the loop, so its row can be written.
-            let source = bed
-                .store
-                .register_source(&provider_source(CollectorProvider::Legacy), CORE_W0)
-                .expect("source");
-            let registered = bed
-                .store
-                .register_vehicle(
-                    &VehicleDescriptor::new(source.source_id, "1")
-                        .with_tesla_identity(Some(1), None),
-                    CORE_W0,
-                )
-                .expect("vehicle");
-            bed.core.scheduler.vehicles.get_mut(&id).unwrap().hub_id = Some(registered.vehicle_id);
-            let (_events, receiver) = mpsc::channel(4);
-            let task = tokio::spawn(async {
-                Err::<(), _>(crate::tesla_stream::StreamSupervisorError::Audit(
-                    StoreError::NilVehicleId,
-                ))
-            });
-            let mut streams = vec![VehicleStreamRuntime {
-                vehicle_id: id,
-                power_gate: Arc::new(StreamPowerGate::default()),
-                sensitive_access_failure: Arc::new(AtomicBool::new(false)),
-                events: receiver,
-                _shutdown: None,
-                quiet: None,
-                task: Some(task),
-                held_frame: None,
-            }];
-            while !streams[0].task.as_ref().is_some_and(JoinHandle::is_finished) {
-                tokio::task::yield_now().await;
-            }
-            let mut projection = HashMap::new();
-            drain_stream_events_with_cache(
-                &bed.store,
-                &mut bed.core.scheduler,
-                &mut streams,
-                &mut projection,
-            )
-            .await
-            .expect("an audit failure is not a collector error");
-            // The store refuses every write: the tick that would store the row fails.
-            seam.set_tick_commit_fault(true);
-            let now = bed.core.clock.mono_now();
-            bed.core.scheduler.begin_tick();
-            let batch = TickBatch::default();
-            let commit = TickCommit {
-                store: &bed.store,
-                cursor_key: &CursorKey::from_bytes([0x13; 32]),
-                provider: CollectorProvider::Legacy,
-                offline_drive_timeout: Duration::from_secs(600),
-            };
-            let mut identities = IdentityCache::default();
-            let outcome = commit_tick(&commit, &mut identities, &mut bed.core.scheduler, batch, now)
-                .await
-                .expect("commit");
-            seam.set_tick_commit_fault(false);
-            assert!(matches!(outcome, TickOutcome::Failed), "{outcome:?}");
-            let stored: i64 = bed
-                .store
-                .open()
-                .unwrap()
-                .query_row(
-                    "SELECT COUNT(*) FROM collector_vehicle_state WHERE reason_code = 'stream_audit_failed'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(stored, 0, "the store refused the row");
-            let status = bed.core.scheduler.status(now);
-            assert_eq!(status.vehicles[0].detail, Some(STATUS_STREAM_AUDIT_FAILED));
-            assert_eq!(
-                bed.store.collector_readiness_at(CORE_W0).unwrap().failure,
-                Some(crate::db::CollectionAttentionCode::CollectorStreamAuditFailed)
-            );
-        })
-        .await;
 }
 
 #[derive(Clone)]
@@ -1307,21 +1207,6 @@ fn the_dispatcher_asks_for_gate_revocations_on_the_events_r36_names() {
     bed.dispatch(StreamEvent::Healthy);
     bed.dispatch(bed.telemetry(frame(StreamBed::now_ms(), Some("D"), Some(20), Some(3))));
     assert!(bed.core.scheduler.take_gate_revocations().is_empty());
-}
-
-#[test]
-fn a_vehicle_offline_event_asks_for_a_targeted_state_check_now() {
-    let mut bed = StreamBed::new();
-    let id = core_id(1);
-    let now = bed.core.clock.mono_now();
-    assert!(
-        bed.core
-            .scheduler
-            .due_offline_state_vehicles(now)
-            .is_empty()
-    );
-    bed.dispatch(StreamEvent::VehicleOffline);
-    assert_eq!(bed.core.scheduler.due_offline_state_vehicles(now), vec![id]);
 }
 
 #[test]

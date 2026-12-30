@@ -57,16 +57,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn journey_token_double_takes_the_place_of_the_refresh_endpoint_only_when_installed() {
-        let tesla = Url::parse("https://auth.tesla.com/oauth2/v3/token").expect("URL");
-        crate::crypto::install_default_provider();
-        let client = super::super::wire::build_auth_client(false).expect("client");
-        assert_eq!(redirected(None, client.clone(), tesla.clone()).1, tesla);
-        let double = loopback("http://127.0.0.1:9/oauth2/v3/token").expect("loopback");
-        assert_eq!(redirected(Some(&double), client, tesla).1, double);
-    }
-
-    #[test]
     fn journey_token_double_refuses_anything_but_loopback_http() {
         for value in ["https://127.0.0.1:9/", "http://localhost:9/", "http://192.168.1.2/", "http://auth.tesla.com/", "text"] {
             assert!(loopback(value).is_err(), "{value}");

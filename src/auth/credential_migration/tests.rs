@@ -709,15 +709,6 @@ pub(in crate::auth) fn seed_admitted_blocked_owner() -> tempfile::TempDir {
     let env = Env::hand_built(Some(&owner), Some(&fleet), false); env.put(FLEET_K4, &fleet_key); env._root
 }
 
-pub(in crate::auth) fn seed_admitted_cursor_fleet() -> (tempfile::TempDir, String, String) {
-    let all = vectors();
-    let row = all["ciphertext_cases"].as_array().unwrap().iter().find(|row| row.get("cursor_key_hex").is_some()).unwrap();
-    let prior = PriorRow { access: vector_bytes(row,"access_ciphertext_hex"), refresh: vector_bytes(row,"refresh_ciphertext_hex"), expires: SCHEDULE.0, next: SCHEDULE.1, generation: Some(row["generation"].as_str().unwrap().parse().unwrap()) };
-    let env = Env::hand_built(None,Some(&prior),false);
-    env.put("hub-cursor.key", &vector_bytes(row,"cursor_key_hex"));
-    (env._root,row["access_plaintext"].as_str().unwrap().into(),row["refresh_plaintext"].as_str().unwrap().into())
-}
-
 // ---------------------------------------------------------------- CT49, CT50
 
 // ---------------------------------------------------------------- CT51, CT52
