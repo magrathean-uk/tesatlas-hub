@@ -224,10 +224,10 @@ const _: () = assert!(
             + (MAX_CHUNK_BYTES + TAG_BYTES) as u64
             <= HUB_PEAK_MEMORY_BYTES
 );
-/// A catalogue above this size is copied into the encrypted scratch volume.
-/// The volume is prepared before the publication gate, so the threshold
-/// leaves room for the catalogue to grow before the copy under the gate.
-pub(super) const SCRATCH_THRESHOLD_BYTES: u64 = MAX_CATALOGUE_IMAGE_BYTES / 4 * 3;
+test_limit!(
+    max_catalogue_image_bytes,
+    TEST_MAX_CATALOGUE_IMAGE_BYTES: u64 = MAX_CATALOGUE_IMAGE_BYTES
+);
 /// The page cache of each scratch-path connection (copy, seal, rebuild).
 pub(super) const SCRATCH_CACHE_KIB: u64 = 8 * 1024;
 const _: () = assert!(
@@ -363,14 +363,16 @@ fn admit_working_copy_place(
     Ok(())
 }
 
-/// The size above which a run copies through the encrypted scratch volume;
-/// tests lower it to take that path with small catalogues.
-fn scratch_threshold() -> u64 {
+/// The size above which a run copies through the encrypted scratch volume. The
+/// volume is prepared before the publication gate, so the threshold leaves room
+/// for the catalogue to grow before the copy under the gate. Tests lower it to
+/// take that path with small catalogues.
+pub(super) fn scratch_threshold() -> u64 {
     #[cfg(test)]
     if let Some(bytes) = test_hooks::SCRATCH_ABOVE.with(std::cell::Cell::get) {
         return bytes;
     }
-    SCRATCH_THRESHOLD_BYTES
+    max_catalogue_image_bytes() / 4 * 3
 }
 
 /// Everything one backup run needs. The password is never logged or stored.
@@ -950,10 +952,10 @@ pub(super) fn copy_catalogue_into_memory(
         invalid(format!(
             "the Hub catalogue ({image_bytes} bytes) is larger than the {} MiB that an \
              encrypted backup may hold in memory",
-            MAX_CATALOGUE_IMAGE_BYTES / (1024 * 1024)
+            max_catalogue_image_bytes() / (1024 * 1024)
         ))
     };
-    if image_bytes > MAX_CATALOGUE_IMAGE_BYTES {
+    if image_bytes > max_catalogue_image_bytes() {
         return Err(too_large());
     }
     let mut memory = Connection::open_in_memory().map_err(DataRecoveryError::CatalogueIdentity)?;
@@ -964,7 +966,7 @@ pub(super) fn copy_catalogue_into_memory(
         &mut source,
         &mut memory,
         page_size,
-        MAX_CATALOGUE_IMAGE_BYTES,
+        max_catalogue_image_bytes(),
         cancel,
         too_large,
     )?;

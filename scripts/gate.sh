@@ -158,6 +158,10 @@ if [ -z "${HUB_GATE_LOCKED:-}" ]; then
     HUB_GATE_LOCKED=1 exec "$root/scripts/with-heavy-build-lock.sh" "$0" "$@"
 fi
 
+if [ "$mode" = full ] && [ -z "$test_env" ] && [ -z "${TMPDIR:-}" ] && [ "$(uname -s)" = Linux ]; then
+    printf '%s\n' 'gate: the runtime folder is not yours, not in memory or has less than 2 GiB free: the library tests run on the disk' >&2
+fi
+
 # Pinned Rust toolchain, rustup proxies first on PATH, no incremental builds,
 # internal-mode debug settings.
 . "$root/scripts/build-env.sh" || {

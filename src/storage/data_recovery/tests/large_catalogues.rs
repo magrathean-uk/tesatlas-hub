@@ -24,8 +24,9 @@ use crate::data_recovery::{
     create_encrypted_backup,
     encrypted_backup::{
         HUB_PEAK_MEMORY_BYTES, HookAction, MAX_CATALOGUE_IMAGE_BYTES, MAX_HELD_NOOP_BYTES,
-        SCRATCH_CACHE_KIB, SCRATCH_THRESHOLD_BYTES, SERVICE_RESERVE_BYTES, STREAM_BUFFER_BYTES, archive_plaintext,
-        clear_hook, force_scratch_above, set_hook,
+        SCRATCH_CACHE_KIB, SERVICE_RESERVE_BYTES, STREAM_BUFFER_BYTES,
+        TEST_MAX_CATALOGUE_IMAGE_BYTES, archive_plaintext, clear_hook, force_scratch_above,
+        scratch_threshold, set_hook,
     },
     encrypted_scratch::test_support,
     restore_encrypted_backup, verify_encrypted_backup,
@@ -38,10 +39,11 @@ const TEST_KDF: KdfParams = KdfParams {
     lanes: 1,
 };
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
-/// The large run takes the scratch path from here on. The production threshold of
-/// 192 MiB is checked below; three passes of the cipher over a catalogue above it
-/// take minutes in an unoptimised build.
-const LARGE_RUN_SCRATCH_ABOVE_BYTES: u64 = 64 * 1024 * 1024;
+/// The most the large run may copy into memory. Its catalogue is larger, so only the
+/// scratch path can take it, and that path must not keep to this limit. The production
+/// limit of 256 MiB is checked below; three passes of the cipher over a catalogue above
+/// it take minutes in an unoptimised build.
+const LARGE_RUN_IN_MEMORY_BYTES: u64 = 80 * 1024 * 1024;
 const LARGE_CATALOGUE_TARGET_BYTES: u64 = 104 * 1024 * 1024;
 /// The large run's memory limit: below a single copy of its catalogue, so a
 /// run that held the catalogue in memory (the in-memory path holds it twice)
@@ -205,9 +207,9 @@ fn backup_large_catalogue_scratch_phase_fits_the_hub_peak() {
     assert!(SERVICE_RESERVE_BYTES + scratch_phase + 16 * 1024 * 1024 <= HUB_PEAK_MEMORY_BYTES);
     // The volume is prepared below the cap, so growth before the gate still
     // fits the in-memory path's refusal margin.
-    const { assert!(SCRATCH_THRESHOLD_BYTES == 192 * 1024 * 1024) };
-    const { assert!(SCRATCH_THRESHOLD_BYTES < MAX_CATALOGUE_IMAGE_BYTES) };
-    const { assert!(LARGE_CATALOGUE_TARGET_BYTES > LARGE_RUN_SCRATCH_ABOVE_BYTES) };
+    const { assert!(MAX_CATALOGUE_IMAGE_BYTES == 256 * 1024 * 1024) };
+    assert_eq!(scratch_threshold(), 192 * 1024 * 1024);
+    const { assert!(LARGE_CATALOGUE_TARGET_BYTES > LARGE_RUN_IN_MEMORY_BYTES) };
     const { assert!(LARGE_RUN_MEMORY_LIMIT_BYTES < LARGE_CATALOGUE_TARGET_BYTES) };
 }
 
@@ -654,7 +656,7 @@ fn backup_large_catalogue_child_run() {
         }
         HookAction::Continue
     });
-    force_scratch_above(Some(LARGE_RUN_SCRATCH_ABOVE_BYTES));
+    TEST_MAX_CATALOGUE_IMAGE_BYTES.set(LARGE_RUN_IN_MEMORY_BYTES);
     let mut request = EncryptedBackupRequest::new(&hub.destination, PASSWORD);
     request.kdf = TEST_KDF;
     let report: EncryptedBackupReport =

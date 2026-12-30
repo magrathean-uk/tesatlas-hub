@@ -12,13 +12,13 @@ use rusqlite::params;
 use super::*;
 use crate::data_recovery::{
     cursor_reissue::regenerate_cursor_key,
-    encrypted_backup::{SCRATCH_THRESHOLD_BYTES, clear_hook, copy_catalogue_into_memory},
+    encrypted_backup::{MAX_CATALOGUE_IMAGE_BYTES, clear_hook, copy_catalogue_into_memory},
 };
 
 const MIB: u64 = 1024 * 1024;
 const ROW_BYTES: u64 = 64 * 1024;
 /// Just below the size from which a run copies through scratch.
-const IN_MEMORY_CATALOGUE_BYTES: u64 = SCRATCH_THRESHOLD_BYTES - 8 * MIB;
+const IN_MEMORY_CATALOGUE_BYTES: u64 = MAX_CATALOGUE_IMAGE_BYTES / 4 * 3 - 8 * MIB;
 /// Room for two images of that catalogue and the rest of the process, and
 /// less than three images.
 const VACUUM_LIMIT_BYTES: u64 = 3 * IN_MEMORY_CATALOGUE_BYTES - 40 * MIB;

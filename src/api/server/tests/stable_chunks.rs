@@ -795,6 +795,42 @@ async fn both_readers_can_select_the_same_verified_roots_only_stage() {
     assert_eq!(common, bytes_of(current).await);
 }
 
+/// The catalogue records a full head of 1,771 chunks and refuses one more, in the
+/// recorder and in the table itself.
+#[tokio::test]
+async fn the_catalogue_records_a_full_head_of_stable_chunks_and_none_above_it() {
+    let hub = hub();
+    let packs = hub.store.packs_dir().join("sha256");
+    std::fs::create_dir_all(&packs).unwrap();
+    let chunks = (0..1772_u32)
+        .map(|ordinal| {
+            let sha256 = Sha256Digest::of_bytes(&ordinal.to_be_bytes());
+            std::fs::write(packs.join(format!("{sha256}.sqlite.zst")), [0]).unwrap();
+            crate::db::StableChunk { ordinal, sha256, compressed_bytes: 1 }
+        })
+        .collect::<Vec<_>>();
+    let gate = hub.store.acquire_publication_gate().await.unwrap();
+    let snapshot = Uuid::new_v4();
+    let record = |count: usize| {
+        hub.store
+            .record_physical_v3_stable_chunks(&gate, hub.vehicle_id, snapshot, &chunks[..count], &[])
+    };
+    record(1771).expect("a full head");
+    let refused = record(1772);
+    assert!(matches!(refused, Err(crate::db::StoreError::LineageCatalogConflict)), "{refused:?}");
+    let database = hub.store.open().unwrap();
+    let recorded: i64 = database
+        .query_row("SELECT COUNT(*) FROM physical_v3_stable_chunks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(recorded, 1771);
+    let above = database.execute(
+        "INSERT INTO physical_v3_stable_chunks(vehicle_id, snapshot_id, ordinal, sha256, compressed_bytes)
+         VALUES (?1, ?2, 1771, ?3, 1)",
+        rusqlite::params![hub.vehicle_id.to_string(), snapshot.to_string(), "0".repeat(64)],
+    );
+    assert!(above.is_err());
+}
+
 #[tokio::test]
 async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflow() {
     let _stable = StableChunksOn::new();
@@ -806,19 +842,6 @@ async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflo
     // The builder is held to 12 chunks here, so a few months cross it.
     TEST_STABLE_CHUNK_LIMIT.with(|cell| cell.set(Some(12)));
     let hub = hub();
-    // The catalogue takes the last ordinal of a full head and none beyond it.
-    let database = hub.store.open().unwrap();
-    let row = |ordinal: i64| {
-        database.execute(
-            "INSERT INTO physical_v3_stable_chunks(vehicle_id, snapshot_id, ordinal, sha256, compressed_bytes)
-             VALUES (?1, ?2, ?3, ?4, 1)",
-            rusqlite::params![hub.vehicle_id.to_string(), Uuid::nil().to_string(), ordinal, "0".repeat(64)],
-        )
-    };
-    assert_eq!(row(1770).unwrap(), 1);
-    assert!(row(1771).is_err());
-    database.execute("DELETE FROM physical_v3_stable_chunks", []).unwrap();
-    drop(database);
     // One roots chunk, one update, and one drive chunk per UTC month.
     let history = History {
         months: 10,

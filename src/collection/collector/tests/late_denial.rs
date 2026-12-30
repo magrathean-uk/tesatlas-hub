@@ -317,16 +317,16 @@ impl LateBed {
     /// Hold the renewal before its next write. The supervisor's admission watch is
     /// then always the first to meet a denial made after this: the short renewal
     /// interval would otherwise meet it before the watch's one second.
-    async fn hold_the_renewal(&self) {
-        self.seam
-            .arm_gate("renewal-candidate")
-            .arrived("the next renewal candidate", 1)
-            .await;
+    async fn hold_the_renewal(&self) -> Arc<TestGate> {
+        let gate = self.seam.arm_gate("renewal-candidate");
+        gate.arrived("the next renewal candidate", 1).await;
+        gate
     }
 
     /// After the denial: the supervisor's watch notes the loss and joins the renewal
-    /// while the exchange is still held. Returns the heartbeat the join left.
-    async fn wait_for_the_renewal_join(&mut self) -> i64 {
+    /// while the exchange is still held. The held renewal is then let go: one that
+    /// was not ended would write now. Returns the heartbeat the join left.
+    async fn wait_for_the_renewal_join(&mut self, renewal: Arc<TestGate>) -> i64 {
         let seam = Arc::clone(&self.seam);
         self.wait_for("the renewal is joined while the exchange is held", || {
             seam.loop_log().contains(&LoopEvent::RenewalJoined)
@@ -337,6 +337,7 @@ impl LateBed {
             "the exchange is still held"
         );
         let joined_at = self.heartbeat_at();
+        renewal.open();
         sleep(SHORT_HEARTBEAT + Duration::from_millis(300)).await;
         assert_eq!(self.heartbeat_at(), joined_at, "no renewal after the join");
         joined_at
@@ -353,9 +354,9 @@ async fn b2_a_late_credential_shutdown_denial_preserves_the_lease_and_sensitive_
     // auth state, not a receipt, not the pair (R-P3bF-2).
     let mut bed = LateBed::start().await;
     let instance = bed.shut_down_over_the_held_exchange().await;
-    bed.hold_the_renewal().await;
+    let renewal = bed.hold_the_renewal().await;
     swap_the_admission_lock_away(bed.temporary.path());
-    let joined_at = bed.wait_for_the_renewal_join().await;
+    let joined_at = bed.wait_for_the_renewal_join(renewal).await;
     let rows_after_join = collector_rows_stamp(&bed.store);
     let credential_rows_after_join = auth_and_receipt_stamp(&bed.store);
 
@@ -419,9 +420,9 @@ async fn b2_a_restored_admission_after_an_observed_loss_persists_nothing_in_the_
     // the lease is retained, and the run ends with a sensitive result.
     let mut bed = LateBed::start_answering(LateAnswer::Rotated).await;
     let instance = bed.shut_down_over_the_held_exchange().await;
-    bed.hold_the_renewal().await;
+    let renewal = bed.hold_the_renewal().await;
     swap_the_admission_lock_away(bed.temporary.path());
-    let joined_at = bed.wait_for_the_renewal_join().await;
+    let joined_at = bed.wait_for_the_renewal_join(renewal).await;
     restore_the_admission_lock(bed.temporary.path());
     assert!(
         assert_runtime_sensitive_access(Some(&*bed.admission)).is_ok(),

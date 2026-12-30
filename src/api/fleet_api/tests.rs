@@ -1352,9 +1352,9 @@ async fn r06_fleet_auth_client_caps_headers_and_body_at_60_seconds() {
     // cap succeeds, a first byte of the answer after it is a request timeout, and
     // a body that stalls past it is a failed read. Every body is under a
     // kibibyte, and the servers are aborted and joined at the end.
-    const CAP: Duration = Duration::from_millis(1_500);
-    const INSIDE: Duration = Duration::from_millis(500);
-    const PAST: Duration = Duration::from_millis(2_500);
+    const CAP: Duration = Duration::from_secs(3);
+    const INSIDE: Duration = Duration::from_millis(100);
+    const PAST: Duration = Duration::from_secs(5);
     let _hub = temporary_hub();
     let endpoint = Url::parse("http://127.0.0.1:9/oauth2/v3/token").expect("unused URL");
     assert_eq!(

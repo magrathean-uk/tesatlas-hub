@@ -41,7 +41,9 @@ so in the report. A few tests also refuse a folder below a shared `/tmp`: set
 `TMPDIR` to a short path that only your account can write to. The best one is your
 runtime folder (`TMPDIR=$XDG_RUNTIME_DIR`), which is private and in memory: the tests
 flush thousands of small databases, and on a disk they wait for that. A run needs
-up to 2 GiB there. The gate does this by itself when `TMPDIR` is not set.
+up to 2 GiB there. On Linux the full gate does this by itself when `TMPDIR` is not
+set, the folder is yours and in memory, and 2 GiB are free; otherwise it says that
+the tests run on the disk.
 
 ### Repository checks
 
