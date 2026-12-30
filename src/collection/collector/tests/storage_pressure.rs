@@ -389,6 +389,9 @@ async fn recover_before_sleep(busy_writer: bool) {
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam.clone(), async {
             let mut bed = TickBed::owner();
+            if busy_writer {
+                shorten_busy_timeout(&bed.store);
+            }
             bed.scheduler.continuous_recording = true;
             bed.list(vec![core_vehicle(1, "online"), core_vehicle(2, "online")])
                 .await;

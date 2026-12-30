@@ -16,6 +16,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Toolchain and dependencies
 
+- SQLite is built without its memory counters. It kept them behind one lock for
+  the whole process, so work on one database waited for work on another. The Hub
+  never read them. The setting is in `.cargo/config.toml` and holds for the
+  Debian and the Docker build too.
+- Development builds compile the dependencies with optimisation, and the tests
+  take most limits with little data. A run of the library tests takes minutes
+  instead of most of an hour. Release builds are compiled as before.
 - The full gate now counts each Rust test once when a test runs itself again
   in a child process. The checks and their exit codes stay the same.
 - Release builds call the sign-in storage check directly. This clears a

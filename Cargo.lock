@@ -2701,6 +2701,7 @@ dependencies = [
  "http-body-util",
  "hyper-util",
  "log",
+ "memchr",
  "qrcode",
  "rcgen",
  "reqwest",

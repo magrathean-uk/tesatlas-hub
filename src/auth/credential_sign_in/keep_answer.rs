@@ -17,6 +17,7 @@ use super::super::{credential_envelope::CredentialSlot, credential_keys::Credent
 
 const ATTEMPTS: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(1);
+test_limit!(pause, TEST_PAUSE: Duration = PAUSE);
 
 /// A validated answer. The tokens are borrowed from their wiping owner, which
 /// outlives every attempt.
@@ -54,7 +55,7 @@ pub(super) async fn store(entry: &CredentialVaultEntry, answer: Accepted<'_>, mu
         tracing::warn!(code = error.code(), attempt, "a sign-in answer was not stored; trying again");
         first.get_or_insert(CredentialCommandError::from(error));
         attempt += 1;
-        tokio::time::sleep(PAUSE).await;
+        tokio::time::sleep(pause()).await;
         if permit.check().is_err() && let Some(first) = first.take() { return Err(first); }
     }
 }

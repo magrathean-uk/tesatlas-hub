@@ -1161,6 +1161,13 @@ const LEDGER: &[Pin] = &[
             "Comment and lint-reason wording only: the frozen base record, the collection gaps functions and the readiness words are restated without the removed backlog and Mac app; no statement changes.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "baedeb11cdd85ea1cbe963cec04841272868ff19baf0c5f4e7098417003c45fe",
+        decision: Decision::NoOutputChange(
+            "A test build may lower some limits on the thread of one test (test_limit!): the floor of a repeat import's changed rows, the delta batch payload, the staged seam batch, the chunk ceiling and the pack bounds. Every other build reads the same constants as before, so rows, their order, digests and packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1311,6 +1318,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a5e44b1b01516fa7c9602116d364223b3ffb45c25ade48760e0f9b7e3c3b50f3",
     "1e5ca3d07c8705fa1b0ac4f95d27930dcef43780a0e2a4648c1e073e7bc7a7ea",
     "b478e7702001be7a490f4231f4727870f4e76bf8d71cb40907975f4da7864ec2",
+    "846a1ee2585342f4b7ce642bce4d110540f4ef9681762b65141f12ffc2f56034",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

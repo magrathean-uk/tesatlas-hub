@@ -324,10 +324,19 @@ fn sealed_history(dir: &std::path::Path, name: &str, history: &History) -> Sourc
     stage
 }
 
+/// A small row cap, so that 250 positions a month still take three packs.
 fn limits() -> SourceDbPhysicalFragmentLimits {
     SourceDbPhysicalFragmentLimits {
-        max_rows_per_chunk: 1_000,
+        max_rows_per_chunk: 100,
         max_projected_json_bytes: 8 * 1024 * 1024,
+    }
+}
+
+/// For the tests of one pack's bytes, which need packs of a real size.
+fn large_limits() -> SourceDbPhysicalFragmentLimits {
+    SourceDbPhysicalFragmentLimits {
+        max_rows_per_chunk: 1_000,
+        ..limits()
     }
 }
 
@@ -381,8 +390,8 @@ fn the_same_rows_give_identical_pack_digests_under_any_head() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
     let history = History {
-        months: 4,
-        positions_per_month: 2_500,
+        months: 2,
+        positions_per_month: 250,
         drives_per_month: 6,
         extra_day: false,
         roots_updated_at_pg_us: 0,
@@ -435,8 +444,8 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
     let before = History {
-        months: 24,
-        positions_per_month: 2_500,
+        months: 3,
+        positions_per_month: 250,
         drives_per_month: 20,
         extra_day: false,
         roots_updated_at_pg_us: 0,
@@ -455,29 +464,20 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
         .map(|(_, sha, _)| sha)
         .collect();
     let new = digests(&head_two);
-    let total_bytes: u64 = new.iter().map(|(_, _, bytes)| bytes).sum();
-    let reused_bytes: u64 = new
-        .iter()
-        .filter(|(_, sha, _)| old.contains(sha))
-        .map(|(_, _, bytes)| bytes)
-        .sum();
     let changed: Vec<Uuid> = new
         .iter()
         .filter(|(_, sha, _)| !old.contains(sha))
         .map(|(id, _, _)| *id)
         .collect();
-    let reused_percent = reused_bytes as f64 * 100.0 / total_bytes as f64;
     eprintln!(
-        "stable chunks: {} packs, {} bytes; head two reuses {} of {} packs, {reused_bytes} of {total_bytes} bytes ({reused_percent:.2} %)",
+        "stable chunks: {} packs; head two reuses {} of {} packs",
         head_one.chunks.len(),
-        total_bytes,
         new.len() - changed.len(),
         new.len(),
     );
-    assert!(reused_percent >= 95.0, "reused {reused_percent:.2} %");
 
     // Everything that changed, or is new, belongs to the last month.
-    let last = Month::of_pg_us(pg_us(FIRST_YEAR + 23 / 12, 12, 1, 0));
+    let last = Month::of_pg_us(pg_us(FIRST_YEAR, 3, 1, 0));
     let last_month_ids: HashSet<Uuid> = [
         Stream::Drives,
         Stream::Charging,
@@ -496,9 +496,16 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
             "pack {id} is outside the last month"
         );
     }
-    // The packs of the other 23 months are byte-identical across the heads.
+    // The packs of the other two months are byte-identical across the heads.
     let other_months: usize = new.len() - changed.len();
-    assert!(other_months >= 23 * 4, "only {other_months} packs reused");
+    assert!(other_months >= 2 * 4, "only {other_months} packs reused");
+    let current: HashSet<String> = new.iter().map(|(_, sha, _)| sha.clone()).collect();
+    for (id, sha, _) in digests(&head_one) {
+        assert!(
+            last_month_ids.contains(&id) || current.contains(&sha),
+            "pack {id} of an earlier month is gone"
+        );
+    }
 }
 
 #[test]
@@ -506,8 +513,8 @@ fn a_new_head_builds_only_the_chunks_whose_rows_changed() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
     let before = History {
-        months: 6,
-        positions_per_month: 2_500,
+        months: 2,
+        positions_per_month: 250,
         drives_per_month: 6,
         extra_day: false,
         roots_updated_at_pg_us: 0,
@@ -549,7 +556,7 @@ fn a_new_head_builds_only_the_chunks_whose_rows_changed() {
     assert_eq!(taken_over.manifest, built_whole.manifest);
     assert_eq!(taken_over.stable_inputs(), built_whole.stable_inputs());
 
-    let last = Month::of_pg_us(pg_us(FIRST_YEAR, 6, 1, 0));
+    let last = Month::of_pg_us(pg_us(FIRST_YEAR, 2, 1, 0));
     let mut may_change: HashSet<Uuid> = [
         Stream::Drives,
         Stream::Charging,
@@ -625,7 +632,7 @@ fn the_writer_reads_each_new_pack_back_once() {
         Uuid::from_u128(0xd2),
         sequence,
         &key,
-        limits(),
+        large_limits(),
     )
     .expect("head-bound candidate");
     assert_read_once("head-bound", &bound);
@@ -636,7 +643,7 @@ fn the_writer_reads_each_new_pack_back_once() {
         Uuid::from_u128(0xd2),
         sequence,
         &key,
-        limits(),
+        large_limits(),
     )
     .expect("stable candidate");
     assert_read_once("stable", &stable);
@@ -654,7 +661,19 @@ fn pack_bytes_do_not_depend_on_the_compression_worker_count() {
         roots_updated_at_pg_us: 0,
     };
     let stage = sealed_history(temporary.path(), "stage", &history);
-    let candidate = build(&stage, &store, Uuid::from_u128(0xd1), 1);
+    let candidate = write_staged_physical_stable_snapshot_v3_with_limits(
+        &stage,
+        &ProjectionPackWriter::new(store.packs_dir()),
+        binding(),
+        Uuid::from_u128(0xd1),
+        SequenceRange {
+            from_exclusive: 1,
+            to_inclusive: 1,
+        },
+        &CursorKey::from_bytes([31; 32]),
+        large_limits(),
+    )
+    .expect("stable candidate");
     let chunk = candidate
         .chunks
         .iter()
@@ -683,7 +702,7 @@ fn stable_heads_admit_and_rotate_through_the_catalogue_sharing_packs() {
     let binding = crate::sync::physical_fragments::tests::registered_admission_binding(&store);
     let before = History {
         months: 3,
-        positions_per_month: 2_500,
+        positions_per_month: 250,
         drives_per_month: 6,
         extra_day: false,
         roots_updated_at_pg_us: 0,
@@ -835,8 +854,8 @@ fn a_car_or_settings_change_reuses_every_month_chunk() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
     let before = History {
-        months: 6,
-        positions_per_month: 2_500,
+        months: 2,
+        positions_per_month: 250,
         drives_per_month: 6,
         extra_day: false,
         roots_updated_at_pg_us: 0,
@@ -875,7 +894,7 @@ fn a_car_or_settings_change_reuses_every_month_chunk() {
         month_chunks.len()
     );
     assert!(
-        month_chunks.len() >= 6 * 4,
+        month_chunks.len() >= 2 * 4,
         "{} month chunks",
         month_chunks.len()
     );
@@ -912,8 +931,8 @@ fn a_car_or_settings_change_reuses_every_month_chunk() {
 #[test]
 fn the_same_rows_give_the_same_digests_in_separate_runs() {
     let history = History {
-        months: 3,
-        positions_per_month: 2_500,
+        months: 2,
+        positions_per_month: 250,
         drives_per_month: 6,
         extra_day: false,
         roots_updated_at_pg_us: 0,
@@ -937,5 +956,5 @@ fn the_same_rows_give_the_same_digests_in_separate_runs() {
         })
         .collect();
     assert_eq!(runs[0], runs[1]);
-    assert!(runs[0].len() > 3 * 4);
+    assert!(runs[0].len() > 2 * 4);
 }

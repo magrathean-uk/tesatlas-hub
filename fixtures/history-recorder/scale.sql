@@ -2,6 +2,13 @@
 -- (125,849 rows with the two-car baseline), generated in the database, so this
 -- file stays tiny. Run after two-car.sql as the fixture owner:
 --   psql -X -v ON_ERROR_STOP=1 -f scale.sql
+-- With `-v sparse=yes` it keeps 79 of the drives per car (9,480 positions): every
+-- twentieth, the ones around drive 500 and the last twenty. The IDs, the dates and the
+-- length of the history stay the same, and an import takes a tenth of the time.
+\if :{?sparse}
+\else
+\set sparse no
+\endif
 BEGIN;
 DO $fixture$
 BEGIN
@@ -17,6 +24,7 @@ WITH synthetic_drives AS (
            journey * 20.0 AS start_km
     FROM (VALUES (101), (202)) AS car(car_id)
     CROSS JOIN generate_series(1, 1040) AS journey(journey)
+    WHERE :'sparse' = 'no' OR journey % 20 = 0 OR journey BETWEEN 496 AND 504 OR journey > 1020
 )
 INSERT INTO public.drives (id, car_id, start_date, end_date, start_km, end_km, distance, duration_min)
 SELECT drive_id, car_id, start_date, start_date + interval '1190 seconds',

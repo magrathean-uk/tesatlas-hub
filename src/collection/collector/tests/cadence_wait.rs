@@ -11,10 +11,24 @@
 // listener the wait must never reach.
 
 /// The waits log their one ERROR from a call site that a test with a captured
-/// subscriber must see registered under its own dispatcher. Tests that run a wait
-/// therefore take turns, so no concurrent test registers that call site first
-/// without a subscriber.
-static WAIT_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// subscriber must see registered under its own dispatcher. That test therefore
+/// runs alone among the tests that run a wait, so no concurrent test registers the
+/// call site first without a subscriber; the others run side by side.
+static WAIT_SERIAL: WaitSerial = WaitSerial(tokio::sync::RwLock::const_new(()));
+
+struct WaitSerial(tokio::sync::RwLock<()>);
+
+impl WaitSerial {
+    /// For a test that runs a wait and reads no log.
+    async fn lock(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.0.read().await
+    }
+
+    /// For the test that captures the log.
+    async fn alone(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.0.write().await
+    }
+}
 
 const WAIT_WALL0: i64 = 1_800_000_000_000;
 const WAIT_MESSAGE: &str = "collector setting collector.request_timeout_seconds = 121 must be \
@@ -556,7 +570,7 @@ async fn cadence_wait_has_no_collection_side_effects_and_requires_restart() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "current_thread")]
 async fn cadence_wait_preserves_admission_and_singleton_fences() {
     let _serial = WAIT_SERIAL.lock().await;
     // A wait that cannot be admitted, placed or sequenced is refused before the
@@ -666,6 +680,8 @@ async fn cadence_wait_preserves_admission_and_singleton_fences() {
         fs::remove_file(&lock).expect("remove lock");
         fs::write(&lock, b"").expect("replacement lock");
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+        // The next renewal notices: the runtime's clock goes straight to it.
+        tokio::time::pause();
         let outcome = join_supervised_restart_task("invalidated wait", &mut task).await;
         assert!(matches!(outcome, Err(CollectorError::SensitiveAccessUnavailable)), "{outcome:?}");
         // Retained, and not renewed: still the same instance and heartbeat.
@@ -747,7 +763,7 @@ async fn cadence_wait_captured_run(mode: WaitMode, with_renewal_and_retry: bool)
 
 #[tokio::test(flavor = "current_thread")]
 async fn cadence_wait_logs_one_error_with_code_and_exact_message() {
-    let _serial = WAIT_SERIAL.lock().await;
+    let _serial = WAIT_SERIAL.alone().await;
     for mode in WAIT_MODES {
         let text = cadence_wait_captured_run(mode, true).await;
         let errors: Vec<&str> = text

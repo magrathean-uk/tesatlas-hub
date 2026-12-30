@@ -27,11 +27,23 @@ your change and do not reformat a file.
 On a Mac the crate builds and its tests run from a source checkout. There is no
 Mac app to build; see [The native Mac app is retired](install-macos.md).
 
+The library tests run side by side: give them as many threads as the machine has
+cores (`RUST_TEST_THREADS`). `.cargo/config.toml` leaves out SQLite's memory
+counters, because their lock would make the tests wait for each other. A
+`LIBSQLITE3_FLAGS` of your own replaces that setting. A test that has to cross a
+large limit lowers it on its own thread with `test_limit!` (`src/lib.rs`) and
+checks the real value in one assertion.
+
 On Linux the tests need `iproute2`, `acl`, a writable `/dev/shm` and unprivileged
 user namespaces. A test that misses one of them fails and names it. Set
 `TESATLAS_HUB_ALLOW_SKIPPED_TESTS=1` to accept a run without those checks, and say
 so in the report. A few tests also refuse a folder below a shared `/tmp`: set
-`TMPDIR` to a short path that only your account can write to.
+`TMPDIR` to a short path that only your account can write to. The best one is your
+runtime folder (`TMPDIR=$XDG_RUNTIME_DIR`), which is private and in memory: the tests
+flush thousands of small databases, and on a disk they wait for that. A run needs
+up to 2 GiB there. On Linux the full gate does this by itself when `TMPDIR` is not
+set, the folder is yours and in memory, and 2 GiB are free; otherwise it says that
+the tests run on the disk.
 
 ### Repository checks
 

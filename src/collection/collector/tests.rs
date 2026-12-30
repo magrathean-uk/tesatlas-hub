@@ -29,9 +29,6 @@ use crate::{
     owner_api::{ProviderSecrets, Vehicle, VehicleData},
 };
 
-// Paused worker clocks must not expire while another runtime owns the pass lock.
-static TERRAIN_PASS_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 // Cache ownership counts are process-wide, so real adapter fixtures share this lock.
 static TERRAIN_CACHE_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -46,6 +43,50 @@ fn collector_pair_snapshot(store: &HubStore, fleet: bool) -> Option<(Vec<u8>,Vec
 }
 fn collector_unresolved(store: &HubStore, fleet: bool) -> Result<bool,crate::db::StoreError> {
     store.open()?.query_row("SELECT EXISTS(SELECT 1 FROM credential_refresh_attempts a JOIN outbound_request_receipts r ON r.id=a.receipt_id WHERE a.slot=?1 AND r.outcome='started')",[if fleet { "fleet_api" } else { "owner_api" }],|r| r.get(0)).map_err(crate::db::StoreError::Query)
+}
+
+/// A private data directory with a new, empty store, its catalogue copied from one this
+/// process migrated once: a test with many cases does not run every schema step for each.
+fn migrated_store() -> (tempfile::TempDir, HubStore) {
+    static CATALOGUE: std::sync::OnceLock<(Vec<u8>, fs::Permissions)> = std::sync::OnceLock::new();
+    let (catalogue, permissions) = CATALOGUE.get_or_init(|| {
+        let directory = crate::private_tempdir().expect("template directory");
+        let store = HubStore::initialize(directory.path()).expect("template store");
+        // The file alone is copied, so nothing may be left in the write-ahead log.
+        let busy: i64 = store
+            .open()
+            .expect("template catalogue")
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .expect("checkpoint");
+        assert_eq!(busy, 0, "the whole log is in the catalogue");
+        (
+            fs::read(store.database_path()).expect("template bytes"),
+            fs::metadata(store.database_path()).expect("template mode").permissions(),
+        )
+    });
+    let directory = crate::private_tempdir().expect("temporary store");
+    let database = directory.path().join("hub.sqlite");
+    fs::write(&database, catalogue).expect("copy the catalogue");
+    fs::set_permissions(&database, permissions.clone()).expect("catalogue mode");
+    let store = HubStore::initialize(directory.path()).expect("store");
+    (directory, store)
+}
+
+/// Shorten the busy timeout of `store`, for a test that holds the write lock itself and
+/// would otherwise sit through the production wait at each refused `BEGIN`.
+fn shorten_busy_timeout(store: &HubStore) {
+    let production: i64 = store
+        .open()
+        .expect("catalogue")
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .expect("busy timeout");
+    assert_eq!(production, 5_000, "the production wait for another writer");
+    // `HubStore::open` hands it to every writable connection of this store and its clones.
+    store
+        .instrumentation()
+        .busy_timeout
+        .set(Duration::from_millis(100))
+        .expect("shortened once");
 }
 
 // Opt-in step measurements keep ordinary test output quiet.

@@ -353,8 +353,7 @@ impl DrainBed {
         before: impl FnOnce(&DrainWire, &SupervisedCollectorTestSeam),
     ) -> Self {
         crate::crypto::install_default_provider();
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let (temporary, store) = migrated_store();
         let cursor_key = CursorKey::from_bytes([0x5D; 32]);
         finish_collection_for_provider(
             &store,
@@ -2927,8 +2926,8 @@ async fn stream_pace_the_stop_gap_is_one_write_inside_the_allowance_and_never_cl
     // busy timeout). Coverage still ends at the last durable frame the stop record
     // started the gap at, nothing is logged as recorded, and the stop is unrecorded.
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    let directory = crate::private_tempdir().expect("temporary store");
-    let store = HubStore::initialize(directory.path()).expect("store");
+    let (_directory, store) = migrated_store();
+    shorten_busy_timeout(&store);
     let mut core = Core::owner();
     let t0 = core.t0;
     core.scheduler.accept_discovery(vec![core_vehicle(1, "online")], t0);

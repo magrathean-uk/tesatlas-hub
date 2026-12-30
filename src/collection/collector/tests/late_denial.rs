@@ -169,8 +169,7 @@ impl LateBed {
 
     async fn start_with(answer: LateAnswer, deny_once: bool) -> Self {
         crate::crypto::install_default_provider();
-        let temporary = crate::private_tempdir().expect("temporary Hub");
-        let store = HubStore::initialize(temporary.path()).expect("Hub store");
+        let (temporary, store) = migrated_store();
         seed_the_late_import(&store);
         let now_seconds = current_epoch_millis().expect("clock")/1000;
         crate::auth::credential_vault::fixtures::replace_legacy_supplied_pair(&store,temporary.path(),"late-access","late-refresh",Some((now_seconds+36_000,now_seconds-100))).expect("supplied fixture pair");
@@ -216,6 +215,7 @@ impl LateBed {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        seam.select_short_heartbeat();
         let task_store = store.clone();
         let task_seam = Arc::clone(&seam);
         let task_admission = Arc::clone(&admission);
@@ -314,9 +314,19 @@ impl LateBed {
         instance
     }
 
+    /// Hold the renewal before its next write. The supervisor's admission watch is
+    /// then always the first to meet a denial made after this: the short renewal
+    /// interval would otherwise meet it before the watch's one second.
+    async fn hold_the_renewal(&self) -> Arc<TestGate> {
+        let gate = self.seam.arm_gate("renewal-candidate");
+        gate.arrived("the next renewal candidate", 1).await;
+        gate
+    }
+
     /// After the denial: the supervisor's watch notes the loss and joins the renewal
-    /// while the exchange is still held. Returns the heartbeat the join left.
-    async fn wait_for_the_renewal_join(&mut self) -> i64 {
+    /// while the exchange is still held. The held renewal is then let go: one that
+    /// was not ended would write now. Returns the heartbeat the join left.
+    async fn wait_for_the_renewal_join(&mut self, renewal: Arc<TestGate>) -> i64 {
         let seam = Arc::clone(&self.seam);
         self.wait_for("the renewal is joined while the exchange is held", || {
             seam.loop_log().contains(&LoopEvent::RenewalJoined)
@@ -327,7 +337,8 @@ impl LateBed {
             "the exchange is still held"
         );
         let joined_at = self.heartbeat_at();
-        sleep(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL + Duration::from_millis(300)).await;
+        renewal.open();
+        sleep(SHORT_HEARTBEAT + Duration::from_millis(300)).await;
         assert_eq!(self.heartbeat_at(), joined_at, "no renewal after the join");
         joined_at
     }
@@ -343,8 +354,9 @@ async fn b2_a_late_credential_shutdown_denial_preserves_the_lease_and_sensitive_
     // auth state, not a receipt, not the pair (R-P3bF-2).
     let mut bed = LateBed::start().await;
     let instance = bed.shut_down_over_the_held_exchange().await;
+    let renewal = bed.hold_the_renewal().await;
     swap_the_admission_lock_away(bed.temporary.path());
-    let joined_at = bed.wait_for_the_renewal_join().await;
+    let joined_at = bed.wait_for_the_renewal_join(renewal).await;
     let rows_after_join = collector_rows_stamp(&bed.store);
     let credential_rows_after_join = auth_and_receipt_stamp(&bed.store);
 
@@ -408,8 +420,9 @@ async fn b2_a_restored_admission_after_an_observed_loss_persists_nothing_in_the_
     // the lease is retained, and the run ends with a sensitive result.
     let mut bed = LateBed::start_answering(LateAnswer::Rotated).await;
     let instance = bed.shut_down_over_the_held_exchange().await;
+    let renewal = bed.hold_the_renewal().await;
     swap_the_admission_lock_away(bed.temporary.path());
-    let joined_at = bed.wait_for_the_renewal_join().await;
+    let joined_at = bed.wait_for_the_renewal_join(renewal).await;
     restore_the_admission_lock(bed.temporary.path());
     assert!(
         assert_runtime_sensitive_access(Some(&*bed.admission)).is_ok(),
@@ -454,7 +467,7 @@ async fn b2_a_restored_admission_cannot_let_a_detached_fleet_exchange_persist_af
         FleetLoopBed::start_with_auth_timeout("asleep", false, true, Duration::from_secs(120))
             .await;
     let lists_seen = Arc::clone(&bed.fake.lists);
-    bed.wait_for("the first lists", || lists_seen.load(Ordering::SeqCst) >= 2).await;
+    bed.wait_for("the first list", || lists_seen.load(Ordering::SeqCst) >= 1).await;
     let encryption = bed.manager.lock().await.observe_exchange_encryption();
     bed.fake.token_hold.store(true, Ordering::SeqCst);
     bed.manager.lock().await.mark_refresh_due();

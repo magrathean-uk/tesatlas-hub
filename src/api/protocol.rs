@@ -526,12 +526,14 @@ pub struct ProtocolLimits {
     pub max_tables_per_pack: usize,
 }
 
+// A safety ceiling, not a packing target. The encoder should normally use 8-16 MiB
+// compressed packs.
+test_limit!(default_max_chunks, TEST_DEFAULT_MAX_CHUNKS: usize = 512);
+
 impl Default for ProtocolLimits {
     fn default() -> Self {
         Self {
-            // This is a safety ceiling, not a packing target.  The encoder
-            // should normally use 8-16 MiB compressed packs.
-            max_chunks: 512,
+            max_chunks: default_max_chunks(),
             max_relative_path_bytes: 256,
             max_compressed_pack_bytes: 64 * 1024 * 1024,
             max_uncompressed_pack_bytes: 256 * 1024 * 1024,

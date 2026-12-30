@@ -227,7 +227,7 @@ fn holds(path: &Path, needle: &[u8]) -> bool {
             Ok(read) => read,
         };
         let filled = carried + read;
-        if window[..filled].windows(needle.len()).any(|bytes| bytes == needle) {
+        if crate::test_bytes::contains(&window[..filled], needle) {
             return true;
         }
         carried = (needle.len() - 1).min(filled);
@@ -286,7 +286,9 @@ fn h8_default_scratch_is_tmpdir_or_the_hubs_own_folder() {
 fn h8_backup_above_the_threshold_uses_the_hubs_own_scratch_and_restores_equal() {
     let hub = hub();
     let canary = format!("h8-scratch-canary-{}", Uuid::new_v4());
-    hub.add_rows(&canary, 3_000);
+    // Enough rows for several canaries and many archive chunks; the threshold
+    // is forced, so the size does not choose the path.
+    hub.add_rows(&canary, 300);
     let data = hub.data();
     let own = data.join(DATA_SCRATCH_DIRECTORY);
     assert!(!own.exists(), "precondition: the Hub's scratch folder is made on first need");
@@ -365,7 +367,7 @@ fn h8_backup_above_the_threshold_uses_the_hubs_own_scratch_and_restores_equal() 
     test_seam::force(None);
     let live = catalogue_facts(hub.store.database_path());
     let back = catalogue_facts(&restored.join("hub.sqlite"));
-    assert_eq!(live.counts.get("h8_history"), Some(&3_000));
+    assert_eq!(live.counts.get("h8_history"), Some(&300));
     assert_eq!(back, live, "schema, counts and IDs survive");
     assert!(holds(&restored.join("hub.sqlite"), canary.as_bytes()));
 }

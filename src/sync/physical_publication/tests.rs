@@ -911,7 +911,10 @@ async fn physical_delta_pack_is_backed_up_and_expires_with_its_retained_base() {
 
 #[test]
 fn physical_delta_multiple_packs_are_all_referenced_and_backed_up() {
-    use crate::sync::physical_fragments::tests::public_admission_candidate_fixture_for_source_and_sequence;
+    use crate::sync::physical_fragments::tests::{
+        public_admission_candidate_fixture_for_source_and_sequence,
+        public_admission_candidate_fixture_with_chunk_size,
+    };
 
     let temporary = crate::private_tempdir().expect("private store root");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
@@ -937,15 +940,18 @@ fn physical_delta_multiple_packs_are_all_referenced_and_backed_up() {
     let first = store
         .stage_pending_physical_v3_admission(&gate, first_candidate)
         .expect("first public head");
-    let (same_binding, target_candidate) =
-        public_admission_candidate_fixture_for_source_and_sequence(
-            &temporary.path().join("target-candidate"),
-            &store,
-            &key,
-            384,
-            "multi-pack",
-            2,
-        );
+    // A change set starts its next pack at a multiple of 128 rows, so 149 new
+    // updates need at least two. The head's own packs can each hold many.
+    let (same_binding, target_candidate) = public_admission_candidate_fixture_with_chunk_size(
+        &temporary.path().join("target-candidate"),
+        &store,
+        &key,
+        150,
+        50,
+        "multi-pack",
+        2,
+        |_| Uuid::new_v4(),
+    );
     assert_eq!(same_binding, binding);
     let preview = crate::db::physical_v3_admission_from_manifest(
         &target_candidate.manifest,

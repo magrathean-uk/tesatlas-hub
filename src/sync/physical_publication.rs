@@ -31,6 +31,9 @@ thread_local! {
     /// Overrides whether this thread's publications build stable chunks.
     pub(crate) static TEST_STABLE_CHUNKS: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    /// Lowers the chunk limit of this thread's stable builds.
+    pub(crate) static TEST_STABLE_CHUNK_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Whether a publication also builds the hub-sync-v1@1.8.0 stable chunks of

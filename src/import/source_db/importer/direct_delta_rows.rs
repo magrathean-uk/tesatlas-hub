@@ -3,6 +3,12 @@
 // A direct successor's typed delta rows, read from its projection-state
 // capture in bounded batches (M03-T24 split).
 
+// The most changed payload one delta batch and one page of its rows hold.
+test_limit!(
+    direct_delta_batch_payload_bytes,
+    TEST_DIRECT_DELTA_BATCH_PAYLOAD_BYTES: u64 = DIRECT_DELTA_BATCH_PAYLOAD_BYTES
+);
+
 #[derive(Debug, Default)]
 struct DirectDeltaRows {
     cars: Vec<ProjectionCar>,
@@ -53,7 +59,7 @@ impl DirectDeltaRows {
             .payload_bytes
             .checked_add(payload_bytes)
             .ok_or(SourceDbImportError::DirectDeltaBatchOverflow)?;
-        Ok(next_rows > DIRECT_DELTA_BATCH_ROWS || next_bytes > DIRECT_DELTA_BATCH_PAYLOAD_BYTES)
+        Ok(next_rows > DIRECT_DELTA_BATCH_ROWS || next_bytes > direct_delta_batch_payload_bytes())
     }
 
     fn reserve(&mut self, payload_bytes: u64) -> Result<(), SourceDbImportError> {
@@ -168,7 +174,7 @@ where
         let page = capture.changed_page_with_payload_limit(
             changed_after,
             DIRECT_DELTA_PAGE_ROWS,
-            DIRECT_DELTA_BATCH_PAYLOAD_BYTES,
+            direct_delta_batch_payload_bytes(),
         )?;
         for row in page.rows {
             let payload_bytes = u64::try_from(row.canonical_payload.len())

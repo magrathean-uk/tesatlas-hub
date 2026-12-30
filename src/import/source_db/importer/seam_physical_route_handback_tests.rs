@@ -1163,21 +1163,30 @@ fn many_window_positions(fixture: &Fixture, first: i64, count: i64) {
 }
 
 /// Review finding 1: a rebind whose journal is longer than one publication
-/// batch (10,000 mutations) still publishes. The losing Hub drive H2 is
-/// journalled once, as a tombstone, never as an upsert in an earlier batch
-/// that reads a row the later batch removes; the import and the next
-/// collector publication both go through.
+/// batch (10,000 mutations, lowered to 16 here) still publishes. The losing
+/// Hub drive H2 is journalled once, as a tombstone, never as an upsert in an
+/// earlier batch that reads a row the later batch removes; the import and the
+/// next collector publication both go through.
 #[test]
 fn seam_physical_route_import_after_windows_publishes_a_journal_over_one_batch() {
     let (fixture, _) = window_only_fixture();
     let first = HUB_ID_BASE + 100;
-    many_window_positions(&fixture, first, 10_050);
+    many_window_positions(&fixture, first, 40);
     let root = crate::private_tempdir().expect("stage root");
+    let real_limit = crate::db::TEST_STAGED_SEAM_SYNC_LIMIT.replace(16);
+    assert_eq!(real_limit, 10_000);
     first_import_after_windows(&fixture, root.path(), &successor_history(), T + 3 * HOUR, false, false)
         .expect("first import after windows");
+    crate::db::TEST_STAGED_SEAM_SYNC_LIMIT.set(real_limit);
+    let published = fixture
+        .store
+        .lineage_manifest_for_vehicle(fixture.binding.vehicle_id)
+        .expect("lineage")
+        .expect("import lineage");
+    assert!(published.deltas.len() >= 3, "two staged batches or more, then the import's delta");
     let lineage = client(&fixture);
     assert!(!lineage.drives.contains_key(&(HUB_ID_BASE + 2)), "H2 lost to drive 13");
-    for id in [first, first + 9_999, first + 10_049] {
+    for id in [first, first + 15, first + 39] {
         assert_eq!(
             lineage.positions.get(&id).map(|(drive, _)| *drive),
             Some(Some(HUB_ID_BASE + 1)),
@@ -2845,7 +2854,7 @@ const PG4_CRASH_POINTS: [&str; 4] = [
     "handback-built", "handback-seam-committed", "handback-recorded", "handback-rotated",
 ];
 
-fn pg4_crash_fixture() -> (Fixture, Paired) {
+fn pg4_crash_fixture() -> Fixture {
     let fixture = fixture();
     let root = crate::private_tempdir().expect("stage root");
     let mut drives = base_history().drives;
@@ -2854,8 +2863,7 @@ fn pg4_crash_fixture() -> (Fixture, Paired) {
     publish_kept(&fixture, root.path(), "base", &base_history(), None);
     import_drives(&fixture, root.path(), "before-window", &source, T - 30 * MINUTE);
     collect(&fixture);
-    let env = paired(&fixture);
-    (fixture, env)
+    fixture
 }
 
 #[test]
@@ -2874,14 +2882,16 @@ fn pg4_handback_kill_child() {
 #[test]
 fn pg4_handback_crash_points_keep_only_complete_catalogue_prefixes() {
     use std::os::unix::process::ExitStatusExt;
-    let (fixture, env) = pg4_crash_fixture();
-    let (fixture, outcome) = split_handback(fixture, || {});
+    // The start is built once; the uninterrupted run and each cut copy it.
+    let start = pg4_crash_fixture();
+    let (fixture, outcome) = split_handback(copied_fixture(&start), || {});
     assert_eq!(outcome, published(PhysicalV3PublicationKind::Rotation));
-    let uninterrupted = PhysicalClient::bootstrap(&env, &fixture).expect("new head").mirror;
+    let uninterrupted =
+        PhysicalClient::bootstrap(&paired(&fixture), &fixture).expect("new head").mirror;
     drop(fixture);
 
     for (index, cut) in PG4_CRASH_POINTS.into_iter().enumerate() {
-        let (fixture, _env) = pg4_crash_fixture();
+        let fixture = copied_fixture(&start);
         let old = current_snapshot(&fixture);
         assert!(stored_drive_ids(&fixture).contains(&11), "{cut}: row to be removed by seam");
         let coverage_record = |store: &HubStore, vehicle: Uuid| -> Option<String> {

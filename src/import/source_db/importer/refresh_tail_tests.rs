@@ -3,7 +3,7 @@
 // H1: the tail probe and the append path against the disposable two-car
 // PostgreSQL fixture (the same one the view refresh tests use). Tests marked
 // "scale" need the fixture with the scale history (124,800 positions of car
-// 101); the others run on the small one.
+// 101) or its sparse variant (9,480); the others run on the small one.
 
 impl ViewFixture {
     /// One checkpoint-first refresh of the given scope, as the automatic refresh runs it.
@@ -119,7 +119,7 @@ async fn settings_only_changes_wake_the_tail_and_respect_the_selected_car() {
 /// append, and after an edit of a small table, but it does not see an edit of
 /// an older position (the probe's counters send that to the full comparison).
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn tail_checkpoint_equals_the_full_checkpoint_after_an_append_and_misses_only_an_old_edit() {
     let fixture = view_fixture("tail-parity").await;
     let stored = fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("basis").1;
@@ -177,7 +177,7 @@ async fn tail_checkpoint_equals_the_full_checkpoint_after_an_append_and_misses_o
 /// and explained; one older than the window is reported as unexplained, and
 /// the full comparison finds it.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_recent_refresh_applies_a_recent_edit_and_reports_an_old_one_as_unexplained() {
     let fixture = view_fixture("tail-recent").await;
     // An append, then the edit a recorder's elevation back-fill makes of its positions.
@@ -216,7 +216,7 @@ async fn a_recent_refresh_applies_a_recent_edit_and_reports_an_old_one_as_unexpl
 /// The append path re-projects the appended drive and charge, equals a fresh
 /// import, and leaves nothing for the full comparison to find.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn tail_refresh_applies_an_appended_drive_and_charge_and_the_full_comparison_agrees() {
     let fixture = view_fixture("tail-append").await;
     match fixture.scoped_first(HistoryRefreshScope::Tail).await {

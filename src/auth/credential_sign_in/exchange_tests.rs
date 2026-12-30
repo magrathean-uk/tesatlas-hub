@@ -241,8 +241,10 @@ async fn owner_exchange_failures_leave_no_partial_state() {
         ("declared-oversize", Reply::DeclaredOversize, VERIFIER, "sign_in_answer_invalid"),
         ("streamed-oversize", Reply::StreamedOversize, VERIFIER, "sign_in_answer_invalid"),
     ];
+    // One vault for all the cases: each must leave it untouched for the next.
+    let (root, _store, entry) = fixture();
+    assert_untouched(root.path(), &entry);
     for (name, reply, verifier, expected) in cases {
-        let (root, _store, entry) = fixture();
         let stub = Stub::spawn(reply).await;
         let window = TestWindow::open(600);
         let _route = window.route(&stub.url);
@@ -254,7 +256,6 @@ async fn owner_exchange_failures_leave_no_partial_state() {
         assert_untouched(root.path(), &entry);
     }
     // The issuer is never reachable when nothing listens: still no state.
-    let (root, _store, entry) = fixture();
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("free port").local_addr().expect("address").port();
     let url = format!("http://127.0.0.1:{port}/oauth2/v3/token");
     let window = TestWindow::open(600);
@@ -619,6 +620,9 @@ async fn exchange_cut_at(entry: &CredentialVaultEntry, point: &'static str, code
 /// sign-in with its aftercare pending, not a refusal.
 #[tokio::test]
 async fn owner_exchange_persistence_faults_leave_no_partial_state() {
+    // Most of these faults last through every attempt. The pause between attempts
+    // is checked by the keep-answer tests; here it only has to pass.
+    crate::auth::credential_sign_in::keep_answer::TEST_PAUSE.set(std::time::Duration::from_millis(10));
     let stub = Stub::spawn(Reply::Pkce).await;
     let window = TestWindow::open(600);
     let _route = window.route(&stub.url);

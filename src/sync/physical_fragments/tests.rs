@@ -53,17 +53,21 @@ pub(crate) fn sequence() -> SequenceRange {
 pub(crate) use crate::import::source_db::importer::repair_journey_fixture::seed_roots;
 
 pub(crate) fn seed_updates(stage: &mut SourceDbStage, ids: &[i32]) {
-    for id in ids {
-        let update = SourceDbUpdatePhysicalV2_2 {
-            id: *id,
-            car_id: 1,
-            start_date_pg_us: i64::from(*id) * 1_000_000,
-            end_date_pg_us: None,
-            version: Some(format!("2026.{id}")),
-        };
+    // One page is one durable write; a write for each row is slow.
+    for page in ids.chunks(10_000) {
+        let updates = page.iter().map(|id| {
+            let update = SourceDbUpdatePhysicalV2_2 {
+                id: *id,
+                car_id: 1,
+                start_date_pg_us: i64::from(*id) * 1_000_000,
+                end_date_pg_us: None,
+                version: Some(format!("2026.{id}")),
+            };
+            (i64::from(*id), update)
+        });
         stage
-            .insert(SourceDbStageTable::Updates, i64::from(*id), &update)
-            .expect("physical update");
+            .insert_page(SourceDbStageTable::Updates, updates)
+            .expect("physical updates");
     }
 }
 
@@ -426,6 +430,24 @@ pub(crate) fn public_admission_candidate_fixture_with_snapshot(
     head_sequence: u64,
     snapshot: impl FnOnce(&ProjectionBinding) -> Uuid,
 ) -> (ProjectionBinding, StagedPhysicalProjectionV3) {
+    public_admission_candidate_fixture_with_chunk_size(
+        temporary, store, cursor_key, update_count, 1, source_key, head_sequence, snapshot,
+    )
+}
+
+/// As [`public_admission_candidate_fixture_with_snapshot`], with
+/// `updates_per_chunk` updates in each pack.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn public_admission_candidate_fixture_with_chunk_size(
+    temporary: &std::path::Path,
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    update_count: u32,
+    updates_per_chunk: u32,
+    source_key: &str,
+    head_sequence: u64,
+    snapshot: impl FnOnce(&ProjectionBinding) -> Uuid,
+) -> (ProjectionBinding, StagedPhysicalProjectionV3) {
     assert!(update_count > 0);
     std::fs::create_dir_all(temporary).expect("public admission fixture root");
     let source = store
@@ -466,12 +488,13 @@ pub(crate) fn public_admission_candidate_fixture_with_snapshot(
         },
         cursor_key,
         SourceDbPhysicalFragmentLimits {
-            max_rows_per_chunk: 4,
+            // Three root rows and the updates of the chunk.
+            max_rows_per_chunk: u64::from(updates_per_chunk) + 3,
             max_projected_json_bytes: 64 * 1024,
         },
     )
     .expect("public physical candidate");
-    assert_eq!(candidate.chunks.len(), update_count as usize);
+    assert_eq!(candidate.chunks.len(), update_count.div_ceil(updates_per_chunk) as usize);
     (binding, candidate)
 }
 
@@ -1865,8 +1888,15 @@ fn failed_later_chunk_removes_created_objects_and_never_touches_the_catalogue() 
 
 #[test]
 fn compressed_profile_limit_removes_the_oversize_pack_and_prior_chunk() {
-    const ROWS_PER_CHUNK: i32 = 110_000;
+    const ROWS_PER_CHUNK: i32 = 1_000;
 
+    // A thousand rows of each kind stay far below the 16 MiB of a product
+    // build, so the bound is lowered to lie between the two chunks.
+    assert_eq!(
+        ProtocolLimits::hub_sync_v1_1_3_schema_2_2().max_compressed_pack_bytes,
+        16 * 1024 * 1024
+    );
+    super::TEST_MAX_COMPRESSED_PACK_BYTES.with(|cell| cell.set(Some(64 * 1024)));
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
     let mut stage = SourceDbStage::create_physical_v3(
@@ -1904,6 +1934,7 @@ fn compressed_profile_limit_removes_the_oversize_pack_and_prior_chunk() {
         },
     )
     .expect_err("second chunk must exceed the compressed profile bound");
+    super::TEST_MAX_COMPRESSED_PACK_BYTES.with(|cell| cell.set(None));
     assert!(matches!(
         error,
         SourceDbPhysicalFragmentError::PackExceedsProfileLimit

@@ -1346,23 +1346,34 @@ async fn raw_token_endpoint(answer: RawAnswer) -> (Url, JoinHandle<()>) {
 
 #[tokio::test]
 async fn r06_fleet_auth_client_caps_headers_and_body_at_60_seconds() {
-    // The client is configured for 120 seconds and takes 60. The three cases run
-    // together on real sockets and the real timer: a whole answer at 59 seconds
-    // succeeds, a first byte of the answer at 62 seconds is a request timeout, and
-    // a body that stalls until 62 seconds is a failed read. Every body is under a
+    // A product client configured for 120 seconds takes 60. The waiting is
+    // then done with a shorter cap, applied by the same builder. The three cases
+    // run together on real sockets and the real timer: a whole answer inside the
+    // cap succeeds, a first byte of the answer after it is a request timeout, and
+    // a body that stalls past it is a failed read. Every body is under a
     // kibibyte, and the servers are aborted and joined at the end.
-    const CAP: Duration = Duration::from_secs(60);
+    const CAP: Duration = Duration::from_secs(3);
+    const INSIDE: Duration = Duration::from_millis(100);
+    const PAST: Duration = Duration::from_secs(5);
     let _hub = temporary_hub();
+    let endpoint = Url::parse("http://127.0.0.1:9/oauth2/v3/token").expect("unused URL");
+    assert_eq!(
+        FleetAuthApi::for_fake_http(endpoint, Duration::from_secs(120))
+            .expect("Fleet auth client")
+            .effective_timeout(),
+        Duration::from_secs(60)
+    );
     let began = std::time::Instant::now();
     let (valid_url, valid_server) =
-        raw_token_endpoint(RawAnswer::WholeAfter(Duration::from_secs(59))).await;
+        raw_token_endpoint(RawAnswer::WholeAfter(INSIDE)).await;
     let (slow_headers_url, slow_headers_server) =
-        raw_token_endpoint(RawAnswer::WholeAfter(Duration::from_secs(62))).await;
+        raw_token_endpoint(RawAnswer::WholeAfter(PAST)).await;
     let (slow_body_url, slow_body_server) =
-        raw_token_endpoint(RawAnswer::PartialBodyThenRestAfter(Duration::from_secs(62))).await;
+        raw_token_endpoint(RawAnswer::PartialBodyThenRestAfter(PAST)).await;
     let refresh = |endpoint: Url| async move {
-        let auth = FleetAuthApi::for_fake_http(endpoint, Duration::from_secs(120))
-            .expect("Fleet auth client");
+        let auth =
+            FleetAuthApi::for_fake_http_with_cap(endpoint, Duration::from_secs(120), CAP)
+                .expect("Fleet auth client");
         assert_eq!(auth.effective_timeout(), CAP);
         let result = auth
             .refresh(
@@ -1380,7 +1391,7 @@ async fn r06_fleet_auth_client_caps_headers_and_body_at_60_seconds() {
 
     let refreshed = valid.expect("an answer inside the cap is accepted");
     assert_eq!(refreshed.access_token.expose(), "fleet-next-access");
-    assert!(valid_at >= Duration::from_secs(59), "{valid_at:?}");
+    assert!(valid_at >= INSIDE, "{valid_at:?}");
     assert_eq!(
         slow_headers.expect_err("headers after the cap"),
         FleetApiError::RequestTimeout
@@ -1396,7 +1407,7 @@ async fn r06_fleet_auth_client_caps_headers_and_body_at_60_seconds() {
         let _ = server.await;
     }
     assert!(
-        began.elapsed() <= Duration::from_secs(70),
+        began.elapsed() <= CAP + Duration::from_secs(10),
         "{:?}",
         began.elapsed()
     );
@@ -1423,17 +1434,22 @@ mod collection_window_egress {
     };
 
     const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+    /// For the sends that are meant to run into their timeout.
+    const UNANSWERED_TIMEOUT: Duration = Duration::from_millis(500);
 
     /// One Fleet token exchange and one Fleet read at `server`, each within
-    /// `CLIENT_TIMEOUT` plus a margin.
-    async fn fleet_sends(server: &SilentServer) -> (FleetApiError, FleetApiError) {
+    /// `timeout` plus a margin.
+    async fn fleet_sends(
+        server: &SilentServer,
+        timeout: Duration,
+    ) -> (FleetApiError, FleetApiError) {
         let base = Url::parse(&format!("{}/", server.url)).expect("base URL");
         let auth = FleetAuthApi::for_fake_http(
             base.join("oauth2/v3/token").expect("auth URL"),
-            CLIENT_TIMEOUT,
+            timeout,
         )
         .expect("Fleet auth client");
-        let fleet = FleetApi::for_fake_http(base, CLIENT_TIMEOUT).expect("Fleet client");
+        let fleet = FleetApi::for_fake_http(base, timeout).expect("Fleet client");
         let token = FleetAccessToken::new(TEST_TOKEN).expect("token");
         let refresh = FleetRefreshToken::new(TEST_REFRESH_TOKEN).expect("refresh token");
         let exchanged = auth
@@ -1452,7 +1468,7 @@ mod collection_window_egress {
 
     async fn assert_refused_before_connecting(server: &SilentServer) {
         let started = std::time::Instant::now();
-        let (exchanged, read) = fleet_sends(server).await;
+        let (exchanged, read) = fleet_sends(server, CLIENT_TIMEOUT).await;
         assert_eq!(exchanged, FleetApiError::RequestNotSent);
         assert_eq!(read, FleetApiError::RequestNotSent);
         assert!(
@@ -1541,7 +1557,7 @@ mod collection_window_egress {
         let _route = window.route(&server.url);
         // Inside the window a Fleet send is permitted (M09-T08): it reaches
         // the silent server and ends at the client's timeout.
-        let (exchanged, read) = fleet_sends(&server).await;
+        let (exchanged, read) = fleet_sends(&server, UNANSWERED_TIMEOUT).await;
         assert_ne!(exchanged, FleetApiError::RequestNotSent);
         assert_ne!(read, FleetApiError::RequestNotSent);
         assert!(server.connections() > 0, "the in-window sends connected");

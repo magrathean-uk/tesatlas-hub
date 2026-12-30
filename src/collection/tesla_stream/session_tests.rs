@@ -1872,17 +1872,26 @@ struct HeldRun {
     manager: Arc<Mutex<LegacyAuthManager>>,
     gates: Vec<Arc<Notify>>,
     holder: Option<OwnedMutexGuard<LegacyAuthManager>>,
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
 }
 
 impl HeldRun {
     async fn start(scripts: Vec<Script>) -> Self {
+        let dir = crate::private_tempdir().expect("temporary directory");
+        let store = crate::db::HubStore::initialize(dir.path()).expect("store");
+        let mut held = Self::start_on(scripts, store).await;
+        held._dir = Some(dir);
+        held
+    }
+
+    /// As `start`, with a store whose directory the caller keeps.
+    async fn start_on(scripts: Vec<Script>, store: crate::db::HubStore) -> Self {
         let gates: Vec<Arc<Notify>> = scripts.iter().map(|_| Arc::new(Notify::new())).collect();
         let peer = admitting_peer(&gates, scripts).await;
         let creds = Creds::offline("tok-1");
         let manager = Arc::clone(&creds.manager);
-        let (rig, dir) = Rig::for_peer(&peer, creds).with_store();
-        let store = rig.store.clone().expect("store");
+        let mut rig = Rig::for_peer(&peer, creds);
+        rig.store = Some(store.clone());
         let run = rig.start();
         Self {
             peer,
@@ -1891,7 +1900,7 @@ impl HeldRun {
             manager,
             gates,
             holder: None,
-            _dir: dir,
+            _dir: None,
         }
     }
 
@@ -2081,10 +2090,16 @@ async fn r28_a_data_error_while_admitting_ends_the_attempt_with_its_class() {
             StreamEvent::VehicleOffline,
         ),
     ];
+    // One audit store for all the runs: a new store runs every schema step. Each run
+    // must add exactly one connect row and one failed session to it.
+    let dir = crate::private_tempdir().expect("temporary directory");
+    let store = crate::db::HubStore::initialize(dir.path()).expect("store");
+    let mut runs = 0;
     for (frame, expected) in cases {
         for wire in Wire::both(&frame) {
             let name = wire.name();
-            let mut held = HeldRun::start(vec![Script::ends(vec![wire])]).await;
+            let mut held = HeldRun::start_on(vec![Script::ends(vec![wire])], store.clone()).await;
+            runs += 1;
             held.open_held(0).await;
             assert_eq!(ended_event(&mut held).await, expected, "{frame} {name}");
             let sent = held.at("sent", 1);
@@ -2095,10 +2110,10 @@ async fn r28_a_data_error_while_admitting_ends_the_attempt_with_its_class() {
             assert_eq!(held.peer.log.count("subscribe-received"), 0);
             assert_eq!(
                 request_outcomes(&held.store),
-                connect_only(),
+                vec![connect_only(); runs].concat(),
                 "{frame} {name}"
             );
-            all_sessions_failed(&held.store, 1);
+            all_sessions_failed(&held.store, runs);
             // No refusal was counted: a second run of the same class would not report
             // AuthRejected, and the events stay those of the class.
             assert!(held.run.events.try_recv().is_err(), "{frame} {name}");

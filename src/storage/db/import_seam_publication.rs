@@ -166,7 +166,7 @@ fn run_stored_rows_hook(after: &'static str) {
 /// The most sync mutations one staged live delta publishes, as one live
 /// publication turn claims.
 const STAGED_SEAM_SYNC_LIMIT: usize = 10_000;
-
+test_limit!(staged_seam_sync_limit, TEST_STAGED_SEAM_SYNC_LIMIT: usize = STAGED_SEAM_SYNC_LIMIT);
 impl HubStore {
     /// Stages the import seam of a direct successor (M03-T19): the seam
     /// [`HubStore::apply_import_seam_ahead_of_packs`] would apply, worked out
@@ -501,7 +501,7 @@ fn staged_seam_sync_batch_count(
         )
         .map_err(StoreError::Query)?;
     let waiting = usize::try_from(waiting).map_err(|_| StoreError::InvalidStoredSequence)?;
-    Ok(waiting.div_ceil(STAGED_SEAM_SYNC_LIMIT))
+    Ok(waiting.div_ceil(staged_seam_sync_limit()))
 }
 
 /// Streams the vehicle's waiting sync mutations in revision order, projecting
@@ -546,14 +546,14 @@ fn for_each_staged_seam_sync_batch_with(
             operation: row.get(4).map_err(StoreError::Query)?,
             payload_json: row.get(5).map_err(StoreError::Query)?,
         });
-        if batch.len() == STAGED_SEAM_SYNC_LIMIT {
+        if batch.len() == staged_seam_sync_limit() {
             each(project_staged_seam_sync_batch(&batch, binding)?)?;
             batch.clear();
         }
     }
     for mutation in journal {
         batch.push(mutation.clone());
-        if batch.len() == STAGED_SEAM_SYNC_LIMIT {
+        if batch.len() == staged_seam_sync_limit() {
             each(project_staged_seam_sync_batch(&batch, binding)?)?;
             batch.clear();
         }

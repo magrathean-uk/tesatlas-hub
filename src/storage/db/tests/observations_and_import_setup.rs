@@ -713,14 +713,18 @@ fn compatibility_import_successor_rejects_duplicate_id_and_preserves_retry() {
 }
 
 #[test]
-fn compatibility_import_successor_rejects_pack_513_and_preserves_exact_limit() {
+fn compatibility_import_successor_rejects_a_pack_past_the_limit_and_preserves_exact_limit() {
+    assert_eq!(ProtocolLimits::default().max_chunks, 512);
+    // The writer, the finaliser and the reopened store all run on this thread,
+    // so a low ceiling holds for each of them.
+    const LIMIT: usize = 4;
+    crate::protocol::TEST_DEFAULT_MAX_CHUNKS.set(LIMIT);
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     let (vehicle, binding, mut prior) = imported_v2_base(&store);
-    assert_eq!(ProtocolLimits::default().max_chunks, 512);
-    // All 512 packs are created and admitted through the real typed public
-    // writer/finalizer. This is the protocol boundary, not a stress workload.
-    for _ in 1..512 {
+    // All packs up to the ceiling are created and admitted through the real
+    // typed public writer/finalizer.
+    for _ in 1..LIMIT {
         let delta = compatibility_successor(&store, &binding, &prior, Uuid::new_v4());
         let cursor = import_delta_test_cursor(&binding, delta.to_sequence);
         store
@@ -738,7 +742,7 @@ fn compatibility_import_successor_rejects_pack_513_and_preserves_exact_limit() {
         prior.terminal_cursor = cursor;
         prior.deltas.push(delta);
     }
-    assert_eq!(prior.base.packs.len() + prior.deltas.len(), 512);
+    assert_eq!(prior.base.packs.len() + prior.deltas.len(), LIMIT);
     assert_eq!(
         store
             .lineage_manifest_for_vehicle(vehicle.vehicle_id)

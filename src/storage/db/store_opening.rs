@@ -388,6 +388,7 @@ impl HubStore {
         use rusqlite::hooks::{AuthAction, Authorization};
         use std::sync::atomic::Ordering;
         const LEASE: &str = "supervised_collector_lease";
+        if let Some(wait) = self.instrumentation.busy_timeout.get() { connection.busy_timeout(*wait).map_err(StoreError::Configure)?; }
         let attempts = Arc::clone(&self.sink_attempts);
         connection
             .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {

@@ -2078,8 +2078,9 @@ async fn ct17_a_crash_after_a_send_leaves_a_reservation_that_counts_as_sent() {
 
 #[tokio::test]
 async fn ct17_in_a_run_to_the_cap_no_request_passes_the_reservation_and_gross_stays_under_it() {
-    // 40 cents: 60,000 U, two hundred requests in all.
-    let mut bed = FleetBed::new(k7_policy(40, k7_billed_state_pricing()), "online").await;
+    // 20 cents: 30,000 U, a hundred requests in all. The reservation block reaches
+    // its largest size, 20, long before that.
+    let mut bed = FleetBed::new(k7_policy(20, k7_billed_state_pricing()), "online").await;
     for _ in 0..5_000 {
         bed.tick().await;
         if bed.scheduler.account.state == AccountState::CapReached {
@@ -2094,14 +2095,14 @@ async fn ct17_in_a_run_to_the_cap_no_request_passes_the_reservation_and_gross_st
     }
     assert_eq!(bed.scheduler.account.state, AccountState::CapReached);
     let billed = bed.lists() + bed.reads();
-    assert!(billed <= 200, "{billed} billable requests passed 60,000 U");
+    assert!(billed <= 100, "{billed} billable requests passed 30,000 U");
     // The stop is early by at most the unused reservation: a block per category.
     assert!(
-        billed + 2 * 20 >= 200,
+        billed + 2 * 20 >= 100,
         "the run stopped far from the cap: {billed}"
     );
     let gross: i64 = bed.rows().iter().map(|row| row.billable * 300).sum();
-    assert!(gross <= 60_000, "gross {gross} U");
+    assert!(gross <= 30_000, "gross {gross} U");
     // Every request arrived with a committed reservation covering it.
     assert!(bed.violations().is_empty(), "{:?}", bed.violations());
 }

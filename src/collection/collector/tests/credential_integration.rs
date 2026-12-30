@@ -999,8 +999,7 @@ async fn t42_a_signed_out_account_sends_nothing_and_the_owners_retry_resumes_it(
     };
 
     crate::crypto::install_default_provider();
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
+    let (temporary, store) = migrated_store();
     seed_supervised_restart_import(&store);
     let initial =
         OwnerTokens::from_secret_parts("loop-access".to_owned(), "loop-refresh".to_owned())
@@ -1055,7 +1054,10 @@ async fn t42_a_signed_out_account_sends_nothing_and_the_owners_retry_resumes_it(
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_store = store.clone();
-    let mut task = tokio::spawn(async move {
+    // The owner's action is read within a pass, not after the production refresh.
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    seam.select_short_settings_refresh();
+    let mut task = tokio::spawn(SUPERVISED_COLLECTOR_TEST_SEAM.scope(seam, async move {
         run_supervised_with_access(
             &task_store,
             &config,
@@ -1071,7 +1073,7 @@ async fn t42_a_signed_out_account_sends_nothing_and_the_owners_retry_resumes_it(
             },
         )
         .await
-    });
+    }));
     let _cursor =
         wait_for_supervised_signal_or_abort("collector readiness", &mut task, ready_rx).await;
     let lease_state = |expected: &'static str| {
@@ -1156,8 +1158,7 @@ async fn t28_an_observer_whose_list_is_refused_waits_and_the_run_goes_on() {
     use crate::legacy_auth::{AuthEndpointConfig, AuthMode};
 
     crate::crypto::install_default_provider();
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
+    let (temporary, store) = migrated_store();
     seed_supervised_restart_import(&store);
     let write_pair = |access: &str, refresh: &str| {
         let tokens =
@@ -1195,7 +1196,10 @@ async fn t28_an_observer_whose_list_is_refused_waits_and_the_run_goes_on() {
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_store = store.clone();
-    let mut task = tokio::spawn(async move {
+    // The owner's action is read within a pass, not after the production refresh.
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    seam.select_short_settings_refresh();
+    let mut task = tokio::spawn(SUPERVISED_COLLECTOR_TEST_SEAM.scope(seam, async move {
         run_supervised_with_access(
             &task_store,
             &config,
@@ -1211,7 +1215,7 @@ async fn t28_an_observer_whose_list_is_refused_waits_and_the_run_goes_on() {
             },
         )
         .await
-    });
+    }));
     let _cursor =
         wait_for_supervised_signal_or_abort("collector readiness", &mut task, ready_rx).await;
     // The refused list: the observer waits, the run is not ended.

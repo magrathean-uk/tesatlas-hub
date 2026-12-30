@@ -66,6 +66,7 @@ printf '%s\n' "$source_files" | while IFS= read -r file; do
         /#\[ignore = "needs the disposable .*PostgreSQL fixture/ {
             kind = "two-car"
             if (/with the scale history/) kind = "scale"
+            if (/with the sparse scale history/) kind = "sparse"
             if (/fixture server/) kind = "replay"
             if (/with the empty physical schema/) kind = "physical"
             if (/with the native corpus/) kind = "native"
@@ -146,9 +147,14 @@ VALUES (1304, 1, 1103, '2026-12-01 13:10', -38.022, -15.003, 130.0);
 VACUUM ANALYZE;
 SQL
 fi
-if grep -qE '^(two-car|replay|scale) ' "$work/tests"; then
+if grep -qE '^(two-car|replay|scale|sparse) ' "$work/tests"; then
     owner recorder -f "$fixture/two-car.sql" -c 'VACUUM ANALYZE'
     owner postgres -c 'CREATE DATABASE two_car TEMPLATE recorder'
+fi
+if grep -q '^sparse ' "$work/tests"; then
+    owner recorder -v sparse=yes -f "$fixture/scale.sql" -c 'VACUUM ANALYZE'
+    owner postgres -c 'ALTER DATABASE recorder RENAME TO sparse_history' \
+        -c 'CREATE DATABASE recorder TEMPLATE two_car'
 fi
 if grep -q '^scale ' "$work/tests"; then
     owner recorder -f "$fixture/scale.sql" -c 'VACUUM ANALYZE'
@@ -163,7 +169,7 @@ echo "test-history-postgres: $expected of $marked marked tests"
 passed=0
 failed=
 while read -r kind path <&3; do
-    case $kind in scale) template=recorder ;; physical) template=physical ;; native) template=native_history ;; broken) template=broken_history ;; bounded) template=bounded_history ;; *) template=two_car ;; esac
+    case $kind in scale) template=recorder ;; sparse) template=sparse_history ;; physical) template=physical ;; native) template=native_history ;; broken) template=broken_history ;; bounded) template=bounded_history ;; *) template=two_car ;; esac
     owner postgres -c 'DROP DATABASE IF EXISTS source_fixture WITH (FORCE)' \
         -c "CREATE DATABASE source_fixture TEMPLATE $template"
     status=0

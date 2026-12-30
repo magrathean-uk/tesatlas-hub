@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // An import while the car charges or drives, against the disposable two-car
-// PostgreSQL fixture with the scale history. The head leaves the open
+// PostgreSQL fixture with the sparse scale history. The head leaves the open
 // session out, so its close reaches a waiting App as a live root and never
 // folds the whole history; a session the recorder left open for weeks is
 // published as it stands and holds nothing back; an edit of a closed session
@@ -93,7 +93,7 @@ async fn overlay_on_fresh_head(
 /// The 13 December incident: an import during a charge, then the charge
 /// ends. The head never held the open charge, so its close is a live root.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_charge_open_at_import_reaches_the_app_as_a_live_root_when_it_closes() {
     use crate::runtime::live_overlay::CatchUp;
     let fixture = Box::pin(view_fixture("open-charge")).await;
@@ -129,7 +129,7 @@ async fn a_charge_open_at_import_reaches_the_app_as_a_live_root_when_it_closes()
 
 /// The same for a drive open at import time.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_drive_open_at_import_reaches_the_app_as_a_live_root_when_it_closes() {
     use crate::runtime::live_overlay::CatchUp;
     let fixture = Box::pin(view_fixture("open-drive")).await;
@@ -152,7 +152,7 @@ async fn a_drive_open_at_import_reaches_the_app_as_a_live_root_when_it_closes() 
 /// holds (a state eight days later): the head publishes it as it stands, and
 /// the history after it reaches the App live, with no fold.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_drive_left_open_for_weeks_neither_blocks_the_head_nor_folds() {
     use crate::runtime::live_overlay::CatchUp;
     let fixture = Box::pin(view_fixture("stale-open-drive")).await;
@@ -179,7 +179,7 @@ async fn a_drive_left_open_for_weeks_neither_blocks_the_head_nor_folds() {
 /// Unchanged: an edit of a closed charge the head holds still folds, with an
 /// open charge left out of the same head.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_edit_of_a_closed_head_charge_still_folds_beside_a_withheld_open_charge() {
     use crate::runtime::{history_rebuild::FoldCause, live_overlay::CatchUp};
     let fixture = Box::pin(view_fixture("open-charge-head-edit")).await;

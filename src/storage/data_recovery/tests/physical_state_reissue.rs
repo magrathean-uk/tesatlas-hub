@@ -252,7 +252,7 @@ fn catalogue_image(data: &Path) -> Vec<u8> {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    crate::test_bytes::contains(haystack, needle)
 }
 
 /// A device paired after the restore, and the router the restored Hub serves.

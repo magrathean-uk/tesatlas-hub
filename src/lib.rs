@@ -5,6 +5,28 @@
 // closures are preferred over artificial parameter objects for now.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+/// `test_limit!(name, TEST_NAME: T = value)` makes `name()` the production limit
+/// `value`. In a test build, `TEST_NAME` is that limit for the current thread: a test
+/// that sets it crosses the limit with little data, and tests beside it are not
+/// touched, because each runs on a thread of its own.
+macro_rules! test_limit {
+    ($name:ident, $test:ident: $type:ty = $value:expr) => {
+        #[cfg(test)]
+        thread_local! {
+            #[allow(clippy::missing_const_for_thread_local)]
+            pub(crate) static $test: std::cell::Cell<$type> = std::cell::Cell::new($value);
+        }
+        #[cfg(test)]
+        fn $name() -> $type {
+            $test.get()
+        }
+        #[cfg(not(test))]
+        fn $name() -> $type {
+            $value
+        }
+    };
+}
+
 pub mod api;
 pub mod auth;
 pub mod collection;
@@ -93,6 +115,16 @@ pub(crate) fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
         .prefix("v")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
+}
+
+/// Byte search for tests that look for a secret in whole files. A `windows` scan of
+/// a large file takes minutes in an unoptimised build.
+#[cfg(test)]
+pub(crate) mod test_bytes {
+    pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        assert!(!needle.is_empty(), "every file holds an empty needle");
+        memchr::memmem::find(haystack, needle).is_some()
+    }
 }
 
 #[cfg(test)]

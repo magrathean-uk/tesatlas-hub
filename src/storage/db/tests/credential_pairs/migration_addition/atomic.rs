@@ -2004,6 +2004,9 @@ fn destination_attempt_fences(f: &Fixture, rows: usize) {
     transaction.commit().unwrap();
 }
 
+/// The fence capacity the capacity cases set on their connection.
+const CAPACITY: usize = 200;
+
 fn initial_capacity_case(pair_count: usize, overflow: bool) {
     let mut f = migration_fixture(true, pair_count == 2, true);
     let mut pairs = vec![migrated_pair(
@@ -2020,7 +2023,8 @@ fn initial_capacity_case(pair_count: usize, overflow: bool) {
             "capacity-fleet-refresh",
         ));
     }
-    let legacy_count = 100_000 - pair_count + usize::from(overflow);
+    f.conn.set_test_fence_capacity(CAPACITY);
+    let legacy_count = CAPACITY - pair_count + usize::from(overflow);
     let mut legacy = Vec::new();
     for (slot, id) in [
         (CredentialSlot::OwnerApi, generation(101)),
@@ -2070,46 +2074,48 @@ fn initial_capacity_case(pair_count: usize, overflow: bool) {
         );
         assert_eq!(
             count(&f, "credential_legacy_fences") + count(&f, "credential_refresh_fences"),
-            100_000,
+            CAPACITY as i64,
             "migration_capacity_exact admits the exact shared limit"
         );
     }
 }
 
 fn capacity_cases() {
+    assert_eq!(MAX_CREDENTIAL_REFRESH_FENCES, 100_000, "shipped fence capacity");
     for pair_count in [1, 2] {
         initial_capacity_case(pair_count, false);
         initial_capacity_case(pair_count, true);
     }
 
     let mut f = migration_fixture(false, false, true);
-    let mut legacy = bulk_source_fences(&f, CredentialSlot::OwnerApi, 0x2200_0001, 100_000);
+    f.conn.set_test_fence_capacity(CAPACITY);
+    let mut legacy = bulk_source_fences(&f, CredentialSlot::OwnerApi, 0x2200_0001, CAPACITY);
     legacy.extend(bulk_source_fences(
         &f,
         CredentialSlot::FleetApi,
         0x2200_0002,
-        100_000,
+        CAPACITY,
     ));
     assert_eq!(
         f.conn
             .read_pre_upgrade_refresh_fences(CredentialSlot::OwnerApi)
             .unwrap()
             .len(),
-        100_000,
-        "source_union_200000_refused_atomically reads complete Owner source"
+        CAPACITY,
+        "source_union_twice_capacity_refused_atomically reads complete Owner source"
     );
     assert_eq!(
         f.conn
             .read_pre_upgrade_refresh_fences(CredentialSlot::FleetApi)
             .unwrap()
             .len(),
-        100_000,
-        "source_union_200000_refused_atomically reads complete Fleet source"
+        CAPACITY,
+        "source_union_twice_capacity_refused_atomically reads complete Fleet source"
     );
     refuse(
         &mut f,
         &plan(&[], &[], &[], &legacy, &[]),
-        "source_union_200000_refused_atomically",
+        "source_union_twice_capacity_refused_atomically",
     );
 
     let mut f = migration_fixture(true, true, true);
@@ -2146,7 +2152,8 @@ fn capacity_cases() {
     source_fence(&f, CredentialSlot::OwnerApi, generation(101), false);
     let unrelated = generation(7_777);
     f.conn.test_connection().execute("INSERT INTO credential_legacy_fences(legacy_generation,identity,fenced_at_ms) VALUES(?1,'opaque',?2)", params![unrelated.to_string(),T0_MS]).unwrap();
-    destination_attempt_fences(&f, 99_998);
+    f.conn.set_test_fence_capacity(CAPACITY);
+    destination_attempt_fences(&f, CAPACITY - 2);
     let pairs = [migrated_pair(
         &mut f,
         CredentialSlot::OwnerApi,
@@ -2167,7 +2174,8 @@ fn capacity_cases() {
 
     let mut f = migration_fixture(true, true, true);
     map_blocked(&mut f);
-    destination_attempt_fences(&f, 99_998);
+    f.conn.set_test_fence_capacity(CAPACITY);
+    destination_attempt_fences(&f, CAPACITY - 2);
     let pairs = [migrated_pair(
         &mut f,
         CredentialSlot::OwnerApi,
@@ -2191,7 +2199,7 @@ fn capacity_cases() {
     assert_eq!(count(&f, "credential_pairs"), 0);
     assert_eq!(
         count(&f, "credential_refresh_fences"),
-        99_998,
+        CAPACITY as i64 - 2,
         "late_anchor_capacity_refused neither prunes nor inserts"
     );
 }

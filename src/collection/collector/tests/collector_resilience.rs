@@ -1170,7 +1170,7 @@ async fn collector_resilience_token_expiry_after_a_rejected_refresh_routes_to_re
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn collector_resilience_token_expiry_during_a_network_loss_waits_without_relogin() {
-    let rig = expiry_rig(None, 3).await;
+    let rig = expiry_rig(None, 2).await;
     let mut manager = rig.manager();
     let _ = manager.refresh_now(&fence_client(), SystemTime::now()).await;
     assert!(
@@ -1182,7 +1182,7 @@ async fn collector_resilience_token_expiry_during_a_network_loss_waits_without_r
     let (state, lease_state) = watch::channel(SupervisedCollectorState::Active);
     // Past the expiry the token is not handed out, and the run waits: no re-login,
     // the lease stays active and the account is not stopped.
-    sleep(Duration::from_secs(4)).await;
+    sleep(Duration::from_secs(3)).await;
     assert!(!apply_credential_state(&auth, &mut scheduler, &state, Instant::now()));
     assert_eq!(*lease_state.borrow(), SupervisedCollectorState::Active);
     assert_ne!(scheduler.account.state, AccountState::CredentialStop);

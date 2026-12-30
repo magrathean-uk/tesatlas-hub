@@ -204,7 +204,9 @@ fn fleet_ordered_drive_and_overnight_charge_with_ties_and_duplicates() {
     let start = T0 + 60 * MINUTE;
     let end = start + 481 * MINUTE;
     let mut given = drive(T0);
-    for step in 0..=480 {
+    // A reading every five minutes, within the ten minutes of silence that
+    // would count as a loss.
+    for step in (0..=480).step_by(5) {
         given.push(signals(
             start + step * MINUTE,
             json!({
@@ -219,7 +221,7 @@ fn fleet_ordered_drive_and_overnight_charge_with_ties_and_duplicates() {
     given.push(idle(end));
     // Two messages at the Park, and repeated deliveries.
     given.push(signals(T0 + 9 * MINUTE, json!({"Location": place(8)})));
-    for index in [3, 9, 200] {
+    for index in [3, 9, 50] {
         given.push(given[index].clone());
     }
     in_time_order(&mut given);

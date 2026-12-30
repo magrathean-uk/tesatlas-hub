@@ -330,8 +330,29 @@ fn energy_in(at: i64, kwh: f64) -> Vec<u8> {
 
 /// The charging state and the energy added that the newest row states.
 fn newest_charge(recording: &[Vec<u8>]) -> (Value, Value) {
-    let (home, report, _) = run(recording);
-    let state = latest(&store_dir(&home), &report);
+    use std::os::unix::fs::PermissionsExt;
+    // A new store runs every schema step, so these many short replays each start
+    // from a copy of one empty replay store.
+    static EMPTY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let empty = EMPTY.get_or_init(|| {
+        let home = tempfile::tempdir().unwrap();
+        let data_dir = store_dir(&home);
+        let connection = open_own_store(&data_dir).unwrap().open().unwrap();
+        let busy: i64 = connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(busy, 0, "the whole store is in its main file");
+        std::fs::read(data_dir.join("hub.sqlite")).unwrap()
+    });
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = store_dir(&home);
+    create_private_dir(&data_dir).unwrap();
+    std::fs::write(data_dir.join(MARKER), b"").unwrap();
+    let database = data_dir.join("hub.sqlite");
+    std::fs::write(&database, empty).unwrap();
+    std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let report = replay(recording, &data_dir).unwrap();
+    let state = latest(&data_dir, &report);
     let charge = &state["charge_state"];
     (charge["charging_state"].clone(), charge["charge_energy_added"].clone())
 }

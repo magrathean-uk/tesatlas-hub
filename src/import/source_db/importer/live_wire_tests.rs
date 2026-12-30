@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // The whole live path against the disposable two-car PostgreSQL fixture
-// with the scale history: a drive appended in the recorder reaches a waiting
+// with the sparse scale history: a drive appended in the recorder reaches a waiting
 // App as one small signed changed set, with no rebuild and an unchanged head.
 //
 // Hops, in order: commit -> probe sees it -> read model refresh -> live
@@ -295,7 +295,7 @@ fn report_wire(label: &str, times: &mut [WireTimes], interval: std::time::Durati
 }
 
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_closed_drive_reaches_a_waiting_app_as_one_small_changed_set_with_a_15_second_probe() {
     let interval = std::time::Duration::from_secs(15);
     let mut times = live_wire_run("live-wire-15", interval, 5).await;
@@ -303,7 +303,7 @@ async fn a_closed_drive_reaches_a_waiting_app_as_one_small_changed_set_with_a_15
 }
 
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_closed_drive_reaches_a_waiting_app_as_one_small_changed_set_with_a_2_second_probe() {
     let interval = std::time::Duration::from_secs(2);
     let mut times = live_wire_run("live-wire-2", interval, 8).await;
@@ -470,7 +470,7 @@ fn assert_live_rows_equal_a_full_publication(
 /// ids, every column, no synthetic row); an edit of the charge's position is
 /// published as that position.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn live_rows_equal_a_full_publication_for_a_parked_charge_a_new_address_and_microseconds() {
     use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
     let fixture = Box::pin(view_fixture("live-exact")).await;
@@ -539,7 +539,7 @@ impl crate::runtime::live_overlay::RouteSource for ChangedBeforeExactRead<'_> {
 /// a full publication carries them. (2) A sample is deleted after the view
 /// commits and before the overlay's exact read: it is not signed.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn charges_at_head_range_positions_and_a_sample_deleted_before_the_exact_read_equal_a_full_publication() {
     use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
     let fixture = Box::pin(view_fixture("live-head-position")).await;
@@ -694,7 +694,7 @@ async fn charges_at_head_range_positions_and_a_sample_deleted_before_the_exact_r
 /// edited sample of the live charge, and its rows equal what a full rebuild
 /// publishes, row for row.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_publication() {
     use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
     let fixture = Box::pin(view_fixture("live-edits")).await;
@@ -770,7 +770,7 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
 /// the App rebases to (a delete of rows it holds), and the other live drive is
 /// in it.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_it() {
     use crate::{
         runtime::live_overlay::{BaseQuery, CatchUp, LiveAnswer, LiveOverlay, RecorderRoutes, head_identity},
@@ -946,7 +946,7 @@ async fn mixed_positions(name: &str) -> MixedPositions {
 /// a daily head. The head stays booked through a later edit that includes the
 /// old position, while the sent positions are still delivered.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn position_edits_are_delivered_in_live_steps_and_still_book_a_daily_head() {
     use crate::runtime::live_overlay::CatchUp;
     let mixed = Box::pin(mixed_positions("live-mixed-positions")).await;
@@ -1022,7 +1022,7 @@ async fn assert_daily_head_booked(mixed: &MixedPositions) {
 /// Only the elevation of a live charge's position is corrected: its
 /// coordinates, the charge and the charge's samples stay as they were.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_elevation_edit_of_a_charge_position_books_a_daily_head() {
     let mixed = Box::pin(mixed_positions("live-charge-elevation")).await;
     let (_, _, charged) = MIXED_POSITIONS;
@@ -1037,7 +1037,7 @@ async fn an_elevation_edit_of_a_charge_position_books_a_daily_head() {
 /// the same transaction: the edit of the former position, now in no session,
 /// books a daily head.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_edit_of_the_position_a_charge_moved_away_from_books_a_daily_head() {
     let mixed = Box::pin(mixed_positions("live-charge-moved")).await;
     let (_, _, former) = MIXED_POSITIONS;
@@ -1074,7 +1074,7 @@ impl Drop for UninstallOverlay {
 /// the source unchanged). The sampler must see the step, so the App wakes and
 /// replays it; it used to wait until unrelated activity.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_live_step_published_after_its_view_refresh_wakes_a_waiting_app() {
     use crate::{
         api::server::live_wait::LiveWait,

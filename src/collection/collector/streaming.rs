@@ -1167,7 +1167,7 @@ async fn stop_vehicle_streams(
             });
         }
     }
-    let deadline = Instant::now() + STREAM_SHUTDOWN_TIMEOUT;
+    let deadline = Instant::now() + stream_shutdown_timeout();
     // The handles stay in their runtimes while the runs wind down, so a stop that is
     // dropped half way leaves them to the runtimes' `Drop` (abort) and not detached.
     let mut overdue_handled = false;

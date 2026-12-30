@@ -1325,7 +1325,7 @@ fn ct040_secure_delete() {
     f.put(&pair, ReplacePolicy::OnlyIfEmpty).unwrap();
     let database = f.store.database_path().to_path_buf();
     let wal = PathBuf::from(format!("{}-wal", database.display()));
-    let contains = |bytes: &[u8]| bytes.windows(run.len()).any(|window| window == run);
+    let contains = |bytes: &[u8]| crate::test_bytes::contains(bytes, &run);
     assert!(
         contains(&fs::read(&database).unwrap()) || contains(&fs::read(&wal).unwrap_or_default()),
         "CT40 positive control finds run before replacement"

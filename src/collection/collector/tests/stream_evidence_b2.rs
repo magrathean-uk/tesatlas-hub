@@ -694,6 +694,7 @@ async fn continuous_stream_retries_the_same_frame_after_a_busy_begin() {
         .scope(seam.clone(), async {
             let mut bed = StreamBed::new();
             bed.core.scheduler.continuous_recording = true;
+            shorten_busy_timeout(&bed.store);
             let start = StreamBed::now_ms();
             let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
             bed.dispatch(bed.telemetry(moving(start)));
@@ -750,6 +751,7 @@ fn busy_frame_begin() -> CollectorError {
 async fn a_busy_writer_outlasting_the_retry_budget_keeps_the_accepted_head_and_tail() {
     let mut bed = StreamBed::new();
     bed.core.scheduler.continuous_recording = true;
+    shorten_busy_timeout(&bed.store);
     let car = core_id(1);
     let now = bed.core.clock.mono_now();
     let start = StreamBed::now_ms();
@@ -1849,6 +1851,7 @@ async fn a_busy_writer_loses_no_frame_of_a_stream_that_is_being_stopped() {
             .scope(seam.clone(), async {
                 let mut bed = StreamBed::new();
                 bed.core.scheduler.continuous_recording = true;
+                shorten_busy_timeout(&bed.store);
                 let start = StreamBed::now_ms();
                 let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
                 bed.dispatch(bed.telemetry(moving(start)));
@@ -2083,6 +2086,7 @@ async fn a_busy_writer_holds_an_undated_park_until_its_motion_frame_is_stored() 
             for held in [true, false] {
                 let mut bed = PumpBed::new();
                 bed.scheduler.continuous_recording = true;
+                shorten_busy_timeout(&bed.store);
                 let car = core_id(1);
                 let (sender, receiver) = mpsc::channel(8);
                 let mut streams = vec![VehicleStreamRuntime {
@@ -2280,6 +2284,7 @@ async fn a_second_car_neither_releases_a_held_park_nor_settles_its_phase() {
         let later = case == SecondCar::LaterReply;
         let mut bed = PumpBed::new();
         bed.scheduler.continuous_recording = true;
+        shorten_busy_timeout(&bed.store);
         let (car, other_car) = (core_id(1), core_id(2));
         let (sender, receiver) = mpsc::channel(8);
         let mut streams = vec![VehicleStreamRuntime {
@@ -2693,6 +2698,7 @@ async fn ending_run_with_queued_motion(access_lost: bool) {
 async fn another_cars_busy_head_does_not_put_a_held_park_before_queued_motion() {
     let mut bed = PumpBed::new();
     bed.scheduler.continuous_recording = true;
+    shorten_busy_timeout(&bed.store);
     let car = core_id(1);
     let (mut senders, mut streams) = (Vec::new(), Vec::new());
     for id in [car, core_id(2)] {

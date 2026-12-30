@@ -1642,13 +1642,18 @@ async fn m09_t19_a_telemetry_configuration_never_starts_a_fleet_run() {
 }
 
 #[tokio::test]
-async fn stream_pace_a_stalled_consumer_with_2000_frames_queued_commits_every_frame_in_order() {
+async fn stream_pace_a_stalled_consumers_queued_frames_are_all_committed_in_order() {
     // STREAM-PACE: 2000 frames queued behind a stalled consumer (about eleven minutes
     // at the rate observed on 21 Nov 2026) fit the production channel without the
-    // producer waiting, and once the loop drains again every one is committed, in
-    // order.
-    const FRAMES: usize = 2_000;
+    // producer waiting, and once the loop drains again every queued frame is
+    // committed, in order. The commits are shown over ten drain batches.
+    const STALL_FRAMES: usize = 2_000;
+    const FRAMES: usize = 10 * MAX_STREAM_EVENTS_PER_DRAIN;
     const { assert!(STREAM_EVENT_CHANNEL_CAPACITY == 2_048) };
+    let (stalled, _unread) = new_stream_event_channel();
+    for _ in 0..=STALL_FRAMES {
+        stalled.try_send(StreamEvent::Healthy).expect("a stalled consumer's 2000 frames fit");
+    }
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     let vehicle_id = VehicleId::from_test(23);
@@ -1674,8 +1679,9 @@ async fn stream_pace_a_stalled_consumer_with_2000_frames_queued_commits_every_fr
         held_frame: None,
     }];
     let interval_ms: i64 = 333;
+    // As old as the first frame of the whole stall.
     let first_timestamp = current_epoch_millis().expect("clock")
-        - (i64::try_from(FRAMES).expect("frames") + 10) * interval_ms;
+        - (i64::try_from(STALL_FRAMES).expect("frames") + 10) * interval_ms;
     let timestamps: Vec<i64> = (0..FRAMES)
         .map(|index| first_timestamp + i64::try_from(index).expect("index") * interval_ms)
         .collect();
@@ -1701,7 +1707,7 @@ async fn stream_pace_a_stalled_consumer_with_2000_frames_queued_commits_every_fr
                 }),
                 queued_at: Instant::now(),
             })
-            .expect("a stalled consumer's 2000 frames fit without a wait");
+            .expect("the queued frames fit without a wait");
     }
 
     let mut projection_car_ids = HashMap::new();

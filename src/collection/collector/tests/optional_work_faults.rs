@@ -54,6 +54,8 @@ fn a_store_fault_of_the_address_lookup_is_put_off_and_ends_no_run() {
         ),
     ] {
         let (_temporary, bed, config) = p3bf2_enrichment_rig(true);
+        // The first row's claim is refused only after the whole busy timeout.
+        shorten_busy_timeout(&bed.store);
         let other = bed.store.open().expect("another connection");
         other.execute_batch(fault).expect("the fault");
         let mut not_before = None;

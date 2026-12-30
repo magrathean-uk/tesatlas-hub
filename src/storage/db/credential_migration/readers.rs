@@ -47,6 +47,8 @@ std::thread_local! {
     };
 }
 
+test_limit!(credential_pre_upgrade_limit, CREDENTIAL_PRE_UPGRADE_TEST_LIMIT: i64 = CREDENTIAL_PRE_UPGRADE_LIMIT);
+
 #[cfg(test)]
 fn credential_pre_upgrade_reset_decode_visits() {
     CREDENTIAL_PRE_UPGRADE_DECODE_VISITS.with(|visits| visits.set(0));
@@ -301,12 +303,11 @@ fn credential_pre_upgrade_history_bounds(connection: &Connection) -> Result<(), 
         credential_pre_upgrade_count(connection, CREDENTIAL_PRE_UPGRADE_TABLES[3], true)?;
     let fleet_fences =
         credential_pre_upgrade_count(connection, CREDENTIAL_PRE_UPGRADE_TABLES[5], true)?;
+    let limit = credential_pre_upgrade_limit();
     if [owner, fleet, owner_fences, fleet_fences]
         .iter()
-        .any(|count| !(0..=CREDENTIAL_PRE_UPGRADE_LIMIT).contains(count))
-        || owner
-            .checked_add(fleet)
-            .is_none_or(|count| count > CREDENTIAL_PRE_UPGRADE_LIMIT)
+        .any(|count| !(0..=limit).contains(count))
+        || owner.checked_add(fleet).is_none_or(|count| count > limit)
     {
         return Err(StoreError::CredentialPairInvalid);
     }

@@ -91,23 +91,6 @@ pub(super) fn make_legacy(fixture: &Fixture) {
     assert_only_the_recorded_pair(fixture);
 }
 
-/// Copies a directory tree with its permissions.
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("directory");
-    for entry in std::fs::read_dir(from).expect("read") {
-        let entry = entry.expect("entry");
-        let target = to.join(entry.file_name());
-        let kind = entry.file_type().expect("type");
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target).expect("copy");
-        }
-    }
-    std::fs::set_permissions(to, std::fs::metadata(from).expect("mode").permissions())
-        .expect("mode");
-}
-
 /// An identical second store: the same catalogue, packs and kept files.
 fn clone_fixture(fixture: &Fixture) -> Fixture {
     let temporary = crate::private_tempdir().expect("copy");
@@ -393,9 +376,11 @@ fn crash_at(point: &'static str, run: impl FnOnce()) {
 /// half, and the next handback plans from it and tidies the other.
 #[test]
 fn handback_kept_archive_legacy_conversion_crash_points() {
+    // The legacy base is built once; each crash point runs on its own copy.
+    let (start, _root, start_env) = planned_then_refused(true);
+    make_legacy(&start);
     for point in ["candidate", "partial", "files", "swap"] {
-        let (fixture, _root, env) = planned_then_refused(true);
-        make_legacy(&fixture);
+        let fixture = copied_fixture(&start);
         let kept = kept_record(&fixture);
         let source = std::fs::read(legacy_kept_source_path(&fixture.store, fixture.binding.vehicle_id))
             .expect("legacy source");
@@ -420,11 +405,10 @@ fn handback_kept_archive_legacy_conversion_crash_points() {
         assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation), "{point}");
         assert!(kept_record(&fixture).archive.is_some(), "{point}: converted by now");
         assert_only_the_recorded_pair(&fixture);
-        PhysicalClient::bootstrap(&env, &fixture).expect("served");
+        PhysicalClient::bootstrap(&paired(&fixture), &fixture).expect("served");
     }
 
-    let (fixture, _root, env) = planned_then_refused(true);
-    make_legacy(&fixture);
+    let (fixture, env) = (start, start_env);
     let vehicle = fixture.binding.vehicle_id;
     let kept = kept_record(&fixture);
     let paths = [

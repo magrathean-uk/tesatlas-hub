@@ -769,7 +769,7 @@ async fn p3bf3_the_supervised_run_ends_with_the_sensitive_outcome_the_unit_met_b
         .expect("lease query")
         .expect("the lease is retained to expire");
     assert_eq!(retained.instance_id, instance);
-    sleep(SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL + Duration::from_millis(300)).await;
+    sleep(SHORT_HEARTBEAT + Duration::from_millis(300)).await;
     assert_eq!(
         bed.heartbeat_at(),
         retained.heartbeat_at_ms,

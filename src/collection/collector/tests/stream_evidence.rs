@@ -1160,8 +1160,7 @@ struct StreamBed {
 
 impl StreamBed {
     fn new() -> Self {
-        let dir = crate::private_tempdir().expect("temporary store");
-        let store = HubStore::initialize(dir.path()).expect("store");
+        let (dir, store) = migrated_store();
         let mut core = Core::owner();
         first_read_parked(&mut core);
         let (events, receiver) = mpsc::channel(64);

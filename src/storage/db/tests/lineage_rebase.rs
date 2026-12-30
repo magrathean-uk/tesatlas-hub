@@ -49,6 +49,17 @@ fn rebase_test_car(car_id: i64) -> ProjectionCar {
     }
 }
 
+/// Lowers the replay's pack limit on this test's own thread, so that a full lineage
+/// takes 16 packs to build and not 512, and returns it.
+fn rebase_test_lower_replay_limit() -> usize {
+    // Production holds the replay and the rebase to the protocol's 512.
+    assert_eq!(replay_lineage_limits().max_chunks, 512);
+    assert_eq!(crate::db::V2LineageRebaseLimits::default().protocol, ProtocolLimits::default());
+    let limit = recovery_test_limits().protocol.max_chunks;
+    REPLAY_LINEAGE_MAX_CHUNKS.set(limit);
+    limit
+}
+
 /// An imported compatibility base of one pack, as the import path leaves it.
 fn rebase_test_imported_base(
     store: &HubStore,
@@ -266,8 +277,7 @@ fn design_later_106_a_full_lineage_replay_returns_ok_keeps_the_change_and_reques
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
-    let limit = ProtocolLimits::default().max_chunks;
-    assert_eq!(limit, 512);
+    let limit = rebase_test_lower_replay_limit();
     rebase_test_grow_to(&store, vehicle.vehicle_id, &binding, &mut lineage, limit);
     rebase_test_queue_mutation(&store, vehicle.vehicle_id, &binding, true);
     let head = store
@@ -326,7 +336,8 @@ fn design_later_106_a_the_slots_before_full_request_at_the_trigger_and_still_pub
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
-    let trigger = ProtocolLimits::default().max_chunks - 8;
+    let limit = rebase_test_lower_replay_limit();
+    let trigger = limit - 8;
     // Below the trigger the lineage is not asked about at all.
     rebase_test_grow_to(&store, vehicle.vehicle_id, &binding, &mut lineage, trigger - 1);
     rebase_test_queue_mutation(&store, vehicle.vehicle_id, &binding, true);
@@ -339,11 +350,11 @@ fn design_later_106_a_the_slots_before_full_request_at_the_trigger_and_still_pub
     // From the trigger on, with no compaction plan, each replay asks for a
     // rebase and still publishes into the slots left.
     for step in 0..7usize {
-        // 504 to 510 packs before the publication: 505 to 511 after it.
+        // 8 to 14 packs before the publication: 9 to 15 after it.
         let packs = store
             .v2_lineage_pack_count(vehicle.vehicle_id)
             .expect("pack count");
-        assert!(packs < 512, "a slot is left for the publication");
+        assert!(packs < limit, "a slot is left for the publication");
         // The design's case is a head with no compaction plan. The replay's
         // own deltas are collector-owned, so from the second one on the
         // planner would merge them (a 2-delta compaction, which holds the
@@ -668,8 +679,7 @@ fn full_lineage_recovery(collector_suffix: bool) {
     let mut store = HubStore::initialize(path).expect("store");
     let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
     let vehicle_id = vehicle.vehicle_id;
-    let limit = ProtocolLimits::default().max_chunks;
-    assert_eq!(limit, 512);
+    let limit = rebase_test_lower_replay_limit();
     if collector_suffix {
         // Keep the mixed case with one previously published change.
         rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit - 1);
@@ -725,7 +735,7 @@ fn full_lineage_recovery(collector_suffix: bool) {
     assert_eq!(recovery_test_lineage(&store, vehicle_id), full);
     let now = rebase_test_now_ms();
     assert!(crate::db::v2_lineage_rebase_due(path, now), "the start spawns the step");
-    let outcomes = recovery_test_attempt(&store, now, V2LineageRebaseLimits::default(), &|| false);
+    let outcomes = recovery_test_attempt(&store, now, recovery_test_limits(), &|| false);
     assert_eq!(outcomes.len(), 1);
     let V2LineageRebaseOutcome::Rebased { head_sequence } = outcomes[0].1 else {
         panic!("rebased: {outcomes:?}");
@@ -1420,7 +1430,8 @@ fn a_car_waiting_for_compaction_does_not_keep_another_out_of_the_replay() {
     let store = HubStore::initialize(temporary.path()).expect("store");
     let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
     let waiting = vehicle.vehicle_id;
-    let trigger = ProtocolLimits::default().max_chunks - 8;
+    let limit = rebase_test_lower_replay_limit();
+    let trigger = limit - 8;
     rebase_test_grow_to(&store, waiting, &binding, &mut lineage, trigger);
     rebase_test_queue_mutation(&store, waiting, &binding, true);
     // The second car sorts after the first in the outbox.

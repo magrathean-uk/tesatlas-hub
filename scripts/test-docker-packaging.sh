@@ -112,8 +112,9 @@ python3 scripts/check-base-image-age.py --epoch "$(git show -s --format=%ct HEAD
 # present in the worktree but absent from a clean Docker build context.
 context_root=$(mktemp -d)
 trap 'find "$context_root" -depth -delete' EXIT HUP INT TERM
-mkdir -p "$context_root/fixtures/source-corpus/v1" "$context_root/packaging/docker"
+mkdir -p "$context_root/.cargo" "$context_root/fixtures/source-corpus/v1" "$context_root/packaging/docker"
 cp Cargo.toml Cargo.lock build.rs source_identity.rs "$context_root/"
+cp .cargo/config.toml "$context_root/.cargo/"
 cp -R compute "$context_root/"
 cp LICENSE NOTICE "$context_root/"
 cp -R src examples tests "$context_root/"
@@ -169,6 +170,7 @@ grep -F 'Git repository selection environment is not allowed: GIT_EXEC_PATH' \
 test ! -e "$context_root/fabricated-remote.tar"
 
 grep -F 'COPY Cargo.toml Cargo.lock build.rs source_identity.rs ./' Dockerfile >/dev/null
+grep -F 'COPY .cargo/config.toml ./.cargo/config.toml' Dockerfile >/dev/null
 grep -F 'COPY compute ./compute' Dockerfile >/dev/null
 grep -F 'COPY LICENSE NOTICE ./' Dockerfile >/dev/null
 grep -F 'COPY fixtures/source-corpus/v1/updates-lossless-selected-car.sql ./fixtures/source-corpus/v1/updates-lossless-selected-car.sql' Dockerfile >/dev/null

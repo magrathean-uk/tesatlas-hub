@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Review round 2 (the view side of the live path), against the disposable
-// two-car PostgreSQL fixture with the scale history: what an incremental
+// two-car PostgreSQL fixture with the sparse scale history: what an incremental
 // refresh changed, as opposed to what it only re-read, decides the overlay's
 // folds, and a full import leaves no stored route behind the head.
 
@@ -52,7 +52,7 @@ const OWN_RANGE_HEAD_DRIVE_SQL: &str = "
 /// that shares it is withheld. An update must reach the same result by a
 /// fold when the drive-scoped live read cannot supply that endpoint.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn stationary_drive_endpoint_shared_with_open_charge_matches_fresh_head_after_fold() {
     use crate::runtime::{
         history_rebuild::FoldCause,
@@ -115,7 +115,7 @@ async fn stationary_drive_endpoint_shared_with_open_charge_matches_fresh_head_af
 /// overlay publishes the append as a step (it used to fold the whole history
 /// first) and holds only the new drive and charge.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_append_sharing_a_checkpoint_range_with_head_sessions_is_published_live_not_folded() {
     use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
     let fixture = Box::pin(view_fixture("live-adjacent")).await;
@@ -157,7 +157,7 @@ async fn an_append_sharing_a_checkpoint_range_with_head_sessions_is_published_li
 /// publishing steps against a head that still shows the drive) and serves the
 /// published head until the fold publishes the new one.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_head_drive_deleted_in_the_recorder_folds_the_overlay() {
     use crate::runtime::{
         history_rebuild::FoldCause,
@@ -225,7 +225,7 @@ async fn a_head_drive_deleted_in_the_recorder_folds_the_overlay() {
 /// drive's own rows changed, so the overlay folds and the new head carries the
 /// edited route.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_interior_position_edit_of_a_head_drive_with_no_stored_route_folds() {
     use crate::runtime::{
         history_rebuild::FoldCause,
@@ -272,7 +272,7 @@ async fn an_interior_position_edit_of_a_head_drive_with_no_stored_route_folds() 
 /// again. The checkpoint still names the drive, and that alone makes it a
 /// change: the overlay folds, and the new head carries the edited position.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn an_interior_position_edit_of_a_head_drive_masked_by_the_route_backfill_folds() {
     use crate::runtime::{
         history_rebuild::FoldCause,
@@ -335,7 +335,7 @@ async fn an_interior_position_edit_of_a_head_drive_masked_by_the_route_backfill_
 /// only those), so the positions route never serves the old position; the
 /// backfill reads it again.
 #[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the sparse scale history"]
 async fn a_full_import_drops_the_stored_route_of_a_drive_whose_positions_it_changed() {
     let fixture = Box::pin(view_fixture("route-full-import")).await;
     Box::pin(fixture.backfill_all()).await;

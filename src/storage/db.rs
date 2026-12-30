@@ -431,6 +431,7 @@ pub(crate) struct StoreInstrumentation {
     outbox_page_faults: std::sync::atomic::AtomicUsize,
     /// Full pack verifications made by physical v3 admission (M03-T03).
     pub(crate) physical_v3_pack_verifications: std::sync::atomic::AtomicUsize,
+    pub(crate) busy_timeout: std::sync::OnceLock<std::time::Duration>, // A test's shorter wait for a writer.
 }
 
 /// Test only (G2-6 6A fix round 2, R5): which per-vehicle read of the

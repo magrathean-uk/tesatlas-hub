@@ -1386,7 +1386,8 @@ async fn cs_p3_real_start_external_write_lifts_only_c3_refusal() {
                 let (_fake_state, base, client, server) = auth_fake().await;
                 let fake = _fake_state;
                 let token_url = base.join("oauth2/v3/token").expect("token endpoint");
-                let (temporary, store) = cadence_wait_hub();
+                let (temporary, store) = migrated_store();
+                cadence_wait_seed_car(&store);
                 let dir = temporary.path().to_path_buf();
                 let g0 = ct72_owner_stores_credentials(&store, &dir, "owner-access-0", "owner-refresh-0");
                 let config_before = p3_config(&dir, scenario.before);

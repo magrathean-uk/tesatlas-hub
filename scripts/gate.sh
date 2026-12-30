@@ -86,6 +86,16 @@ if [ -n "${HUB_GATE_ACCEPT_GROWTH:-}" ]; then
     name_policy="$name_policy"' --accept-growth "$HUB_GATE_ACCEPT_GROWTH"'
 fi
 
+# The library tests write and flush thousands of small databases. The user's runtime
+# folder on Linux is private and in memory, which takes minutes off a run.
+test_env=
+memory=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+if [ -z "${TMPDIR:-}" ] && [ "$(uname -s)" = Linux ] && [ -O "$memory" ] \
+    && [ "$(stat -f -c %T "$memory")" = tmpfs ] \
+    && [ "$(df -Pk "$memory" | awk 'NR == 2 { print $4 }')" -ge 2097152 ]; then
+    test_env="env TMPDIR='$memory' "
+fi
+
 # name|directory (relative to root)|command|needs (skipped when one is missing)
 add layout . "python3 scripts/verify-repository-layout.py"
 add provenance . "python3 scripts/verify-provenance.py"
@@ -100,7 +110,7 @@ add sdk-protocol sdk-typescript "npm run protocol:check"
 add sdk-typecheck sdk-typescript "npm run build && npm run typecheck"
 add sdk-tests sdk-typescript "npm test"
 if [ "$mode" = full ]; then
-    add cargo-test . "cargo test --locked"
+    add cargo-test . "${test_env}cargo test --locked"
     add history-postgres . "scripts/test-history-postgres.sh" "postgresql"
     add switch-journey . "cargo test --locked --test switch_to_recording_journey -- --ignored" "postgresql no-installed-hub"
     add audit . "scripts/audit-dependencies.sh"
@@ -146,6 +156,10 @@ fi
 # build overlaps (non-blocking; exit 75 when held).
 if [ -z "${HUB_GATE_LOCKED:-}" ]; then
     HUB_GATE_LOCKED=1 exec "$root/scripts/with-heavy-build-lock.sh" "$0" "$@"
+fi
+
+if [ "$mode" = full ] && [ -z "$test_env" ] && [ -z "${TMPDIR:-}" ] && [ "$(uname -s)" = Linux ]; then
+    printf '%s\n' 'gate: the runtime folder is not yours, not in memory or has less than 2 GiB free: the library tests run on the disk' >&2
 fi
 
 # Pinned Rust toolchain, rustup proxies first on PATH, no incremental builds,

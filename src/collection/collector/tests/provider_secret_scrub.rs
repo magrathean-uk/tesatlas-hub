@@ -61,11 +61,7 @@ fn scrub_database_bytes_contain(store: &HubStore, needle: &str) -> bool {
     [database, std::path::PathBuf::from(wal)]
         .iter()
         .filter_map(|path| std::fs::read(path).ok())
-        .any(|bytes| {
-            bytes
-                .windows(needle.len())
-                .any(|window| window == needle.as_bytes())
-        })
+        .any(|bytes| crate::test_bytes::contains(&bytes, needle.as_bytes()))
 }
 
 struct ScrubPersisted {

@@ -137,7 +137,9 @@ async fn unfinished_claims_leave_the_paired_routes_free() {
             .unwrap();
         assert_eq!(answered.status(), StatusCode::OK);
     }
-    let started = StdInstant::now();
+    // The claim's time limits are tokio timers: a paused clock runs to them.
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
     let first = stalled.remove(0).await.unwrap().unwrap();
     assert_eq!(first.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(started.elapsed() < Duration::from_secs(10), "a claim gives its slot back early");

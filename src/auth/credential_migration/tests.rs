@@ -492,12 +492,7 @@ fn recase_fence_table(env: &Env, canonical: &str, recased: &str) {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-/// Whether any 16-byte run of `value` occurs in `haystack` (CT58's scan).
-fn has_16_byte_run(haystack: &[u8], value: &[u8]) -> bool {
-    value.len() >= 16 && value.windows(16).any(|run| contains(haystack, run))
+    !needle.is_empty() && crate::test_bytes::contains(haystack, needle)
 }
 
 fn is_complete(state: &CredentialFormatState) -> bool {

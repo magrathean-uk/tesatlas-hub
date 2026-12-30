@@ -1191,9 +1191,15 @@ fn seam_repair_packs_planned_set_keeps_only_held_heads() {
 
 /// A prior seam published all the positions under the Hub drive. On
 /// reread the source parent is different for every row, but the client
-/// already has the final form. Exercise the real pack limits.
+/// already has the final form. The batch payload bound is lowered so that
+/// 1,200 positions, more than one 1,000-row page of the seam's forms, are
+/// several batches.
 #[test]
 fn seam_repair_packs_one_slot_counts_only_new_published_forms() {
+    const POSITIONS: i64 = 1_200;
+    assert_eq!(DIRECT_DELTA_BATCH_ROWS, 50_000);
+    assert_eq!(direct_delta_batch_payload_bytes(), 8 * 1024 * 1024);
+    TEST_DIRECT_DELTA_BATCH_PAYLOAD_BYTES.set(64 * 1024);
     let fixture = fixture();
     let vehicle = fixture.binding.vehicle_id;
     let winner = HUB_ID_BASE + 3;
@@ -1207,7 +1213,7 @@ fn seam_repair_packs_one_slot_counts_only_new_published_forms() {
     drives.push(source_drive(14, T - 10 * MINUTE, T + 20 * MINUTE));
     let mut source = history(
         drives,
-        (0..DIRECT_DELTA_BATCH_ROWS as i64)
+        (0..POSITIONS)
             .map(|i| source_position(1000 + i, Some(14), T - 10 * MINUTE + 10 * i))
             .collect(),
     );
@@ -1232,7 +1238,7 @@ fn seam_repair_packs_one_slot_counts_only_new_published_forms() {
         let published = client(&fixture);
         assert_eq!(published.positions[&1000].0, Some(winner));
         assert_eq!(
-            published.positions[&(999 + DIRECT_DELTA_BATCH_ROWS as i64)].0,
+            published.positions[&(999 + POSITIONS)].0,
             Some(winner)
         );
     }
