@@ -25,6 +25,7 @@
 //! an invalid publication is refused with its own code and records no
 //! success and no generation.
 
+pub mod check;
 pub mod keychain;
 pub mod password;
 pub mod state;
@@ -412,6 +413,22 @@ impl Shared {
         true
     }
 
+    /// Keeps the time since when an enabled schedule waits for its first
+    /// success; a schedule that is off waits for none.
+    fn record_waiting(&self, state: &mut ScheduleState, started_ms: i64) {
+        let waiting_since_ms = if !self.settings.enabled {
+            None
+        } else if state.last_success_ms.is_none() {
+            state.waiting_since_ms.or(Some(started_ms))
+        } else {
+            state.waiting_since_ms
+        };
+        if state.waiting_since_ms != waiting_since_ms {
+            state.waiting_since_ms = waiting_since_ms;
+            self.save_state(state);
+        }
+    }
+
     fn reconcile_failure_alerts(&self, state: &mut ScheduleState, schedule_saved: bool) {
         if !cfg!(any(target_os = "macos", test)) {
             return;
@@ -485,6 +502,7 @@ impl Shared {
                 state.last_success_ms = Some(now_ms);
                 state.last_failure_code = None;
                 state.last_failure_finished_ms = None;
+                state.waiting_since_ms = None;
                 state.consecutive_scheduled_failures = 0;
                 if let Some(run) = state.scheduled_failure_run_id.take()
                     && cfg!(any(target_os = "macos", test))
@@ -659,6 +677,7 @@ impl BackupScheduler {
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
         });
+        shared.record_waiting(&mut lock(&shared.state).recorded, started_ms);
         shared.reconcile_failure_alerts(&mut lock(&shared.state).recorded, true);
         let thread = if enabled && spawn_timer {
             let timer = Arc::clone(&shared);

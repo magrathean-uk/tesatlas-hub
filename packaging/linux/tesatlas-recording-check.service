@@ -1,0 +1,31 @@
+[Unit]
+Description=Check that Tesatlas Hub is recording and delivering
+
+[Service]
+Type=oneshot
+User=tesatlas
+Group=tesatlas
+# The monitor's address stays in a root-only file and off every command line.
+LoadCredential=monitor:/etc/tesatlas-hub/recording-check-monitor.conf
+ExecStart=/usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml recording-check
+# Runs only after a passing check. -q comes first so that no other curl
+# configuration is read, and the options after --config override the file.
+ExecStartPost=/usr/bin/curl -q --config %d/monitor --proto =https --fail --silent --show-error --output /dev/null --max-time 20
+# A oneshot has no limit by default, and a hung check would stop the timer.
+TimeoutStartSec=2min
+UMask=0077
+LimitCORE=0
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+# SQLite may create its coordination files when it only reads.
+ReadWritePaths=/var/lib/tesatlas-hub
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+SystemCallArchitectures=native

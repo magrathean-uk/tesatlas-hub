@@ -402,7 +402,9 @@
         "packaging/linux/postrm",
         "packaging/linux/preinst",
         "packaging/linux/prerm",
-        "packaging/linux/tesatlas-hub.service"
+        "packaging/linux/tesatlas-hub.service",
+        "packaging/linux/tesatlas-recording-check.service",
+        "packaging/linux/tesatlas-recording-check.timer"
       ]
     },
     {

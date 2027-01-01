@@ -142,7 +142,7 @@ async fn run_cli(cli: Cli) -> ExitCode {
 }
 
 /// Writes the `recording-check` line and gives its exit status: 0 only when
-/// recording is fine and the line was written.
+/// the report's own status is 0 and the line was written.
 #[cfg(unix)]
 fn answer_recording_check(config_path: &Path, stdout: &mut impl std::io::Write) -> u8 {
     use tesatlas_hub::runtime::recording_check;

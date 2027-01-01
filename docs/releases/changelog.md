@@ -46,6 +46,11 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Packaging
 
+- The Debian package ships `tesatlas-recording-check.service` and
+  `tesatlas-recording-check.timer` and never enables the timer. Once you give it
+  the https address of a monitor, the service calls that address after a passing
+  check only. `curl` is a recommended package. See the
+  [runbook](../operations/runbook.md#run-it-every-five-minutes).
 - `scripts/build-deb.sh` now stops when it is interrupted. Before, a signal at
   the wrong moment could still give a package that had the service unit but no
   Hub program. A package already at the output path now stays as it was until
@@ -53,6 +58,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ### Data, sign-in and service
 
+- With scheduled backups on, `recording-check` adds a `backup` field: `ok`,
+  `waiting`, `failed`, `overdue` or `unknown`. The last three now make it exit
+  with 1. See the [runbook](../operations/runbook.md#scheduled-backups).
 - The Fleet setup guide now explains when Linux can start polling, how
   always-on collection works and which details the status command shows.
 - The service now reports recording decisions, route requests, repairs and sync

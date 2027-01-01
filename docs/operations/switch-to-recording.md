@@ -313,6 +313,9 @@ Park the car first where you can.
    **You must see** `inactive` from `systemctl is-active tesatlas-hub.service`.
    Undo: `systemctl enable --now tesatlas-hub.service`.
 
+   If you enabled the [recording check's timer](runbook.md#run-it-every-five-minutes),
+   disable it too, because a mirroring Hub always fails that check.
+
 2. **Sign out while the configuration still says `always_on`.** A history-only
    configuration refuses `sign-out`.
 

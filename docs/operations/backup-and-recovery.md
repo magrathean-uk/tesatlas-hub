@@ -15,6 +15,10 @@ actually opened, so renaming a parent folder during the run cannot redirect it.
 Scheduled backups and `backup-now` keep their own rule: no other account may
 write to the folder.
 
+On Linux with continuous recording, the
+[recording check](runbook.md#scheduled-backups) also reports a failed or late
+scheduled backup.
+
 A catalogue above about 192 MiB also needs scratch space, by default in the
 data directory on Linux; see
 [Scratch space for a large catalogue](#scratch-space-for-a-large-catalogue).

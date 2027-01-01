@@ -61,22 +61,35 @@ pub struct ScheduleState {
     /// one, as `last_failure_finished_ms` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_retention_code: Option<String>,
+    /// When an enabled schedule with no success yet was first started, so that
+    /// `recording-check` can tell a schedule that never runs. Left out of the
+    /// file once a backup succeeds, as `last_failure_finished_ms` is. An
+    /// earlier build refuses it and plans as if no backup had run, which is
+    /// true while it is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since_ms: Option<i64>,
+}
+
+/// Reads the state, and fails on a missing or damaged file and on one of
+/// another version. The last two are `InvalidData`, which opening never is.
+pub fn read(path: &Path) -> std::io::Result<ScheduleState> {
+    let file = File::open(path)?;
+    // Recovered run IDs can accumulate while the outbox is unavailable.
+    match serde_json::from_reader::<_, ScheduleState>(BufReader::new(file)) {
+        Ok(state) if state.version == STATE_VERSION => Ok(state),
+        _ => Err(std::io::ErrorKind::InvalidData.into()),
+    }
 }
 
 /// Loads the state; a missing or damaged file is no state, so a
 /// backup runs when it is next due rather than never.
 pub fn load(path: &Path) -> ScheduleState {
-    let Ok(file) = File::open(path) else {
-        return ScheduleState::default();
-    };
-    // Recovered run IDs can accumulate while the outbox is unavailable.
-    match serde_json::from_reader::<_, ScheduleState>(BufReader::new(file)) {
-        Ok(state) if state.version == STATE_VERSION => state,
-        _ => {
+    read(path).unwrap_or_else(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
             tracing::warn!("the backup schedule state is unreadable or damaged; scheduling as if no backup had run");
-            ScheduleState::default()
         }
-    }
+        ScheduleState::default()
+    })
 }
 
 /// Writes the state atomically (a private temporary file, then a rename).

@@ -447,7 +447,7 @@ pub enum Command {
     Doctor,
     /// Print the local status. It names the car and the database path.
     Status,
-    /// Say whether continuous recording is working, as one JSON line without identifiers. Exit status 0 means it is; 1 means it is not, or that this cannot be told. Reads only, without the network.
+    /// Say whether continuous recording is working, as one JSON line without identifiers. Exit status 0 means it is; 1 means it is not, that delivery to a paired device or a scheduled backup is not in order, or that this cannot be told. Reads only, without the network.
     #[cfg(unix)]
     #[command(name = "recording-check")]
     RecordingCheck,

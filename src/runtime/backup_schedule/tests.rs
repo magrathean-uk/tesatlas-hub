@@ -622,7 +622,8 @@ fn backup_schedule_restart_repeats_nothing_that_is_not_due_and_skips_nothing_ove
     // A damaged state file is no state: the run waits only the start-up delay.
     fs::write(dir.path().join(state::STATE_FILE), b"{not json").unwrap();
     let damaged = scheduler(settings(true), script.clone(), dir.path(), 100 * HOUR);
-    assert_eq!(damaged.last(), ScheduleState::default());
+    let blank = ScheduleState { waiting_since_ms: Some(100 * HOUR), ..ScheduleState::default() };
+    assert_eq!(damaged.last(), blank);
     assert!(matches!(damaged.tick(100 * HOUR + 2 * 60 * 1000), Tick::Ran(Ok(()))));
     // The state file is private and holds times, a code and a generation only.
     let path = dir.path().join(state::STATE_FILE);
@@ -1911,4 +1912,74 @@ fn backup_schedule_clock_correction_keeps_the_retry_after_an_overdue_failure() {
     ));
     assert!(matches!(schedule.tick(reset + retry), Tick::Ran(Ok(()))));
     assert_eq!(runner.count(), 3);
+}
+
+#[test]
+fn backup_schedule_health_changes_just_past_the_limit() {
+    use check::{BackupHealth, judge};
+    // A quarter of the interval on top of it, but 1 hour at least and 6 at most.
+    // The first backup is due at once.
+    for (interval, allowance) in [(HOUR, HOUR), (8 * HOUR, 2 * HOUR), (48 * HOUR, 6 * HOUR)] {
+        let since = 1_000 * HOUR;
+        for (success, limit, in_time) in [
+            (Some(since), interval + allowance, BackupHealth::Ok),
+            (None, allowance, BackupHealth::Waiting),
+        ] {
+            let state = ScheduleState {
+                last_success_ms: success,
+                waiting_since_ms: success.is_none().then_some(since),
+                ..ScheduleState::default()
+            };
+            assert_eq!(judge(Some(&state), interval, since + limit), in_time);
+            assert_eq!(judge(Some(&state), interval, since + limit + 1), BackupHealth::Overdue);
+            assert_eq!(judge(Some(&state), interval, since - 60_000), in_time);
+            assert_eq!(judge(Some(&state), interval, since - 60_001), BackupHealth::Unknown);
+        }
+    }
+    assert_eq!(judge(Some(&ScheduleState::default()), HOUR, 0), BackupHealth::Unknown);
+}
+
+#[test]
+fn backup_schedule_health_fails_on_a_failed_scheduled_run_only() {
+    use check::{BackupHealth, judge};
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let s = settings(true);
+    let first = s.startup_delay_ms;
+    let schedule = scheduler(s.clone(), script.clone(), dir.path(), 0);
+    let health = |now| judge(Some(&schedule.last()), s.interval_ms, now);
+    script.next(Err(OperatorRefusal::new(BACKUP_CANCELLED, "service is stopping")));
+    assert!(matches!(schedule.tick(first), Tick::Ran(Err(_))));
+    assert_eq!(health(first), BackupHealth::Waiting);
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    assert!(schedule.run_now(None, None).is_err());
+    assert_eq!(health(first), BackupHealth::Waiting);
+    // The manual run ended by the real clock; one step brings the deadline back.
+    assert!(matches!(schedule.tick(10 * HOUR), Tick::NotDue { .. }));
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    let later = 10 * HOUR + s.retry_ms;
+    assert!(matches!(schedule.tick(later), Tick::Ran(Err(_))));
+    assert_eq!(health(later), BackupHealth::Failed);
+}
+
+#[test]
+fn backup_schedule_waiting_time_survives_a_restart_and_ends_with_the_first_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(state::STATE_FILE);
+    let script = Arc::new(Script::default());
+    drop(scheduler(settings(true), script.clone(), dir.path(), 1_000));
+    assert_eq!(state::read(&path).unwrap().waiting_since_ms, Some(1_000));
+    let restarted = scheduler(settings(true), script.clone(), dir.path(), 5 * HOUR);
+    assert_eq!(state::read(&path).unwrap().waiting_since_ms, Some(1_000));
+    assert!(matches!(restarted.tick(6 * HOUR), Tick::Ran(Ok(()))));
+    assert_eq!(state::read(&path).unwrap().waiting_since_ms, None);
+    drop(restarted);
+    drop(scheduler(settings(true), script.clone(), dir.path(), 7 * HOUR));
+    assert_eq!(state::read(&path).unwrap().waiting_since_ms, None);
+
+    // A schedule that is turned off waits for nothing.
+    fs::remove_file(&path).unwrap();
+    drop(scheduler(settings(true), script.clone(), dir.path(), 8 * HOUR));
+    drop(scheduler(settings(false), script, dir.path(), 9 * HOUR));
+    assert_eq!(state::read(&path).unwrap().waiting_since_ms, None);
 }

@@ -5,8 +5,8 @@
 //! [`evaluate`] is the whole decision and reads neither a clock nor a database.
 //! [`read`] gathers its facts from the store, without writing or using the
 //! network. The output holds fixed words and one age, never anything that
-//! identifies a car, a place or this machine. Recording and delivery to a paired
-//! device are answered in separate fields.
+//! identifies a car, a place or this machine. Recording, delivery to a paired
+//! device and the scheduled backups are answered in separate fields.
 
 use std::{
     path::Path,
@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::{
     config::{CollectionMode, CollectorProvider, HubConfig, collector_mode},
     db::{CarDelivery, DISCOVERY_PRESENCE_REFRESH_MS, HubStore, ReadinessContext, RecorderTiming, StoreError},
+    runtime::backup_schedule::check::{self as backup_check, BackupHealth},
 };
 
 /// The free space the runbook names for the data volume. This much or less fails.
@@ -59,6 +60,10 @@ pub struct Report {
     pub oldest_contact_age_seconds: Option<i64>,
     pub delivery: Delivery,
     pub delivery_reasons: Vec<&'static str>,
+    /// Absent when no backups are scheduled. It never changes `recording` or
+    /// `delivery`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupHealth>,
     /// `ends_soon`, `ended` or `not_yet_valid` for the certificate phones pin.
     /// It never changes `recording`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,11 +71,16 @@ pub struct Report {
 }
 
 impl Report {
-    /// 0 only when recording is fine and delivery is known not to have stalled.
+    /// 0 only when recording is fine, delivery is known not to have stalled
+    /// and scheduled backups, if any, are `ok` or `waiting`.
     pub fn exit_status(&self) -> u8 {
         u8::from(
             self.recording != Verdict::Ok
-                || matches!(self.delivery, Delivery::Stalled | Delivery::Unknown),
+                || matches!(self.delivery, Delivery::Stalled | Delivery::Unknown)
+                || matches!(
+                    self.backup,
+                    Some(BackupHealth::Failed | BackupHealth::Overdue | BackupHealth::Unknown)
+                ),
         )
     }
 
@@ -81,6 +91,7 @@ impl Report {
             oldest_contact_age_seconds: None,
             delivery: Delivery::Unknown,
             delivery_reasons: Vec::new(),
+            backup: None,
             certificate_warning: None,
         }
     }
@@ -261,6 +272,7 @@ fn failed(reasons: Vec<&'static str>) -> Report {
         oldest_contact_age_seconds: None,
         delivery: Delivery::Unknown,
         delivery_reasons: Vec::new(),
+        backup: None,
         certificate_warning: None,
     }
 }
@@ -271,9 +283,20 @@ pub fn check(config_path: &Path) -> Report {
     let Ok(config) = HubConfig::load(config_path) else {
         return Report::unknown("config_unreadable");
     };
-    let mut report = check_loaded(&config);
-    report.certificate_warning = now_ms()
-        .and_then(|now_ms| crate::diagnostics::certificate_word(&config, now_ms));
+    check_config(&config)
+}
+
+/// [`check`] of a configuration that is already loaded.
+pub fn check_config(config: &HubConfig) -> Report {
+    let mut report = check_loaded(config);
+    let now_ms = now_ms();
+    // Both are answered whether or not the store can be read.
+    report.backup = match now_ms {
+        Some(now_ms) => backup_check::of_config(config, now_ms),
+        None => config.backup.enabled.then_some(BackupHealth::Unknown),
+    };
+    report.certificate_warning =
+        now_ms.and_then(|now_ms| crate::diagnostics::certificate_word(config, now_ms));
     report
 }
 
