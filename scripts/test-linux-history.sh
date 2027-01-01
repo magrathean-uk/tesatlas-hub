@@ -7,7 +7,7 @@
 #   scripts/test-linux-history.sh <tesatlas-hub_*.deb> <amd64|arm64>
 #
 # Boots a throwaway Debian 13 guest (scripts/vm/vm.sh, QEMU), starts the synthetic recorder
-# (fixtures/history-recorder/up.sh: a PostgreSQL container on this host that the guest reaches at
+# (fixtures/history-recorder/up.sh: a PostgreSQL server on this host that the guest reaches at
 # 10.0.2.2), installs the package with apt only and then runs the guides' own commands: the fenced
 # blocks marked "<!-- journey: NAME -->" in docs/guides/install-debian.md and docs/releases/upgrade.md
 # are extracted and executed as written, as root, after the guide's settings block. Only the
@@ -24,14 +24,17 @@
 #   with the old install intact; then upgraded after the printed commands), the downgrade refusal, the
 #   documented downgrade and a clean Hub-only upgrade again.
 #
-# Needs on this host: docker, qemu (plus qemu-efi-aarch64 for arm64), cloud-image-utils, openssl, ssh,
+# Needs on this host: docker (or FIXTURE_NATIVE=1 with the PostgreSQL server tools), qemu (plus qemu-efi-aarch64 for arm64), cloud-image-utils, openssl, ssh,
 # python3; see scripts/vm/README.md. The guest runs under software emulation unless /dev/kvm exists,
 # so a run takes tens of minutes.
 #
 # Env: PREVIOUS_DEB   an older package of the same architecture (upgrade and downgrade steps)
+#      PREVIOUS_RECORDER=4.5  that package reads the recorder 4.5 schema only; the recorder moves to 4.6
+#                     right after the upgrade
 #      OUT            result directory (default ${TMPDIR:-/tmp}/linux-history-out/<arch>, outside the repository:
 #                     it holds pairing links, journals and a backup; the reader password is never written there)
-#      FIXTURE_PORT   host port of the recorder container (default 55432)
+#      FIXTURE_PORT   host port of the recorder's PostgreSQL (default 55432)
+#      FIXTURE_NATIVE=1  run that PostgreSQL without Docker (fixtures/history-recorder/up.sh --native)
 #      REUSE_VM=1     use the guest that is already up; KEEP_VM=1 leaves guest and recorder up
 #      STOP_AFTER=N   stop after step N (development)
 #      VM_SSH_PORT_B  SSH port of host B (default: host A's port + 10; its VM_HOME is host A's plus "-restore")
@@ -60,16 +63,9 @@ exec > >(tee "$OUT/journey.log") 2>&1
 fixture_name=tesatlas-history-recorder-$arch
 fixture_state=${TMPDIR:-/tmp}/$fixture_name.state
 fixture_up=0
-fails=0
+# shellcheck source=vm/journey-lib.sh disable=SC1091
+. "$root/scripts/vm/journey-lib.sh"
 
-ck() { # PASS|FAIL|NOTE name detail
-    printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$OUT/checks.tsv"
-    echo "CHECK $1 | $2 | $3"
-    [ "$1" != FAIL ] || fails=$((fails + 1))
-}
-yes_no() { # name condition detail (the condition is evaluated)
-    if eval "$2"; then ck PASS "$1" "$3"; else ck FAIL "$1" "$3"; fi
-}
 cleanup() {
     if [ "${KEEP_VM:-0}" != 1 ]; then
         if [ "$b_up" = 1 ]; then VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" down "$arch" >/dev/null 2>&1 || true; fi
@@ -78,201 +74,14 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-finish() {
-    echo; echo "=== SUMMARY $arch: $(grep -c '^PASS' "$OUT/checks.tsv") PASS, $(grep -c '^FAIL' "$OUT/checks.tsv") FAIL, $(grep -c '^NOTE' "$OUT/checks.tsv") NOTE"
-    if [ "$fails" -eq 0 ]; then echo "RESULT: PASS"; exit 0; else echo "RESULT: FAIL"; exit 1; fi
-}
-step_no=0
-step() {
-    step_no=$((step_no + 1))
-    if [ -n "${STOP_AFTER:-}" ] && [ "$step_no" -gt "$STOP_AFTER" ]; then echo "STOP_AFTER=$STOP_AFTER reached"; finish; fi
-    echo; echo "=== STEP $step_no: $* ($(date -u +%T))"
-}
-
 # Host A is the guest of the whole journey; host B, a second guest, exists only for the clean-host restore.
 a_home=${VM_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/tesatlas-vm}
 b_home=$a_home-restore
 case $arch in amd64) a_port_default=2201 ;; *) a_port_default=2202 ;; esac
 b_port=${VM_SSH_PORT_B:-$(( ${VM_SSH_PORT:-$a_port_default} + 10 ))}
-on_b=0
-b_up=0
-vmx() { # vm.sh for the guest in use
-    if [ "$on_b" = 1 ]; then VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" "$@"; else "$vm" "$@"; fi
-}
-g()  { vmx ssh "$arch" "$@"; }            # a command in the guest, as the sudo-capable user
-gr() { vmx ssh "$arch" sudo bash -s; }    # a root script from stdin
-# The reader password is never written under $OUT: script files carry the placeholder
-# @@READER_PASSWORD@@, and it is filled in on the way to the guest.
-with_secrets() { READER_PASSWORD=$reader_password awk '{ while ((i = index($0, "@@READER_PASSWORD@@")) > 0) $0 = substr($0, 1, i - 1) ENVIRON["READER_PASSWORD"] substr($0, i + 19) } 1'; }
-gr_file() { with_secrets < "$1" | gr; }   # a saved script, with its secrets, as root
-
-# block FILE NAME: the fenced block that follows "<!-- journey: NAME -->".
-block() {
-    awk -v name="$2" '
-        $0 == "<!-- journey: " name " -->" { want = 1; next }
-        want && /^```/ { if (!inside) { inside = 1; next } else { exit } }
-        want && inside { print }
-    ' "$1"
-}
-need_block() { # FILE NAME
-    local text; text=$(block "$1" "$2")
-    if [ -z "$text" ]; then ck FAIL "guide block $2 exists" "$1"; finish; fi
-    printf '%s\n' "$text"
-}
-# The guide's settings block, then this test's own values for its placeholders.
-overrides=
-verified_tls=0
-settings_script() {
-    printf 'set -euo pipefail\ncd /root/pkg\n'
-    need_block "$install_guide" vars
-    printf '%s\n' "$overrides"
-    printf 'SOURCE_URL="postgresql://tesatlas_reader@$SOURCE_HOST:$SOURCE_PORT/$SOURCE_DB"\n'
-    if [ "$verified_tls" = 1 ]; then printf 'SOURCE_URL="$SOURCE_URL?sslmode=verify-full"\n'; fi
-}
-# run_blocks LOGNAME GUIDE BLOCK...: the settings, then the named guide blocks, as root in the guest.
-run_blocks() {
-    local logname=$1 guide=$2 b; shift 2
-    { settings_script; for b in "$@"; do echo "echo '--- guide block: $b'"; need_block "$guide" "$b"; done; } > "$OUT/script-$logname.sh"
-    gr_file "$OUT/script-$logname.sh" 2>&1 | tee "$OUT/$logname.log"
-    return "${PIPESTATUS[0]}"
-}
-# run_script LOGNAME: the settings, then stdin, as root in the guest (steps that are not guide blocks).
-run_script() {
-    local logname=$1
-    { settings_script; cat; } > "$OUT/script-$logname.sh"
-    gr_file "$OUT/script-$logname.sh" 2>&1 | tee "$OUT/$logname.log"
-    return "${PIPESTATUS[0]}"
-}
-wait_ready() { # [url] [seconds]
-    local url=${1:-http://127.0.0.1:8080/readyz} limit=${2:-300}
-    gr <<EOF
-for i in \$(seq $((limit / 2))); do
-  code=\$(curl -sk -m 5 -o /dev/null -w '%{http_code}' $url 2>/dev/null || true)
-  [ "\$code" = 200 ] && { echo "ready after ~\$((i * 2)) s"; exit 0; }
-  sleep 2
-done
-echo "not ready after $limit s"; exit 1
-EOF
-}
-hub_status() { # print the Hub's status JSON
-    gr <<'EOF'
-runuser -u tesatlas -- /usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml status
-EOF
-}
-status_has() { # a python expression over the status document d; true when it holds
-    local prog b64
-    prog="import sys, json; d = json.load(sys.stdin); sys.exit(0 if ($1) else 1)"
-    b64=$(printf '%s' "$prog" | base64 | tr -d '\n')
-    gr <<EOF
-runuser -u tesatlas -- /usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml status | python3 -c "\$(echo $b64 | base64 -d)"
-EOF
-}
-snapshot() { gr <<'EOF'
-python3 /root/pkg/journey-probe.py snap /root/pkg/api-state.json
-EOF
-}
-want_snapshot() { # EXPECTED_JSON SECONDS NAME: poll the paired API until it equals EXPECTED_JSON
-    local expected=$1 limit=$2 name=$3 got='' waited=0
-    while :; do
-        got=$(snapshot 2>>"$OUT/snapshot-errors.log" | tail -n 1) || true
-        [ "$got" != "$expected" ] || break
-        [ "$waited" -lt "$limit" ] || break
-        sleep 10; waited=$((waited + 10))
-    done
-    yes_no "$name" '[ "$got" = "$expected" ]' "got $got"
-}
-journal_cursor() { # print the position after the unit's newest journal line
-    g 'sudo journalctl -u tesatlas-hub --no-pager -o cat -n 0 --show-cursor' | sed -n 's/^-- cursor: //p' | tr -d '\r'
-}
-journal_has() { # PATTERN [CURSOR]: pattern in the unit's journal, only after CURSOR when one is given
-    local after=
-    if [ "$#" -gt 1 ]; then
-        [ -n "$2" ] || return 1
-        after="--after-cursor='$2'"
-    fi
-    g "sudo journalctl -u tesatlas-hub --no-pager -o cat $after | grep -q -E '$1'"
-}
-journal_gets() { # PATTERN CURSOR SECONDS: wait for a line newer than CURSOR
-    local waited=0
-    until journal_has "$1" "$2"; do
-        [ "$waited" -lt "$3" ] || return 1
-        sleep 5; waited=$((waited + 5))
-    done
-}
-restart_with_new_invocation() { # restart the active unit and print its new InvocationID
-    gr <<'EOF'
-set -eu
-unit=tesatlas-hub.service
-valid_id() { [[ $1 =~ ^[0-9a-f]{32}$ && $1 != 00000000000000000000000000000000 ]]; }
-systemctl is-active --quiet "$unit"
-old=$(systemctl show -p InvocationID --value "$unit")
-valid_id "$old"
-systemctl restart "$unit"
-systemctl is-active --quiet "$unit"
-new=$(systemctl show -p InvocationID --value "$unit")
-valid_id "$new"
-[ "$new" != "$old" ]
-printf '%s\n' "$new"
-EOF
-}
-journal_current_invocation_gets() { # INVOCATION_ID SECONDS: wait for this active invocation's refresh
-    local id=$1 limit=$2
-    [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] || return 1
-    gr <<EOF
-set -eu
-unit=tesatlas-hub.service
-expected='$id'
-for ((waited=0; ; waited+=5)); do
-  systemctl is-active --quiet "\$unit"
-  [ "\$(systemctl show -p InvocationID --value "\$unit")" = "\$expected" ]
-  entries=\$(journalctl --no-pager -o cat _SYSTEMD_UNIT="\$unit" _SYSTEMD_INVOCATION_ID="\$expected")
-  systemctl is-active --quiet "\$unit"
-  [ "\$(systemctl show -p InvocationID --value "\$unit")" = "\$expected" ]
-  if grep -q -E 'history refresh finished.*outcome=Current' <<< "\$entries"; then exit 0; fi
-  [ "\$waited" -lt $limit ] || exit 1
-  sleep 5
-done
-EOF
-}
-
-# db_compare LIVE RESTORED [TABLE,TABLE...]: print how two journey-probe "db" summaries differ (the
-# tables listed may differ in row count); the last line is EQUAL or DIFFERENT.
-db_compare() {
-python3 - "$1" "$2" "${3:-}" <<'PY'
-import json, sys
-live, restored = (json.load(open(path)) for path in sys.argv[1:3])
-# The backup drops pairing state and signing keys on purpose, and restore-data reissues the sync
-# cursors, which clears the delta-pack chain and the prepared maps (src/storage/data_recovery/
-# cursor_reissue/physical.rs); every other table must match.
-extra = set(filter(None, sys.argv[3].split(",")))
-skipped = [name for name in live["counts"] if name in extra or any(word in name for word in (
-    "pairing", "device", "invitation", "cursor", "key", "bearer", "physical_v3_delta_", "prepared_map_"))]
-differing = {name: [live["counts"][name], restored["counts"].get(name)] for name in live["counts"]
-             if name not in skipped and live["counts"][name] != restored["counts"].get(name)}
-print("user_version", live["user_version"], restored["user_version"])
-print("schema_sha256", live["schema_sha256"] == restored["schema_sha256"], live["schema_sha256"][:16])
-print("integrity", live["integrity"], restored["integrity"])
-print("tables", live["tables"], restored["tables"], "skipped", sorted(skipped))
-print("ids_equal", live["ids"] == restored["ids"], json.dumps(live["ids"]))
-print("count_differences", json.dumps(differing, sort_keys=True))
-ok = (live["user_version"] == restored["user_version"] and live["schema_sha256"] == restored["schema_sha256"]
-      and live["ids"] == restored["ids"] and live["ids"] and not differing)
-print("EQUAL" if ok else "DIFFERENT")
-PY
-}
-
 fixture_expected='{"vehicles": [{"charges": [1201], "drives": [1101], "name": "Fixture 101", "positions": [[1301, 1302]], "samples": [[1401, 1402]]}]}'
 expected_1='{"vehicles": [{"charges": [1201, 1202], "drives": [1101, 1102], "name": "Fixture 101", "positions": [[1301, 1302], [1303, 1304]], "samples": [[1401, 1402], [1403, 1404]]}]}'
 expected_2='{"vehicles": [{"charges": [1201, 1202, 1203], "drives": [1101, 1102, 1103], "name": "Fixture 101", "positions": [[1301, 1302], [1303, 1304], [1305, 1306]], "samples": [[1401, 1402], [1403, 1404], [1405, 1406]]}]}'
-probe_unit() { # print owner, listeners and unit state of the running service
-    gr <<'EOF'
-pid=$(systemctl show -p MainPID --value tesatlas-hub)
-echo "owner=$(stat -c %U /proc/$pid)"
-echo "listeners=$(ss -H -ltnp | grep "pid=$pid," | awk '{print $4}' | tr '\n' ' ')"
-echo "unit=$(systemctl is-enabled tesatlas-hub) $(systemctl is-active tesatlas-hub) restarts=$(systemctl show -p NRestarts --value tesatlas-hub)"
-EOF
-}
-
 # ---------------------------------------------------------------------------------------------
 step "fresh guest and synthetic recorder"
 if [ "${REUSE_VM:-0}" = 1 ] && "$vm" status "$arch" | grep ': up' >/dev/null; then
@@ -284,12 +93,13 @@ fi
 ck PASS "guest boots" "$(g 'uname -srm; . /etc/os-release; echo "$PRETTY_NAME"' | tr '\n' ' ')"
 yes_no "guest is Debian 13" 'g ". /etc/os-release; echo \$VERSION_ID" | grep -qx 13' "VERSION_ID 13"
 yes_no "no tesatlas account yet" '! g "getent passwd tesatlas" >/dev/null' "fresh guest"
-"$fixture" up --name "$fixture_name" --state "$fixture_state" --port "$FIXTURE_PORT" --bind 127.0.0.1 \
+# shellcheck disable=SC2046  # one option or none
+"$fixture" up $([ "${FIXTURE_NATIVE:-0}" != 1 ] || echo --native) --name "$fixture_name" --state "$fixture_state" --port "$FIXTURE_PORT" --bind 127.0.0.1 --hub none \
     --host 10.0.2.2 --san 10.0.2.2 || { ck FAIL "recorder fixture starts" "up.sh failed"; finish; }
 fixture_up=1
 ck PASS "recorder fixture starts" "$fixture_name on 127.0.0.1:$FIXTURE_PORT, seen from the guest as 10.0.2.2"
 reader_password_file=$fixture_state/reader-password
-reader_psql() { docker exec -i -e PGPASSWORD="$(cat "$reader_password_file")" "$fixture_name" psql -X -At -h 127.0.0.1 -U tesatlas_reader -d recorder "$@"; }
+reader_psql() { FIXTURE_NAME=$fixture_name FIXTURE_STATE=$fixture_state "$fixture" reader-psql "$@"; }
 yes_no "the reader role reads history" '[ "$(reader_psql -c "select count(*) from public.cars")" = 2 ]' "2 cars"
 yes_no "the reader role cannot write" '! reader_psql -c "update public.drives set end_date = null where false" >/dev/null 2>&1' "UPDATE refused"
 yes_no "the reader role cannot read the credential-table sentinel" '! reader_psql -c "select * from private.tokens" >/dev/null 2>&1' "private.tokens refused"
@@ -370,9 +180,7 @@ run_blocks check "$install_guide" source-check; check_rc=$?
 yes_no "source-check succeeds with TLS off on the private network" '[ "$check_rc" = 0 ]' "rc $check_rc"
 # Exercise the same disposable copy without a namespace named private.
 # Restore the denial sentinel before importing or advancing the fixture.
-fixture_sql() {
-    docker exec -i "$fixture_name" psql -X -q -v ON_ERROR_STOP=1 -U fixture_owner -d recorder -c "$1"
-}
+fixture_sql() { fixture_owner_sql "$1"; }
 if fixture_sql 'ALTER SCHEMA private RENAME TO fixture_private'; then
     run_blocks check-public-only "$install_guide" source-check; public_rc=$?
     fixture_sql 'ALTER SCHEMA fixture_private RENAME TO private' || { ck FAIL "restore the denial sentinel" "fixture schema rename failed"; finish; }
@@ -591,13 +399,6 @@ cat "$OUT/db-b-restored-compare.txt"
 yes_no "host B's restored data has host A's drive and charge IDs, counts and schema hash" 'grep -qx EQUAL "$OUT/db-b-restored-compare.txt"' "$(grep -E '^(ids_equal|schema_sha256|count_differences)' "$OUT/db-b-restored-compare.txt" | tr '\n' ' ')"
 
 # Without the operator's reader password the restored Hub serves its history and says why it cannot refresh.
-wait_status() { # PYTHON_EXPRESSION SECONDS
-    local waited=0
-    until status_has "$1"; do
-        [ "$waited" -lt "$2" ] || return 1
-        sleep 5; waited=$((waited + 5))
-    done
-}
 g 'sudo systemctl start tesatlas-hub.service'
 wait_ready http://127.0.0.1:8080/readyz 300
 yes_no "host B without the reader password: history served, refresh says password_unreadable" 'wait_status "d[\"historyFreshness\"][\"reason\"] == \"password_unreadable\" and [v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]" 120' "historyFreshness.reason"
@@ -681,6 +482,7 @@ fi
 step "install the previous build, import, back up, then upgrade to this build"
 verified_tls=0
 "$fixture" tls off --name "$fixture_name" --state "$fixture_state"
+if [ "${PREVIOUS_RECORDER:-4.6}" = 4.5 ]; then recorder_schema 4.5; fi
 previous_base=$(basename "$previous_deb")
 "$vm" scp "$arch" "$previous_deb" :/tmp/
 g "sudo mv /tmp/$previous_base /root/pkg/previous.deb"
@@ -791,12 +593,17 @@ yes_no "the printed commands left the Hub's process and unit state alone" 'grep 
 
 gr_file "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade.log"; upgrade_rc=${PIPESTATUS[0]}
 yes_no "the upgrade block succeeds" '[ "$upgrade_rc" = 0 ]' "rc $upgrade_rc"
+if [ "${PREVIOUS_RECORDER:-4.6}" = 4.5 ]; then recorder_schema 4.6; fi
 yes_no "after the printed commands the upgrade leaves no retired service, file or link" '[ -z "$(g "find /usr/lib/tesatlas-hub /usr/lib/systemd/system/tesatlas-command-proxy.service /usr/lib/systemd/system/tesatlas-fleet-telemetry.service /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json -type f 2>/dev/null")" ] && [ "$(g "systemctl show -p LoadState --value tesatlas-command-proxy; systemctl show -p LoadState --value tesatlas-fleet-telemetry" | tr "\n" " ")" = "not-found not-found " ]' "none"
 yes_no "the upgrade kept the Hub enabled and left no state or backup in /run" 'g "systemctl is-enabled --quiet tesatlas-hub" && ! g "test -e /run/tesatlas-hub-package-upgrade || test -e /run/tesatlas-hub-maintainer.state"' "enabled"
 yes_no "this build serves after the upgrade" 'wait_ready http://127.0.0.1:8080/readyz 300' "readyz"
 g 'sudo python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub' > "$OUT/db-upgraded.json"
 upgraded_schema=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user_version'])" "$OUT/db-upgraded.json")
-yes_no "the data was migrated forward by the upgrade" '[ "$upgraded_schema" != "$previous_schema" ]' "schema $previous_schema -> $upgraded_schema"
+if [ "$upgraded_schema" = "$previous_schema" ]; then
+    ck NOTE "the upgrade needed no data migration" "both builds use schema $upgraded_schema"
+else
+    yes_no "the data was migrated forward by the upgrade" '[ "$upgraded_schema" -gt "$previous_schema" ]' "schema $previous_schema -> $upgraded_schema"
+fi
 yes_no "the upgraded Hub keeps car 101 only" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status"
 
 step "this build over data a newer build wrote: refused with a plain message, data untouched, no endless restart"
@@ -846,6 +653,16 @@ rm -rf /srv/nohome
 EOF
 yes_no "restore-data into a missing Hub home gives a named error" 'grep -q "home_missing" "$OUT/restore-nohome.log" && grep -q "/var/lib/tesatlas-hub" "$OUT/restore-nohome.log" && ! grep -q "window_io" "$OUT/restore-nohome.log"' "$(grep -m1 home_missing "$OUT/restore-nohome.log" | cut -c1-200)"
 
+if [ "$upgraded_schema" = "$previous_schema" ]; then
+step "going back to an earlier build of the same schema, in place"
+gr <<'EOF' 2>&1 | tee "$OUT/downgrade-in-place.log"
+cd /root/pkg
+apt-get install -y --allow-downgrades ./tesatlas-hub-previous.deb; echo "apt rc=$?"
+EOF
+yes_no "the older package installs over the data" 'grep -qx "apt rc=0" "$OUT/downgrade-in-place.log"' "apt rc"
+yes_no "the older build serves the data" 'wait_ready http://127.0.0.1:8080/readyz 300' "readyz"
+yes_no "the older build shows car 101 only" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status"
+else
 step "an older package over newer data: refused, data untouched (older builds print the older wording)"
 g 'sudo systemctl stop tesatlas-hub.service'
 older_before=$(g 'sudo sha256sum /var/lib/tesatlas-hub/hub.sqlite' | cut -d' ' -f1)
@@ -866,6 +683,7 @@ g 'sudo python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub' > "$OUT/db-
 downgraded_schema=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user_version'])" "$OUT/db-downgraded.json")
 yes_no "the restored data is back at the previous schema" '[ "$downgraded_schema" = "$previous_schema" ]' "schema $downgraded_schema"
 yes_no "the restored Hub shows car 101 only" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status"
+fi
 gr_file "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-again.log" > /dev/null; again_rc=${PIPESTATUS[0]}
 yes_no "upgrading again over the restored data works (a clean Hub-only upgrade: no retired service to clear)" '[ "$again_rc" = 0 ] && wait_ready http://127.0.0.1:8080/readyz 300' "rc $again_rc"
 yes_no "the clean upgrade did not mention the retired services" '! grep -qi "cannot be upgraded\|retired" "$OUT/upgrade-again.log"' "no refusal"

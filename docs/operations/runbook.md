@@ -422,6 +422,7 @@ records. The steps run as `root`.
 2. Create the file for the address, readable by `root` only, and then edit it.
    The first command empties a file that is already there:
 
+   <!-- journey: check-monitor-file -->
    ```sh
    install -o root -g root -m 0600 /dev/null /etc/tesatlas-hub/recording-check-monitor.conf
    nano /etc/tesatlas-hub/recording-check-monitor.conf
@@ -441,6 +442,7 @@ records. The steps run as `root`.
 3. Run the check once by hand. Then look at the journal, and at the monitor for
    the report:
 
+   <!-- journey: check-once -->
    ```sh
    systemctl start tesatlas-recording-check.service
    journalctl -u tesatlas-recording-check.service -n 20 --no-pager
@@ -448,6 +450,7 @@ records. The steps run as `root`.
 
 4. Enable the timer:
 
+   <!-- journey: check-enable -->
    ```sh
    systemctl enable --now tesatlas-recording-check.timer
    ```

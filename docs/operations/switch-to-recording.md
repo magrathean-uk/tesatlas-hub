@@ -100,6 +100,7 @@ if it was not enabled.
 
 ## 2. Stop the Hub
 
+<!-- journey: switch-stop-hub -->
 ```sh
 systemctl disable --now tesatlas-hub.service
 systemctl is-active tesatlas-hub.service
@@ -130,6 +131,7 @@ Without Docker, give the same query to
 
 Then, on the Hub, while the configuration still says history-only:
 
+<!-- journey: switch-last-import -->
 ```sh
 hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --postgres-password-file /etc/tesatlas-hub/source-password \
@@ -145,6 +147,7 @@ other recorder's database, and a Hub that records reads nothing more from it. Le
 the Hub fetch them now. Leave the configuration history-only, the other recorder
 stopped and PostgreSQL running, and start the Hub. Use `start`, not `enable`:
 
+<!-- journey: switch-fetch-routes -->
 ```sh
 systemctl start tesatlas-hub.service
 hub status
@@ -155,6 +158,7 @@ the car in `vehicles`, and `historyFreshness.outcome` as `current`. The Hub
 fetches in passes, about one a minute, newest drives first, so a long history
 takes many of them. Then stop it:
 
+<!-- journey: switch-stop-again -->
 ```sh
 systemctl stop tesatlas-hub.service
 systemctl is-active tesatlas-hub.service
@@ -178,6 +182,7 @@ Keep a copy: it is how you undo this step and how you go back later. The command
 never overwrites a copy. If one is left from an earlier switch and you have
 changed the history-only configuration since, move the old one aside first.
 
+<!-- journey: switch-copy-config -->
 ```sh
 cp -np /etc/tesatlas-hub/config.toml /etc/tesatlas-hub/config.history-only.toml
 grep '^mode = "history-only"' /etc/tesatlas-hub/config.history-only.toml
@@ -203,6 +208,7 @@ grep '^mode = "history-only"' /etc/tesatlas-hub/config.history-only.toml
 
 Leave `bind` and `[tls]` as they are.
 
+<!-- journey: switch-check-config -->
 ```sh
 hub recording-check
 ```
@@ -237,6 +243,7 @@ TAKEOVER=(--source 'postgresql://<recorder role>@<host>:5432/<database>' --allow
 
 The two secrets go through a pipe, never into a file or a command line:
 
+<!-- journey: switch-take-over -->
 ```sh
 IFS= read -r -s -p 'Database password: ' PGPW; echo
 IFS= read -r -s -p 'Encryption key: ' KEY; echo
@@ -284,6 +291,7 @@ hub control sign-out
 **This is the point of no return for the other recorder's copy of the login.**
 The Hub refreshes the login at its first request to Tesla, just after it starts.
 
+<!-- journey: switch-start -->
 ```sh
 systemctl enable --now tesatlas-hub.service
 systemctl is-active tesatlas-hub.service
@@ -316,6 +324,7 @@ from its step 3.
 
 ## 7. Check that it records
 
+<!-- journey: switch-check -->
 ```sh
 hub recording-check
 ```
@@ -346,6 +355,7 @@ Park the car first where you can.
 
 1. **Stop the Hub.**
 
+   <!-- journey: go-back-stop -->
    ```sh
    systemctl disable --now tesatlas-hub.service
    ```
@@ -359,6 +369,7 @@ Park the car first where you can.
 2. **Sign out while the configuration still says `always_on`.** A history-only
    configuration refuses `sign-out`.
 
+   <!-- journey: go-back-sign-out -->
    ```sh
    hub control sign-out
    ```
@@ -401,6 +412,7 @@ Park the car first where you can.
 
 4. **Start the Hub once.**
 
+   <!-- journey: go-back-start -->
    ```sh
    SINCE=$(date '+%Y-%m-%d %H:%M:%S')
    systemctl enable --now tesatlas-hub.service

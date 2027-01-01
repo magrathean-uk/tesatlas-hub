@@ -19,6 +19,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   their routes. It counts as `tooLarge`, a restart remembers it, and it is read
   again once the recorder's data for it changes.
 
+### Upgrade
+
+- After an upgrade that was rolled back, the package and the upgrade guide now name
+  `dpkg -i` to install the package file again. `apt install --reinstall`, which they
+  named before, stops with `No file name for tesatlas-hub`.
+- Over a recorder of a release that this build does not read, `hub status` and the log
+  now give the reason `source_schema_unsupported` instead of `import_failed`.
+
 ### Retired parts
 
 - The native macOS app, the Home Assistant package and the programme documents

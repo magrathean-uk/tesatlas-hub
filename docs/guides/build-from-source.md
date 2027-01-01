@@ -77,10 +77,13 @@ evidence tests.
   the way back with stand-ins, and has the same needs. On Linux it refuses to run
   beside an active `tesatlas-hub.service`.
 
-Two tests are in no gate, because they need more than a checkout:
+Three tests are in no gate, because they need more than a checkout:
 
 - `scripts/test-linux-history.sh` installs a built package in a Debian guest and
   walks the history-only route; see [its guide](../../scripts/vm/README.md).
+- `scripts/test-linux-recording.sh` upgrades an older package in such a guest, switches
+  it to recording with a stand-in for Tesla, breaks it in several ways and goes back; the
+  same guide says how to run it without any way out to a network.
 - `scripts/test-physical-v3-capture-postgres.sh` runs one capture test against a
   private dump of a real recorder's schema (`TESATLAS_TEST_SOURCE_SCHEMA_DUMP`).
   It needs macOS and PostgreSQL 18 from Homebrew.

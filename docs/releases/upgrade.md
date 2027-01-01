@@ -2,6 +2,14 @@
 
 ## Recorder 4.6.0 history
 
+**A Hub build reads one recorder release only.** This one reads 4.6.0. Builds made
+before 29 December 2026 read 4.5 and refuse 4.6.0. Over a recorder of another release
+the Hub goes on serving the history it has, takes in nothing new, and `hub status`
+shows `historyFreshness.reason` as `source_schema_unsupported`. So upgrade the recorder
+to 4.6.0 before or right after the Hub, restart the Hub, and wait for `current`. After
+a rollback such an earlier build still serves its history, but it cannot refresh from a
+4.6.0 recorder.
+
 The current Hub admits the reviewed 4.6.0 recorder schema for new reads.
 Earlier signed history and legacy tuples remain verifiable. The nullable
 `car_settings.usable_kwh_new` value affects the history basis and checkpoint,
@@ -88,9 +96,16 @@ normal upgrade and `--reinstall` is only for putting back the very same build.
 
 If the new build refuses the configuration, or does not serve and the data did
 not need a migration, the package puts the previous build back and says why.
-Correct the cause, then install the package file again with
-`apt install --reinstall ./<file>.deb`: `dpkg --configure` alone refuses,
-because the program in place is the previous one. After a migration the previous
+Correct the cause, then install the package file again, with `dpkg` this time:
+
+<!-- journey: upgrade-again -->
+```sh
+dpkg -i ./tesatlas-hub_*_"$(dpkg --print-architecture)".deb
+```
+
+`apt install` and `dpkg --configure` refuse here, because the program in place is the
+previous one, and `apt install --reinstall` stops with `No file name for
+tesatlas-hub`. After a migration the previous
 build cannot read the data, so the new one stays, stopped. Clear the cause the
 message names and run `dpkg --configure tesatlas-hub`, which also starts the Hub
 again if it was running. An upgrade that was cut off during its migration is

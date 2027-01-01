@@ -139,6 +139,8 @@ pub enum HistoryRefreshReason {
     SourceRefused,
     /// The source declined TLS although it must use it; it is not read in clear.
     SourceTlsDeclined,
+    /// The source has the schema of a release that this build does not read.
+    SourceSchemaUnsupported,
     /// The data volume lacks the room a background rebuild needs.
     InsufficientFreeSpace,
     /// The changes since the last import did not fit the import's working
@@ -177,6 +179,7 @@ impl HistoryRefreshReason {
             Self::RefreshTimedOut => "refresh_timed_out",
             Self::SourceRefused => "source_refused",
             Self::SourceTlsDeclined => "source_tls_declined",
+            Self::SourceSchemaUnsupported => "source_schema_unsupported",
             Self::InsufficientFreeSpace => "insufficient_free_space",
             Self::WorkingFileLimit => "working_file_limit",
             Self::SyncPacksBehind => "sync_packs_behind",

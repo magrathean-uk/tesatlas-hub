@@ -73,7 +73,8 @@ Consequences:
   order:
   1. The installed program must be the one from this package (`tesatlas-hub
      source`). After a rollback it is not, and the package has to be installed
-     again with `apt install --reinstall`.
+     again with `dpkg -i`: apt does not unpack a file whose version dpkg already
+     holds as unconfigured.
   2. The new build must accept the configuration.
   3. `preflight` reports the stored and the supported schema version. Only when
      the stored one is lower does the package run the migration

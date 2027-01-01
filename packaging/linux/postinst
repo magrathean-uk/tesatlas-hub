@@ -144,7 +144,7 @@ require_package_program() {
         echo "TESATLAS_PROGRAM_NOT_FROM_PACKAGE: $hub_binary is not the program of this package"
         echo "  (it reports ${installed_source:-no source commit}, this package holds $package_commit)."
         echo "  An earlier upgrade was probably rolled back. Install the package file again:"
-        echo "  apt install --reinstall ./tesatlas-hub_<version>_<arch>.deb"
+        echo "  dpkg -i ./tesatlas-hub_<version>_<arch>.deb"
     } >&2
     # With a backup the Hub was stopped for this upgrade and must come back.
     [ ! -d "$backup_dir" ] || fail_upgrade "the installed program is not the package's"

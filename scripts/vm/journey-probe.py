@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Guest-side helper for scripts/test-linux-history.sh (Python 3 standard library only).
+"""Guest-side helper of the package journeys, scripts/test-linux-*.sh (Python 3 standard library only).
 
   journey-probe.py pair  URI HOST PORT STATE   claim a pairing link, keep the bearer and pin in STATE
   journey-probe.py snap  STATE                 print session IDs with their position and sample IDs as JSON
+  journey-probe.py list  STATE                 print every drive and charge whole, with the number of its
+                                               positions or samples, as one JSON line
   journey-probe.py db    DATA_DIR              print row counts, schema hash and drive/charge IDs of hub.sqlite
 
 The API talks HTTPS to the Hub's private-LAN listener and accepts only the certificate whose
@@ -69,7 +71,7 @@ def pair(uri, host, port, state_file):
     print("claimed: HTTP %s, pin ok" % status)
 
 
-def pages(state, path):
+def items(state, path):
     found, cursor = [], None
     deadline = time.monotonic() + 10
     retries = 0
@@ -87,12 +89,16 @@ def pages(state, path):
             continue
         if status != 200:
             raise SystemExit("GET %s: HTTP %s %s" % (path, status, body))
-        found += [item["id"] for item in body["items"]]
+        found += body["items"]
         cursor = body.get("next_cursor")
         if not cursor:
             if retries:
                 print("route ready after %d temporary responses" % retries, file=sys.stderr)
-            return sorted(found)
+            return found
+
+
+def pages(state, path):
+    return sorted(item["id"] for item in items(state, path))
 
 
 def snap(state_file):
@@ -113,6 +119,23 @@ def snap(state_file):
             "samples": [pages(state, base + "/charges/%s/samples" % c) for c in charges],
         })
     print(json.dumps({"vehicles": vehicles}, sort_keys=True))
+
+
+def whole(state_file):
+    state = json.loads(Path(state_file).read_text())
+    status, listing = call(state, "GET", "/v1/vehicles")
+    if status != 200:
+        raise SystemExit("GET /v1/vehicles: HTTP %s %s" % (status, listing))
+    view = {"cars": [vehicle["vehicle_id"] for vehicle in listing["vehicles"]], "drives": [], "charges": []}
+    for car in view["cars"]:
+        base = "/v1/vehicles/%s" % car
+        for drive in items(state, base + "/drives"):
+            drive["positions"] = len(items(state, base + "/drives/%s/positions" % drive["id"]))
+            view["drives"].append(drive)
+        for charge in items(state, base + "/charges"):
+            charge["samples"] = len(items(state, base + "/charges/%s/samples" % charge["id"]))
+            view["charges"].append(charge)
+    print(json.dumps(view, sort_keys=True))
 
 
 def database(data_dir):
@@ -154,6 +177,8 @@ if __name__ == "__main__":
         pair(*sys.argv[2:])
     elif command == "snap" and len(sys.argv) == 3:
         snap(sys.argv[2])
+    elif command == "list" and len(sys.argv) == 3:
+        whole(sys.argv[2])
     elif command == "db" and len(sys.argv) == 3:
         database(sys.argv[2])
     else:

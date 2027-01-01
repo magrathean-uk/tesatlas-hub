@@ -662,6 +662,7 @@ fn history_refresh_refusal(
         }
         SourceDbReaderError::Postgres(_) => attention(HistoryRefreshReason::SourceRefused),
         SourceDbReaderError::SourceTlsDeclined => attention(HistoryRefreshReason::SourceTlsDeclined),
+        SourceDbReaderError::Schema(_) => attention(HistoryRefreshReason::SourceSchemaUnsupported),
         _ => attention(HistoryRefreshReason::ImportFailed),
     }
 }
@@ -866,6 +867,7 @@ mod history_refresh_source_error_tests {
         use tesatlas_hub::{
             runtime::history_refresh::HistoryRefreshReason,
             source_db_direct::{HistoryRefreshLimit, SourceDbDirectError},
+            source_db_schema::SchemaCompatibilityError,
         };
         for (limit, reason) in [
             (HistoryRefreshLimit::DifferentHistory, HistoryRefreshReason::DifferentHistory),
@@ -890,6 +892,15 @@ mod history_refresh_source_error_tests {
             history_refresh_refusal(&SourceDbImportError::Reader(SourceDbReaderError::SourceTlsDeclined)),
             (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::SourceTlsDeclined)
         );
+        // A recorder release before or after the one this build reads.
+        for error in [
+            SchemaCompatibilityError::LegacyMigration { found: 1, minimum: 2 },
+            SchemaCompatibilityError::UnreviewedMigration { found: 2, maximum: 1 },
+        ] {
+            let refusal = history_refresh_refusal(&SourceDbImportError::Reader(SourceDbReaderError::Schema(error)));
+            assert_eq!(refusal, (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::SourceSchemaUnsupported));
+            assert!(tesatlas_hub::runtime::telemetry::KNOWN_CODES.contains(&refusal.1.as_str()));
+        }
         assert_eq!(
             history_refresh_refusal(&SourceDbImportError::InvalidSelectedCarId),
             (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::ImportFailed)
