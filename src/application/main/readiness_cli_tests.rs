@@ -536,7 +536,7 @@ fn a_car_that_was_never_published_is_judged_too() {
 }
 
 /// The counts of imported drives without a route, for a configuration of any
-/// kind: zeros included, and `null` when they cannot be read.
+/// kind, zeros included.
 #[test]
 fn status_counts_the_imported_drives_without_a_route() {
     let (temporary, store) = private_hub();
@@ -559,8 +559,9 @@ fn status_counts_the_imported_drives_without_a_route() {
         .expect("stored list");
     assert_eq!(routes(), serde_json::json!({ "waiting": 2, "tooLarge": 1, "merged": 0 }));
 
-    sql(&store).execute_batch("DROP TABLE drive_route_positions").expect("a table the count needs");
-    assert_eq!(routes(), serde_json::Value::Null);
+    // A catalogue that an earlier build wrote last can lack the route table.
+    sql(&store).execute_batch("DROP TABLE drive_route_positions").expect("an earlier catalogue");
+    assert_eq!(routes(), serde_json::json!({ "waiting": 2, "tooLarge": 1, "merged": 0 }));
 }
 
 #[test]

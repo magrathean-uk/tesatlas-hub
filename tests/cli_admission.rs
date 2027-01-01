@@ -1250,6 +1250,11 @@ mod source_takeover {
         assert_secret_free(&output);
         assert!(!hub.data().join("secrets/credential-keys").exists(), "no credential key was created");
 
+        // The same on a catalogue that an earlier build wrote last, without the route table.
+        rusqlite::Connection::open(hub.data().join("hub.sqlite"))
+            .and_then(|catalogue| catalogue.execute_batch("DROP TABLE drive_route_positions"))
+            .expect("an earlier catalogue");
+        assert_refused(&take_over(&hub, &url, &input(), Some(&pair)), "drive_routes_waiting");
         let arguments = [
             "take-over-source-token", "--source", &url, "--accept-source-stopped", "--accept-missing-routes",
         ];

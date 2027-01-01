@@ -179,24 +179,37 @@ fn history_rows_left_out_key(vehicle_id: Uuid) -> String {
 }
 
 /// Closed source drives of the vehicle with neither a stored route nor a
-/// position of their own, newest first: the `wanted` ones, at most `limit`.
+/// position of their own, newest first: the `wanted` ones, at most `limit`. A
+/// catalogue that an earlier build wrote last can lack the route table.
 fn drive_ids_without_route_in(
     connection: &Connection,
     vehicle_id: Uuid,
     limit: u32,
     wanted: impl Fn(i64) -> bool,
 ) -> Result<Vec<i64>, StoreError> {
+    let routes: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'drive_route_positions')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)?;
+    let unrouted = if routes {
+        "AND NOT EXISTS (SELECT 1 FROM drive_route_positions r
+                          WHERE r.vehicle_id = d.vehicle_id AND r.drive_id = d.drive_id)"
+    } else {
+        ""
+    };
     let mut statement = connection
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT d.drive_id FROM materialised_drives d
               WHERE d.vehicle_id = ?1 AND d.drive_id < ?2
                 AND CAST(json_extract(d.drive_json, '$.end_date_ms') AS INTEGER) > 0
-                AND NOT EXISTS (SELECT 1 FROM drive_route_positions r
-                                 WHERE r.vehicle_id = d.vehicle_id AND r.drive_id = d.drive_id)
+                {unrouted}
                 AND NOT EXISTS (SELECT 1 FROM materialised_positions p INDEXED BY materialised_positions_drive
                                  WHERE p.vehicle_id = d.vehicle_id AND p.drive_id = d.drive_id)
               ORDER BY d.drive_id DESC",
-        )
+        ))
         .map_err(StoreError::Query)?;
     let rows = statement
         .query_map(params![vehicle_id.to_string(), hub_ids::HUB_ID_BASE], |row| row.get::<_, i64>(0))
@@ -1394,28 +1407,28 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let too_large: Vec<i64> = routes.iter().filter(|route| !drive_route_fits(route)).map(|(id, _)| *id).collect();
-        let stored = || routes.iter().filter(|(id, _)| !too_large.contains(id));
-        let written = match drive_route_backfill_in(&transaction, vehicle_id)? {
-            RouteBackfill::Held => return Ok(0),
-            RouteBackfill::Every => {
-                let mut written = 0;
-                for route in stored() {
-                    written += put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), false)?;
-                }
-                written
-            }
-            RouteBackfill::BesideSeam(seam) => {
-                let mut kept = Vec::with_capacity(routes.len());
-                for route in stored() {
-                    if seam.admits(route.0) && !drive_has_positions_in(&transaction, vehicle_id, route.0)? {
-                        kept.push(seam.published(route));
+        let backfill = drive_route_backfill_in(&transaction, vehicle_id)?;
+        let (mut written, mut too_large) = (0, Vec::new());
+        for route in routes {
+            let published;
+            let route = match &backfill {
+                RouteBackfill::Held => return Ok(0),
+                RouteBackfill::Every => route,
+                RouteBackfill::BesideSeam(seam) => {
+                    if !seam.admits(route.0) || drive_has_positions_in(&transaction, vehicle_id, route.0)? {
+                        continue;
                     }
+                    published = seam.published(route);
+                    &published
                 }
-                put_drive_routes_in(&transaction, &vehicle_key, &kept, false)?
+            };
+            if drive_route_fits(route) {
+                written += put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), false)?;
+            } else {
+                too_large.push(route.0);
             }
-        };
-        forget_oversized_routes_in(&transaction, &vehicle_key, |id| stored().any(|(drive, _)| *drive == id))?;
+        }
+        forget_oversized_routes_in(&transaction, &vehicle_key, |id| routes.iter().any(|(drive, _)| *drive == id))?;
         for drive in &too_large {
             defer_oversized_route_in(&transaction, &vehicle_key, *drive)?;
         }

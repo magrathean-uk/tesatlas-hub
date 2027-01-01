@@ -403,6 +403,11 @@ fn a_backfill_brings_routes_beside_the_seam() {
         (1004, vec![route_position(8, 1004, 650_000)]),
         (1005, vec![route_position(9, 1005, 850_000)]),
     ];
+    // The limit holds for what is stored: 1001 is over it only with the
+    // position inside the Hub's window.
+    let json = |positions: &[crate::hub_pack::ProjectionPosition]| serde_json::to_vec(positions).unwrap().len() as i64;
+    TEST_DRIVE_ROUTE_MAX_JSON_BYTES.set(json(&routes[1].1[1..]).max(json(&routes[0].1)));
+    assert!(!drive_route_fits(&routes[1]));
     assert_eq!(store.commit_drive_routes(&gate, vehicle_id, &routes).unwrap(), 3);
     assert_eq!(page(1000).unwrap(), [1, 2]);
     assert_eq!(page(1001).unwrap(), [4, 5], "the Hub's rows stand inside its window");
