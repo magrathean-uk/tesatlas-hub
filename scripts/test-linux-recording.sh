@@ -577,11 +577,11 @@ step_restore() {
     g "sudo install -m 0644 '$file' /tmp/scheduled.tlbk"; vmx scp "$arch" :/tmp/scheduled.tlbk "$OUT/$(basename "$file")"
     try '! grep -q "Fixture 101\|SQLite format" "$OUT/$(basename "$file")"'
     tell "the backup is encrypted: no readable name of the car in it" "$(stat -c %s "$OUT/$(basename "$file")") bytes"
-    g 'sudo systemctl start tesatlas-hub.service'
+    # The first machine stays stopped, so that every request from now on would be the second one's.
     mkdir -p "$b_home"; ln -sfn "$a_home/cache" "$b_home/cache"
     on_b=1; start_guest; b_up=1
     vmx scp "$arch" "$OUT/$(basename "$file")" :/tmp/
-    requests=$(tesla state | python3 -c 'import json, sys; c = json.load(sys.stdin)["count"]; print(c["token"] + c["refused_token"])')
+    requests=$(tesla state | python3 -c 'import json, sys; print(sum(json.load(sys.stdin)["count"].values()))')
     g "sudo mv /tmp/$(basename "$file") /root/pkg/new/"
     { settings_script; echo 'cd /root/pkg/new'; need_block "$install_guide" install | sed 's/^apt install/apt-get install -y/'; need_block "$install_guide" history-config; } > "$OUT/script-b-install.sh"
     gr_file "$OUT/script-b-install.sh" > "$OUT/b-install.log" 2>&1
@@ -603,9 +603,10 @@ PY
     pair_phone b-pair
     try 'until_true 300 phone_has "same()"'
     tell "a newly paired phone reads the same history there, recorded drives and routes included" "$(phone_says)"
-    try 'checks "\"not_always_on\" in d[\"reasons\"]"'
+    try 'checks "\"not_always_on\" in d[\"reasons\"]" && stand_in_has "sum(d[\"count\"].values()) == $requests"'
     tell "the second machine does not record and sends nothing to Tesla" "$(check_line | cut -c1-200)"
     vmx down "$arch"; on_b=0; b_up=0
+    g 'sudo systemctl start tesatlas-hub.service'; https_ready
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -688,7 +689,7 @@ EOF
     tell "purge removes the configuration and the monitor file, and keeps the data" "as the guide's table says"
     try '[ "$(tail -n 2 "$OUT/removal.log" | head -n 1 | grep -c /systemd/)" = 0 ]'
     tell "no unit or link of the package is left" "$(tail -n 2 "$OUT/removal.log" | head -n 1)"
-    run_blocks remove-all "$install_guide" remove-all >/dev/null
+    run_blocks remove-all "$install_guide" +e remove-all >/dev/null   # its purge finds nothing more to do
     try '! g "getent passwd tesatlas || test -e /var/lib/tesatlas-hub || test -e /etc/tesatlas-hub" >/dev/null'
     tell "the guide's last commands remove the rest" "user, data and configuration gone"
 }

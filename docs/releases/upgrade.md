@@ -319,11 +319,15 @@ printf '%s\n' "$BACKUP_PASSWORD" | hub restore-data --source "$BACKUP_FILE" \
 rm -rf /var/lib/tesatlas-hub
 mv /srv/tesatlas-hub-restore/data /var/lib/tesatlas-hub
 rmdir /srv/tesatlas-hub-restore
+[ ! -d /var/lib/tesatlas-hub.newer/tls ] || cp -a /var/lib/tesatlas-hub.newer/tls /var/lib/tesatlas-hub/
 dpkg --configure tesatlas-hub
 systemctl reset-failed tesatlas-hub.service
 systemctl start tesatlas-hub.service
 hub status
 ```
+
+The `cp` line keeps the certificate that `lan-tls` made for your phones. A backup
+does not hold it, and without it a Hub that listens on your network does not start.
 
 Check the car, the latest drive and the latest charge. Keep
 `/var/lib/tesatlas-hub.newer` until you are sure; installing the newer package

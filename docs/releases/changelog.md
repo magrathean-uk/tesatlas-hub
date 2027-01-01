@@ -24,6 +24,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - After an upgrade that was rolled back, the package and the upgrade guide now name
   `dpkg -i` to install the package file again. `apt install --reinstall`, which they
   named before, stops with `No file name for tesatlas-hub`.
+- The way back to an older build with a backup now keeps the certificate that the
+  phones pin. Without it a Hub that listens on the network did not start.
 - Over a recorder of a release that this build does not read, `hub status` and the log
   now give the reason `source_schema_unsupported` instead of `import_failed`.
 
