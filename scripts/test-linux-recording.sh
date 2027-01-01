@@ -154,7 +154,7 @@ for kind in ("drives", "charges"):
     old = {item["id"] for item in b[kind]}
     for item in d[kind]:
         if item["id"] not in old:
-            print(kind[:-1], json.dumps({key: value for key, value in item.items() if key not in ("id",) and value is not None}, sort_keys=True)[:600], end=" ")
+            print(kind[:-1], {key: round(item[key], 2) for key in ("distance_km", "duration_min", "positions", "charge_energy_added", "samples") if item.get(key) is not None}, end=" ")
 print("drives=%d charges=%d" % (len(d["drives"]), len(d["charges"])))
 PY
 }
