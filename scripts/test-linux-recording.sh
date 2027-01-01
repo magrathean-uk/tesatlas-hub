@@ -173,6 +173,13 @@ EOF
 recorder_has() { # a python expression over the car's recorderProgress entry v and the whole status d
     status_has "[v for v in d[\"recorderProgress\"][\"vehicles\"] if $1]"
 }
+# A report that was already missing would bring the alarm early, so each fault starts after a good one.
+fault_starts() {
+    local since; since=$(now_ms)
+    try "until_true 700 stand_in_has '(d[\"monitor\"][\"last\"] or 0) > $since and not d[\"monitor\"][\"alarm\"]'"
+    [ "$tried" = PASS ] || ck FAIL "the monitor gets a good report before the fault" "$(check_line | cut -c1-300)"
+    fault_ms=$(now_ms)
+}
 alarm_within_15_minutes() { # NAME: an alarm raised since $fault_ms, at most 15 minutes after it
     until_true 900 stand_in_has "d['monitor']['alarm'] and d['monitor']['alarms'][-1]['raised'] > $fault_ms"
     try 'stand_in_has "d[\"monitor\"][\"alarm\"] and $fault_ms < d[\"monitor\"][\"alarms\"][-1][\"raised\"] <= $fault_ms + 900000"'
@@ -495,8 +502,7 @@ EOF
 # ---------------------------------------------------------------------------------------------
 step_login() {
     step "Tesla refuses the login, then the owner signs in again"
-    until_true 660 stand_in_has "not d['monitor']['alarm']" || true
-    fault_ms=$(now_ms)
+    fault_starts
     tesla 'set?login=refused' >/dev/null
     alarm_within_15_minutes "lost login"
     try 'checks "any(\"sign_in_required\" in r or \"auth_terminal\" in r for r in d[\"reasons\"])"'
@@ -523,6 +529,7 @@ EOF
 # ---------------------------------------------------------------------------------------------
 step_backup() {
     step "a scheduled encrypted backup: one that fails, then a good one"
+    fault_starts
     gr <<EOF
 set -e
 install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-scheduled
@@ -557,7 +564,7 @@ EOF
 
 step_stopped() {
     step "a stopped collector"
-    fault_ms=$(now_ms)
+    fault_starts
     g 'sudo systemctl stop tesatlas-hub.service'
     alarm_within_15_minutes "stopped collector"
     g 'sudo systemctl start tesatlas-hub.service'; https_ready
