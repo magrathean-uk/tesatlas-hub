@@ -5,6 +5,20 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 
 ## Unreleased
 
+### Switch to recording
+
+- The drives of the last import before a switch to recording no longer lose their
+  route without notice. `status` counts the imported drives without one as
+  `importedDriveRoutes`, and `take-over-source-token` refuses with
+  `drive_routes_waiting` while some still wait, unless you pass
+  `--accept-missing-routes`. The
+  [switch page](../operations/switch-to-recording.md) now lets the Hub fetch them
+  first. A migration on an installation that is not history-only fetches no
+  routes, so its take-over needs that option.
+- A drive of about 400,000 positions or more no longer keeps the older drives from
+  their routes. It counts as `tooLarge`, a restart remembers it, and it is read
+  again once the recorder's data for it changes.
+
 ### Retired parts
 
 - The native macOS app, the Home Assistant package and the programme documents

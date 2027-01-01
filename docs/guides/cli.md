@@ -218,6 +218,11 @@ and never fall back to a clear connection, so a PostgreSQL started with
 guidance says the certificate was rejected) until you turn `ssl` off or trust its certificate; see
 [Choose how the Hub reaches the database](install-debian.md#choose-how-the-hub-reaches-the-database).
 
+`take-over-source-token` refuses with `drive_routes_waiting` while imported
+drives have no route yet, since a Hub that records reads no more from the source.
+`--accept-missing-routes` takes over without them; see
+[If the take-over cannot finish](../releases/migration.md#if-the-take-over-cannot-finish).
+
 Only on a trusted private network, `--allow-plaintext-source` permits
 unencrypted take-over if PostgreSQL declines TLS and every resolved address
 is private or loopback. The flag cannot override `verify-full` or a failed

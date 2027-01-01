@@ -457,6 +457,14 @@ without an end or a version, and `chargeSamples` that the Hub collected without
 charger power, energy added or ideal range. The log gives the same counts when
 one is not zero.
 
+Each car in `vehicles` has `importedDriveRoutes`, or `null` there when it cannot
+be counted. It counts the imported drives that have no route: `waiting`, which a
+refresh can still fetch; `tooLarge`, over the limit for one drive; and `merged`,
+which the import joined with a drive that the Hub had collected. Only a
+history-only Hub fetches routes, and only for the car imported last. While
+`waiting` is above 0, `heldBy` names what holds the fetching back in the stored
+data, if anything does: `recording`, `drive_repair` or `open_window`.
+
 ## Collector mode
 
 The collector has three modes, and two settings choose one. Only Legacy and Fleet

@@ -8,23 +8,23 @@ imports from.
 ## Can the Hub replace the recorder today?
 
 **No.** The code for recording is there and passes its tests, but nothing shows
-today's code recording a real car. Three things stand in the way:
+today's code recording a real car. Two things stand in the way:
 
 1. **No proof with a real car.** Earlier builds recorded one for short spells in
    November and December 2026, and that showed faults, among them one charge split
    in several for a reason never proven. Much has changed since, and every result
    for the present code comes from synthetic cars and stand-ins for Tesla. See
    [what only a real car can prove](#what-only-a-real-car-can-prove).
-2. **The switch can lose sight of old routes.** The positions of imported drives
-   are copied in the background by a Hub that still mirrors. Once the Hub records,
-   it reads none from the recorder any more, and the
-   [switch guide](../operations/switch-to-recording.md) does not say to wait. The
-   API and the export then lack those routes. The recorder's database still has
-   them.
-3. **The alarm is not proven on an installed package.** The package has a
+2. **The alarm is not proven on an installed package.** The package has a
    [timer that reports to a monitor](../operations/runbook.md#run-it-every-five-minutes)
    while recording, delivery and the scheduled backups are in order. Until the owner
    sets an address and enables it, nobody is told when recording or a backup stops.
+
+A third one is corrected, as step 3 of the [plan](plan.md#before-the-car): the
+switch could lose sight of old routes. A Hub that records reads no positions of
+imported drives from the recorder any more. `status` now counts the drives that
+still wait for theirs, the [switch guide](../operations/switch-to-recording.md)
+waits for them, and the take-over refuses while there are any.
 
 The Hub has no dashboards, no web page and no MQTT, and it handles one car. Neither
 stands in the way: the owner [decided](plan.md#decisions-of-the-owner) that the Hub

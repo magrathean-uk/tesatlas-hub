@@ -583,6 +583,10 @@ pub enum Command {
         /// Hub's first refresh its stored login no longer works.
         #[arg(long, required = true)]
         accept_source_stopped: bool,
+        /// Go on while imported drives still wait for their route. A Hub that records
+        /// reads no more routes from the source.
+        #[arg(long)]
+        accept_missing_routes: bool,
     },
     /// Set up a self-signed LAN TLS identity for phone pairing when none is configured:
     /// P-256, valid 397 days, written to the data folder's `tls/`. With --host (the

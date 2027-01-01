@@ -842,6 +842,13 @@ impl ViewFixture {
     fn missing_routes(&self) -> Vec<i64> {
         self.store.drive_ids_missing_route(self.vehicle, u32::MAX).expect("missing routes")
     }
+
+    /// The routes that wait and those too large, as `status` counts them.
+    fn route_counts(&self) -> (usize, usize) {
+        let counts = self.store.imported_drive_routes(self.vehicle).expect("route counts");
+        assert_eq!((counts.merged, counts.held_by), (0, None));
+        (counts.waiting as usize, counts.too_large as usize)
+    }
 }
 
 /// A discarded batch still uses the pass budget when its newest drive fits
@@ -905,13 +912,30 @@ async fn a_drive_over_the_backfill_limit_leaves_the_older_one_its_route() {
     )
     .await;
     assert_eq!(fixture.missing_routes(), [1102, 1101]);
+    assert_eq!(fixture.route_counts(), (2, 0));
     for stored in [1, 0] {
         assert_eq!(fixture.backfill_pass(bounds).await, stored);
         assert_eq!(fixture.missing_routes(), [1102]);
+        assert_eq!(fixture.route_counts(), (0, 1));
         fixture.assert_route_pending(1102);
         assert_eq!(fixture.served_route(1101).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
     }
     assert!(fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+
+    // The recorder's owner shortens it. The next full import says that it
+    // waits again, and the pass after it stores the route.
+    fixture.change("shorten", "DELETE FROM public.positions WHERE drive_id = 1102 AND id BETWEEN 10001 AND 10499").await;
+    import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )
+    .await
+    .expect("the last import");
+    assert!(fixture.missing_routes().contains(&1102));
+    assert_eq!(fixture.route_counts(), (fixture.missing_routes().len(), 0));
+    fixture.backfill_pass(bounds).await;
+    assert_eq!(fixture.route_counts(), (0, 0));
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303, 10500]);
 }
 
 /// Five oversized drives, more than one pass may read, above a history of
@@ -948,13 +972,14 @@ async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_ow
     )
     .await;
     assert_eq!((stopped, next(&fixture)), (0, vec![OVERSIZED[0]]));
+    assert_eq!(fixture.route_counts(), (all.len(), 0));
 
-    // The first pass finds two and has read enough. A restart forgets them.
+    // The first pass finds two and has read enough. A restart keeps them last.
     assert_eq!(fixture.backfill_pass(bounds).await, 0);
     assert_eq!(next(&fixture), [OVERSIZED[2]]);
+    assert_eq!(fixture.route_counts(), (all.len() - 2, 2));
     fixture.restart();
-    assert_eq!(next(&fixture), [OVERSIZED[0]]);
-    assert_eq!(fixture.backfill_pass(bounds).await, 0);
+    assert_eq!(next(&fixture), [OVERSIZED[2]]);
     assert_eq!(fixture.backfill_pass(bounds).await, 0);
     assert_eq!(next(&fixture), [OVERSIZED[4]]);
 
@@ -968,6 +993,7 @@ async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_ow
         assert!(passes <= 10, "{stored} routes in {passes} passes");
     }
     assert_eq!(fixture.missing_routes(), OVERSIZED);
+    assert_eq!(fixture.route_counts(), (0, OVERSIZED.len()));
     assert_eq!(stored, (all.len() - OVERSIZED.len()) as u64);
     let source = fixture.source_routes().await;
     let served = |fixture: &ViewFixture, drive| {
@@ -1003,6 +1029,7 @@ async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_ow
     assert_eq!(served(&fixture, corrected).len(), 120);
     let left = [OVERSIZED[0], OVERSIZED[1], OVERSIZED[3], OVERSIZED[4]];
     assert_eq!(fixture.missing_routes(), left);
+    assert_eq!(fixture.route_counts(), (0, left.len()));
 
     // After a restart too they stay pending and nothing stored is lost.
     let totals = fixture.store.drive_route_totals(fixture.vehicle).unwrap();
@@ -1010,6 +1037,7 @@ async fn oversized_drives_hold_up_no_other_route_and_a_corrected_one_gets_its_ow
     assert_eq!(fixture.backfill_pass(bounds).await, 0);
     assert_eq!(fixture.missing_routes(), left);
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), totals);
+    assert_eq!(fixture.route_counts(), (0, left.len()));
 }
 
 /// The incremental refresh stores a corrected drive's route itself. When a
@@ -1021,7 +1049,7 @@ async fn a_corrected_drive_stored_by_the_refresh_is_no_longer_left_for_last() {
     let fixture = view_fixture("route-oversized-corrected").await;
     fixture.backfill_all().await;
     let drive = 1_010_500_i64;
-    fixture.store.defer_oversized_route(fixture.vehicle, drive);
+    fixture.store.defer_oversized_route(fixture.vehicle, drive).unwrap();
     fixture.change("correct", "UPDATE public.positions SET latitude = latitude + 0.5 WHERE drive_id = 1010500").await;
     let (_, stats) = fixture.incremental("correct").await;
     assert!(stats.writes.routes_written >= 1, "{stats:?}");

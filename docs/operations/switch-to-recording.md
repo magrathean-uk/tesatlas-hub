@@ -16,7 +16,8 @@ From then on, the Hub has refreshed that login, so the other recorder's copy may
 no longer work: to use it again, you sign in to Tesla in that recorder again.
 
 **If you stopped part way,** do not begin again at step 1 without looking. When
-the recording Hub has been started (step 6), go on with step 6 or 7, or
+you stopped in step 3, run `systemctl stop tesatlas-hub.service` and do step 3
+again. When the recording Hub has been started (step 6), go on with step 6 or 7, or
 [go back](#go-back). When the configuration is changed (step 4) but the Hub not
 started, go on with step 5, or run `hub control sign-out` and undo step 4.
 
@@ -37,6 +38,9 @@ started, go on with step 5, or run `hub control sign-out` and undo step 4.
 - You have the other recorder's encryption key and its own database role and
   password. See [Command-line take-over](../releases/migration.md#command-line-take-over).
 - You have a [verified backup](../releases/upgrade.md#upgrade) of the Hub.
+- You have time for step 3. A Hub that records reads nothing more from the other
+  recorder, so the Hub first fetches the routes of the drives that the last
+  import brings, and a long history takes a while.
 - **The phone certificate has enough time left** for the days around the switch.
   A paired phone stays paired, and the listener and certificate do not change. A
   certificate lasts 397 days, and `hub status` shows when it ends. You can renew
@@ -136,6 +140,35 @@ hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
 fault by itself: it also counts old drives that the recorder never closed. Once
 the Hub records, it refuses to import from this source again.
 
+The import stores no routes: the positions of its drives are still only in the
+other recorder's database, and a Hub that records reads nothing more from it. Let
+the Hub fetch them now. Leave the configuration history-only, the other recorder
+stopped and PostgreSQL running, and start the Hub. Use `start`, not `enable`:
+
+```sh
+systemctl start tesatlas-hub.service
+hub status
+```
+
+Run `hub status` again until **you see** `importedDriveRoutes.waiting` at 0 for
+the car in `vehicles`, and `historyFreshness.outcome` as `current`. The Hub
+fetches in passes, about one a minute, newest drives first, so a long history
+takes many of them. Then stop it:
+
+```sh
+systemctl stop tesatlas-hub.service
+systemctl is-active tesatlas-hub.service
+```
+
+**You must see** `inactive`.
+
+Beside `waiting`, `importedDriveRoutes` can count drives that no waiting brings:
+`tooLarge`, over the limit for one drive, and `merged`, which the import joined
+with a drive that the Hub had collected. They stay as they are and do not stop
+the switch. If `heldBy` says `drive_repair`, or `waiting` no longer falls, you can
+stop the Hub as above and go on with `--accept-missing-routes` in step 5. Those
+drives then stay without a route unless the Hub goes back to mirroring.
+
 **Undo:** nothing to undo. `systemctl enable --now tesatlas-hub.service`, then
 [start the other recorder again](#start-the-other-recorder-again).
 
@@ -217,6 +250,13 @@ unset PGPW KEY
 and `"refreshProgress":"none_sent"`. Nothing has been sent to Tesla. If you run
 it a second time, `"status":"already_taken_over"` with `none_sent` means that the
 first run succeeded.
+
+The refusal `drive_routes_waiting` means that imported drives still have no route.
+It gives their number, and nothing was written. To fetch them, restore the
+history-only file with the command below and do the last part of step 3 again,
+from `systemctl start`, then steps 4 and 5. To go on without them, run the
+take-over again with `--accept-missing-routes` after `--accept-source-stopped`.
+The secrets have to be typed again.
 
 After `source_still_running` or `source_sessions_hidden`, another client may have
 written since step 3. Stop it, restore the history-only file and repeat steps 3

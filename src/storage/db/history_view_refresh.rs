@@ -178,6 +178,52 @@ fn history_rows_left_out_key(vehicle_id: Uuid) -> String {
     format!("history_rows_left_out:{vehicle_id}")
 }
 
+/// Closed source drives of the vehicle with neither a stored route nor a
+/// position of their own, newest first: the `wanted` ones, at most `limit`. A
+/// catalogue that an earlier build wrote last can lack the route table.
+fn drive_ids_without_route_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    limit: u32,
+    wanted: impl Fn(i64) -> bool,
+) -> Result<Vec<i64>, StoreError> {
+    let routes: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'drive_route_positions')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)?;
+    let unrouted = if routes {
+        "AND NOT EXISTS (SELECT 1 FROM drive_route_positions r
+                          WHERE r.vehicle_id = d.vehicle_id AND r.drive_id = d.drive_id)"
+    } else {
+        ""
+    };
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "SELECT d.drive_id FROM materialised_drives d
+              WHERE d.vehicle_id = ?1 AND d.drive_id < ?2
+                AND CAST(json_extract(d.drive_json, '$.end_date_ms') AS INTEGER) > 0
+                {unrouted}
+                AND NOT EXISTS (SELECT 1 FROM materialised_positions p INDEXED BY materialised_positions_drive
+                                 WHERE p.vehicle_id = d.vehicle_id AND p.drive_id = d.drive_id)
+              ORDER BY d.drive_id DESC",
+        ))
+        .map_err(StoreError::Query)?;
+    let rows = statement
+        .query_map(params![vehicle_id.to_string(), hub_ids::HUB_ID_BASE], |row| row.get::<_, i64>(0))
+        .map_err(StoreError::Query)?;
+    // The rows are read one by one, so the limit ends the scan too.
+    rows.filter(|id| match id {
+        Ok(id) => wanted(*id),
+        Err(_) => true,
+    })
+    .take(usize::try_from(limit).unwrap_or(usize::MAX))
+    .collect::<Result<_, _>>()
+    .map_err(StoreError::Query)
+}
+
 /// The Hub's own charge samples that lack a value the App's packs require. The
 /// recorder's always have them, so only the Hub's ID range is read.
 #[cfg(unix)]
@@ -928,9 +974,9 @@ impl HubStore {
         if !commit.drive_ids.is_empty() || !commit.unrouted.is_empty() {
             mark_drive_routes_invalidated_in(&transaction, vehicle_id)?;
         }
+        forget_oversized_routes_in(&transaction, &vehicle_key, |id| commit.routes.iter().any(|(stored, _)| *stored == id))?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
-        self.oversized_routes.stored(vehicle_id, commit.routes);
         Ok(Ok(writes))
     }
 }
@@ -998,8 +1044,9 @@ pub(crate) type DriveRoute = (i64, Vec<crate::hub_pack::ProjectionPosition>);
 
 const DRIVE_ROUTE_ZSTD_LEVEL: i32 = 6;
 /// The most JSON bytes one stored route may decode to (a route of this size is
-/// about a million positions); the stored size is checked before decoding.
+/// about 400,000 positions); the stored size is checked before decoding.
 const DRIVE_ROUTE_MAX_JSON_BYTES: i64 = 256 * 1024 * 1024;
+test_limit!(drive_route_max_json_bytes, TEST_DRIVE_ROUTE_MAX_JSON_BYTES: i64 = DRIVE_ROUTE_MAX_JSON_BYTES);
 /// The page-size ceiling of the positions route, as `drive_positions_window_page`.
 const PUBLIC_POSITIONS_MAXIMUM_FETCH: u32 = 2049;
 /// Drives one backfill pass looks up at a time.
@@ -1012,7 +1059,7 @@ fn invalid_route() -> StoreError {
 fn encode_drive_route(positions: &[crate::hub_pack::ProjectionPosition]) -> Result<(Vec<u8>, i64), StoreError> {
     let json = serde_json::to_vec(positions).map_err(StoreError::SerializeLifecycleRow)?;
     let size = i64::try_from(json.len()).map_err(|_| invalid_route())?;
-    if size > DRIVE_ROUTE_MAX_JSON_BYTES {
+    if size > drive_route_max_json_bytes() {
         return Err(invalid_route());
     }
     let blob = zstd::bulk::compress(&json, DRIVE_ROUTE_ZSTD_LEVEL).map_err(|_| invalid_route())?;
@@ -1168,7 +1215,10 @@ fn put_drive_routes_in(
     Ok(written)
 }
 
+/// Drops the routes of drives whose positions changed, so one that was too
+/// large may fit now: it is read again in its ordinary place.
 fn delete_drive_routes_in(transaction: &Connection, vehicle_key: &str, drive_ids: &[i64]) -> Result<u64, StoreError> {
+    forget_oversized_routes_in(transaction, vehicle_key, |id| drive_ids.contains(&id))?;
     let mut removed = 0_u64;
     for id in drive_ids {
         removed += u64::try_from(
@@ -1273,33 +1323,13 @@ fn invalidate_retained_drive_routes_in(
     }
     match changed {
         Some(drives) => delete_drive_routes_in(connection, &vehicle_key, &drives.into_iter().collect::<Vec<_>>()),
-        None => Ok(u64::try_from(
-            connection
+        None => {
+            forget_oversized_routes_in(connection, &vehicle_key, |_| true)?;
+            let dropped = connection
                 .execute("DELETE FROM drive_route_positions WHERE vehicle_id = ?1", params![vehicle_key])
-                .map_err(StoreError::LifecycleWrite)?,
-        )
-        .unwrap_or(0)),
-    }
-}
-
-/// The drives of each vehicle whose route the backfill found over its limit
-/// for one drive, longest unread first. In memory only and shared by the
-/// clones of one store: it orders the reads, so a restart costs one more read
-/// of each such drive and nothing else.
-#[derive(Debug, Clone, Default)]
-struct OversizedRoutes(std::sync::Arc<std::sync::Mutex<HashMap<Uuid, Vec<i64>>>>);
-
-impl OversizedRoutes {
-    fn with<T>(&self, vehicle_id: Uuid, act: impl FnOnce(&mut Vec<i64>) -> T) -> T {
-        // Each change leaves the list whole, so poison loses nothing.
-        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        act(all.entry(vehicle_id).or_default())
-    }
-
-    /// These routes are committed, so their drives are not oversized now. One
-    /// that a rebuild discards later is read in its ordinary place.
-    fn stored(&self, vehicle_id: Uuid, routes: &[DriveRoute]) {
-        self.with(vehicle_id, |drives| drives.retain(|id| !routes.iter().any(|(stored, _)| stored == id)));
+                .map_err(StoreError::LifecycleWrite)?;
+            Ok(u64::try_from(dropped).unwrap_or(0))
+        }
     }
 }
 
@@ -1328,25 +1358,13 @@ impl HubStore {
         limit: u32,
         recheck: bool,
     ) -> Result<Vec<i64>, StoreError> {
-        let oversized = self.oversized_routes.with(vehicle_id, |drives| drives.clone());
+        let oversized = oversized_drive_routes_in(&self.open_read_only_connection()?, &vehicle_id.to_string())?;
         let next = self.drive_ids_missing_route_except(vehicle_id, limit, &oversized)?;
         if !next.is_empty() || !recheck || oversized.is_empty() {
             return Ok(next);
         }
         let missing = self.drive_ids_missing_route(vehicle_id, u32::MAX)?;
-        Ok(self.oversized_routes.with(vehicle_id, |drives| {
-            drives.retain(|id| missing.contains(id));
-            drives.first().copied().into_iter().collect()
-        }))
-    }
-
-    /// The backfill found this drive over its limit for one drive. It stays
-    /// without a route and is read again after every other one.
-    pub(crate) fn defer_oversized_route(&self, vehicle_id: Uuid, drive_id: i64) {
-        self.oversized_routes.with(vehicle_id, |drives| {
-            drives.retain(|id| *id != drive_id);
-            drives.push(drive_id);
-        });
+        Ok(oversized.into_iter().find(|id| missing.contains(id)).into_iter().collect())
     }
 
     fn drive_ids_missing_route_except(
@@ -1355,8 +1373,6 @@ impl HubStore {
         limit: u32,
         except: &[i64],
     ) -> Result<Vec<i64>, StoreError> {
-        use crate::db::hub_ids::HUB_ID_BASE;
-
         if vehicle_id.is_nil() {
             return Err(StoreError::NilVehicleId);
         }
@@ -1366,36 +1382,17 @@ impl HubStore {
             RouteBackfill::Every => None,
             RouteBackfill::BesideSeam(seam) => Some(seam),
         };
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT d.drive_id FROM materialised_drives d
-                  WHERE d.vehicle_id = ?1 AND d.drive_id < ?2
-                    AND CAST(json_extract(d.drive_json, '$.end_date_ms') AS INTEGER) > 0
-                    AND NOT EXISTS (SELECT 1 FROM drive_route_positions r
-                                     WHERE r.vehicle_id = d.vehicle_id AND r.drive_id = d.drive_id)
-                    AND NOT EXISTS (SELECT 1 FROM materialised_positions p INDEXED BY materialised_positions_drive
-                                     WHERE p.vehicle_id = d.vehicle_id AND p.drive_id = d.drive_id)
-                  ORDER BY d.drive_id DESC",
-            )
-            .map_err(StoreError::Query)?;
-        let rows = statement
-            .query_map(params![vehicle_id.to_string(), HUB_ID_BASE], |row| row.get::<_, i64>(0))
-            .map_err(StoreError::Query)?;
-        // The rows are read one by one, so the limit ends the scan too.
-        rows.filter(|id| match id {
-            Ok(id) => !except.contains(id) && seam.as_ref().is_none_or(|seam| seam.admits(*id)),
-            Err(_) => true,
+        drive_ids_without_route_in(&connection, vehicle_id, limit, |id| {
+            !except.contains(&id) && seam.as_ref().is_none_or(|seam| seam.admits(id))
         })
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .collect::<Result<_, _>>()
-        .map_err(StoreError::Query)
     }
 
     /// Stores routes read after the drives were published (the backfill):
     /// only for drives that still have none, and not while a repair layer
     /// shapes the vehicle's drives. Beside the Hub's own rows only the drives
     /// the seam did not merge are stored, in the form the packs publish.
-    /// Returns the routes written.
+    /// One whose JSON is over the limit of the table is left for last instead,
+    /// so that it holds up no other. Returns the routes written.
     pub(crate) fn commit_drive_routes(
         &self,
         _publication_gate: &PublicationGate,
@@ -1410,21 +1407,32 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let written = match drive_route_backfill_in(&transaction, vehicle_id)? {
-            RouteBackfill::Held => return Ok(0),
-            RouteBackfill::Every => put_drive_routes_in(&transaction, &vehicle_key, routes, false)?,
-            RouteBackfill::BesideSeam(seam) => {
-                let mut kept = Vec::with_capacity(routes.len());
-                for route in routes {
-                    if seam.admits(route.0) && !drive_has_positions_in(&transaction, vehicle_id, route.0)? {
-                        kept.push(seam.published(route));
+        let backfill = drive_route_backfill_in(&transaction, vehicle_id)?;
+        let (mut written, mut too_large) = (0, Vec::new());
+        for route in routes {
+            let published;
+            let route = match &backfill {
+                RouteBackfill::Held => return Ok(0),
+                RouteBackfill::Every => route,
+                RouteBackfill::BesideSeam(seam) => {
+                    if !seam.admits(route.0) || drive_has_positions_in(&transaction, vehicle_id, route.0)? {
+                        continue;
                     }
+                    published = seam.published(route);
+                    &published
                 }
-                put_drive_routes_in(&transaction, &vehicle_key, &kept, false)?
+            };
+            if drive_route_fits(route) {
+                written += put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), false)?;
+            } else {
+                too_large.push(route.0);
             }
-        };
+        }
+        forget_oversized_routes_in(&transaction, &vehicle_key, |id| routes.iter().any(|(drive, _)| *drive == id))?;
+        for drive in &too_large {
+            defer_oversized_route_in(&transaction, &vehicle_key, *drive)?;
+        }
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
-        self.oversized_routes.stored(vehicle_id, routes);
         Ok(written)
     }
 

@@ -64,7 +64,9 @@ The verb requires `--source` with a password-free PostgreSQL URL and
 `--accept-source-stopped`. Its bounded standard input must contain exactly
 `postgresPassword` and `encryptionKey`; token-named keys and other shapes are
 refused. It requires the Hub service stopped, the window Closed and its
-handback recorded. Repeating take-over for the same login, including its refresh successors,
+handback recorded. It refuses before it reads the source while imported drives
+still wait for their route (`drive_routes_waiting`), unless
+`--accept-missing-routes` is given. Repeating take-over for the same login, including its refresh successors,
 reports `already_taken_over` and writes nothing. A different login in the
 owner slot is refused (`slot_occupied`). It also refuses an
 opaque refresh fence requiring a fresh sign-in (`fresh_sign_in_required`),

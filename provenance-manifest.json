@@ -326,6 +326,7 @@
         "tests/support/switch_pages.rs",
         "tests/support/switch_phone.rs",
         "tests/support/switch_recorder.rs",
+        "tests/support/switch_routes.rs",
         "tests/support/switch_tesla.rs",
         "src/collection/loopback_fixture.rs"
       ],

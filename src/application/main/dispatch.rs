@@ -84,6 +84,8 @@ fn build_status_report(
             "locationName": current.location_name,
             "telemetryStatus": current.telemetry_status,
             "delivery": store.car_delivery(vehicle.vehicle_id).ok(),
+            // `null` when the count fails.
+            "importedDriveRoutes": store.imported_drive_routes(vehicle.vehicle_id).ok(),
         }));
     }
     let vehicle = (vehicle_summaries.len() == 1).then(|| vehicle_summaries[0].clone());
@@ -1898,8 +1900,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // above and takes the data-directory lifetime lock itself, so it is
     // refused while the Hub service runs.
     #[cfg(unix)]
-    if let Command::TakeOverSourceToken { source, allow_plaintext_source, .. } = &cli.command {
-        let report = source_takeover::run_take_over(&config_path, source, *allow_plaintext_source).await?;
+    if let Command::TakeOverSourceToken { source, allow_plaintext_source, accept_missing_routes, .. } = &cli.command {
+        let report =
+            source_takeover::run_take_over(&config_path, source, *allow_plaintext_source, *accept_missing_routes).await?;
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }

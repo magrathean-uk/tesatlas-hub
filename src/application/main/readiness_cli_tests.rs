@@ -214,6 +214,11 @@ fn jwt(exp: i64) -> String {
 
 /// An imported, enabled car so a collector can start.
 fn seed_car(store: &HubStore) {
+    seed_car_with_drives(store, &[]);
+}
+
+/// The same, with closed drives of these IDs, which have no position.
+fn seed_car_with_drives(store: &HubStore, drives: &[i64]) {
     use tesatlas_hub::{
         hub_pack::ProjectionCarSettings,
         protocol::CursorKey,
@@ -240,7 +245,15 @@ fn seed_car(store: &HubStore) {
                 ..Default::default()
             },
         }],
-        drives: Vec::new(),
+        drives: drives
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "car_id": 1, "start_date_ms": id * 100_000, "end_date_ms": id * 100_000 + 60_000,
+                }))
+                .expect("synthetic drive")
+            })
+            .collect(),
         positions: Vec::new(),
         charging_processes: Vec::new(),
         charges: Vec::new(),
@@ -261,6 +274,15 @@ fn seed_car(store: &HubStore) {
         &history,
     )
     .expect("seed car");
+    for id in drives {
+        sql(store)
+            .execute(
+                "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+                 SELECT vehicle_id, ?1, 1, '{\"end_date_ms\":1}' FROM vehicles",
+                [id],
+            )
+            .expect("closed drive");
+    }
 }
 
 fn status(directory: &Path, config: &HubConfig, now_ms: i64) -> serde_json::Value {
@@ -593,6 +615,35 @@ fn a_car_that_was_never_published_is_judged_too() {
         "vehicleId": second,
         "delivery": { "fetchable": false, "reason": "not_published", "notSinceMs": since },
     }]));
+}
+
+/// The counts of imported drives without a route, for a configuration of any
+/// kind, zeros included.
+#[test]
+fn status_counts_the_imported_drives_without_a_route() {
+    let (temporary, store) = private_hub();
+    seed_car(&store);
+    let config = load(temporary.path(), "off.toml", "interval_seconds = 0");
+    let routes = || status(temporary.path(), &config, NOW_MS)["vehicles"][0]["importedDriveRoutes"].clone();
+    assert_eq!(routes(), serde_json::json!({ "waiting": 0, "tooLarge": 0, "merged": 0 }));
+
+    let (temporary, store) = private_hub();
+    seed_car_with_drives(&store, &[1, 2, 3]);
+    let config = load(temporary.path(), "off.toml", "interval_seconds = 0");
+    let routes = || status(temporary.path(), &config, NOW_MS)["vehicles"][0]["importedDriveRoutes"].clone();
+    assert_eq!(routes(), serde_json::json!({ "waiting": 3, "tooLarge": 0, "merged": 0 }));
+    let vehicle = store.published_vehicles().expect("vehicles")[0].vehicle_id;
+    sql(&store)
+        .execute(
+            "INSERT INTO hub_metadata(key, value) VALUES (?1, '[2]')",
+            params![format!("oversized_drive_routes:{vehicle}")],
+        )
+        .expect("stored list");
+    assert_eq!(routes(), serde_json::json!({ "waiting": 2, "tooLarge": 1, "merged": 0 }));
+
+    // A catalogue that an earlier build wrote last can lack the route table.
+    sql(&store).execute_batch("DROP TABLE drive_route_positions").expect("an earlier catalogue");
+    assert_eq!(routes(), serde_json::json!({ "waiting": 2, "tooLarge": 1, "merged": 0 }));
 }
 
 #[test]

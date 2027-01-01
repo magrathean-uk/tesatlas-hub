@@ -1182,6 +1182,13 @@ const LEDGER: &[Pin] = &[
             "The two deprecated names left the file of frozen format names, with a command alias and a configuration table alias that no import reads. Every frozen format identifier keeps its bytes, so rows, their order, digests and packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "b65162e8b14157d0aea6047879a3bcd253dccd6c5b2dd1b4db9173a572b6dbd0",
+        decision: Decision::NoOutputChange(
+            "The list of drives too large for the route backfill moved from memory to the catalogue, a route over the JSON limit joins it, and status counts the drives without a route. Routes are served by the read API only; no published row, order, digest or pack reads the list.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1335,6 +1342,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "846a1ee2585342f4b7ce642bce4d110540f4ef9681762b65141f12ffc2f56034",
     "989ce00f5a1af4a78f3e3b8a715707abc87cb49bb9f0fd335b902a3bdcf876d3",
     "c3a89db663c532ad85434061a6219f60ddcac4841a8cb0f8d85527a9c6319397",
+    "85392eb77d93bb9ed71f2c65c1cd374daf85dd227d7a19f8aede35daace5dadd",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
