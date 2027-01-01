@@ -4,6 +4,9 @@ set -eu
 
 service=tesatlas-hub.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
+timer_state_file=${TESATLAS_HUB_TIMER_STATE_FILE:-/run/tesatlas-recording-check-timer.state}
+# The owner writes this file; the package only deletes it, on purge.
+monitor_file=${TESATLAS_HUB_MONITOR_FILE:-/etc/tesatlas-hub/recording-check-monitor.conf}
 backup_dir=${TESATLAS_HUB_UPGRADE_BACKUP_DIR:-/run/tesatlas-hub-package-upgrade}
 hub_binary=${TESATLAS_HUB_BINARY:-/usr/bin/tesatlas-hub}
 unit_file=${TESATLAS_HUB_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-hub.service}
@@ -177,7 +180,8 @@ case "${1:-}" in
             stop_all_services
             systemctl daemon-reload || true
         fi
-        rm -f "$state_file"
+        rm -f "$state_file" "$timer_state_file"
+        [ "$1" != purge ] || rm -f "$monitor_file"
         ;;
     abort-install|abort-upgrade|failed-upgrade)
         if [ -f "$backup_dir/forward-only" ] && [ ! -L "$backup_dir/forward-only" ]; then
@@ -206,6 +210,6 @@ case "${1:-}" in
             stop_all_services
             systemctl daemon-reload || true
         fi
-        rm -f "$state_file"
+        rm -f "$state_file" "$timer_state_file"
         ;;
 esac

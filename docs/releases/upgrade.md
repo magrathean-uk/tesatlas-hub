@@ -123,6 +123,20 @@ cleanly during a background rebuild makes it run again at the next start.
 A failed rebuild waits before another attempt. See
 [Background full rebuild](../guides/configuration.md#background-full-rebuild).
 
+### The recording check's timer
+
+The package includes `tesatlas-recording-check.service` and
+`tesatlas-recording-check.timer`. An upgrade neither enables the timer nor
+creates or changes `/etc/tesatlas-hub/recording-check-monitor.conf`. Units that
+you wrote by hand under these names in `/etc/systemd/system` take precedence and
+go on unchanged. To set up the packaged timer, or to change over to it, see the
+[runbook](../operations/runbook.md#run-it-every-five-minutes).
+
+With scheduled backups on, `recording-check` can now exit with 1 because of a
+backup, even while recording and delivery are fine. This also applies to a
+hand-written timer or a monitoring agent. Restart the Hub after setting a
+schedule. See [Scheduled backups](../operations/runbook.md#scheduled-backups).
+
 ### Data from before schema 78
 
 This build reads schemas 78 to 85. `verify-backup` and `restore-data` accept

@@ -48,6 +48,13 @@ export TESATLAS_FLEET_TELEMETRY_CONFIG="$sidecar_dir/etc/fleet-telemetry.json"
 export TESATLAS_HUB_SYSTEMD_ADMIN_DIR="$test_root/etc-systemd"
 retired_keep_dir="$test_root/retired-keep"
 export TESATLAS_HUB_RETIRED_KEEP_DIR="$retired_keep_dir"
+# The recording-check timer's receipt and the owner's monitor file.
+timer_state="$test_root/timer.state"
+monitor_file="$test_root/recording-check-monitor.conf"
+export TESATLAS_HUB_TIMER_STATE_FILE="$timer_state"
+export TESATLAS_HUB_MONITOR_FILE="$monitor_file"
+check_service_unit="$root/packaging/linux/tesatlas-recording-check.service"
+check_timer_unit="$root/packaging/linux/tesatlas-recording-check.timer"
 
 grep -Fqx 'StateDirectoryMode=0700' "$root/packaging/linux/tesatlas-hub.service" || {
     echo 'test-linux-packaging: systemd state directory is not private' >&2
@@ -71,9 +78,12 @@ for setting in \
     'ProtectSystem=strict' \
     'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
     'RestrictSUIDSGID=true' \
+    'ReadWritePaths=/var/lib/tesatlas-hub' \
     'SystemCallArchitectures=native'; do
-    grep -Fqx "$setting" "$root/packaging/linux/tesatlas-hub.service" \
-        || { echo "test-linux-packaging: missing Hub hardening: $setting" >&2; exit 1; }
+    for hardened_unit in "$root/packaging/linux/tesatlas-hub.service" "$check_service_unit"; do
+        grep -Fqx "$setting" "$hardened_unit" \
+            || { echo "test-linux-packaging: missing hardening in ${hardened_unit##*/}: $setting" >&2; exit 1; }
+    done
 done
 fail() {
     echo "test-linux-packaging: $*" >&2
@@ -98,7 +108,7 @@ test_sha256() {
 # The Linux package ships only tesatlas-hub: the retired command proxy and Fleet
 # Telemetry sidecars have no unit, conffile, lock, binary or reference left.
 [ "$(cd "$root/packaging/linux" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = \
-    './config.address-lookup.example.toml ./config.history-only.example.toml ./config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ' ] \
+    './config.address-lookup.example.toml ./config.history-only.example.toml ./config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ./tesatlas-recording-check.service ./tesatlas-recording-check.timer ' ] \
     || fail 'packaging/linux holds files other than the Hub package payload'
 grep -Fqx 'Wants=network-online.target' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub unit wants more than the network target'
@@ -132,6 +142,49 @@ grep -Fqx 'Restart=always' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub does not self-heal after an unexpected clean exit'
 grep -Fqx 'RestartMode=direct' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub unit does not restart directly'
+for setting in \
+    'Type=oneshot' \
+    'User=tesatlas' \
+    'Group=tesatlas' \
+    'LoadCredential=monitor:/etc/tesatlas-hub/recording-check-monitor.conf' \
+    'ExecStart=/usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml recording-check' \
+    'ExecStartPost=/usr/bin/curl -q --silent --config %d/monitor --proto =https --fail --output /dev/null --max-time 20' \
+    'TimeoutStartSec=2min'; do
+    grep -Fqx "$setting" "$check_service_unit" || fail "recording-check service lacks: $setting"
+done
+for setting in 'OnBootSec=5min' 'OnUnitActiveSec=5min' 'AccuracySec=30s' '[Install]' 'WantedBy=timers.target'; do
+    grep -Fqx "$setting" "$check_timer_unit" || fail "recording-check timer lacks: $setting"
+done
+if grep -Fqx '[Install]' "$check_service_unit"; then
+    fail 'the recording-check service can be enabled by itself'
+fi
+if grep -Eq '^(Assert|Condition)' "$check_service_unit" "$check_timer_unit"; then
+    fail 'a recording-check unit has a condition that can leave its timer waiting'
+fi
+# The package never creates or changes the owner's file; only purge names it.
+if grep -Fq recording-check-monitor "$root/packaging/linux/preinst" \
+    "$root/packaging/linux/postinst" "$root/packaging/linux/prerm" "$root/scripts/build-deb.sh"; then
+    fail 'something other than postrm names the monitor file'
+fi
+# The unit's own curl command refuses an address without TLS, before it connects,
+# and writes nothing that the journal would keep.
+post_command=$(sed -n 's/^ExecStartPost=//p' "$check_service_unit")
+if [ -x "${post_command%% *}" ]; then
+    mkdir "$test_root/credentials"
+    printf '%s\n' 'url = "http://127.0.0.1:9/ping/test"' > "$test_root/credentials/monitor"
+    post_command=$(printf '%s' "$post_command" | sed "s|%d|$test_root/credentials|")
+    curl_status=0
+    (
+        set -f
+        # shellcheck disable=SC2086
+        set -- $post_command
+        "$@"
+    ) > "$test_root/curl-output" 2>&1 || curl_status=$?
+    # 1 is "unsupported protocol"; a connection that was tried would end with 7.
+    if [ "$curl_status" -ne 1 ] || [ -s "$test_root/curl-output" ]; then
+        fail "curl did not refuse an http address quietly (exit $curl_status): $(cat "$test_root/curl-output")"
+    fi
+fi
 
 
 for utility in getent adduser chown chmod; do
@@ -255,6 +308,15 @@ printf '%s\n' \
     '    enabled=${SYSTEMCTL_TELEMETRY_ENABLED:-0}' \
     '    failed=${SYSTEMCTL_TELEMETRY_FAILED:-0}' \
     '    ;;' \
+    '  tesatlas-recording-check.timer)' \
+    '    present=${SYSTEMCTL_TIMER_PRESENT:-0}' \
+    '    active=${SYSTEMCTL_TIMER_ACTIVE:-0}' \
+    '    enabled=${SYSTEMCTL_TIMER_ENABLED:-0}' \
+    '    failed=0' \
+    '    ;;' \
+    '  tesatlas-recording-check.service)' \
+    '    present=${SYSTEMCTL_TIMER_PRESENT:-0}; active=0; enabled=0; failed=0' \
+    '    ;;' \
     '  *) present=0; active=0; enabled=0; failed=0 ;;' \
     'esac' \
     'case "$service_name" in' \
@@ -304,6 +366,7 @@ printf '%s\n' \
     '    ;;' \
     '  stop) [ "${SYSTEMCTL_FAIL_STOP_SERVICE:-}" != "$service_name" ] ;;' \
     '  disable) [ "${SYSTEMCTL_FAIL_DISABLE_SERVICE:-}" != "$service_name" ] ;;' \
+    '  enable) [ "${SYSTEMCTL_FAIL_ENABLE_SERVICE:-}" != "$service_name" ] ;;' \
     '  *) exit 0 ;;' \
     'esac' > "$maintainer_bin/systemctl"
 chmod 0755 "$maintainer_bin/systemctl"
@@ -1134,13 +1197,18 @@ grep -Fq 'a stored history pack is missing or damaged' "$test_root/upgrade-outpu
     || fail 'the upgrade does not name the missing history pack'
 
 # The configuration is refused before the data is looked at: the old Hub comes
-# back, and the owner reads why.
+# back with the timer that an earlier deconfigure turned off, and the owner reads
+# why.
 begin_upgrade
+printf '%s\n' '1 1' > "$timer_state"
 if configure_upgrade HUB_CONFIG_REFUSED=1 HUB_STORED_SCHEMA=84; then
     fail 'a refused configuration was accepted'
 fi
 assert_file_is "$installed_binary" old-binary 'a refused configuration'
 require_log 'start tesatlas-hub.service'
+require_log 'enable tesatlas-recording-check.timer'
+require_log 'start tesatlas-recording-check.timer'
+[ ! -e "$timer_state" ] || fail 'a rollback kept the timer receipt'
 grep -Fq 'synthetic refusal of public_url' "$test_root/upgrade-output" \
     || fail 'a refused configuration hides the reason'
 if grep -Fq ' init' "$hub_status_log"; then
@@ -1384,6 +1452,134 @@ for action in remove purge; do
     [ ! -s "$maintscript_log" ] || fail "$action called dpkg-maintscript-helper"
 done
 
+# The recording-check timer. The package never turns it on: not on a first
+# install, not on an upgrade, whether the owner has enabled it or not.
+rm -f "$maintainer_state" "$timer_state"
+[ ! -e "$upgrade_backup" ] || find "$upgrade_backup" -depth -delete
+printf '%s\n' 'url = "https://monitor.example/ping/YOUR-CHECK"' > "$monitor_file"
+/bin/chmod 0600 "$monitor_file"
+cp "$monitor_file" "$test_root/monitor-original"
+assert_monitor_unchanged() {
+    cmp "$monitor_file" "$test_root/monitor-original" || fail "$1 changed the monitor file"
+    [ "$(file_mode "$monitor_file")" = -rw------- ] || fail "$1 changed the monitor file mode"
+}
+# The state-changing systemctl calls that name the timer or its service.
+timer_calls() {
+    grep -F tesatlas-recording-check "$systemctl_log" \
+        | grep -Ev '^(cat|is-active|is-enabled) ' | tr '\n' ';' || true
+}
+# run_maintainer SCRIPT ARGUMENT [VAR=VALUE...], with a running, enabled Hub.
+run_maintainer() {
+    maintainer_script=$1
+    maintainer_argument=$2
+    shift 2
+    env SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 SYSTEMCTL_TIMER_PRESENT=1 HUB_READY=1 "$@" \
+        PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+        sh "$test_root/$maintainer_script" "$maintainer_argument" 1.0.0 > "$test_root/timer-output" 2>&1
+}
+for timer_on in 0 1; do
+    : > "$systemctl_log"
+    env SYSTEMCTL_TIMER_PRESENT=1 SYSTEMCTL_TIMER_ACTIVE=$timer_on SYSTEMCTL_TIMER_ENABLED=$timer_on \
+        PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+        sh "$test_root/postinst" configure '' || fail 'first install with a timer unit failed'
+    printf '%s\n' old-binary > "$installed_binary"
+    printf '%s\n' old-unit > "$installed_unit"
+    for step in 'prerm upgrade' 'preinst upgrade' 'postinst configure'; do
+        if [ "$step" = 'postinst configure' ]; then
+            printf '%s\n' new-binary > "$installed_binary"
+            printf '%s\n' new-unit > "$installed_unit"
+        fi
+        run_maintainer "${step% *}" "${step#* }" \
+            SYSTEMCTL_TIMER_ACTIVE=$timer_on SYSTEMCTL_TIMER_ENABLED=$timer_on \
+            || fail "$step with a timer unit failed"
+    done
+    [ -z "$(timer_calls)" ] || fail "install or upgrade touched the timer (on=$timer_on): $(timer_calls)"
+    [ ! -e "$timer_state" ] || fail 'an upgrade wrote a timer receipt'
+    assert_monitor_unchanged 'an upgrade'
+done
+
+retired_calls='stop tesatlas-recording-check.timer;disable tesatlas-recording-check.timer;stop tesatlas-recording-check.service;'
+# Each case is "active enabled" and what puts it back.
+for timer_case in \
+    '1 1:enable tesatlas-recording-check.timer;start tesatlas-recording-check.timer;' \
+    '0 1:enable tesatlas-recording-check.timer;' \
+    '1 0:start tesatlas-recording-check.timer;' \
+    '0 0:'; do
+    recorded=${timer_case%%:*}
+    restored_calls=${timer_case#*:}
+    for way_back in abort-remove abort-deconfigure configure; do
+        case $way_back in abort-remove) removal=remove ;; *) removal=deconfigure ;; esac
+        rm -f "$maintainer_state"
+        : > "$systemctl_log"
+        run_maintainer prerm "$removal" \
+            SYSTEMCTL_TIMER_ACTIVE="${recorded% *}" SYSTEMCTL_TIMER_ENABLED="${recorded#* }" \
+            || fail "$removal failed with timer $recorded"
+        [ "$(timer_calls)" = "$retired_calls" ] || fail "$removal of timer $recorded: $(timer_calls)"
+        [ "$(cat "$timer_state")" = "$recorded" ] || fail "$removal did not record timer $recorded"
+        [ "$(file_mode "$timer_state")" = -rw------- ] || fail 'the timer receipt is not private'
+        # A second attempt finds the timer off and keeps the first receipt.
+        run_maintainer prerm "$removal" || fail "a second $removal failed"
+        [ "$(cat "$timer_state")" = "$recorded" ] || fail "a second $removal replaced the timer receipt"
+        : > "$systemctl_log"
+        run_maintainer postinst "$way_back" || fail "$way_back failed with timer $recorded"
+        [ "$(timer_calls)" = "$restored_calls" ] || fail "$way_back of timer $recorded: $(timer_calls)"
+        [ ! -e "$timer_state" ] || fail "$way_back kept the timer receipt"
+    done
+done
+
+# A timer that cannot be given back warns, and the Hub is configured all the same.
+for broken in SYSTEMCTL_FAIL_ENABLE_SERVICE SYSTEMCTL_FAIL_START_SERVICE; do
+    printf '%s\n' '1 1' > "$timer_state"
+    rm -f "$maintainer_state"
+    run_maintainer postinst configure "$broken=tesatlas-recording-check.timer" \
+        || fail "a timer failure failed the configuration: $broken"
+    grep -Fq 'warning: could not' "$test_root/timer-output" || fail "a timer failure has no warning: $broken"
+    [ ! -e "$timer_state" ] || fail "a timer failure kept the receipt: $broken"
+done
+for bad_state in '1' '1 2' '1 1 1' link; do
+    rm -f "$timer_state" "$maintainer_state"
+    if [ "$bad_state" = link ]; then
+        printf '%s\n' '1 1' > "$test_root/linked-state"
+        ln -s "$test_root/linked-state" "$timer_state"
+    else
+        printf '%s\n' "$bad_state" > "$timer_state"
+    fi
+    : > "$systemctl_log"
+    run_maintainer postinst configure || fail "an invalid timer receipt failed the configuration: $bad_state"
+    grep -Fq 'is invalid' "$test_root/timer-output" || fail "an invalid timer receipt has no warning: $bad_state"
+    [ -z "$(timer_calls)" ] || fail "an invalid timer receipt was acted on: $bad_state"
+done
+# The timer comes back although the Hub does not.
+printf '%s\n' '1 1' > "$timer_state"
+printf '%s\n' '1 1 1 0 0 0 0 0 0' > "$maintainer_state"
+: > "$systemctl_log"
+if run_maintainer postinst abort-remove SYSTEMCTL_ACTIVE=0; then
+    fail 'an inactive Hub passed the restore with a timer receipt'
+fi
+require_log 'start tesatlas-recording-check.timer'
+rm -f "$maintainer_state"
+
+# Removal keeps the owner's file and purge deletes it, also without systemd.
+for postrm_script in postrm offline-postrm; do
+    for action in remove disappear purge; do
+        rm -f "$monitor_file"
+        cp "$test_root/monitor-original" "$monitor_file"
+        /bin/chmod 0600 "$monitor_file"
+        printf '%s\n' '1 1' > "$timer_state"
+        run_maintainer "$postrm_script" "$action" || fail "$postrm_script $action failed"
+        [ ! -e "$timer_state" ] || fail "$postrm_script $action kept the timer receipt"
+        if [ "$action" = purge ]; then
+            [ ! -e "$monitor_file" ] || fail "$postrm_script purge kept the monitor file"
+        else
+            assert_monitor_unchanged "$postrm_script $action"
+        fi
+    done
+done
+printf '%s\n' '1 1' > "$timer_state"
+: > "$systemctl_log"
+run_maintainer offline-postinst abort-remove || fail 'abort-remove without systemd failed'
+[ ! -e "$timer_state" ] && [ -z "$(timer_calls)" ] || fail 'without systemd the timer receipt was not just dropped'
+
 printf '%s\n' \
     '#!/bin/sh' \
     'mode=${FAKE_ELF_MODE:-good_amd64}' \
@@ -1484,7 +1680,11 @@ printf '%s\n' \
     '# The package ships only tesatlas-hub: no sidecar, unit, conffile or lock.' \
     '[ "$(cat "$1/DEBIAN/conffiles")" = "/etc/tesatlas-hub/config.toml" ]' \
     '[ -f "$1/usr/bin/tesatlas-hub" ]' \
-    '[ "$(ls "$1/usr/lib/systemd/system")" = tesatlas-hub.service ]' \
+    '[ "$(ls "$1/usr/lib/systemd/system" | LC_ALL=C sort | tr "\\n" " ")" = "tesatlas-hub.service tesatlas-recording-check.service tesatlas-recording-check.timer " ]' \
+    'for unit in tesatlas-recording-check.service tesatlas-recording-check.timer; do' \
+    '  cmp "${EXPECTED_HISTORY_EXAMPLE%/*}/$unit" "$1/usr/lib/systemd/system/$unit"' \
+    '  [ "$(ls -l "$1/usr/lib/systemd/system/$unit" | cut -c1-10)" = -rw-r--r-- ]' \
+    'done' \
     '[ ! -e "$1/lib" ]' \
     'cmp "$EXPECTED_HISTORY_EXAMPLE" "$1/usr/share/doc/tesatlas-hub/config.history-only.example.toml"' \
     'cmp "$EXPECTED_ADDRESS_EXAMPLE" "$1/usr/share/doc/tesatlas-hub/config.address-lookup.example.toml"' \
@@ -1681,6 +1881,7 @@ grep -Fqx "Version: 1.0.0-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh" "
     || fail 'stable semver was not mapped to a Debian revision with the build identity'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
+grep -Fqx 'Recommends: curl' "$captured_control" || fail 'control does not recommend curl'
 grep -Fqx 'Description: Self-hosted multi-car vehicle telemetry hub' "$captured_control" \
     || fail 'package description does not describe multi-car support'
 : > "$strip_log"
@@ -1725,9 +1926,13 @@ for interrupt in HUP:129 INT:130 TERM:143; do
         done
     done
 done
+# In a POSIX shell such as macOS's sh, an assignment before a function call
+# stays set afterwards, and the next build would be interrupted too.
+unset FAKE_INTERRUPT_AT FAKE_INTERRUPT_SIGNAL
 # A finished build replaces the earlier package of that name.
 FAKE_DEB_CONTENT=later run_package good_amd64 amd64 || fail 'a build over an earlier package was refused'
 [ "$(cat "$test_root/output.deb")" = later ] || fail 'a finished build did not replace the earlier package'
+unset FAKE_DEB_CONTENT
 assert_no_staging 'a build over an earlier package'
 # As with dpkg-deb, an output that is a directory receives the full file name.
 rm -f "$test_root/output.deb"

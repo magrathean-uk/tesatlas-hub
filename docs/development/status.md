@@ -21,8 +21,10 @@ today's code recording a real car. Three things stand in the way:
    [switch guide](../operations/switch-to-recording.md) does not say to wait. The
    API and the export then lack those routes. The recorder's database still has
    them.
-3. **Nobody is told when recording or a backup stops.** There is a command to ask,
-   but no timer and no alarm in the package.
+3. **The alarm is not proven on an installed package.** The package has a
+   [timer that reports to a monitor](../operations/runbook.md#run-it-every-five-minutes)
+   while recording, delivery and the scheduled backups are in order. Until the owner
+   sets an address and enables it, nobody is told when recording or a backup stops.
 
 The Hub has no dashboards, no web page and no MQTT, and it handles one car. Neither
 stands in the way: the owner [decided](plan.md#decisions-of-the-owner) that the Hub

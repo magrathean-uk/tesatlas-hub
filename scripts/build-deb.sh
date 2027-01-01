@@ -368,6 +368,10 @@ escaped_runtime_dependency_suffix=$(printf '%s' "$runtime_dependency_suffix" | s
 
 install -D -m 0644 "$root/packaging/linux/tesatlas-hub.service" \
     "$package_root/usr/lib/systemd/system/tesatlas-hub.service"
+for check_unit in tesatlas-recording-check.service tesatlas-recording-check.timer; do
+    install -D -m 0644 "$root/packaging/linux/$check_unit" \
+        "$package_root/usr/lib/systemd/system/$check_unit"
+done
 install -D -m 0644 "$root/packaging/linux/config.toml" \
     "$package_root/etc/tesatlas-hub/config.toml"
 install -D -m 0644 "$root/packaging/linux/config.history-only.example.toml" \
