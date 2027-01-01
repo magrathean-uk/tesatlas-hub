@@ -4,6 +4,8 @@ set -eu
 
 service=tesatlas-hub.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
+check_timer=tesatlas-recording-check.timer
+timer_state_file=${TESATLAS_HUB_TIMER_STATE_FILE:-/run/tesatlas-recording-check-timer.state}
 backup_dir=${TESATLAS_HUB_UPGRADE_BACKUP_DIR:-/run/tesatlas-hub-package-upgrade}
 # The Hub answers only after its start-up recovery, which takes longer with a
 # large history, so a healthy start gets a minute before it counts as failed.
@@ -314,11 +316,49 @@ restore_service_state() {
     [ "$restored" = 1 ]
 }
 
+read_timer_state() {
+    [ -f "$timer_state_file" ] && [ ! -L "$timer_state_file" ] || return 1
+    IFS= read -r timer_state_line < "$timer_state_file" || return 1
+    set -f
+    set -- $timer_state_line
+    set +f
+    [ "$#" -eq 2 ] || return 1
+    for state_value in "$@"; do
+        case "$state_value" in 0|1) ;; *) return 1 ;; esac
+    done
+    timer_active=$1
+    timer_enabled=$2
+}
+
+# Gives back the recording-check timer that prerm stopped and disabled. Without
+# its receipt nothing happens, so the package never turns the timer on by itself.
+# A failure only warns: it must not fail the Hub. The receipt is used once, as a
+# kept one could later undo what the owner has changed since.
+restore_timer_state() {
+    [ -e "$timer_state_file" ] || [ -L "$timer_state_file" ] || return 0
+    if [ -d /run/systemd/system ]; then
+        if ! read_timer_state; then
+            echo "warning: the saved state of $check_timer is invalid; the timer was left as it is" >&2
+        else
+            if [ "$timer_enabled" = 1 ]; then
+                systemctl enable "$check_timer" \
+                    || echo "warning: could not enable $check_timer; run: systemctl enable $check_timer" >&2
+            fi
+            if [ "$timer_active" = 1 ]; then
+                systemctl start "$check_timer" \
+                    || echo "warning: could not start $check_timer; run: systemctl start $check_timer" >&2
+            fi
+        fi
+    fi
+    rm -f "$timer_state_file" || echo "warning: could not remove $timer_state_file" >&2
+}
+
 rollback_upgrade() {
     reason=$1
     stop_all_services
     if restore_upgrade_payload && restore_service_state; then
         remove_upgrade_backup || true
+        restore_timer_state
         echo "$reason; restored the installed Tesatlas Hub" >&2
     else
         echo "$reason; automatic rollback failed, retained $backup_dir" >&2
@@ -473,14 +513,18 @@ case "${1:-}" in
             if [ -f "$backup_dir/forward-only" ] && [ ! -L "$backup_dir/forward-only" ]; then
                 retain_forward_only_stopped || exit 1
                 rm -f "$state_file"
+                restore_timer_state
                 exit 0
             else
                 restore_upgrade_payload || exit 1
                 remove_upgrade_backup || exit 1
             fi
         fi
-        restore_service_state || exit 1
-        exit 0
+        # The timer comes back after the Hub, and also when the Hub does not.
+        abort_status=0
+        restore_service_state || abort_status=1
+        restore_timer_state
+        exit "$abort_status"
         ;;
 esac
 
@@ -572,4 +616,5 @@ fi
 if [ "${1:-}" = configure ]; then
     rm -f "$state_file"
     remove_upgrade_backup || true
+    restore_timer_state
 fi

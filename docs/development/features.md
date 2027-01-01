@@ -48,7 +48,7 @@ the runs.
 | Outages, rate limits and restarts | Working | `collection/collector/scheduler_errors.rs` | `ct60_two_hours_of_network_loss_pauses_no_car_and_records_one_gap` | |
 | Show when nothing was recorded | Partial | `storage/db/collector_state.rs` | `ct60_two_hours_of_network_loss_pauses_no_car_and_records_one_gap` | Gaps are stored, but no command or route lists them |
 | Pick up a car that joins the account later | Missing | `collection/collector/fleet_supervision.rs` | | The owner signs in again and selects it. The recorder reloads the list at a click |
-| Say that recording has stopped | Partial | `runtime/recording_check.rs` | `recording_check_tells_an_asleep_car_from_a_stopped_recorder` | A command only. The owner builds the timer and the alarm |
+| Say that recording has stopped | Partial | `runtime/recording_check.rs` | `recording_check_tells_an_asleep_car_from_a_stopped_recorder` | The package has a timer, off until the owner sets the address of a monitor. The monitor is the owner's |
 
 ## Places and cost
 
@@ -73,7 +73,7 @@ the runs.
 | Import from other loggers' files | Missing | | | The recorder imports one other logger's CSV files |
 | Write back to the recorder | Missing | | | By design the Hub never writes there |
 | Encrypted backup by command | Working | `storage/data_recovery/encrypted_backup.rs` | `backup_encrypted_by_default_verifies_and_restores_through_the_shipped_commands` | |
-| Scheduled backup | Partial | `runtime/backup_schedule.rs` | `backup_schedule_real_runner_writes_a_verifiable_generation_and_leaks_no_password` | Off by default. A failure appears in the log and in `backup-status` only |
+| Scheduled backup | Partial | `runtime/backup_schedule.rs` | `backup_schedule_real_runner_writes_a_verifiable_generation_and_leaks_no_password` | Off by default. A failure appears in the log, in `backup-status` and in `recording-check` |
 | Restore on a new machine | Working | `storage/data_recovery.rs` | `backup_secret_exclusion_restore_requires_a_fresh_hub_login_and_a_new_virtual_key` | By design, sign in and pair again. The clean-host guide covers a mirroring Hub only |
 | Upgrade of the data, forward only | Working | `storage/db/migrations.rs` | `import_state_compaction_resumes_after_an_interruption_at_each_step`, `m1_t8_older_schema_ceiling_refuses_baseline_store` | Going back needs the backup made before the upgrade |
 | Integrity check and repair | Working | `runtime/diagnostics.rs` | `doctor_judges_a_refusal_and_an_abandoned_session_by_what_came_after` | On request only |

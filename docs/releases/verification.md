@@ -149,8 +149,11 @@ dpkg-deb --contents dist/tesatlas-hub_1.0.0_amd64.deb
 
 The package must report `tesatlas-hub`, version `1.0.0-1`, and the architecture
 of its Hub binary. The contents must list `/usr/bin/tesatlas-hub` and
-`tesatlas-hub.service` only: no command-proxy or Fleet Telemetry binary, unit or
-configuration file. Repeat with the ARM64 package on ARM64.
+`tesatlas-hub.service`, with no command-proxy or Fleet Telemetry binary, unit or
+configuration file. A package built from current source must also list
+`tesatlas-recording-check.service` and `tesatlas-recording-check.timer`; a 1.0.0
+package has neither. There are no other units. Repeat with the ARM64 package on
+ARM64.
 
 ## Verify source and notices
 

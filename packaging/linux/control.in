@@ -4,6 +4,7 @@ Section: utils
 Priority: optional
 Architecture: @ARCHITECTURE@
 Depends: adduser, ca-certificates, systemd (>= 254)@RUNTIME_DEPENDS@
+Recommends: curl
 Maintainer: György Bolyki <contact@magrathean.uk>
 Description: Self-hosted multi-car vehicle telemetry hub
  Tesatlas Hub is a local multi-car telemetry collector, migration tool,

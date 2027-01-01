@@ -4,6 +4,9 @@ set -eu
 
 service=tesatlas-hub.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
+check_timer=tesatlas-recording-check.timer
+check_service=tesatlas-recording-check.service
+timer_state_file=${TESATLAS_HUB_TIMER_STATE_FILE:-/run/tesatlas-recording-check-timer.state}
 
 unit_available() {
     systemctl cat "$1" >/dev/null 2>&1
@@ -53,9 +56,29 @@ stop_and_disable_if_present() {
     systemctl disable "$1" || true
 }
 
+# The recording-check timer has a receipt of its own, "active enabled": the spare
+# fields of the Hub's receipt mean retired services to older packages.
+retire_recording_check() {
+    unit_available "$check_timer" || return 0
+    if [ ! -e "$timer_state_file" ] && [ ! -L "$timer_state_file" ]; then
+        service_state "$check_timer"
+        timer_state_tmp="${timer_state_file}.$$"
+        if ! (umask 077 && printf '%s %s\n' \
+            "$inspected_active" "$inspected_enabled" > "$timer_state_tmp") \
+            || ! mv -f "$timer_state_tmp" "$timer_state_file"; then
+            rm -f "$timer_state_tmp"
+            return 1
+        fi
+    fi
+    systemctl stop "$check_timer" || true
+    systemctl disable "$check_timer" || true
+    systemctl stop "$check_service" || true
+}
+
 case "${1:-}" in
     remove|deconfigure)
         if [ -d /run/systemd/system ]; then
+            retire_recording_check
             record_service_state
             stop_and_disable_if_present "$service" "$hub_present"
         fi

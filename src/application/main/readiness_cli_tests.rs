@@ -451,6 +451,88 @@ fn recording_check_answers_from_the_configuration_without_a_store() {
     );
 }
 
+/// A healthy recorder that also schedules a daily backup.
+#[cfg(unix)]
+fn recording_hub_with_backups() -> (tempfile::TempDir, HubStore, HubConfig) {
+    let (temporary, store, mut config, _) = recording_hub(1);
+    config.backup.enabled = true;
+    (temporary, store, config)
+}
+
+/// The schedule's record as the service writes it.
+#[cfg(unix)]
+fn backup_record(config: &HubConfig, success_hours_ago: i64, scheduled_failures: u32) {
+    use tesatlas_hub::runtime::backup_schedule::state;
+    let recorded = state::ScheduleState {
+        last_success_ms: Some(real_now_ms() - success_hours_ago * 60 * 60 * 1_000),
+        consecutive_scheduled_failures: scheduled_failures,
+        ..Default::default()
+    };
+    state::store(&config.data_dir.join(state::STATE_FILE), &recorded).expect("schedule state");
+}
+
+/// The recording half, the backup word and the exit status of one check.
+#[cfg(unix)]
+fn checked(config: &HubConfig) -> (Vec<&'static str>, Option<&'static str>, u8) {
+    let report = tesatlas_hub::runtime::recording_check::check_config(config);
+    let line = serde_json::to_value(&report).expect("line");
+    let backup = ["ok", "waiting", "failed", "overdue", "unknown"]
+        .into_iter()
+        .find(|word| line["backup"] == *word);
+    assert_eq!(line["recording"] == "ok", report.reasons.is_empty(), "{line}");
+    let status = report.exit_status();
+    (report.reasons, backup, status)
+}
+
+/// A bad backup alone fails the check and leaves `recording` as it is.
+#[cfg(unix)]
+#[test]
+fn recording_check_fails_on_a_backup_that_failed_is_overdue_or_was_not_taken_up() {
+    let (_temporary, _store, config) = recording_hub_with_backups();
+    // The Hub was not restarted since the schedule was set: there is no record.
+    assert_eq!(checked(&config), (vec![], Some("unknown"), 1));
+    backup_record(&config, 1, 0);
+    assert_eq!(checked(&config), (vec![], Some("ok"), 0));
+    backup_record(&config, 1, 1);
+    assert_eq!(checked(&config), (vec![], Some("failed"), 1));
+    // A day and the six hours of allowance are past.
+    backup_record(&config, 31, 0);
+    assert_eq!(checked(&config), (vec![], Some("overdue"), 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_check_fails_on_a_stopped_collector_or_a_lost_login_beside_a_good_backup() {
+    let (temporary, store, config) = recording_hub_with_backups();
+    legacy_pair(temporary.path(), &store, "access", "refresh", None);
+    backup_record(&config, 1, 0);
+    let now = real_now_ms();
+    lease(&store, now - 40_000, now - 30_000, now - 1, "active");
+    assert_eq!(checked(&config), (vec!["collector_stale"], Some("ok"), 1));
+    lease(&store, now - 10_000, now - 1_000, now + 29_000, "auth_terminal");
+    assert_eq!(checked(&config), (vec!["collector_auth_terminal"], Some("ok"), 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_check_says_nothing_about_backups_that_are_not_scheduled() {
+    let (_temporary, _store, mut config) = recording_hub_with_backups();
+    // A failure left from a schedule that has since been turned off.
+    backup_record(&config, 31, 1);
+    config.backup.enabled = false;
+    let report = tesatlas_hub::runtime::recording_check::check_config(&config);
+    assert_eq!(report.exit_status(), 0);
+    let age = report.oldest_contact_age_seconds.expect("age");
+    assert_eq!(
+        serde_json::to_string(&report).expect("line"),
+        format!(r#"{{"recording":"ok","reasons":[],"oldestContactAgeSeconds":{age},"delivery":"no_paired_device","deliveryReasons":[]}}"#),
+    );
+    // A configuration that does not record still answers for its backups.
+    config.backup.enabled = true;
+    config.collector.mode = tesatlas_hub::config::CollectionMode::Windows;
+    assert_eq!(checked(&config), (vec!["not_always_on"], Some("failed"), 1));
+}
+
 /// A full 1.x lineage, as the service leaves it: changes queued, a fresh base
 /// asked for and the wait marked.
 #[cfg(unix)]

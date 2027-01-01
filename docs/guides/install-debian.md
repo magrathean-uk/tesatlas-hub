@@ -686,6 +686,9 @@ The packaged configuration does not record. Continuous recording needs
 `[collector]`. A Hub that mirrors a recorder today switches over, and back,
 with [Switch from mirroring to recording](../operations/switch-to-recording.md). Once it records, watch it with
 [`recording-check`](../operations/runbook.md#check-that-recording-has-not-stopped).
+The package includes a timer for it, which you enable yourself once you have a
+monitor on another machine:
+[Run it every five minutes](../operations/runbook.md#run-it-every-five-minutes).
 
 Inspect the installed interface without signing in:
 
@@ -809,12 +812,14 @@ path while data remains there.
 journalctl -u tesatlas-hub -n 200 --no-pager
 ```
 
-Removing the package never deletes your history or the service account:
+Removing the package never deletes your history or the service account. It does
+stop and disable the [recording check's timer](../operations/runbook.md#run-it-every-five-minutes).
+The monitor file is `/etc/tesatlas-hub/recording-check-monitor.conf`.
 
 | Command | Removes | Keeps |
 |---|---|---|
-| `apt remove tesatlas-hub` | binary, unit | configuration, data, service user |
-| `apt purge tesatlas-hub` | binary, unit, `/etc/tesatlas-hub/config.toml` | **data in `/var/lib/tesatlas-hub`, files you added to `/etc/tesatlas-hub` (passwords, TLS keys), service user and group** |
+| `apt remove tesatlas-hub` | binary, units | configuration, the recording check's monitor file, data, service user |
+| `apt purge tesatlas-hub` | binary, units, `/etc/tesatlas-hub/config.toml`, the recording check's monitor file | **data in `/var/lib/tesatlas-hub`, files you added to `/etc/tesatlas-hub` (passwords, TLS keys), service user and group** |
 
 To remove everything, after back-ups you still need are verified
 ([Backup and recovery](../operations/backup-and-recovery.md)), purge the package

@@ -207,10 +207,10 @@ accepted a list.
 A sleeping car sends nothing, and `/healthz`, `/readyz` and `status` can all
 look well while the Hub records nothing. `recording-check` tells the two apart.
 It also says, separately, when drives that are recorded no longer reach the
-paired phone.
+paired phone, and when scheduled backups have failed or are late.
 It applies to continuous recording on Linux (`mode = "always_on"`). It reads the
-configuration and the database, writes nothing, needs no network and works while
-the service runs:
+configuration, the database and, with scheduled backups on, the schedule's
+record. It writes nothing, needs no network and works while the service runs:
 
 ```sh
 runuser -u tesatlas -- /usr/bin/tesatlas-hub \
@@ -223,10 +223,11 @@ It prints one JSON line, with no ID, name, position, address, path or token:
 {"recording":"ok","reasons":[],"oldestContactAgeSeconds":240,"delivery":"ok","deliveryReasons":[]}
 ```
 
-The exit status is 0 when `recording` is `ok` and `delivery` is neither
-`stalled` nor `unknown`. It is 1 otherwise: `recording` is `failed`, or
-`unknown` when the check could not be made, or delivery has stalled or cannot be
-read. `oldestContactAgeSeconds` is the
+The exit status is 0 when `recording` is `ok`, `delivery` is neither `stalled`
+nor `unknown`, and `backup`, if present, is `ok` or `waiting`. It is 1
+otherwise: `recording` is `failed`, or `unknown` when the check could not be
+made; delivery has stalled or cannot be read; or `backup` is `failed`,
+`overdue` or `unknown`. `oldestContactAgeSeconds` is the
 age of the last accepted contact of the car heard from longest ago. It is `null`
 when some car has no usable contact time, and when the check stopped before it
 looked at the cars.
@@ -352,52 +353,150 @@ planned for different coverage is not offered. While continuous recording is
 active, allow the automatic retry to plan the head again. If the problem
 persists, use the delivery checks above and follow the reported `reason`.
 
-### Run it every five minutes
+### Scheduled backups
 
-Alarm after two failures in a row: a restart or a short wait can fail one check.
-Report each success to a monitor on another machine, and let that monitor raise
-the alarm when two reports are missing. It then also notices a dead machine, a
-lost network and a stopped timer.
+With `[backup]` `enabled = true`, the line also carries `backup`, after
+`deliveryReasons` and before any `certificateWarning`:
 
-With a systemd timer, create `/etc/systemd/system/tesatlas-recording-check.service`.
-`ExecStartPost` runs only when the check exits 0. Replace the address with your
-monitor's, and install `curl`:
-
-```ini
-[Unit]
-Description=Check that Tesatlas Hub is recording and delivering
-
-[Service]
-Type=oneshot
-User=tesatlas
-ExecStart=/usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml recording-check
-ExecStartPost=/usr/bin/curl -fsS -m 20 https://monitor.example/ping/YOUR-CHECK
+```json
+{"recording":"ok","reasons":[],"oldestContactAgeSeconds":240,"delivery":"ok","deliveryReasons":[],"backup":"ok"}
 ```
 
-Then create `/etc/systemd/system/tesatlas-recording-check.timer`:
+The field is absent when scheduled backups are off. It never changes
+`recording`, `reasons`, `delivery` or `deliveryReasons`.
 
-```ini
-[Unit]
-Description=Run the Tesatlas Hub recording check
+The allowance below is a quarter of `interval_hours`, at least 1 hour and at
+most 6 hours.
 
-[Timer]
-OnBootSec=5min
-OnUnitActiveSec=5min
-AccuracySec=30s
+| `backup` | What it means | Exit status |
+|---|---|---|
+| `ok` | The last backup succeeded in time. | 0 |
+| `waiting` | The first backup is still to come, within the allowance after the Hub started with the schedule. | 0 |
+| `failed` | At least one scheduled backup has failed since the last good one. Cancelled runs and failed manual runs do not count. | 1 |
+| `overdue` | No failure is recorded, but no backup succeeded within the interval plus the allowance, or no first one within the allowance. | 1 |
+| `unknown` | The Hub was not restarted after the schedule was set, the schedule's record is missing or unreadable, or its time is ahead of the clock. | 1 |
 
-[Install]
-WantedBy=timers.target
-```
+For `failed` and `overdue`, ask the running service for the cause:
 
 ```sh
-systemctl daemon-reload
-systemctl enable --now tesatlas-recording-check.timer
-journalctl -u tesatlas-recording-check.service -n 20 --no-pager
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml backup-status
 ```
 
-In the monitor, expect a report every five minutes and allow one to be missed.
-The reasons stay in this machine's journal. A monitoring agent can run the same
-command as `tesatlas` instead and alarm on two non-zero exits in a row.
+- `failed`: read `lastFailureCode` and `lastFailureMessage`, and correct the
+  cause. The message is gone after a restart; the code stays.
+- `overdue`: look at `configured`, `running`, `waitingFor`, `paused`, `blocked`
+  and `nextRunMs`. If the service does not answer, start it.
+- `unknown`: restart the Hub, which is needed after setting a schedule. If the
+  word stays, check the machine's clock and `backup-status`.
+
+A schedule that you turn on again after a long pause is `overdue` until its
+first backup is done, or `failed` if its last scheduled run before the pause
+failed. `failed` and `overdue` end with the next good backup. To make one
+without waiting for the schedule, run `backup-now` in place of `backup-status`.
+A backup into another folder with `--destination` does not count.
+
+A passing check says nothing about whether a backup can be restored. Verify a
+copy you rely on with
+[`verify-backup`](backup-and-recovery.md#create-and-verify-a-data-backup).
+
+### Run it every five minutes
+
+The Debian package ships `tesatlas-recording-check.service` and
+`tesatlas-recording-check.timer`. It never enables the timer. The timer runs the
+check every five minutes. After a passing check, and only then, the service
+calls the address of a monitor on another machine. Let that monitor raise the
+alarm when two reports in a row are missing. It then also notices a dead
+machine, a lost network and a stopped timer.
+
+A mirroring Hub always fails this check, so enable the timer only once the Hub
+records. The steps run as `root`.
+
+1. Make sure that `curl` is installed. The package recommends it but does not
+   require it:
+
+   ```sh
+   apt install curl
+   ```
+
+2. Create the file for the address, readable by `root` only, and then edit it.
+   The first command empties a file that is already there:
+
+   ```sh
+   install -o root -g root -m 0600 /dev/null /etc/tesatlas-hub/recording-check-monitor.conf
+   nano /etc/tesatlas-hub/recording-check-monitor.conf
+   ```
+
+   It must hold exactly one line, in `curl`'s configuration format, with your
+   monitor's https address:
+
+   ```text
+   url = "https://monitor.example/ping/YOUR-CHECK"
+   ```
+
+   Treat the address as a secret: whoever has it can silence the alarm. The
+   unit hands the file to `curl` as a systemd credential, so the address is
+   never on a command line.
+
+3. Run the check once by hand. Then look at the journal, and at the monitor for
+   the report:
+
+   ```sh
+   systemctl start tesatlas-recording-check.service
+   journalctl -u tesatlas-recording-check.service -n 20 --no-pager
+   ```
+
+4. Enable the timer:
+
+   ```sh
+   systemctl enable --now tesatlas-recording-check.timer
+   ```
+
+In the monitor, expect a report every five minutes and allow one to be missed,
+so that two failures in a row raise the alarm. A restart or a short wait can
+fail one check. Test the alarm once: run
+`systemctl stop tesatlas-recording-check.timer`, wait for the monitor to raise
+it, then run `systemctl start tesatlas-recording-check.timer`.
+
+A stop of contact can itself take the limit described above to show. A failed
+backup is seen at the next check.
+
+Only success is reported. Nothing about the car, the machine or the reason is
+sent, although the monitor does see the connection's IP address. The reasons
+stay in this machine's journal.
+
+These failures come without a reason from the check. The journal shows only a
+status, because `curl`'s own messages could name the monitor:
+
+- `status=243/CREDENTIALS`: the monitor file is missing.
+- `status=203/EXEC`: `curl` is missing.
+- Any other status in the line `Control process exited` is the exit code of
+  `curl`. The usual ones are 1 (the address is not https), 2 (the file does not
+  hold the line above), 6 (the monitor's name cannot be resolved), 7 or 28 (it
+  cannot be reached), 22 (it refused the report) and 60 (its certificate is not
+  trusted). `Main process exited` is the check itself, whose line says why.
+
+In all these cases nothing is reported, and the monitor raises the alarm.
+`systemctl list-timers tesatlas-recording-check.timer` shows the timer's state.
+
+A monitoring agent can run the `recording-check` command as `tesatlas` instead,
+and alarm on two non-zero exits in a row.
+
+#### Hand-written units
+
+Units of the same names in `/etc/systemd/system` take precedence over the
+packaged ones, so a timer that you made by hand goes on unchanged. To change
+over to the packaged units, run:
+
+```sh
+systemctl disable --now tesatlas-recording-check.timer
+rm /etc/systemd/system/tesatlas-recording-check.service
+rm /etc/systemd/system/tesatlas-recording-check.timer
+systemctl daemon-reload
+```
+
+Then follow the steps above. Step 2 creates the monitor file, with the address
+from your old service, and step 4 enables the timer again.
 
 ### A refused Owner API
 
