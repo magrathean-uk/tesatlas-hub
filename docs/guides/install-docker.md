@@ -184,6 +184,8 @@ The container is `healthy` with restart count 0 within about a minute (the probe
 starts after 10 s and runs every 30 s). No credential goes through this Compose
 file. Leave `mode = "always_on"` out of the configuration: this container does
 not start with it.
+To collect in [windows](../operations/collection-windows.md), sign the Hub in to
+Tesla by the route in [Collection paths](collection-paths.md).
 
 Compose requires that explicit exact pushed commit and its commit timestamp.
 The Docker build fails closed when either is absent or malformed; it never
