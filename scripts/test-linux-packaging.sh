@@ -148,7 +148,7 @@ for setting in \
     'Group=tesatlas' \
     'LoadCredential=monitor:/etc/tesatlas-hub/recording-check-monitor.conf' \
     'ExecStart=/usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml recording-check' \
-    'ExecStartPost=/usr/bin/curl -q --config %d/monitor --proto =https --fail --silent --show-error --output /dev/null --max-time 20' \
+    'ExecStartPost=/usr/bin/curl -q --silent --config %d/monitor --proto =https --fail --output /dev/null --max-time 20' \
     'TimeoutStartSec=2min'; do
     grep -Fqx "$setting" "$check_service_unit" || fail "recording-check service lacks: $setting"
 done
@@ -166,7 +166,8 @@ if grep -Fq recording-check-monitor "$root/packaging/linux/preinst" \
     "$root/packaging/linux/postinst" "$root/packaging/linux/prerm" "$root/scripts/build-deb.sh"; then
     fail 'something other than postrm names the monitor file'
 fi
-# The unit's own curl command refuses an address without TLS, before it connects.
+# The unit's own curl command refuses an address without TLS, before it connects,
+# and writes nothing that the journal would keep.
 post_command=$(sed -n 's/^ExecStartPost=//p' "$check_service_unit")
 if [ -x "${post_command%% *}" ]; then
     mkdir "$test_root/credentials"
@@ -180,8 +181,8 @@ if [ -x "${post_command%% *}" ]; then
         "$@"
     ) > "$test_root/curl-output" 2>&1 || curl_status=$?
     # 1 is "unsupported protocol"; a connection that was tried would end with 7.
-    if [ "$curl_status" -ne 1 ] || ! grep -Fiq protocol "$test_root/curl-output"; then
-        fail "curl did not refuse an http address (exit $curl_status): $(cat "$test_root/curl-output")"
+    if [ "$curl_status" -ne 1 ] || [ -s "$test_root/curl-output" ]; then
+        fail "curl did not refuse an http address quietly (exit $curl_status): $(cat "$test_root/curl-output")"
     fi
 fi
 

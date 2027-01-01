@@ -68,6 +68,12 @@ pub struct ScheduleState {
     /// true while it is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since_ms: Option<i64>,
+    /// The service last started with the schedule off, so a schedule that the
+    /// configuration names now has not been taken up. Left out of the file while
+    /// the schedule is on: an earlier build refuses it and then makes its next
+    /// scheduled backup early.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub schedule_off: bool,
 }
 
 /// Reads the state, and fails on a missing or damaged file and on one of

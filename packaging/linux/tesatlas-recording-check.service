@@ -9,8 +9,9 @@ Group=tesatlas
 LoadCredential=monitor:/etc/tesatlas-hub/recording-check-monitor.conf
 ExecStart=/usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml recording-check
 # Runs only after a passing check. -q comes first so that no other curl
-# configuration is read, and the options after --config override the file.
-ExecStartPost=/usr/bin/curl -q --config %d/monitor --proto =https --fail --silent --show-error --output /dev/null --max-time 20
+# configuration is read, and the options after --config override the file. curl's
+# own messages can name the monitor, so the journal gets only its exit status.
+ExecStartPost=/usr/bin/curl -q --silent --config %d/monitor --proto =https --fail --output /dev/null --max-time 20
 # A oneshot has no limit by default, and a hung check would stop the timer.
 TimeoutStartSec=2min
 UMask=0077

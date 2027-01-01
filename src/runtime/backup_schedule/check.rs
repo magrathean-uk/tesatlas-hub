@@ -22,7 +22,8 @@ pub enum BackupHealth {
     Failed,
     /// No failure is recorded, but no backup succeeded in time.
     Overdue,
-    /// The record is missing or unreadable, or its time is ahead of the clock.
+    /// The record is missing or unreadable, its time is ahead of the clock, or
+    /// the service has not been restarted since the schedule was turned on.
     Unknown,
 }
 
@@ -37,6 +38,10 @@ pub fn judge(state: Option<&ScheduleState>, interval_ms: i64, now_ms: i64) -> Ba
     let Some(state) = state else {
         return BackupHealth::Unknown;
     };
+    // Whatever it holds is from before: the running service schedules nothing.
+    if state.schedule_off {
+        return BackupHealth::Unknown;
+    }
     if state.consecutive_scheduled_failures > 0 {
         return BackupHealth::Failed;
     }

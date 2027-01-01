@@ -413,19 +413,25 @@ impl Shared {
         true
     }
 
-    /// Keeps the time since when an enabled schedule waits for its first
-    /// success; a schedule that is off waits for none.
-    fn record_waiting(&self, state: &mut ScheduleState, started_ms: i64) {
-        let waiting_since_ms = if !self.settings.enabled {
+    /// Keeps whether this service runs the schedule, and since when an enabled
+    /// one waits for its first success; a schedule that is off waits for none.
+    fn record_start(&self, state: &mut ScheduleState, started_ms: i64) {
+        let enabled = self.settings.enabled;
+        let waiting_since_ms = if !enabled {
             None
         } else if state.last_success_ms.is_none() {
             state.waiting_since_ms.or(Some(started_ms))
         } else {
             state.waiting_since_ms
         };
-        if state.waiting_since_ms != waiting_since_ms {
+        // A Hub without a schedule and without a record gets no file for it.
+        let recorded = enabled || *state != ScheduleState::default();
+        if state.waiting_since_ms != waiting_since_ms || state.schedule_off == enabled {
             state.waiting_since_ms = waiting_since_ms;
-            self.save_state(state);
+            state.schedule_off = !enabled;
+            if recorded {
+                self.save_state(state);
+            }
         }
     }
 
@@ -677,7 +683,7 @@ impl BackupScheduler {
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
         });
-        shared.record_waiting(&mut lock(&shared.state).recorded, started_ms);
+        shared.record_start(&mut lock(&shared.state).recorded, started_ms);
         shared.reconcile_failure_alerts(&mut lock(&shared.state).recorded, true);
         let thread = if enabled && spawn_timer {
             let timer = Arc::clone(&shared);

@@ -1983,3 +1983,29 @@ fn backup_schedule_waiting_time_survives_a_restart_and_ends_with_the_first_succe
     drop(scheduler(settings(false), script, dir.path(), 9 * HOUR));
     assert_eq!(state::read(&path).unwrap().waiting_since_ms, None);
 }
+
+#[test]
+fn backup_schedule_health_is_unknown_until_a_restart_takes_the_schedule_up_again() {
+    use check::{BackupHealth, judge};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(state::STATE_FILE);
+    let script = Arc::new(Script::default());
+    // A Hub that never had a schedule gets no record.
+    drop(scheduler(settings(false), script.clone(), dir.path(), 0));
+    assert!(!path.exists());
+
+    let first = scheduler(settings(true), script.clone(), dir.path(), 0);
+    assert!(matches!(first.tick(HOUR), Tick::Ran(Ok(()))));
+    drop(first);
+    let health = || judge(state::read(&path).ok().as_ref(), settings(true).interval_ms, 2 * HOUR);
+    assert_eq!(health(), BackupHealth::Ok);
+    // The service runs without a schedule. Turning it on in the file alone does
+    // not make the good backup from before count, and neither does a manual run.
+    let off = scheduler(settings(false), script.clone(), dir.path(), 2 * HOUR);
+    assert_eq!(health(), BackupHealth::Unknown);
+    assert!(off.run_now(None, None).is_ok());
+    assert_eq!(health(), BackupHealth::Unknown);
+    drop(off);
+    drop(scheduler(settings(true), script, dir.path(), 2 * HOUR));
+    assert!(!state::read(&path).unwrap().schedule_off);
+}

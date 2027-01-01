@@ -374,7 +374,7 @@ most 6 hours.
 | `waiting` | The first backup is still to come, within the allowance after the Hub started with the schedule. | 0 |
 | `failed` | At least one scheduled backup has failed since the last good one. Cancelled runs and failed manual runs do not count. | 1 |
 | `overdue` | No failure is recorded, but no backup succeeded within the interval plus the allowance, or no first one within the allowance. | 1 |
-| `unknown` | The schedule's record is missing or unreadable, for example because the Hub was not restarted after the schedule was set, or its time is ahead of the clock. | 1 |
+| `unknown` | The Hub was not restarted after the schedule was set, the schedule's record is missing or unreadable, or its time is ahead of the clock. | 1 |
 
 For `failed` and `overdue`, ask the running service for the cause:
 
@@ -390,10 +390,11 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 - `unknown`: restart the Hub, which is needed after setting a schedule. If the
   word stays, check the machine's clock and `backup-status`.
 
-A schedule that you turn on again after a long pause is `overdue` until its first
-backup is done. `failed` and `overdue` end with the next good backup. To make one without
-waiting for the schedule, run `backup-now` in place of `backup-status`. A backup
-into another folder with `--destination` does not count.
+A schedule that you turn on again after a long pause is `overdue` until its
+first backup is done, or `failed` if its last scheduled run before the pause
+failed. `failed` and `overdue` end with the next good backup. To make one
+without waiting for the schedule, run `backup-now` in place of `backup-status`.
+A backup into another folder with `--destination` does not count.
 
 A passing check says nothing about whether a backup can be restored. Verify a
 copy you rely on with
@@ -464,12 +465,18 @@ Only success is reported. Nothing about the car, the machine or the reason is
 sent, although the monitor does see the connection's IP address. The reasons
 stay in this machine's journal.
 
-Two failures come without a reason from the check:
+These failures come without a reason from the check. The journal shows only a
+status, because `curl`'s own messages could name the monitor:
 
 - `status=243/CREDENTIALS`: the monitor file is missing.
 - `status=203/EXEC`: `curl` is missing.
+- Any other status in the line `Control process exited` is the exit code of
+  `curl`. The usual ones are 1 (the address is not https), 2 (the file does not
+  hold the line above), 6 (the monitor's name cannot be resolved), 7 or 28 (it
+  cannot be reached), 22 (it refused the report) and 60 (its certificate is not
+  trusted). `Main process exited` is the check itself, whose line says why.
 
-In both cases nothing is reported, and the monitor raises the alarm.
+In all these cases nothing is reported, and the monitor raises the alarm.
 `systemctl list-timers tesatlas-recording-check.timer` shows the timer's state.
 
 A monitoring agent can run the `recording-check` command as `tesatlas` instead,
