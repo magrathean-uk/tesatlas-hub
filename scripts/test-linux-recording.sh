@@ -34,6 +34,8 @@
 #
 # Needs what scripts/test-linux-history.sh needs, and node 22.
 # Env: PREVIOUS_DEB   the older package (required)
+#      OLD_IMPORT_TABLE  the earlier name of the configuration table [import_source], which this repository
+#                     no longer holds (required; commit 5f715d88 was the last to read it)
 #      PREVIOUS_RECORDER=4.5  that package reads the recorder 4.5 schema only; the recorder moves to 4.6
 #                     after the upgrade
 #      OUT            result directory (default ${TMPDIR:-/tmp}/linux-recording-out/<arch>); it holds pairing
@@ -50,6 +52,7 @@ arch=$2
 case $arch in amd64|arm64) ;; *) echo "arch must be amd64 or arm64" >&2; exit 64 ;; esac
 [ -f "$1" ] || { echo "no such package: $1" >&2; exit 66; }
 [ -f "${PREVIOUS_DEB:-}" ] || { echo "set PREVIOUS_DEB to an older package" >&2; exit 64; }
+[ -n "${OLD_IMPORT_TABLE:-}" ] || { echo "set OLD_IMPORT_TABLE to the earlier name of the import table" >&2; exit 64; }
 [ -z "$(ip route show default)$(ip -6 route show default)" ] \
     || { echo "this host has a route to other networks: run the test through scripts/vm/isolated.sh" >&2; exit 64; }
 deb=$(readlink -f "$1")
@@ -249,10 +252,10 @@ EOF
     tell "the previous package installs" "$(tail -n 1 "$OUT/previous-install.log")"
     overrides=$(common_overrides)
     run_blocks previous-config "$install_guide" history-config password-file >/dev/null
-    g "sudo sed -i 's/^\[import_source\]/[teslamate]/' /etc/tesatlas-hub/config.toml"
+    g "sudo sed -i 's/^\[import_source\]/[$OLD_IMPORT_TABLE]/' /etc/tesatlas-hub/config.toml"
     run_blocks previous-import "$install_guide" source-check import start
     try 'grep -q "\"status\": *\"imported\"" "$OUT/previous-import.log" && wait_ready http://127.0.0.1:8080/readyz 300'
-    tell "the previous Hub imports and runs with the table's earlier name" "table teslamate"
+    tell "the previous Hub imports and runs with the table's earlier name" "table $OLD_IMPORT_TABLE"
     run_blocks previous-lan "$install_guide" lan-identity lan-config lan-restart >/dev/null
     https_ready
     pair_phone previous-pair
@@ -277,14 +280,14 @@ echo "unit=$(systemctl is-active tesatlas-hub) $(systemctl is-enabled tesatlas-h
 EOF
     try 'grep -q "^apt rc=[1-9]" "$OUT/upgrade-refused.log"'
     tell "the upgrade fails" "$(grep '^apt rc' "$OUT/upgrade-refused.log")"
-    try 'grep -qi "teslamate\|configuration" "$OUT/upgrade-refused.log"'
-    tell "the message names the configuration as the cause" "$(grep -i -m2 'teslamate\|configuration' "$OUT/upgrade-refused.log" | tr '\n' ' ' | cut -c1-300)"
+    try 'grep -q "Import settings are in \[import_source\]" "$OUT/upgrade-refused.log" && grep -q "the new Hub refuses the configuration" "$OUT/upgrade-refused.log"'
+    tell "the message names the configuration as the cause, and the table to use" "$(grep -m1 'refuses the configuration' "$OUT/upgrade-refused.log" | tr -d '\r' | cut -c1-200)"
     try '[ "$(tail -n 2 "$OUT/upgrade-refused.log" | head -n 1)" = "$(tail -n 1 "$OUT/previous-install.log")" ] && grep -qx "unit=active enabled" "$OUT/upgrade-refused.log" && https_ready'
     tell "the previous program is back and runs" "$(grep '^unit=' "$OUT/upgrade-refused.log")"
     try 'until_true 120 phone_has "same()"'
     tell "no data is lost by the refused upgrade" "the phone reads the same drives, charges and routes"
     cursor=$(journal_cursor)
-    { echo 'sed -i "s/^\[teslamate\]/[import_source]/" /etc/tesatlas-hub/config.toml; cd /root/pkg/new'
+    { echo "sed -i 's/^\[$OLD_IMPORT_TABLE\]/[import_source]/' /etc/tesatlas-hub/config.toml; cd /root/pkg/new"
       need_block "$upgrade_guide" upgrade-again
       cat <<'EOF'
 echo "install rc=$?"
