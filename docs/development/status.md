@@ -101,8 +101,8 @@ All of it uses synthetic cars.
 - **Disk growth.** In the laboratory a drive and a charge together took about 1 MB,
   some seven times the recorder's figure. The estimate is 1 to 1.5 GB a year.
   It has not been measured on a real car.
-- **The repository's name check fails from 1 February 2027.** 34 of its exceptions
-  are due for review by 31 January 2027, and both gates run that check.
-- **The library tests do not compile on a Mac** since 30 December 2026: a removed
-  helper is still used in `src/geo/terrain_cache/trust_tests.rs`. Linux is not
-  affected.
+- **The repository's name check fails from 1 August 2027** unless 12 of its
+  exceptions are reviewed by 31 July 2027. Both gates run that check.
+- **Nothing checks a Mac build.** The tests run on Linux. The library tests did not
+  compile on a Mac from 30 December 2026. The missing helper is back. The three
+  tests that failed there have changed since, and no Mac has run them.

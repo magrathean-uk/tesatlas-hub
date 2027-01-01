@@ -8,10 +8,9 @@ mod seed;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use serde_json::Value;
-use tesatlas_hub::{
-    db::HubStore,
-    server::{paired_router, paired_router_at},
-};
+#[cfg(feature = "interop-fixture")]
+use tesatlas_hub::server::paired_router;
+use tesatlas_hub::{db::HubStore, server::paired_router_at};
 use tower::ServiceExt;
 
 #[cfg(feature = "interop-fixture")]

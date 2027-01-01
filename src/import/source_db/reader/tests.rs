@@ -295,8 +295,10 @@ async fn private_source_probe_leaves_time_to_connect_to_an_answered_n_endpoint()
         .await
         .expect("responsive listener");
     let responsive_address = responsive.local_addr().expect("responsive address");
+    // Linux answers on all of 127.0.0.0/8. A Mac's loopback has 127.0.0.1 and ::1 only.
+    let second_loopback = if cfg!(target_os = "linux") { "127.0.0.2" } else { "::1" };
     let blackholed_address = std::net::SocketAddr::new(
-        "127.0.0.2".parse::<std::net::IpAddr>().unwrap(),
+        second_loopback.parse::<std::net::IpAddr>().unwrap(),
         responsive_address.port(),
     );
     let blackholed = tokio::net::TcpListener::bind(blackholed_address)
