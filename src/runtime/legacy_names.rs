@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Exact historical format identifiers. Their bytes are part of stored digests.
+//! `scripts/name-policy/pins.json` holds the digest of this file, so that the
+//! name check fails when a byte of it changes.
 
 pub const CAR_IDENTITY_V1: &str = "teslatlas-hub/teslamate-car-identity/v1\n"; // rename:keep
 pub const DIRECT_LOGICAL_PROJECTION_V1: &str =
@@ -24,15 +26,6 @@ pub const STAGED_SOURCE_EVIDENCE_BINDING_V1: &str =
 pub const STAGE_LOGICAL_CONTENT_V1: &str = "teslatlas-hub/teslamate-stage/logical-content/v1\0"; // rename:keep
 pub const STATE_TEXT_EVIDENCE_V1: &str = "teslatlas-hub/teslamate-state-text-evidence/v1"; // rename:keep
 pub const V4_UPDATES_RECEIPT_V1: &str = "teslatlas-teslamate-v4-updates-receipt-v1"; // rename:keep
-
-/// Earlier operator-facing names that stay accepted as hidden, deprecated
-/// aliases until G2-9 (M05-T05). Each maps to a command or key that still
-/// exists; nothing here revives a removed input.
-///
-/// The earlier name of `source-check`.
-pub const DEPRECATED_VERB_SOURCE_CHECK: &str = "teslamate-check";
-/// The earlier name of the `[import_source]` configuration table.
-pub const DEPRECATED_CONFIG_TABLE_IMPORT_SOURCE: &str = "teslamate";
 
 pub const PARITY_PRESERVED_KEY: &str = "allTeslamateFieldsPreserved";
 pub const RECOVERY_PREVIOUS_KEY: &str = "teslamateKeyIncluded";

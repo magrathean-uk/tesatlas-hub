@@ -98,23 +98,16 @@ pub fn config_rename_refusal() -> OperatorRefusal {
 }
 
 /// Reads the configuration at `config_path` with the service's loader and
-/// states its Fleet figures. The loader's diagnostics (a deprecated spelling's
-/// warning) are collected and dropped: a program reads this answer, and an
-/// accepted spelling is the same setting (R3).
+/// states its Fleet figures.
 pub fn load_fleet_figures(config_path: &Path) -> Result<FleetFigures, OperatorRefusal> {
     fleet_figures(&load_fleet_config(config_path)?)
 }
 
 /// The configuration at `config_path` as every `setup-fleet` verb reads it
-/// (M09-T24): the service's loader, its diagnostics collected and dropped (a
-/// program reads the verb's streams), and a configuration that cannot be read
+/// (M09-T24): the service's loader, with a configuration that cannot be read
 /// or is invalid refused as `config_unreadable` or `config_invalid`.
 pub fn load_fleet_config(config_path: &Path) -> Result<HubConfig, OperatorRefusal> {
-    let mut diagnostics = Vec::new();
-    let config = HubConfig::load_collecting_diagnostics(config_path, &mut diagnostics)
-        .map_err(|error| config_refusal(&error))?;
-    drop(diagnostics);
-    Ok(config)
+    HubConfig::load(config_path).map_err(|error| config_refusal(&error))
 }
 
 /// The whole command: the figures as one JSON line on `stdout` and exit 0, or

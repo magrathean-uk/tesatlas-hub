@@ -2262,52 +2262,6 @@ impl ImportSourceConfig {
 }
 
 /// Import source keys are opaque non-secret labels, never URLs or credentials.
-/// Rewrites the earlier table name to `[import_source]` and adds its warning to
-/// `diagnostics`. Returns the rewritten text, or `None` when the earlier name is
-/// absent. Both names in one file are refused rather than merged. The digest of
-/// the loaded bytes is unaffected: it is taken from the file as written.
-fn renamed_deprecated_tables(
-    source: &str,
-    diagnostics: &mut Vec<String>,
-) -> Result<Option<String>, ConfigError> {
-    let Ok(mut root) = source.parse::<toml::Table>() else {
-        return Ok(None);
-    };
-    if !rename_deprecated_tables(&mut root)? {
-        return Ok(None);
-    }
-    diagnostics.push(deprecated_table_warning());
-    toml::to_string(&root)
-        .map(Some)
-        .map_err(|_| ConfigError::Invalid("configuration could not be rewritten"))
-}
-
-/// The one-line warning for the earlier name of `[import_source]`.
-pub fn deprecated_table_warning() -> String {
-    format!(
-        "configuration table [{}] is deprecated; use [import_source]. The alias will be removed in a later version.",
-        crate::runtime::legacy_names::DEPRECATED_CONFIG_TABLE_IMPORT_SOURCE
-    )
-}
-
-/// Moves the earlier table (and its `current` sub-table) to `import_source`.
-/// Returns whether anything moved.
-fn rename_deprecated_tables(root: &mut toml::Table) -> Result<bool, ConfigError> {
-    let earlier = crate::runtime::legacy_names::DEPRECATED_CONFIG_TABLE_IMPORT_SOURCE;
-    if !root.contains_key(earlier) {
-        return Ok(false);
-    }
-    if root.contains_key("import_source") {
-        return Err(ConfigError::Invalid(
-            "the earlier import table name and [import_source] are both set; keep only [import_source]",
-        ));
-    }
-    if let Some(table) = root.remove(earlier) {
-        root.insert("import_source".to_owned(), table);
-    }
-    Ok(true)
-}
-
 pub fn validate_import_source_key(key: &str) -> Result<(), ConfigError> {
     if key.trim().is_empty()
         || key.len() > 256
@@ -2372,41 +2326,11 @@ impl HubConfig {
         Self::from_exact_bytes(&source)
     }
 
-    /// [`Self::load`] for a command whose output a program reads (M09-T21,
-    /// `setup-fleet figures`): the same read, parse and validation, but the
-    /// loader's diagnostics (a deprecated spelling's warning) are added to
-    /// `diagnostics` instead of being written to standard error.
-    pub fn load_collecting_diagnostics(
-        path: impl AsRef<Path>,
-        diagnostics: &mut Vec<String>,
-    ) -> Result<Self, ConfigError> {
-        let source = read_config_file(path.as_ref())?;
-        Self::parse_exact_bytes(&source, diagnostics).map(|(config, _digest)| config)
-    }
-
     /// Parses and validates the one exact configuration byte sequence supplied
     /// by the caller.  This is deliberately shared with `load_with_digest` so
     /// callers that hold an already-admitted descriptor do not need to reopen
-    /// a pathname merely to preserve ordinary configuration semantics. The
-    /// loader's diagnostics go to standard error, each once per process, which
-    /// never mixes with command output.
+    /// a pathname merely to preserve ordinary configuration semantics.
     pub fn from_exact_bytes(source: &[u8]) -> Result<(Self, Sha256Digest), ConfigError> {
-        let mut diagnostics = Vec::new();
-        let result = Self::parse_exact_bytes(source, &mut diagnostics);
-        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !diagnostics.is_empty() && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            for diagnostic in diagnostics {
-                eprintln!("{diagnostic}");
-            }
-        }
-        result
-    }
-
-    /// [`Self::from_exact_bytes`] with its diagnostics added to `diagnostics`.
-    fn parse_exact_bytes(
-        source: &[u8],
-        diagnostics: &mut Vec<String>,
-    ) -> Result<(Self, Sha256Digest), ConfigError> {
         let source = std::str::from_utf8(source)
             .map_err(|_| ConfigError::Invalid("configuration must be UTF-8"))?;
         let digest = Sha256Digest::of_bytes(source.as_bytes());
@@ -2418,16 +2342,8 @@ impl HubConfig {
         if collector.is_some_and(|table| table.contains_key("edge")) {
             return Err(ConfigError::EdgeDeliveryRetired);
         }
-        // An earlier table name is read as `[import_source]` (M05-T05).
-        let renamed = renamed_deprecated_tables(source, diagnostics)?;
-        let source = renamed.as_deref().unwrap_or(source);
         let mut config: Self = toml::from_str(source).map_err(|error| {
-            // Rewriting a deprecated table can move fields, so its spans do
-            // not identify positions in the user's file.
-            let location = ConfigParseLocation::new(
-                source,
-                error.span().filter(|_| renamed.is_none()).map(|span| span.start),
-            );
+            let location = ConfigParseLocation::new(source, error.span().map(|span| span.start));
             if top_level_keys::has_unknown_key(source) {
                 ConfigError::UnknownTopLevelField(location)
             } else {
@@ -2813,6 +2729,7 @@ mod parse_diagnostics_tests {
             );
             let display = error.to_string();
             assert!(display.contains(context), "{display}");
+            assert_eq!(display.contains("[import_source]"), unknown_top_level, "{display}");
             assert!(display.contains("docs/guides/configuration.md"), "{display}");
             assert!(std::error::Error::source(&error).is_none());
             for formatted in [display, format!("{error:?}"), format!("{error:#?}")] {
@@ -2821,22 +2738,6 @@ mod parse_diagnostics_tests {
                 assert!(!formatted.contains("/fictional/hub"));
             }
         }
-    }
-
-    #[test]
-    fn parse_diagnostics_omit_positions_in_rewritten_configuration() {
-        let earlier = crate::runtime::legacy_names::DEPRECATED_CONFIG_TABLE_IMPORT_SOURCE;
-        let text = format!(
-            "data_dir = '/fictional/hub'\nbind = '127.0.0.1:21447'\n[{earlier}]\npage_size = 'seeded_config_value_marker'\n"
-        );
-        let error = HubConfig::parse_exact_bytes(text.as_bytes(), &mut Vec::new())
-            .expect_err("invalid configuration");
-        assert!(matches!(error, ConfigError::Parse(_)));
-        assert_eq!(
-            error.to_string(),
-            "invalid configuration. See docs/guides/configuration.md."
-        );
-        assert!(!format!("{error:?}").contains("seeded_config_value_marker"));
     }
 }
 

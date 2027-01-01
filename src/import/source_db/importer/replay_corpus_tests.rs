@@ -1250,6 +1250,11 @@ fn replay_corpus() {
 
     let mut failures = Vec::new();
     for (name, cars) in SCENARIOS {
+        // A Mac refuses always-on recording, so its gate never opens there.
+        if *name == "always_on" && cfg!(target_os = "macos") {
+            println!("replay {name} is not run: it needs always-on recording, which macOS refuses");
+            continue;
+        }
         let steps = if *name == "always_on" {
             replay_always_on(&server)
         } else {

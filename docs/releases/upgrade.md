@@ -202,6 +202,15 @@ The output of `preflight` names the stored schema (`stored=` or
 at the path the import used. Keep the old folder until the car, the latest drive
 and the latest charge are right.
 
+### A configuration with the earlier name of the import table
+
+Earlier builds read the import settings from `[import_source]` and, with a
+warning, from a table named after the recorder. The earlier table name is now
+refused, so the package puts the previous build back. Before installing, rename
+the table in `config.toml` to `[import_source]`, and its sub-table to
+`[import_source.current]`. The keys and values stay as they are. A script that
+calls the earlier name of `source-check` needs the new name as well.
+
 ### A loopback history-only configuration with TLS
 
 A history-only configuration that binds loopback and has a `[tls]` table now

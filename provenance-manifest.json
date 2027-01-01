@@ -273,7 +273,6 @@
         "src/import/broken_drive_repair/layer_tests.rs",
         "src/import/broken_drive_repair/tests.rs",
         "src/lib.rs",
-        "src/runtime/config/tests/import_table_alias.rs",
         "src/auth/credential_envelope.rs",
         "src/auth/credential_envelope/tests.rs",
         "src/auth/credential_keys.rs",

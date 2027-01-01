@@ -1175,6 +1175,13 @@ const LEDGER: &[Pin] = &[
             "Only test code, and code that only tests used, left these files. The 971 removed tests repeated another test's proof or proved nothing about the Hub.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "060ab56e656b4bcace78452c3bd6fcf0c2cebbf666e0494be321a630422a8973",
+        decision: Decision::NoOutputChange(
+            "The two deprecated names left the file of frozen format names, with a command alias and a configuration table alias that no import reads. Every frozen format identifier keeps its bytes, so rows, their order, digests and packs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1327,6 +1334,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b478e7702001be7a490f4231f4727870f4e76bf8d71cb40907975f4da7864ec2",
     "846a1ee2585342f4b7ce642bce4d110540f4ef9681762b65141f12ffc2f56034",
     "989ce00f5a1af4a78f3e3b8a715707abc87cb49bb9f0fd335b902a3bdcf876d3",
+    "c3a89db663c532ad85434061a6219f60ddcac4841a8cb0f8d85527a9c6319397",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

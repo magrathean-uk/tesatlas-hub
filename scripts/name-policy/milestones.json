@@ -3,23 +3,19 @@
   "enabled_classes": [
     "frozen-history",
     "g2-4-recorded",
-    "read-sql",
-    "deprecated-alias"
+    "read-sql"
   ],
   "closed": [
     "G2-4-M1"
   ],
-  "class_authorities": {
-    "deprecated-alias": "DEC-032 item 5 (M05-T05): hidden deprecated aliases until G2-9"
-  },
+  "class_authorities": {},
   "review_dates": {
-    "G2-5": "2027-01-31",
-    "G2-4": "2027-01-31",
-    "G2-4-M2": "2027-01-31",
-    "G2-4-M1": "2027-01-31",
-    "G2-4-M3": "2027-01-31",
-    "G2-4-M5": "2027-01-31",
-    "G2-9": "2027-01-31"
+    "G2-5": "2027-07-31",
+    "G2-4": "2027-07-31",
+    "G2-4-M2": "2027-07-31",
+    "G2-4-M1": "2027-07-31",
+    "G2-4-M3": "2027-07-31",
+    "G2-4-M5": "2027-07-31"
   },
-  "review_date_reason": "undated milestone, coordinator placeholder 2026-10-26"
+  "review_date_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
 }
