@@ -15,12 +15,12 @@ today's code recording a real car. Three things stand in the way:
    in several for a reason never proven. Much has changed since, and every result
    for the present code comes from synthetic cars and stand-ins for Tesla. See
    [what only a real car can prove](#what-only-a-real-car-can-prove).
-2. **The switch can lose sight of old routes.** The positions of imported drives
-   are copied in the background by a Hub that still mirrors. Once the Hub records,
-   it reads none from the recorder any more, and the
-   [switch guide](../operations/switch-to-recording.md) does not say to wait. The
-   API and the export then lack those routes. The recorder's database still has
-   them.
+2. **The switch can lose sight of old routes.** Corrected since, as step 3 of the
+   [plan](plan.md#before-the-car). The positions of imported drives are copied by a
+   Hub that still mirrors, and a Hub that records reads none from the recorder any
+   more. `status` now counts the drives that still wait, the
+   [switch guide](../operations/switch-to-recording.md) waits for them, and the
+   take-over refuses while there are any.
 3. **Nobody is told when recording or a backup stops.** There is a command to ask,
    but no timer and no alarm in the package.
 

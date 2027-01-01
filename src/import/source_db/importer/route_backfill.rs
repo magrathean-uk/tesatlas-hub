@@ -174,7 +174,7 @@ async fn backfill_drive_routes_within(
                     // its bounds allow and in the next ones, which leave this
                     // drive for last.
                     tracing::warn!("a drive's route is too large for the backfill; it stays without one");
-                    store.defer_oversized_route(vehicle_id, newest);
+                    store.defer_oversized_route(vehicle_id, newest)?;
                     oversized = true;
                     read += dropped + bounds.single_drive_positions;
                     continue;

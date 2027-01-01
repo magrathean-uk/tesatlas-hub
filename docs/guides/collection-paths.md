@@ -38,6 +38,8 @@ PostgreSQL running. Disable automatic restart and keep the application stopped;
 closing its web page or pausing collection is insufficient.
 The history import sets up the selected car first. With no car, take-over
 refuses with `history_import_required` and asks you to import history first.
+While imported drives have no route it refuses with
+[`drive_routes_waiting`](../releases/migration.md#if-the-take-over-cannot-finish).
 Hub then takes over the application's stored Tesla login with the
 [command-line take-over](../releases/migration.md#command-line-take-over), which
 needs the application's encryption key once. Hub stores the pair encrypted and

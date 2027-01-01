@@ -196,8 +196,8 @@ fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
     let (temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4, 5]);
     let next = |store: &HubStore, limit, recheck| store.next_drive_routes_to_read(vehicle, limit, recheck).unwrap();
     assert_eq!(next(&store, 2, true), [5, 4]);
-    store.clone().defer_oversized_route(vehicle, 5);
-    store.defer_oversized_route(vehicle, 3);
+    store.clone().defer_oversized_route(vehicle, 5).unwrap();
+    store.defer_oversized_route(vehicle, 3).unwrap();
     assert_eq!(next(&store, 2, true), [4, 2], "the limit counts the drives that are offered");
     assert_eq!(store.drive_ids_missing_route(vehicle, 10).unwrap(), [5, 4, 3, 2, 1], "none is forgotten");
     assert!(store.drive_route_backfill_pending(vehicle).unwrap());
@@ -206,7 +206,7 @@ fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
     route_put(&store, vehicle, &[route(4), route(2), route(1)], true);
     assert!(next(&store, 10, false).is_empty());
     assert_eq!(next(&store, 10, true), [5], "one alone");
-    store.defer_oversized_route(vehicle, 5);
+    store.defer_oversized_route(vehicle, 5).unwrap();
     assert_eq!(next(&store, 10, true), [3], "each has its turn");
     // Another path stored it meanwhile.
     route_put(&store, vehicle, &[route(3)], true);
@@ -222,7 +222,9 @@ fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
 
     drop(store);
     let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
-    assert_eq!(next(&reopened, 10, true), [6, 5], "a restart reads each of them once more");
+    assert_eq!(next(&reopened, 10, true), [6], "a restart keeps them last");
+    route_put(&reopened, vehicle, &[route(6)], true);
+    assert_eq!(next(&reopened, 10, true), [5]);
 }
 
 /// A drive whose corrected route was stored is not oversized any more: if a
@@ -231,14 +233,38 @@ fn an_oversized_route_gives_way_to_the_others_and_comes_round_again() {
 fn a_drive_whose_route_was_stored_is_no_longer_left_for_last() {
     let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4]);
     let next = || store.next_drive_routes_to_read(vehicle, 10, true).unwrap();
-    store.defer_oversized_route(vehicle, 4);
-    store.defer_oversized_route(vehicle, 3);
+    store.defer_oversized_route(vehicle, 4).unwrap();
+    store.defer_oversized_route(vehicle, 3).unwrap();
     assert_eq!(next(), [2, 1]);
     let gate = store.try_acquire_publication_gate().unwrap();
     assert_eq!(store.commit_drive_routes(&gate, vehicle, &[(4, vec![route_position(40, 4, 1_000)])]).unwrap(), 1);
     assert_eq!(next(), [2, 1], "the other one still waits");
     assert_eq!(store.discard_drive_routes(&gate, vehicle, &[4]).unwrap(), 1);
     assert_eq!(next(), [4, 2, 1]);
+    // The source changed one that had no route: it may fit now.
+    assert_eq!(store.discard_drive_routes(&gate, vehicle, &[3]).unwrap(), 0);
+    assert_eq!(next(), [4, 3, 2, 1]);
+}
+
+/// A route that the source reader accepts but whose JSON is over the limit of
+/// the table does not fail the pass again and again: it is left for last, and
+/// the others are stored.
+#[test]
+fn a_route_over_the_json_limit_holds_up_no_other() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2]);
+    TEST_DRIVE_ROUTE_MAX_JSON_BYTES.set(4_096);
+    let long = (0..40).map(|n| route_position(100 + n, 2, 1_000 + n)).collect::<Vec<_>>();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let routes = [(1, vec![route_position(10, 1, 1_000)]), (2, long)];
+    assert_eq!(store.commit_drive_routes(&gate, vehicle, &routes).unwrap(), 1);
+    assert_eq!(store.drive_ids_missing_route(vehicle, 10).unwrap(), [2]);
+    assert!(store.next_drive_routes_to_read(vehicle, 10, false).unwrap().is_empty());
+    // With room for it, its next turn stores it whole.
+    TEST_DRIVE_ROUTE_MAX_JSON_BYTES.set(DRIVE_ROUTE_MAX_JSON_BYTES);
+    assert_eq!(store.next_drive_routes_to_read(vehicle, 10, true).unwrap(), [2]);
+    assert_eq!(store.commit_drive_routes(&gate, vehicle, &routes[1..]).unwrap(), 1);
+    assert!(store.drive_ids_missing_route(vehicle, 10).unwrap().is_empty());
+    assert_eq!(DRIVE_ROUTE_MAX_JSON_BYTES, 268_435_456);
 }
 
 /// Reading one long drive page by page decodes its stored route once, and a
@@ -345,6 +371,10 @@ fn a_backfill_brings_routes_beside_the_seam() {
             .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
     };
 
+    let counts = |store: &HubStore| store.imported_drive_routes(vehicle_id).unwrap();
+    let expected = |waiting, too_large, merged, held_by| ImportedDriveRoutes { waiting, too_large, merged, held_by };
+    // 1003 is a drive no import names.
+    assert_eq!(counts(&store), expected(3, 0, 2, None));
     assert!(store.can_backfill_drive_routes(vehicle_id).unwrap());
     assert!(store.drive_route_backfill_pending(vehicle_id).unwrap());
     assert_eq!(store.drive_ids_missing_route(vehicle_id, 10).unwrap(), [1004, 1001, 1000]);
@@ -381,12 +411,14 @@ fn a_backfill_brings_routes_beside_the_seam() {
         assert!(matches!(page(drive), Err(StoreError::DriveRoutePending)), "drive {drive}");
     }
     assert!(!store.drive_route_backfill_pending(vehicle_id).unwrap(), "nothing left to ask for");
+    assert_eq!(counts(&store), expected(0, 0, 2, None));
 
     // While a window is open the coverage is not settled: wait for it.
     assert_eq!(store.discard_drive_routes(&gate, vehicle_id, &[1000]).unwrap(), 1);
     seam_window(&store, 2, 3_000_000, None);
     assert!(!store.can_backfill_drive_routes(vehicle_id).unwrap());
     assert!(matches!(page(1000), Err(StoreError::DriveRoutePending)));
+    assert_eq!(counts(&store), expected(1, 0, 2, Some("open_window")));
     connection.execute("DELETE FROM collection_coverage WHERE seq = 2", []).unwrap();
     assert_eq!(store.drive_ids_missing_route(vehicle_id, 10).unwrap(), [1000]);
 
@@ -395,6 +427,17 @@ fn a_backfill_brings_routes_beside_the_seam() {
     put_metadata_in(&connection, ALWAYS_ON_RECORDER_KEY, "3000000").unwrap();
     assert!(matches!(page(1000), Err(StoreError::DriveRoutePending)));
     assert_eq!(store.drive_route_wait(vehicle_id, 1000).unwrap(), DriveRouteWait::Recording);
+    assert_eq!(counts(&store), expected(1, 0, 2, Some("recording")));
+    assert_eq!(
+        serde_json::to_string(&counts(&store)).unwrap(),
+        r#"{"waiting":1,"tooLarge":0,"merged":2,"heldBy":"recording"}"#
+    );
+    // Another process reads the same, the oversized drives included.
+    store.defer_oversized_route(vehicle_id, 1000).unwrap();
+    let reopened = HubStore::open_existing(_root.path()).unwrap();
+    assert_eq!(counts(&reopened), expected(0, 1, 2, None));
+    put_metadata_in(&connection, &oversized_drive_routes_key(&key), "not a list").unwrap();
+    assert_eq!(counts(&reopened), expected(1, 0, 2, Some("recording")), "an unreadable list counts as empty");
 }
 
 /// An ordinary migration saves no refresh checkpoint. The inventory of the
@@ -454,6 +497,12 @@ fn an_imported_drive_without_a_checkpoint_never_answers_an_empty_page() {
                 .map(|rows| rows.into_iter().map(|row| row.position.id).collect::<Vec<_>>())
         };
         let page = |drive| window(drive, 0, i64::MAX, None);
+        let counts = |store: &HubStore| {
+            let counts = store.imported_drive_routes(vehicle_id).unwrap();
+            (counts.waiting, counts.too_large, counts.merged, counts.held_by)
+        };
+        // Drive 2 has a position of its own and no import lists drive 20.
+        assert_eq!(counts(&store), (3, 0, 0, None), "{older_catalogue}");
         for drive in [1, 3, 4] {
             assert!(matches!(page(drive), Err(StoreError::DriveRoutePending)), "drive {drive}, {older_catalogue}");
             assert_eq!(store.drive_route_wait(vehicle_id, drive).unwrap(), DriveRouteWait::Source);
@@ -467,6 +516,7 @@ fn an_imported_drive_without_a_checkpoint_never_answers_an_empty_page() {
         let gate = store.try_acquire_publication_gate().unwrap();
         let routes = [(1, vec![route_position(60, 1, 110_000)]), (3, Vec::new())];
         assert_eq!(store.commit_drive_routes(&gate, vehicle_id, &routes).unwrap(), 2);
+        assert_eq!(counts(&store), (1, 0, 0, None));
         assert_eq!(page(1).unwrap(), [60]);
         assert!(window(1, 0, i64::MAX, Some((110_000, 60))).unwrap().is_empty(), "past the last point");
         assert!(page(3).unwrap().is_empty(), "a route without positions is a complete one");
@@ -487,5 +537,7 @@ fn an_imported_drive_without_a_checkpoint_never_answers_an_empty_page() {
         put_metadata_in(&connection, ALWAYS_ON_RECORDER_KEY, "3000000").unwrap();
         assert!(matches!(page(4), Err(StoreError::DriveRoutePending)));
         assert_eq!(store.drive_route_wait(vehicle_id, 4).unwrap(), DriveRouteWait::Recording);
+        assert_eq!(counts(&store), (0, 0, 1, None));
+        assert_eq!(counts(&HubStore::open_existing(temporary.path()).unwrap()), (0, 0, 1, None));
     }
 }

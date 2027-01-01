@@ -67,7 +67,7 @@ the runs.
 | Import one car's history, without changing the source | Working | `import/source_db/` | `stateful_direct_capture_publishes_base_skips_unchanged_then_publishes_changed_successor_across_restart` | Reads release 4.6.0 only. A newer schema is refused until the code knows it |
 | Repeat or interrupt an import without loss or duplicates | Working | `import/source_db/importer.rs` | `design_later_60_interruption_before_the_commit_drops_the_capture_and_keeps_the_head` | |
 | Follow the recorder while it records | Partial | `runtime/history_refresh.rs`, `runtime/history_rebuild.rs` | `a_drive_left_open_for_weeks_neither_blocks_the_head_nor_folds` (PG) | Follows one car: the one imported last |
-| Positions of imported drives in the API and the export | Partial | `import/source_db/importer/route_backfill.rs` | `a_backfill_brings_routes_beside_the_seam`, `history_export_does_not_hold_an_imported_drive_without_a_route` | Copied in the background, and never once the Hub records |
+| Positions of imported drives in the API and the export | Partial | `import/source_db/importer/route_backfill.rs` | `a_backfill_brings_routes_beside_the_seam`, `history_export_does_not_hold_an_imported_drive_without_a_route` | Copied in the background, and never once the Hub records. `status` counts those that wait |
 | Keep imported and recorded drives in one history | Working | `storage/db/import_seam_ahead.rs` | `always_on_a_day_of_collection_reaches_clients_without_losing_a_row`, `a_recording_store_refuses_every_import_entry` | Proven for one car |
 | Switch with several cars | Missing | | | Neither described nor tested |
 | Import from other loggers' files | Missing | | | The recorder imports one other logger's CSV files |
@@ -97,7 +97,7 @@ the runs.
 | --- | --- | --- | --- | --- |
 | Debian package, amd64 and arm64 | Partial | `scripts/build-deb.sh`, `packaging/linux/` | `scripts/test-linux-packaging.sh` | Build it yourself: no package is offered for download |
 | Docker image | Partial | `Dockerfile`, `compose.yaml` | `scripts/test-docker-packaging.sh` | Mirroring only, built from source |
-| Mirror first, then switch, and the way back | Working | [Switch guide](../operations/switch-to-recording.md) | `journey_b_the_switched_hub_records_the_next_drive` (PG), `journey_c_the_way_back_loses_no_drive` (PG) | Step 3 can leave old routes behind, see the [plan](plan.md#before-the-car) |
+| Mirror first, then switch, and the way back | Working | [Switch guide](../operations/switch-to-recording.md) | `journey_b_the_switched_hub_records_the_next_drive` (PG), `journey_c_the_way_back_loses_no_drive` (PG) | The take-over refuses while imported drives wait for their route |
 | News about a new version | Missing | | | Check the repository by hand |
 | Native Mac app | Retired | | | A Mac runs the Hub in Docker, for mirroring |
 | Vehicle commands | Retired | `runtime/operator/cli.rs` | `w03_legacy_cli_refuses_every_action_without_accessing_the_catalogue` | The Hub only reads |

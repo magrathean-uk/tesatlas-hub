@@ -41,7 +41,7 @@ impl Journey {
         self.private_file("source-login.json", &login);
     }
 
-    fn serve_recording(&self) -> ServeChild {
+    pub(super) fn serve_recording(&self) -> ServeChild {
         let serve = self.serve();
         self.open_window();
         wait_for("vehicle read", || self.tesla.reads() > 0, || self.log());
@@ -93,6 +93,7 @@ fn journey_b_a_refused_take_over_loses_no_drive() {
 
     let step = Step::begin("R1 steps 3 and 4, then a take-over that is refused: the recorder wrote one more drive");
     journey.import();
+    journey.fetch_routes();
     journey.configure(Mode::Records);
     journey.recorder.psql("recorder", ANOTHER_DRIVE);
     journey.take_over_refused_for_a_client();

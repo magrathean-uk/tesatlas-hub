@@ -43,6 +43,8 @@
 //! | `journey_b_the_switched_hub_records_the_next_drive` | in a window | always-on |
 //! | `journey_b_undo_before_recording_leaves_a_history_only_hub` | no | yes |
 //! | `journey_c_the_way_back_loses_no_drive` | no | yes |
+//! | `routes::journey_b_every_imported_drive_has_its_route_after_the_switch` | in a window | always-on |
+//! | `routes::journey_b_a_take_over_is_refused_while_routes_wait` | in a window | always-on |
 //! | `interrupted::journey_b_a_refused_take_over_loses_no_drive` | yes | yes |
 //! | `interrupted::journey_b_a_drive_open_at_the_switch_goes_on` | in a window | always-on |
 //! | `interrupted::journey_b_a_drive_open_at_the_switch_is_closed` | in a window | always-on |
@@ -66,6 +68,8 @@ mod pages;
 mod phone;
 #[path = "support/switch_recorder.rs"]
 mod recorder;
+#[path = "support/switch_routes.rs"]
+mod routes;
 #[path = "support/switch_tesla.rs"]
 mod tesla;
 
@@ -355,12 +359,17 @@ impl Journey {
     }
 
     fn take_over(&self) -> Output {
+        self.take_over_with(&[])
+    }
+
+    fn take_over_with(&self, more: &[&str]) -> Output {
         let mut command = self.command(&[
             "take-over-source-token",
             "--source",
             &self.recorder.url(),
             "--accept-source-stopped",
         ]);
+        command.args(more);
         command.env("TESATLAS_HUB_SOURCE_TAKEOVER_DOUBLE", self.path("source-login.json"));
         let input = serde_json::json!({"postgresPassword": self.recorder.password(), "encryptionKey": ENCRYPTION_KEY});
         self.run_with(command, input.to_string().as_bytes())
@@ -394,15 +403,20 @@ impl Journey {
     }
 
     fn get(&self, path: &str) -> Value {
+        let (status, body) = self.fetch(path);
+        assert!(status.is_success(), "{path}: {status} {}\n{}", text(&body), self.log());
+        serde_json::from_slice(&body).expect("JSON body")
+    }
+
+    /// The paired phone's request, whatever it answers.
+    fn fetch(&self, path: &str) -> (reqwest::StatusCode, Vec<u8>) {
         let (bearer, _) = self.paired.as_ref().expect("a paired phone");
         let client = phone::client(&self.identity.as_ref().expect("identity").2);
         let url = format!("https://127.0.0.1:{}{path}", self.port);
-        let (status, body) = self.runtime.block_on(async {
+        self.runtime.block_on(async {
             let reply = client.get(&url).bearer_auth(bearer).send().await.expect("the phone's request");
-            (reply.status(), reply.bytes().await.expect("body"))
-        });
-        assert!(status.is_success(), "{path}: {status} {}\n{}", text(&body), self.log());
-        serde_json::from_slice(&body).expect("JSON body")
+            (reply.status(), reply.bytes().await.expect("body").to_vec())
+        })
     }
 
     /// The paired phone sees one car.
@@ -537,11 +551,15 @@ impl Journey {
         assert_eq!(self.tesla.requests(), 0);
     }
 
-    /// Stage B up to the start: the last import, the new configuration and the
-    /// take-over. The Hub is stopped before and after.
+    /// Stage B up to the start: the last import, the routes of its drives, the
+    /// new configuration and the take-over. The Hub is stopped before and after.
     fn switch(&mut self) {
         let step = Step::begin("B1 the last import, with the recorder and the Hub stopped");
         self.import();
+        drop(step);
+
+        let step = Step::begin("B1b fetch the routes of the last import, with the recorder still stopped");
+        self.fetch_routes();
         drop(step);
 
         let step = Step::begin("B2 change the configuration and take the login over");

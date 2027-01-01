@@ -200,8 +200,9 @@ window alone cannot establish that the car is being recorded.
   started) runs again after a minute, then at growing intervals up to half an
   hour.
 - Import and `take-over-source-token` still need the service stopped and the
-  source application stopped. Import the history first, then take over, then
-  start the service: an always-on Hub with no login yet does not record, so
+  source application stopped. Import the history first, let a history-only Hub
+  [fetch the routes](switch-to-recording.md#3-import-the-history-a-last-time),
+  then take over, then start the service: an always-on Hub with no login yet does not record, so
   the store stays importable until the take-over. After a take-over the
   report reads `"firstRefresh": "collector_start"`: the first refresh goes
   out when the service next starts the collector.

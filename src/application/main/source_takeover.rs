@@ -23,13 +23,19 @@
 //!    take-over belongs to a migration whose history import sets up the car
 //!    first (M09-T16, DEC-183). Nothing is read from the source, the key is
 //!    not used and nothing is written;
-//! 6. the store and the credential vault are opened;
-//! 7. the source token row is read over the Hub's own read-only, repeatable
+//! 6. no imported drive may still wait for its route, since a Hub that records
+//!    reads no more from the source: refused `drive_routes_waiting` unless
+//!    `--accept-missing-routes`, with nothing read, used or written as above.
+//!    Not asked where no login could be stored: a slot that holds one and a
+//!    restored Hub go on to the vault's own answer (`already_taken_over`,
+//!    `slot_occupied`, `fresh_sign_in_required`);
+//! 7. the store and the credential vault are opened;
+//! 8. the source token row is read over the Hub's own read-only, repeatable
 //!    read connection, which refuses `source_still_running` while another
 //!    client is connected to the source database, or `source_sessions_hidden`
 //!    while its role cannot see what another session is, and is decrypted and
 //!    checked against Tesla's token grammar and issuer pin;
-//! 8. the vault's single take-over writer stores it as origin `source_token`
+//! 9. the vault's single take-over writer stores it as origin `source_token`
 //!    with the Hub as refresher, due for refresh at the next window (in
 //!    always-on collection, when the collector starts with the service).
 //!
@@ -73,6 +79,17 @@ pub(crate) const SERVICE_RUNNING: &str = "service_running";
 pub(crate) const SOURCE_URL_INVALID: &str = "source_url_invalid";
 /// The refusal on a Hub with no car set up: the history is imported first.
 pub(crate) const HISTORY_IMPORT_REQUIRED: &str = "history_import_required";
+/// The refusal while imported drives still wait for their route.
+pub(crate) const DRIVE_ROUTES_WAITING: &str = "drive_routes_waiting";
+
+fn routes_waiting(waiting: u64) -> OperatorRefusal {
+    OperatorRefusal::new(
+        DRIVE_ROUTES_WAITING,
+        format!(
+            "imported drives still waiting for their route: {waiting}. A Hub that records reads no more routes from the source. Run the Hub history-only, with the source database still running, until `hub status` shows importedDriveRoutes.waiting 0, or go on without these routes with --accept-missing-routes"
+        ),
+    )
+}
 
 /// The secrets the verb reads from standard input; zeroised on drop.
 pub(crate) struct TakeoverInput {
@@ -223,6 +240,7 @@ pub(crate) async fn run_take_over(
     config_path: &Path,
     source: &str,
     allow_plaintext_source: bool,
+    accept_missing_routes: bool,
 ) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
     let config = HubConfig::load(config_path)?;
     owner_sign_in_precondition(tesatlas_hub::config::collector_mode(&config.collector))
@@ -230,7 +248,7 @@ pub(crate) async fn run_take_over(
     let source = ReadOnlySource::parse(source)
         .map_err(|error| OperatorRefusal::new(SOURCE_URL_INVALID, error.to_string()))?;
     with_takeover_admission(&config.data_dir, |admission| {
-        run_admitted_takeover(&config, &source, allow_plaintext_source, admission)
+        run_admitted_takeover(&config, &source, allow_plaintext_source, accept_missing_routes, admission)
     })
     .await
 }
@@ -260,6 +278,7 @@ async fn run_admitted_takeover(
     config: &HubConfig,
     source: &ReadOnlySource,
     allow_plaintext_source: bool,
+    accept_missing_routes: bool,
     admission: std::sync::Arc<AdmittedUserHub>,
 ) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
     let input = parse_input(&read_input(std::io::stdin().lock())?)?;
@@ -269,7 +288,15 @@ async fn run_admitted_takeover(
     // opened (as sign-out does).
     let existing = HubStore::open_existing(&config.data_dir)?;
     existing.catalogue_check()?;
-    let car_set_up = !existing.configured_tesla_vehicles()?.is_empty();
+    let cars = existing.configured_tesla_vehicles()?;
+    let car_set_up = !cars.is_empty();
+    let credentials = tesatlas_hub::auth::credential_sign_in::credential_status(&existing, &config.data_dir, super::current_epoch_ms()?)?;
+    let mut waiting = 0;
+    if !credentials.legacy_credentials.present && !credentials.credential_store.token_entry_requires_sign_in {
+        for (vehicle_id, ..) in cars {
+            waiting += existing.imported_drive_routes(vehicle_id)?.waiting;
+        }
+    }
     drop(existing);
     if !car_set_up {
         drop(input);
@@ -278,6 +305,13 @@ async fn run_admitted_takeover(
             "no car is set up on this Hub; the take-over belongs to a migration, so import the history first, then take over the source's login",
         )
         .into());
+    }
+    if waiting > 0 {
+        if !accept_missing_routes {
+            drop(input);
+            return Err(routes_waiting(waiting).into());
+        }
+        tracing::warn!(waiting, "taking over without the routes of imported drives");
     }
     let store = HubStore::initialize(&config.data_dir)?;
     let entry = open_command_credential_vault(store.clone(), admission, &config.data_dir)
@@ -466,7 +500,7 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o600),
         )
         .expect("private configuration");
-        let refused = run_take_over(&config_path, "postgresql://reader@127.0.0.1:9/sourcedb", false)
+        let refused = run_take_over(&config_path, "postgresql://reader@127.0.0.1:9/sourcedb", false, false)
             .await
             .expect_err("refused in provider mode");
         let refusal = refused.downcast_ref::<OperatorRefusal>().expect("a coded refusal");

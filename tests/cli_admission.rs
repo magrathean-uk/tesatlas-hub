@@ -846,6 +846,12 @@ mod source_takeover {
     /// M09-T16: a Hub whose history import set up a car, as the guided
     /// migration's import does before the take-over.
     fn hub_with_car() -> (Hub, CountingEndpoint) {
+        hub_with_car_and_drives(&[])
+    }
+
+    /// The same, with closed drives of these IDs, which have no position: their
+    /// routes are still in the source.
+    fn hub_with_car_and_drives(drives: &[i64]) -> (Hub, CountingEndpoint) {
         use tesatlas_hub::{
             db::HubStore,
             hub_pack::ProjectionCarSettings,
@@ -872,7 +878,15 @@ mod source_takeover {
                 efficiency_wh_per_km: None,
                 settings: ProjectionCarSettings::default(),
             }],
-            drives: Vec::new(),
+            drives: drives
+                .iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": id, "car_id": 1, "start_date_ms": id * 100_000, "end_date_ms": id * 100_000 + 60_000,
+                    }))
+                    .expect("synthetic drive")
+                })
+                .collect(),
             positions: Vec::new(),
             charging_processes: Vec::new(),
             charges: Vec::new(),
@@ -889,6 +903,17 @@ mod source_takeover {
         };
         publish_history(&store, &cursor_key, &request, &history).expect("configured car");
         drop(store);
+        let catalogue = rusqlite::Connection::open(hub.data().join("hub.sqlite")).expect("store");
+        for id in drives {
+            catalogue
+                .execute(
+                    "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+                     SELECT vehicle_id, ?1, 1, '{\"end_date_ms\":1}' FROM vehicles",
+                    [id],
+                )
+                .expect("closed drive");
+        }
+        drop(catalogue);
         (hub, source)
     }
 
@@ -1204,6 +1229,38 @@ mod source_takeover {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stdout(&output), format!("{REPORT}\n"), "the unchanged report");
         assert_secret_free(&output);
+        assert_eq!(source.connections(), 0, "the double stood in for the source");
+        assert_eq!(hub.endpoint.connections(), 0, "nothing was sent to Tesla");
+    }
+
+    /// A Hub that records reads no more routes from the source, so the
+    /// take-over is refused `drive_routes_waiting` while imported drives have
+    /// none: the source is not read, the key is not used and nothing is
+    /// written. The owner may go on without them.
+    #[test]
+    fn source_takeover_is_refused_while_routes_wait() {
+        let (hub, source) = hub_with_car_and_drives(&[1, 2]);
+        let url = source_url(&source);
+        let pair = double(&hub, serde_json::json!({"access": access(), "refresh": REFRESH}));
+        let output = take_over(&hub, &url, &input(), Some(&pair));
+        assert_refused(&output, "drive_routes_waiting");
+        let said = stderr(&output);
+        assert!(said.contains("route: 2.") && said.contains("--accept-missing-routes"), "{said}");
+        assert!(stdout(&output).is_empty());
+        assert_secret_free(&output);
+        assert!(!hub.data().join("secrets/credential-keys").exists(), "no credential key was created");
+
+        let arguments = [
+            "take-over-source-token", "--source", &url, "--accept-source-stopped", "--accept-missing-routes",
+        ];
+        let output = hub.run_with(&arguments, &input(), &[(DOUBLE_ENV, &pair)]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(stdout(&output).ends_with(&format!("{REPORT}\n")), "the unchanged report: {}", stdout(&output));
+        assert_secret_free(&output);
+        // Its answer may have been lost: the documented command tells that it succeeded.
+        let output = take_over(&hub, &url, &input(), Some(&pair));
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), format!("{ALREADY}\n"));
         assert_eq!(source.connections(), 0, "the double stood in for the source");
         assert_eq!(hub.endpoint.connections(), 0, "nothing was sent to Tesla");
     }

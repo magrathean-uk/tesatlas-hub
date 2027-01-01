@@ -93,7 +93,10 @@ These steps apply to the earlier collector migration.
    stores the pair encrypted in its own credential vault as origin
    `source_token`, with the Hub as refresh owner. On the first run the owner slot
    must be empty. This step sends nothing to Tesla and changes nothing in the
-   source application's database.
+   source application's database. It refuses with
+   [`drive_routes_waiting`](#if-the-take-over-cannot-finish) while imported drives
+   have no route. Only a history-only Hub fetches routes, so after an import
+   without `--history-only` you need `--accept-missing-routes`.
 4. Start the Hub. Its first refresh waits for a collection window, or, with
    always-on collection, goes out when the collector starts. The imported car is
    already set up; no new sign-in or later car discovery is needed for take-over.
@@ -111,6 +114,20 @@ for example after you moved the imported history to another host with a backup.
 A new, empty data directory cannot know whether a source login was used
 before, by another Hub or an earlier copy of this one. Do not take such a login
 over again; sign in with Tesla.
+
+`drive_routes_waiting` means that imported drives have no route yet: their
+positions are still only in the source database, and a Hub that records reads no
+more from it. The refusal gives their number; nothing is read, used or written.
+`migrate` stores no routes. Only a history-only Hub fetches them: it was imported
+with `migrate --history-only` and runs with the source database still running,
+until `status` shows `importedDriveRoutes.waiting` 0. Step 3 of
+[the Debian switch](../operations/switch-to-recording.md#3-import-the-history-a-last-time)
+does that. An installation that is not history-only cannot fetch them, so there
+every imported drive counts. `--accept-missing-routes` takes over without them,
+and those drives then answer `503 service_unavailable` for their positions.
+Drives under `tooLarge` or `merged` never cause this refusal. A Hub follows the
+car imported last: when several cars were imported, import each again and let its
+routes arrive.
 
 A wrong encryption key gives `source_token_key_mismatch`: the key does not
 open the stored login. Check the deployment's key and run the command again.
@@ -236,7 +253,10 @@ that refusal and obtain the database password. The flag never overrides
 `take-over-source-token --source <password-free PostgreSQL URL>
 --accept-source-stopped` is separate from `migrate`. Import history first to
 set up the car. With no car, the command refuses with `history_import_required`
-and tells you to import history first; it writes nothing. Stop the Hub service too;
+and tells you to import history first; it writes nothing. While imported drives
+still wait for their route it refuses with `drive_routes_waiting`, unless you add
+`--accept-missing-routes` (see
+[If the take-over cannot finish](#if-the-take-over-cannot-finish)). Stop the Hub service too;
 the window must be Closed with its handback recorded. Standard input takes
 one JSON object with exactly `postgresPassword` and `encryptionKey`. Pass it
 directly through a protected input pipe, never through shell arguments,

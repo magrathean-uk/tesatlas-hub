@@ -1175,6 +1175,13 @@ const LEDGER: &[Pin] = &[
             "Only test code, and code that only tests used, left these files. The 971 removed tests repeated another test's proof or proved nothing about the Hub.",
         ),
     },
+    Pin {
+        revision: 9,
+        sources: "e1097656734816b1e8479c3a8050d82fee9e56a48543b076da1957abd366dbfe",
+        decision: Decision::NoOutputChange(
+            "The list of drives too large for the route backfill moved from memory to the catalogue, a route over the JSON limit joins it, and status counts the drives without a route. Routes are served by the read API only; no published row, order, digest or pack reads the list.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1327,6 +1334,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b478e7702001be7a490f4231f4727870f4e76bf8d71cb40907975f4da7864ec2",
     "846a1ee2585342f4b7ce642bce4d110540f4ef9681762b65141f12ffc2f56034",
     "989ce00f5a1af4a78f3e3b8a715707abc87cb49bb9f0fd335b902a3bdcf876d3",
+    "35de9bab2978fe77d5d34aa6d2cdf0390b7f8638058e4d9fa889c456efa88675",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
