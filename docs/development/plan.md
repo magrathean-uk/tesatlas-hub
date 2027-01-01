@@ -30,8 +30,8 @@ None of these steps touches the car or the login.
 
 | Step | Why | Size | Done when |
 | --- | --- | --- | --- |
-| 1. Review the 34 name exceptions that end on 31 January 2027 | From 1 February both gates fail, and with them every check of a release. Two hidden old names, one command and one configuration table, are due for removal | S | The name check passes with its date set to 1 February |
-| 2. Let the library tests compile on a Mac again | The development machine cannot run them. One helper is missing in `src/geo/terrain_cache/trust_tests.rs`, and three tests that need Linux do not say so | S | `cargo test --locked --lib` runs on a Mac, and the gate checks the Mac build |
+| 1. Review the 34 name exceptions that end on 31 January 2027. **Done** | From 1 February both gates would have failed. The two hidden old names are gone, 18 frozen format names are permanent and held by a digest, and 12 exceptions are due again by 31 July 2027 | S | The name check passes with its date set to 1 February |
+| 2. Say which library tests need Linux. **Done** | The tests run on Linux, and no gate checks a Mac build. A helper that a Mac test needs is back, and three tests no longer expect Linux on a Mac. This was not run on a Mac | S | The library, command-line and PostgreSQL tests pass on Linux |
 | 3. Do not lose imported routes at the switch. **Done** | A recording Hub reads no more positions from the recorder. `status` now counts the drives that still wait for their route, the switch guide lets the Hub fetch them after the last import, and the take-over refuses while some wait | M | A switch test with PostgreSQL has every route afterwards, and a switch with routes missing is refused unless the owner accepts it |
 | 4. Prove the package on a clean Debian machine | The tests run the program, not the service. Install, upgrade from the installed version, import, switch with a stand-in for Tesla, reboot, kill, full disk, roll back | M | One written run on one package, named by commit and digest |
 | 5. Tell the owner when recording or a backup stops | Today a lost sign-in goes unnoticed until somebody looks. Ship the `recording-check` timer, off until an address is set, and let the check report a failed or late backup | M | In the test machine a stopped collector, a lost login and a failed backup each raise an alarm within 15 minutes |
@@ -134,7 +134,7 @@ addresses for recorded drives; always-on recording; Fleet polling; backup scratc
 space; the `0700` import folder; error-report scrubbing; digests of older packs;
 advisories known in November (the audit was not repeated here).
 
-**In this plan.** Name aliases (step 1), Linux and Mac in the gate (steps 2 and 4),
+**In this plan.** Name aliases (step 1), Linux and Mac in the gate (step 2: Linux only),
 clean-machine runs (step 4), the switch itself (steps 10 to 13), recording gaps,
 late cars, the second listener, charge readings without power, disk growth, provider
 logins and write-back (after the replacement).

@@ -9,8 +9,8 @@
       ],
       "max_count": 1,
       "expires": "G2-5",
-      "review_by": "2027-01-31",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
+      "review_by": "2027-07-31",
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it",
       "reason": "Identifies whose deployment key the operator must supply for login take-over.",
       "authority": "M09-T06 acceptance: the key's location is cited from the source product's public documentation; lead ruling 17 November 2026",
       "match_b64": "RmluZCB0aGUgYEVOQ1JZUFRJT05fS0VZYCB2YWx1ZSBpbiB5b3VyIFRlc2xhTWF0ZSBkZXBsb3ltZW50IGNvbmZpZ3VyYXRpb24s"
@@ -23,8 +23,8 @@
       ],
       "max_count": 2,
       "expires": "G2-5",
-      "review_by": "2027-01-31",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
+      "review_by": "2027-07-31",
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it",
       "reason": "Retains the public documentation title and exact address cited for the required encryption key.",
       "authority": "M09-T06 acceptance: the key's location is cited from the source product's public documentation; lead ruling 17 November 2026",
       "match_b64": "W1Rlc2xhTWF0ZSBFbnZpcm9ubWVudCBWYXJpYWJsZXMgZG9jdW1lbnRhdGlvbl0oaHR0cHM6Ly9kb2NzLnRlc2xhbWF0ZS5vcmcvZG9jcy9jb25maWd1cmF0aW9uL2Vudmlyb25tZW50X3ZhcmlhYmxlcyk="
@@ -37,11 +37,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtY2FyLWlkZW50aXR5L3YxXG4=",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-direct_logical_projection_v1",
@@ -51,11 +49,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtZGlyZWN0LWxvZ2ljYWwtcHJvamVjdGlvbi92MQ==",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-direct_snapshot_with_geofences_v1",
@@ -65,11 +61,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtZGlyZWN0LXNuYXBzaG90LXdpdGgtZ2VvZmVuY2VzL3Yx",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-direct_source_evidence_binding_v1",
@@ -79,11 +73,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtZGlyZWN0LXNvdXJjZS1ldmlkZW5jZS1iaW5kaW5nL3Yx",
       "max_count": 1,
-      "expires": "G2-4-M3",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-drive_odometer_evidence_v1",
@@ -93,11 +85,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtZHJpdmUtb2RvbWV0ZXItZXZpZGVuY2UvdjE=",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-logical_snapshot_v1",
@@ -107,11 +97,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtbG9naWNhbC1zbmFwc2hvdC92MQ==",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-logical_states_v1",
@@ -121,11 +109,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtbG9naWNhbC1zdGF0ZXMvdjE=",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-logical_updates_v1",
@@ -135,11 +121,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtbG9naWNhbC11cGRhdGVzL3Yx",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-projection_state_sealed_transfer_v1",
@@ -149,11 +133,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtcHJvamVjdGlvbi1zdGF0ZS9zZWFsZWQtdHJhbnNmZXIvdjE=",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-projection_state_v1",
@@ -163,11 +145,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtcHJvamVjdGlvbi1zdGF0ZS92MQ==",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-source_evidence_v1",
@@ -177,11 +157,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtc291cmNlLWV2aWRlbmNlL3Yx",
       "max_count": 1,
-      "expires": "G2-4-M3",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-source_history_v2_standalone_positions",
@@ -191,11 +169,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtc291cmNlLWhpc3RvcnkvdjItc3RhbmRhbG9uZS1wb3NpdGlvbnM=",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-staged_source_evidence_binding_v1",
@@ -205,11 +181,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtc3RhZ2VkLXNvdXJjZS1ldmlkZW5jZS1iaW5kaW5nL3Yx",
       "max_count": 1,
-      "expires": "G2-4-M3",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-stage_logical_content_v1",
@@ -219,11 +193,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtc3RhZ2UvbG9naWNhbC1jb250ZW50L3YxXDA=",
       "max_count": 1,
-      "expires": "G2-4-M3",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-state_text_evidence_v1",
@@ -233,11 +205,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLWh1Yi90ZXNsYW1hdGUtc3RhdGUtdGV4dC1ldmlkZW5jZS92MQ==",
       "max_count": 1,
-      "expires": "G2-5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "frozen-format-v4_updates_receipt_v1",
@@ -247,11 +217,9 @@
       ],
       "match_b64": "dGVzbGF0bGFzLXRlc2xhbWF0ZS12NC11cGRhdGVzLXJlY2VpcHQtdjE=",
       "max_count": 1,
-      "expires": "G2-4-M3",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Exact historical format bytes are part of persisted verification.",
-      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 Step 2 and design 4.6.3; expiry placement subject to final coordinator review"
     },
     {
       "id": "serialized-parity_preserved_key-legacy_names",
@@ -261,11 +229,9 @@
       ],
       "match_b64": "YWxsVGVzbGFtYXRlRmllbGRzUHJlc2VydmVk",
       "max_count": 1,
-      "expires": "G2-4-M5",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Earlier serialized key is retained at the specified format boundary.",
-      "authority": "N1 v4 SERDE-1 and design 4.6.3",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "authority": "N1 v4 SERDE-1 and design 4.6.3"
     },
     {
       "id": "serialized-parity_preserved_key-parity",
@@ -276,10 +242,10 @@
       "match_b64": "YWxsVGVzbGFtYXRlRmllbGRzUHJlc2VydmVk",
       "max_count": 1,
       "expires": "G2-4-M5",
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "reason": "Earlier serialized key is retained at the specified format boundary.",
       "authority": "N1 v4 SERDE-1 and design 4.6.3",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "serialized-recovery_previous_key-legacy_names",
@@ -289,12 +255,10 @@
       ],
       "match_b64": "dGVzbGFtYXRlS2V5SW5jbHVkZWQ=",
       "max_count": 1,
-      "expires": "G2-4-M2",
-      "review_by": "2027-01-31",
+      "expires": "none",
       "reason": "Earlier serialized key is retained at the specified format boundary.",
       "authority": "N1 v4 SERDE-1 and design 4.6.3",
-      "recorded_row": "2026-10-12 Independence: folds into G2-4; C10, as carried by v4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "recorded_row": "2026-10-12 Independence: folds into G2-4; C10, as carried by v4"
     },
     {
       "id": "retained-1ed2add09c97deabe401",
@@ -555,9 +519,9 @@
       "paths": [
         "examples/interop_fixture.rs"
       ],
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "retained-a3c0624a5532846d7eeb",
@@ -688,9 +652,9 @@
       "paths": [
         "src/auth/credentials.rs"
       ],
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "retained-2f01b647faa6d4ceec0e",
@@ -704,9 +668,9 @@
       "paths": [
         "src/auth/source_token_envelope.rs"
       ],
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "retained-3b15a26ef2c84e897ad0",
@@ -720,9 +684,9 @@
       "paths": [
         "src/auth/source_token_envelope.rs"
       ],
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "retained-1c87f60d6f54ff4e37d0",
@@ -736,9 +700,9 @@
       "paths": [
         "src/auth/source_token_envelope.rs"
       ],
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "retained-5052d778199c9ab97392",
@@ -752,9 +716,9 @@
       "paths": [
         "src/auth/source_token_envelope.rs"
       ],
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "c10-postgres-password-artifact",
@@ -765,71 +729,11 @@
       "match_b64": "dGVzbGFtYXRlLXBvc3RncmVzLXBhc3N3b3Jk",
       "max_count": 1,
       "expires": "G2-4-M2",
-      "review_by": "2027-01-31",
+      "review_by": "2027-07-31",
       "reason": "C10 artefact name retained until the credential unit is replaced; undated milestone, coordinator placeholder 2026-10-26",
       "authority": "2026-10-12 Independence: folds into G2-4; C10, G2-4-M2",
       "recorded_row": "2026-10-12 Independence: folds into G2-4",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26"
-    },
-    {
-      "id": "deprecated-alias-verb-source-check",
-      "class": "deprecated-alias",
-      "paths": [
-        "src/runtime/legacy_names.rs"
-      ],
-      "max_count": 1,
-      "expires": "G2-9",
-      "review_by": "2027-01-31",
-      "reason": "Earlier verb kept as a hidden alias of source-check, with a stderr warning.",
-      "authority": "DEC-032 item 5; M05-T05",
-      "recorded_row": "2026-11-11 M05-T05: hidden deprecated alias, removal is a BACKLOG item for the next release",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
-      "match_b64": "InRlc2xhbWF0ZS1jaGVjayI="
-    },
-    {
-      "id": "deprecated-alias-config-table-import-source",
-      "class": "deprecated-alias",
-      "paths": [
-        "src/runtime/legacy_names.rs"
-      ],
-      "max_count": 1,
-      "expires": "G2-9",
-      "review_by": "2027-01-31",
-      "reason": "Earlier configuration table kept as a hidden alias of [import_source], with a stderr warning.",
-      "authority": "DEC-032 item 5; M05-T05",
-      "recorded_row": "2026-11-11 M05-T05: hidden deprecated alias, removal is a BACKLOG item for the next release",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
-      "match_b64": "PSAidGVzbGFtYXRlIjs="
-    },
-    {
-      "id": "deprecated-alias-verb-source-check-guide",
-      "class": "deprecated-alias",
-      "paths": [
-        "docs/guides/cli.md"
-      ],
-      "max_count": 1,
-      "expires": "G2-9",
-      "review_by": "2027-01-31",
-      "reason": "The CLI guide names the deprecated verb so operators can find its replacement.",
-      "authority": "DEC-032 item 5; M05-T05",
-      "recorded_row": "2026-11-11 M05-T05: hidden deprecated alias, removal is a BACKLOG item for the next release",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
-      "match_b64": "ZWFybGllciB2ZXJiIGB0ZXNsYW1hdGUtY2hlY2tg"
-    },
-    {
-      "id": "deprecated-alias-config-table-guide",
-      "class": "deprecated-alias",
-      "paths": [
-        "docs/guides/configuration.md"
-      ],
-      "max_count": 1,
-      "expires": "G2-9",
-      "review_by": "2027-01-31",
-      "reason": "The configuration guide names the deprecated table so operators can find its replacement.",
-      "authority": "DEC-032 item 5; M05-T05",
-      "recorded_row": "2026-11-11 M05-T05: hidden deprecated alias, removal is a BACKLOG item for the next release",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
-      "match_b64": "dGFibGUgbmFtZSBgW3Rlc2xhbWF0ZV1g"
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it"
     },
     {
       "id": "stock-compose-source-product-name",
@@ -840,8 +744,8 @@
       "match_b64": "VGVzbGFNYXRl",
       "max_count": 1,
       "expires": "G2-5",
-      "review_by": "2027-01-31",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
+      "review_by": "2027-07-31",
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it",
       "reason": "Names the stock Compose product whose PostgreSQL defaults this technical setup describes.",
       "authority_b64": "T2ZmaWNpYWwgRG9ja2VyIGluc3RhbGxhdGlvbiBkb2N1bWVudGF0aW9uOiBodHRwczovL2RvY3MudGVzbGFtYXRlLm9yZy9kb2NzL2luc3RhbGxhdGlvbi9kb2NrZXIvOyBhY2Nlc3NlZCAyMDI2LTEyLTAyOyBNMiBzdG9jayByZWFkZXIgc2V0dXAgZGlyZWN0aW9uLg=="
     },
@@ -854,8 +758,8 @@
       "match_b64": "dGVzbGFtYXRl",
       "max_count": 5,
       "expires": "G2-5",
-      "review_by": "2027-01-31",
-      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
+      "review_by": "2027-07-31",
+      "review_by_reason": "Needed while the Hub still takes over from the recorder; look again after the trial and the release that follows it",
       "reason": "Uses the stock Compose database and role identifiers in the interactive setup commands, least-privilege grants and source URL.",
       "authority_b64": "T2ZmaWNpYWwgRG9ja2VyIGluc3RhbGxhdGlvbiBkb2N1bWVudGF0aW9uOiBodHRwczovL2RvY3MudGVzbGFtYXRlLm9yZy9kb2NzL2luc3RhbGxhdGlvbi9kb2NrZXIvOyBhY2Nlc3NlZCAyMDI2LTEyLTAyOyBNMiBzdG9jayByZWFkZXIgc2V0dXAgZGlyZWN0aW9uLg=="
     }
@@ -871,10 +775,9 @@
     "legacy_names::": {
       "paths": [
         "scripts/name-policy/allow.json",
+        "scripts/name-policy/pins.json",
         "scripts/name-policy/test_name_policy.py",
         "scripts/verify-name-policy.py",
-        "src/application/main/source_check_report_tests.rs",
-        "src/auth/credential_recovery/tests.rs",
         "src/auth/credential_recovery/tests/recovery_report.rs",
         "src/import/source_db/direct.rs",
         "src/import/source_db/fragments.rs",
@@ -882,15 +785,11 @@
         "src/import/source_db/parity.rs",
         "src/import/source_db/projection_state.rs",
         "src/import/source_db/stage.rs",
-        "src/runtime/config.rs",
-        "src/runtime/config/tests/import_table_alias.rs",
         "src/runtime/mod.rs",
-        "src/runtime/operator/cli.rs",
-        "src/runtime/operator/tests.rs",
         "src/storage/db/tests/observations_and_import_setup.rs",
         "src/sync/updates_delivery.rs"
       ],
-      "reason": "part M deprecated-alias compatibility test (DEC-023)"
+      "reason": "users of the frozen format names"
     },
     "import_source_names_step::": {
       "paths": [

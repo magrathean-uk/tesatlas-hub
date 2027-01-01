@@ -264,6 +264,10 @@
       "sha256": "b23c756eb53fb07d965b418a9cb52fc3662e1bfdbdf075b8f5aed9e920278d2d"
     },
     {
+      "path": "src/runtime/legacy_names.rs",
+      "sha256": "0178627647277f392ebb4db185963bca662de6585aab5806aeab42965bac9a20"
+    },
+    {
       "path": "tests/fixtures/catalogue-floor.sqlite",
       "sha256": "501963bdeedd40be029bfeabbf62e543c6909bb262a44ce509494abdd3d68b9f"
     },

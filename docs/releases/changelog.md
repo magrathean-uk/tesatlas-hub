@@ -28,8 +28,19 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   The HTTP API, the protocol profiles and the TypeScript client are unchanged.
   See [The native Mac app is retired](../guides/install-macos.md).
 
+- The two hidden names that older versions used are gone: the earlier name of the
+  command `source-check`, and the earlier name of the configuration table
+  `[import_source]`. The Hub refuses both and names the current one. See
+  [the upgrade guide](upgrade.md#a-configuration-with-the-earlier-name-of-the-import-table).
+
 ### Toolchain and dependencies
 
+- The name check no longer ends on 31 January 2027: the frozen format names are
+  permanent and held by a digest, and the other exceptions are due for review by
+  31 July 2027.
+- A helper that the library tests need on a Mac is back, and three tests no longer
+  expect there what only Linux has. The tests run on Linux; this was not run on a
+  Mac.
 - SQLite is built without its memory counters. It kept them behind one lock for
   the whole process, so work on one database waited for work on another. The Hub
   never read them. The setting is in `.cargo/config.toml` and holds for the

@@ -102,6 +102,11 @@ fn acl_entries(path: &Path) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn a_root_whose_acl_admits_others_is_cleared_when_the_cache_opens() {
     let base = tempdir().unwrap();
