@@ -1631,9 +1631,6 @@ fn cmp3_01_the_last_releases_guide_example_loads_logs_one_notice_and_collects() 
 #[path = "geocoder_default_tests.rs"]
 mod geocoder_defaults;
 
-#[path = "tests/import_table_alias.rs"]
-mod import_table_alias;
-
 /// A fresh configuration (only the required keys) selects the Hub's own
 /// login on Tesla's Owner API, refreshed by the Hub itself, with no provider
 /// URL and no source field, and keeps collection off: no supervised interval

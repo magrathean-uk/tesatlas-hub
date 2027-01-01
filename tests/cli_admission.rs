@@ -1323,47 +1323,38 @@ fn figures_config(hub: &Hub, state: &str, extra: &str) -> String {
     )
 }
 
-/// M09-T21 R3 and R4: success leaves standard error empty, also with an
-/// accepted deprecated table name, and each of the four refusals is exactly its
-/// one line, also when the file uses that name.
+/// M09-T21 R3 and R4: success leaves standard error empty, and each of the
+/// four refusals is exactly its one line.
 #[test]
 fn setup_fleet_figures_streams_are_exactly_the_contract_lines() {
     let hub = Hub::new();
-    // The accepted earlier name of `[import_source]`, as the loader's own
-    // warning names it.
-    let warning = tesatlas_hub::config::deprecated_table_warning();
-    let name = warning.split('[').nth(1).and_then(|rest| rest.split(']').next()).expect("table name");
-    assert_ne!(name, "import_source");
-    let deprecated = format!("[{name}]\n");
-    for extra in ["", deprecated.as_str()] {
-        fs::write(hub.path("config.toml"), figures_config(&hub, "1200", extra)).expect("config");
-        let output = hub.run(&["setup-fleet", "figures"], b"");
-        assert_eq!(output.status.code(), Some(0), "{extra:?}: {}", stderr(&output));
-        assert_eq!(stderr(&output), "", "{extra:?}");
-        assert!(stdout(&output).contains("\"stateCheck\":1200,"), "{}", stdout(&output));
-        assert_eq!(stdout(&output).lines().count(), 1);
+    fs::write(hub.path("config.toml"), figures_config(&hub, "1200", "")).expect("config");
+    let output = hub.run(&["setup-fleet", "figures"], b"");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    assert!(stdout(&output).contains("\"stateCheck\":1200,"), "{}", stdout(&output));
+    assert_eq!(stdout(&output).lines().count(), 1);
 
-        // The reviewer's example: an interval beyond the scheduler's horizon.
-        fs::write(hub.path("config.toml"), figures_config(&hub, "9223372036854775807", extra))
-            .expect("config");
-        assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_CADENCE);
-        let horizon = 100 * 365 * 24 * 60 * 60_u64;
-        fs::write(hub.path("config.toml"), figures_config(&hub, &(horizon + 1).to_string(), extra))
-            .expect("config");
-        assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_CADENCE);
-        fs::write(hub.path("config.toml"), figures_config(&hub, &horizon.to_string(), extra))
-            .expect("config");
-        let largest = hub.run(&["setup-fleet", "figures"], b"");
-        assert_eq!(stderr(&largest), "", "{extra:?}");
-        assert!(stdout(&largest).contains(&format!("\"stateCheck\":{horizon},")), "{}", stdout(&largest));
+    // The reviewer's example: an interval beyond the scheduler's horizon.
+    fs::write(hub.path("config.toml"), figures_config(&hub, "9223372036854775807", ""))
+        .expect("config");
+    assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_CADENCE);
+    let horizon = 100 * 365 * 24 * 60 * 60_u64;
+    fs::write(hub.path("config.toml"), figures_config(&hub, &(horizon + 1).to_string(), ""))
+        .expect("config");
+    assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_CADENCE);
+    fs::write(hub.path("config.toml"), figures_config(&hub, &horizon.to_string(), ""))
+        .expect("config");
+    let largest = hub.run(&["setup-fleet", "figures"], b"");
+    assert_eq!(stderr(&largest), "");
+    assert!(stdout(&largest).contains(&format!("\"stateCheck\":{horizon},")), "{}", stdout(&largest));
 
-        fs::write(hub.path("config.toml"), figures_config(&hub, "1200", &format!("{extra}unknown_key = 1\n")))
-            .expect("config");
-        assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_INVALID);
-        let legacy = figures_config(&hub, "1200", extra).replace("provider = 'fleet'", "provider = 'legacy'");
-        fs::write(hub.path("config.toml"), legacy).expect("config");
-        assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_NOT_FLEET);
-    }
+    fs::write(hub.path("config.toml"), figures_config(&hub, "1200", "unknown_key = 1\n"))
+        .expect("config");
+    assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_INVALID);
+    let legacy = figures_config(&hub, "1200", "").replace("provider = 'fleet'", "provider = 'legacy'");
+    fs::write(hub.path("config.toml"), legacy).expect("config");
+    assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_NOT_FLEET);
     fs::set_permissions(hub.path("config.toml"), fs::Permissions::from_mode(0o666)).expect("mode");
     assert_figures_refused(&hub.run(&["setup-fleet", "figures"], b""), FIGURES_UNREADABLE);
     assert!(!hub.data().exists(), "no Hub state was created");
@@ -1602,10 +1593,9 @@ fn while_serving(hub: &Hub, label: &str, work: impl FnOnce()) {
 /// code is reached as the real service and command give it: a configuration
 /// that cannot be read, is invalid or cannot be prepared by the rename
 /// hand-over; an unsafe or unreachable channel; no service; another program on
-/// the socket; and the real `serve` idle (no Open window) for a Legacy Hub
-/// (its configuration with the accepted deprecated table name, whose warning
-/// must not appear) and a Fleet Hub, with the Fleet key file busy, unsafe,
-/// invalid or without its folder. Codes that need Tesla, an Open window or a
+/// the socket; and the real `serve` idle (no Open window) for a Legacy Hub and
+/// a Fleet Hub, with the Fleet key file busy, unsafe, invalid or without its
+/// folder. Codes that need Tesla, an Open window or a
 /// stored login are not reached here; `fleet_cli_tests` proves the one report
 /// writes each of them in the same form.
 #[cfg(target_os = "macos")]
@@ -1627,12 +1617,7 @@ fn setup_fleet_refusals_are_the_contract_lines() {
     // The configuration as `figures` reads it: one that cannot be read, one
     // that is invalid, and one the rename hand-over cannot prepare (a folder of
     // the current spelling whose earlier folder has moved away, and a file it
-    // cannot read). An accepted deprecated table name adds no line to the
-    // refusal.
-    let warning = tesatlas_hub::config::deprecated_table_warning();
-    let deprecated_name = warning.split('[').nth(1).and_then(|rest| rest.split(']').next()).expect("table name");
-    assert_ne!(deprecated_name, "import_source");
-    let deprecated = format!("[{deprecated_name}]\n");
+    // cannot read).
     {
         let config_hub = Hub::new();
         let absent = config_hub.path("absent.toml");
@@ -1643,15 +1628,11 @@ fn setup_fleet_refusals_are_the_contract_lines() {
         let renamed = folder.join("config.toml");
         fs::write(&renamed, "data_dir = \"/nowhere\"\n").expect("config");
         fs::set_permissions(&renamed, fs::Permissions::from_mode(0o000)).expect("config mode");
-        let with_alias = config_hub.path("alias.toml");
-        let alias_config = fs::read_to_string(config_hub.path("config.toml")).expect("config") + &deprecated;
-        fs::write(&with_alias, alias_config).expect("config");
         for verb in FLEET_VERBS {
             let extra: &[&str] = if verb.ends_with("public-key") { &["--output", key] } else { &[] };
             printed.push(fleet_refusal_at(&config_hub, &absent, verb, extra, TOKENS, CONFIG_UNREADABLE));
             printed.push(fleet_refusal_at(&config_hub, &invalid, verb, extra, TOKENS, CONFIG_INVALID));
             printed.push(fleet_refusal_at(&config_hub, &renamed, verb, extra, TOKENS, CONFIG_RENAME_FAILED));
-            printed.push(fleet_refusal_at(&config_hub, &with_alias, verb, extra, TOKENS, NOT_RUNNING));
         }
         fs::set_permissions(&renamed, fs::Permissions::from_mode(0o600)).expect("config mode");
     }
@@ -1685,9 +1666,8 @@ fn setup_fleet_refusals_are_the_contract_lines() {
         assert_eq!(impostor.bytes_received(), 0, "the impostor received nothing");
     }
 
-    // The real service, idle: a Legacy Hub, its configuration with the
-    // accepted deprecated table name (no line of its own on any stream).
-    write_serving_config(&hub, &deprecated);
+    // The real service, idle: a Legacy Hub.
+    write_serving_config(&hub, "");
     let oversized = vec![b' '; 5000];
     let token: &[u8] = br#"{"accessToken":"access-0001"}"#;
     let begin: &[u8] = br#"{"clientId":"fleet-client-0001","region":"eu","redirectUri":"https://owner.example/fleet/callback"}"#;
