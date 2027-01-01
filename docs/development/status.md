@@ -8,7 +8,7 @@ imports from.
 ## Can the Hub replace the recorder today?
 
 **No.** The code for recording is there and passes its tests, but nothing shows
-today's code recording a real car. Four things stand in the way:
+today's code recording a real car. Three things stand in the way:
 
 1. **No proof with a real car.** Earlier builds recorded one for short spells in
    November and December 2026, and that showed faults, among them one charge split
@@ -20,12 +20,13 @@ today's code recording a real car. Four things stand in the way:
    it reads none from the recorder any more, and the
    [switch guide](../operations/switch-to-recording.md) does not say to wait. The
    API and the export then lack those routes. The recorder's database still has
-   them. With **more than one car** it is worse: a mirroring Hub follows only the
-   car imported last, and the switch was never tried with two.
+   them.
 3. **Nobody is told when recording or a backup stops.** There is a command to ask,
    but no timer and no alarm in the package.
-4. **No dashboards, no web page and no MQTT.** Whether this blocks is the owner's
-   decision. See the [plan](plan.md#decisions-for-the-owner).
+
+The Hub has no dashboards, no web page and no MQTT, and it handles one car. Neither
+stands in the way: the owner [decided](plan.md#decisions-of-the-owner) that the Hub
+only collects data, reliably, for one car.
 
 The shortest way is a Debian Hub. The Docker image cannot record all the time.
 

@@ -1,34 +1,28 @@
 # Plan: the way to replacing the recorder
 
-The goal is a Hub on Linux that records the household's cars with the legacy
-Tesla login, so that the existing recorder can be switched off. [Status](status.md)
-says why this is not possible today, and the [feature list](features.md) what is
-there. This page replaces the plans that were retired on 29 December 2026.
+The goal is a service that runs in the background on Linux, collects the data of
+one car with the legacy Tesla login, and does so extremely reliably, so that the
+existing recorder can be switched off. Reliability comes before every feature.
+[Status](status.md) says why this is not possible today, and the
+[feature list](features.md) what is there. This page replaces the plans that were
+retired on 29 December 2026.
 
 Sizes: **S** is up to a day of work, **M** a few days, **L** a week or more.
 
-## Decisions for the owner
+## Decisions of the owner
 
-1. **What must the Hub replace?** It has no dashboards, no web page and no MQTT.
-   *Recommendation:* the App, the HTTP API and the export are enough for the
-   switch. Keep the recorder's database and dashboards, without the recorder, to
-   look at the old history. If step 7 finds a home automation that listens to MQTT,
-   MQTT becomes a blocker.
-2. **May the installed Hub be upgraded to a package of `main`?** It cannot read
-   recorder release 4.6.0. *Recommendation:* yes, after step 5. It goes on
-   mirroring, and the recorder is not touched.
-3. **May the Hub have the car for a trial week?** One login must never be used by
-   two programs, so the recorder stands still, and what the Hub misses is lost.
-   *Recommendation:* yes, once steps 1 to 10 are done, in a week without a trip that
-   matters.
-4. **Who may look up addresses?** Without a lookup service new drives have no
-   address. The service receives the positions. *Recommendation:* the public
-   OpenStreetMap service, as the recorder does by default, or one of your own.
-5. **Will there be a release?** Today every user builds the package.
-   *Recommendation:* tag and publish one after the trial, not before.
-6. **How many cars change over?** One car can follow this plan. With two or more,
-   step 4 comes first. *Recommendation:* settle this now, because it is the
-   largest piece of work before the trial.
+Taken on 1 January 2027.
+
+| Question | Decision |
+| --- | --- |
+| What must the Hub replace? | The collecting of data, and nothing else. No MQTT and no home automation. Linux first. Docker and a macOS version come later |
+| May the installed Hub be upgraded to a package of `main`? | Yes, in step 7, once the package is proven in step 4 |
+| May the Hub have the car for a trial week? | Yes, once steps 1 to 9 are done. The recorder stands still, and what the Hub misses is lost |
+| Who looks up addresses? | The public OpenStreetMap service. It receives the positions. Step 10 switches it on |
+| Will there be a release? | Yes, but only when everything works: after step 13 |
+| How many cars? | One for now |
+
+Nothing waits for a decision today. Step 13 is the next one.
 
 ## Before the car
 
@@ -39,10 +33,9 @@ None of these steps touches the car or the login.
 | 1. Review the 34 name exceptions that end on 31 January 2027 | From 1 February both gates fail, and with them every check of a release. Two hidden old names, one command and one configuration table, are due for removal | S | The name check passes with its date set to 1 February |
 | 2. Let the library tests compile on a Mac again | The development machine cannot run them. One helper is missing in `src/geo/terrain_cache/trust_tests.rs`, and three tests that need Linux do not say so | S | `cargo test --locked --lib` runs on a Mac, and the gate checks the Mac build |
 | 3. Do not lose imported routes at the switch | A recording Hub reads no more positions from the recorder. Show in `status` how many drives still wait for their route, and add to the switch guide: after the last import, run the Hub in mirror mode until the number is 0 | M | A switch test with PostgreSQL has every route afterwards, and a switch with routes missing warns |
-| 4. Mirror and switch several cars (only if the owner has more than one) | A mirroring Hub follows the car imported last, and a recording Hub refuses every import. A forgotten car would have no history | L | The switch test passes with two cars, each with its drives, charges and routes |
-| 5. Prove the package on a clean Debian machine | The tests run the program, not the service. Install, upgrade from the installed version, import, switch with a stand-in for Tesla, reboot, kill, full disk, roll back | M | One written run on one package, named by commit and digest |
-| 6. Tell the owner when recording or a backup stops | Today a lost sign-in goes unnoticed until somebody looks. Ship the `recording-check` timer, off until an address is set, and let the check report a failed or late backup | M | In the test machine a stopped collector, a lost login and a failed backup each raise an alarm within 15 minutes |
-| 7. List what else uses the recorder | Dashboards, a broker, an API or scripts stop with it. An earlier check found such clients | S | Each one is matched by the Hub, or the owner gives it up |
+| 4. Prove the package on a clean Debian machine | The tests run the program, not the service. Install, upgrade from the installed version, import, switch with a stand-in for Tesla, reboot, kill, full disk, roll back | M | One written run on one package, named by commit and digest |
+| 5. Tell the owner when recording or a backup stops | Today a lost sign-in goes unnoticed until somebody looks. Ship the `recording-check` timer, off until an address is set, and let the check report a failed or late backup | M | In the test machine a stopped collector, a lost login and a failed backup each raise an alarm within 15 minutes |
+| 6. List what else uses the recorder | Dashboards, a broker, an API or scripts stop with it. An earlier check found such clients | S | The owner has seen the list. Nothing on it is rebuilt in the Hub |
 
 ## Side by side
 
@@ -50,9 +43,9 @@ Here the recorder records and the Hub mirrors. Both never read the car together.
 
 | Step | Why | Size | Done when |
 | --- | --- | --- | --- |
-| 8. Upgrade the installed Hub and let it catch up (decision 2) | It proves the package on the real history. The first refresh rebuilds the whole history and needs space | S | `historyFreshness` is `current`, and no drive waits for its route |
-| 9. Mirror for seven days and compare | It proves the import, the sync and the App before they matter | S | Every drive and charge of the week is equal in both: count, times, distance, energy, cost and address |
-| 10. Schedule an encrypted backup to another machine and restore it | A recording Hub holds history that exists nowhere else | S | A restore on a second machine has the same counts, with recording switched off there |
+| 7. Upgrade the installed Hub and let it catch up | It proves the package on the real history. The first refresh rebuilds the whole history and needs space | S | `historyFreshness` is `current`, and no drive waits for its route |
+| 8. Mirror for seven days and compare | It proves the import, the sync and the App before they matter | S | Every drive and charge of the week is equal in both: count, times, distance, energy, cost and address |
+| 9. Schedule an encrypted backup to another machine and restore it | A recording Hub holds history that exists nowhere else | S | A restore on a second machine has the same counts, with recording switched off there |
 
 ## The switch
 
@@ -61,10 +54,10 @@ Start with the car parked and unplugged, and with the recorder's key at hand.
 
 | Step | Why | Size | Done when |
 | --- | --- | --- | --- |
-| 11. Take a full dump of the recorder's database, then switch | The dump is the way back for the history | S | `recording-check` says `ok`, and the first drive is on the phone |
-| 12. Watch the first day | Sign-in, stream and sleep show their faults at once | S | One drive, one charge and one sleep of some hours are right |
-| 13. Trial of seven days | It settles [what only a real car can prove](status.md#what-only-a-real-car-can-prove) | M | Seven days in a row, ten drives, three charges with one overnight, one reboot and one renewed login, without an unexplained gap |
-| 14. Decide | The recorder stays installed but stopped for 30 more days | S | The owner says so |
+| 10. Take a full dump of the recorder's database, then switch, with address lookup on | The dump is the way back for the history | S | `recording-check` says `ok`, and the first drive is on the phone |
+| 11. Watch the first day | Sign-in, stream and sleep show their faults at once | S | One drive, one charge and one sleep of some hours are right |
+| 12. Trial of seven days | It settles [what only a real car can prove](status.md#what-only-a-real-car-can-prove) | M | Seven days in a row, ten drives, three charges with one overnight, one reboot and one renewed login, without an unexplained gap |
+| 13. Decide | The recorder stays installed but stopped for 30 more days | S | The owner says so |
 
 Measure the disk, the memory and the number of requests to Tesla during the trial.
 
@@ -85,21 +78,28 @@ of two cars mixes, when Tesla refuses the login, or when the car no longer sleep
 
 ## After the replacement
 
-In this order, unless a decision above moves something up.
+In this order.
 
-1. List the recording gaps in a command and the HTTP API. **M**
-2. Find a car that joins the account later, without a new sign-in. **M**
-3. Record in Docker: give the image an account with a home. **S**, and a test run
-4. Say when another program takes the car's live stream. **M**
+1. Publish a release, once the trial has passed. **S**
+2. List the recording gaps in a command and the HTTP API. **M**
+3. Say when another program takes the car's live stream. **M**
+4. Use less disk for each drive and charge. Half of it was the change journal. **M**
 5. Send the App every charge reading. Today one without power, added energy or ideal
    range stays in the Hub. **M**, protocol first
-6. Use less disk for each drive and charge. Half of it was the change journal. **M**
-7. Publish live values over MQTT, and statistics in the API. **L** each
-8. Correct or delete a drive or a charge. **M**
-9. Fleet Telemetry as a second source, for at most about 10 US dollars a month:
-   today it is an [offline replay](../architecture/fleet-telemetry.md) only. **L**
-10. Write the Hub's history back into the recorder, on request. **L**
-11. Providers with their own token, first sign-in in China, several accounts. **L**
+6. Record in Docker: give the image an account with a home. **S**, and a test run
+7. Record on macOS as a background service, perhaps with a menu bar item. The native
+   Mac app was retired on 29 December 2026, and the Hub refuses always-on recording
+   on a Mac, so this needs its own design first. **L**
+8. Mirror, switch and record several cars, and find a car that joins the account
+   later. A mirroring Hub follows the car imported last, and a recording Hub refuses
+   every import. **L**
+9. Correct or delete a drive or a charge. **M**
+10. Fleet Telemetry as a second source, for at most about 10 US dollars a month:
+    today it is an [offline replay](../architecture/fleet-telemetry.md) only. **L**
+11. Write the Hub's history back into the recorder, on request. **L**
+12. Providers with their own token, first sign-in in China, several accounts. **L**
+
+Not planned: MQTT, home automation, dashboards and statistics in the Hub.
 
 ## Documentation to correct
 
@@ -134,8 +134,8 @@ addresses for recorded drives; always-on recording; Fleet polling; backup scratc
 space; the `0700` import folder; error-report scrubbing; digests of older packs;
 advisories known in November (the audit was not repeated here).
 
-**In this plan.** Name aliases (step 1), Linux and Mac in the gate (steps 2 and 5),
-clean-machine runs (step 5), the switch itself (steps 11 to 14), recording gaps,
+**In this plan.** Name aliases (step 1), Linux and Mac in the gate (steps 2 and 4),
+clean-machine runs (step 4), the switch itself (steps 10 to 13), recording gaps,
 late cars, the second listener, charge readings without power, disk growth, provider
 logins and write-back (after the replacement).
 
@@ -179,4 +179,4 @@ says what was meant, and no fault is known behind them.
 
 **Unknown.** Whether the old load-only test failures are gone, whether a rebuild can
 resume where it stopped, and whether stale stable rows after a downgrade clear
-themselves. Step 5 covers the last two. The full Linux run of 30 December passed.
+themselves. Step 4 covers the last two. The full Linux run of 30 December passed.

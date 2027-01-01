@@ -83,9 +83,9 @@ the runs.
 
 | What the recorder gives | State | Code | Test | In the Hub |
 | --- | --- | --- | --- | --- |
-| Web page with live status and settings | Missing | | | Commands on the server |
-| Grafana dashboards: drives, charges, battery health, range, vampire drain, statistics and more | Missing | | | No statistics in the API and no supported way to query the database |
-| MQTT, the recorder's only supported interface | Missing | | | Home automations that read it stop |
+| Web page with live status and settings | Missing | | | Not planned. Commands on the server |
+| Grafana dashboards: drives, charges, battery health, range, vampire drain, statistics and more | Missing | | | Not planned. No statistics in the API and no supported way to query the database |
+| MQTT, the recorder's only supported interface | Missing | | | Not planned. Home automations that read it stop |
 | Home Assistant | Retired | | | The package was removed on 29 December 2026. The HTTP API stays |
 | No public API | Working | `api/server.rs` | `page_routes_walk_three_pages_with_keyset_continuity`, `route_docs_match_the_served_routes` | The Hub has a documented, read-only [HTTP API](../guides/api.md): current state, closed drives and charges, positions and samples |
 | No phone app of its own | Working | `application/main/pairing.rs`, `sync/` | `always_on_seal_brings_a_collected_drive_to_1_4_clients`, `a_wait_wakes_under_a_second_after_a_publication` | Signed sync for the separate Tesatlas App. This repository cannot prove the App |
