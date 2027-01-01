@@ -49,12 +49,13 @@ migration below applies to existing collector-capable profiles.
 
 ## Which databases Hub recognises
 
-Each release recognises a fixed list of schema sets. A schema set is the list
-of schema changes the source application has applied to its database, and Hub
-identifies it by a SHA-256 digest. The release notes list the recognised sets
-by the first 12 characters of that digest, with the source application
-releases each set was tested with. If the check does not recognise your
-database, do not import it with this release.
+Each Hub release reads exactly one schema set. A schema set is the list of
+schema changes the source application has applied to its database, and Hub
+identifies it by a SHA-256 digest.
+[Source schema compatibility](source-schema-compatibility.md) names the current
+set and the source application release it was reviewed for. An older or a newer
+set is refused. If the check does not recognise your database, do not import it
+with this release.
 
 ## Before you start
 
@@ -146,7 +147,7 @@ completion reply does not mean take-over failed.
 
 | Status | What it means and what to do |
 | --- | --- |
-| `none_sent` | Taken over; first refresh at the next window. The source login is untouched. To go back now, sign out in Hub before starting the source application; its stored login has not been spent. |
+| `none_sent` | Taken over; first refresh at the next window, or when an always-on collector starts. The source login is untouched. To go back now, sign out in Hub before starting the source application; its stored login has not been spent. |
 | `attempt_recorded` | Hub is refreshing the login now. Keep the source application stopped until the outcome is known. A refresh has been recorded but has no settled outcome; do not assume the source copy still works. Returning to it needs a new Tesla sign-in there. |
 | `completed` | Hub now holds the login; the source application's copy may stop working (in testing the source application kept refreshing its own copy). To go back, sign out in Hub, start the source application and sign in again there. |
 | `sign_in_required` | A refresh may have been sent. Sign in again in Hub; returning to the source application also needs a new sign-in. Sign out in Hub before going back. |
@@ -247,7 +248,7 @@ those settings reference. Its public
 [TeslaMate Environment Variables documentation](https://docs.teslamate.org/docs/configuration/environment_variables)
 identifies `ENCRYPTION_KEY` as the required key used to encrypt its Tesla
 API tokens. It is not your Tesla password or a token. A successful run prints
-only:
+only (`firstRefresh` is `collector_start` with always-on collection):
 
 ```json
 {"status":"taken_over","origin":"source_token","firstRefresh":"next_window","refreshProgress":"none_sent","sourceSessionsSeen":0,"sourceNeverMutated":true}
@@ -258,7 +259,8 @@ On a Hub restored from a backup the command refuses with
 [If the take-over cannot finish](#if-the-take-over-cannot-finish)).
 
 A repeat for the same login reports `already_taken_over`, with no writes. Its
-`firstRefresh` is `next_window` only while `refreshProgress` is `none_sent`;
+`firstRefresh` is `next_window` or `collector_start` only while
+`refreshProgress` is `none_sent`;
 otherwise it is null. A different login in the slot is refused.
 
 The [security model](../architecture/security-model.md#source-login-take-over)
@@ -321,7 +323,8 @@ position may be referenced by more than one drive or charge boundary.
 ### Imported records
 
 One import selects one source car. Run a separately reviewed import for each
-additional car. The read-only snapshot captures:
+additional car. A history-only Hub keeps only the car of the last import up to
+date. The read-only snapshot captures:
 
 - the selected `cars` row, its referenced `car_settings` row, and the single
   source-wide `settings` row;

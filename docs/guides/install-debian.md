@@ -700,8 +700,9 @@ hub window status --help
   this login, because only one may hold it. Then set the `[collector]` table of
   `/etc/tesatlas-hub/config.toml` as `root`, since the packaged configuration
   leaves collection off: `mode = "always_on"` and `interval_seconds = 300` to
-  record continuously. Run `systemctl restart tesatlas-hub.service`. Run
-  `hub setup begin`, sign in with any browser at the address it prints, check
+  record continuously. Run `systemctl enable tesatlas-hub.service`, because the
+  package leaves the service off at boot, and then
+  `systemctl restart tesatlas-hub.service`. Run `hub setup begin`, sign in with any browser at the address it prints, check
   that it is the right Tesla account, then run `hub setup complete` and paste
   the address the browser landed on at its prompt. The exact steps are under
   [Sign in again on a server without a screen](../operations/collection-windows.md#sign-in-again-on-a-server-without-a-screen);

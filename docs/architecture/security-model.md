@@ -16,8 +16,8 @@
 | Local plaintext HTTP | Loopback only. The owner API checks one matching `Host` header; protected owner routes also require the private local bearer. Health, readiness and discovery require no bearer. |
 | Remote sync | TLS plus paired-device bearer authentication for protected vehicle, history, sync and device routes. Health, readiness and discovery are intentionally public metadata routes. |
 | Pairing | Short-lived, single-use invitation; claim is the only unauthenticated mutation. |
-| Tesla credentials | Hub uses a login from its own sign-in or takes over the source application's login during migration, with the source application stopped and kept stopped. Hub becomes its only refresher. Only the resident service, inside an open collection window, sends Tesla traffic and refreshes that login; one refresh runs at a time. |
-| Collection window | A grant signed by the Mac's window issuer, naming this host, approved by the owner and ending at a hard expiry. Outside a window Hub sends nothing to Tesla. History-only imports remain available; after take-over the source application stays stopped. See [Collection windows](../operations/collection-windows.md). |
+| Tesla credentials | Hub uses a login from its own sign-in or takes over the source application's login during migration, with the source application stopped and kept stopped. Hub becomes its only refresher. Only the resident service, inside an open collection window or with always-on collection on Linux, sends Tesla traffic and refreshes that login; one refresh runs at a time. |
+| Collection window | A grant signed by the Mac's window issuer, naming this host, approved by the owner and ending at a hard expiry. Outside a window Hub sends nothing to Tesla, except with always-on collection on Linux, which uses no window or grant. History-only imports remain available; after take-over the source application stays stopped. See [Collection windows](../operations/collection-windows.md). |
 | history import | Read-only PostgreSQL transaction and exact schema admission. |
 | Vehicle commands and telemetry push | Not offered. Hub sends no vehicle command and takes no telemetry push; a configuration with a telemetry receiver, or a Fleet configuration with a command proxy, does not load. |
 | Source release | Immutable annotated tag, exact version, clean tree, provenance classification, and licence material. |
@@ -52,10 +52,12 @@ See the [migration guide](../releases/migration.md) for where to find it.
 After decryption and token validation, the Hub seals the access and refresh
 pair in its credential vault in the empty `owner_api` slot, with origin
 `source_token` and refresh owner `hub`. The pair is due for refresh at the next
-collection window; take-over itself does not spend the refresh token. The
+collection window, or, with always-on collection, when the collector starts;
+take-over itself does not spend the refresh token. The
 single-use rotation fence and unresolved-refresh stop still apply. The success
 report contains only `status: taken_over`, `origin: source_token`,
-`firstRefresh: next_window`, `refreshProgress: none_sent`, `sourceSessionsSeen: 0` and
+`firstRefresh: next_window` (`collector_start` with always-on collection),
+`refreshProgress: none_sent`, `sourceSessionsSeen: 0` and
 `sourceNeverMutated: true`, with no token, key or fingerprint.
 
 The verb requires `--source` with a password-free PostgreSQL URL and

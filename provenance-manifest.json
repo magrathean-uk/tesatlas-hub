@@ -489,6 +489,9 @@
       "paths": [
         "AGENTS.md",
         "REUSE.toml",
+        "docs/development/features.md",
+        "docs/development/plan.md",
+        "docs/development/status.md",
         "docs/development/v7/compute-over-cap-months.md",
         "docs/development/v7/device-vehicle-scope.md",
         "docs/development/v7/edge-carry-over.md",
