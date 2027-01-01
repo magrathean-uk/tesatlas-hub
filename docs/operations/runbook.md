@@ -390,7 +390,8 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 - `unknown`: restart the Hub, which is needed after setting a schedule. If the
   word stays, check the machine's clock and `backup-status`.
 
-`failed` and `overdue` end with the next good backup. To make one without
+A schedule that you turn on again after a long pause is `overdue` until its first
+backup is done. `failed` and `overdue` end with the next good backup. To make one without
 waiting for the schedule, run `backup-now` in place of `backup-status`. A backup
 into another folder with `--destination` does not count.
 

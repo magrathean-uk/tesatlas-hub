@@ -358,6 +358,7 @@ rollback_upgrade() {
     stop_all_services
     if restore_upgrade_payload && restore_service_state; then
         remove_upgrade_backup || true
+        restore_timer_state
         echo "$reason; restored the installed Tesatlas Hub" >&2
     else
         echo "$reason; automatic rollback failed, retained $backup_dir" >&2

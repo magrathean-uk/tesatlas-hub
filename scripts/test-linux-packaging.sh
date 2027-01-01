@@ -1196,13 +1196,18 @@ grep -Fq 'a stored history pack is missing or damaged' "$test_root/upgrade-outpu
     || fail 'the upgrade does not name the missing history pack'
 
 # The configuration is refused before the data is looked at: the old Hub comes
-# back, and the owner reads why.
+# back with the timer that an earlier deconfigure turned off, and the owner reads
+# why.
 begin_upgrade
+printf '%s\n' '1 1' > "$timer_state"
 if configure_upgrade HUB_CONFIG_REFUSED=1 HUB_STORED_SCHEMA=84; then
     fail 'a refused configuration was accepted'
 fi
 assert_file_is "$installed_binary" old-binary 'a refused configuration'
 require_log 'start tesatlas-hub.service'
+require_log 'enable tesatlas-recording-check.timer'
+require_log 'start tesatlas-recording-check.timer'
+[ ! -e "$timer_state" ] || fail 'a rollback kept the timer receipt'
 grep -Fq 'synthetic refusal of public_url' "$test_root/upgrade-output" \
     || fail 'a refused configuration hides the reason'
 if grep -Fq ' init' "$hub_status_log"; then

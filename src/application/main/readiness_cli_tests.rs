@@ -481,7 +481,8 @@ fn recording_check_fails_on_a_backup_that_failed_is_overdue_or_was_not_taken_up(
 #[cfg(unix)]
 #[test]
 fn recording_check_fails_on_a_stopped_collector_or_a_lost_login_beside_a_good_backup() {
-    let (_temporary, store, config) = recording_hub_with_backups();
+    let (temporary, store, config) = recording_hub_with_backups();
+    legacy_pair(temporary.path(), &store, "access", "refresh", None);
     backup_record(&config, 1, 0);
     let now = real_now_ms();
     lease(&store, now - 40_000, now - 30_000, now - 1, "active");
