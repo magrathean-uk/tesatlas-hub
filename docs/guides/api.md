@@ -154,8 +154,9 @@ charger power, energy added or ideal range has no physical form and is left out.
 
 Only a head planned this way is served for such a vehicle: a head published
 before the Hub collected it, its packs and its changed sets are no longer
-served, also to a client holding its manifest or receipt. Until the next import
-plans the head, or when a head cannot be planned (a Hub charge with no position
+served, also to a client holding its manifest or receipt. Until an import, the
+hand-back of a collection window or, with always-on recording, the service's own
+publication plans the head, or when a head cannot be planned (a Hub charge with no position
 anywhere, or a value outside the physical range), a 1.4 bootstrap answers `406`
 as for a vehicle without a physical base, a 1.4 `changes-since` answers
 `schema_range_unsupported`, packs answer `404`, and prepared-map artifacts are

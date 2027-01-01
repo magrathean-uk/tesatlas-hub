@@ -31,6 +31,12 @@ Use [Build from source](guides/build-from-source.md) for local builds.
 | Consult the earlier collector migration | [Source migration](releases/migration.md) |
 | Solve a fault | [Troubleshooting](guides/troubleshooting.md) |
 
+## Where the project stands
+
+- [Status](development/status.md): can the Hub replace the recorder today?
+- [Features](development/features.md), with the code and the test behind each
+- [Plan](development/plan.md): the way to the replacement, and back
+
 ## Understand the system
 
 - [Architecture](architecture/overview.md)

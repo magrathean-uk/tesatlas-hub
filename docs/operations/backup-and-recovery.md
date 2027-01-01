@@ -510,7 +510,8 @@ Each refusal names the folder and the repair:
 
 ## Export recovery credentials
 
-Keep Hub running. Close the collection window and wait for `window status`
+Keep Hub running. With always-on collection there is no window to close: the
+service pauses the collector for the export. Otherwise close the collection window and wait for `window status`
 to report `closed` before exporting; resolve a close or handback failure
 before continuing. A stopped service refuses the export before reading its
 recovery key file.

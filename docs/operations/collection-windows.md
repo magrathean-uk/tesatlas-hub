@@ -461,8 +461,9 @@ function of the [install guide](../guides/install-debian.md); elsewhere, write
    configuration has no `[collector]` table, which leaves collection off. On a
    server that is to record continuously, add these lines to `config.toml`
    (Debian: `/etc/tesatlas-hub/config.toml`, edited as `root`), then restart the
-   service (Debian: `systemctl restart tesatlas-hub.service`; Docker:
-   `docker compose restart hub`):
+   service (Debian: `systemctl restart tesatlas-hub.service`). The supplied
+   Docker container does not start with `always_on`, because its account has no
+   home in `/etc/passwd`:
 
    ```toml
    [collector]

@@ -22,6 +22,13 @@ started, go on with step 5, or run `hub control sign-out` and undo step 4.
 
 ## Before you start
 
+- **The Hub holds one car.** This procedure was not tried with more. A mirroring
+  Hub keeps only the car imported last up to date, and once the Hub records it
+  refuses every import.
+- **Some older routes may stay behind.** A mirroring Hub copies the positions of
+  imported drives in the background, and a recording Hub reads none from the
+  recorder. A drive whose positions are not there by then answers `503` in the
+  HTTP API, and its exported track is `not held`. Keep the recorder's database.
 - The Hub is a working history-only Hub, set up with the
   [Debian guide](../guides/install-debian.md), and `hub status` shows
   `historyFreshness.outcome` as `current`.

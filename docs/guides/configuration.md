@@ -483,7 +483,7 @@ endpoint never selects the mode.
 | Value | Platforms | Behaviour |
 |---|---|---|
 | `"windows"` (default) | all | Only inside an Open collection window opened with a signed grant. |
-| `"always_on"` | Linux and other non-macOS builds | From service start, restarted with backoff after a failure, with no window, grant, issuer trust or time probe. |
+| `"always_on"` | Linux and other non-macOS builds, for an account with a home in `/etc/passwd`; not the supplied container | From service start, restarted with backoff after a failure, with no window, grant, issuer trust or time probe. |
 
 ```toml
 [collector]

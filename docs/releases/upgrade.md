@@ -364,8 +364,9 @@ it keeps the old image, backs up to a host folder and restores into a new volume
 
 1. Record the installed version, platform, configuration location, and current
    service status. Save the previous Debian package.
-2. While the existing Hub service is running, close the collection window,
-   wait for `window status` to report `closed`, and export recovery credentials
+2. While the existing Hub service is running, close the collection window and
+   wait for `window status` to report `closed` (always-on collection has no
+   window and skips this), and export recovery credentials
    using [Backup and recovery](../operations/backup-and-recovery.md). Export is
    forwarded to the service and refuses to run while it is stopped.
 3. Stop Hub (`systemctl stop tesatlas-hub.service` on Debian), then create,
