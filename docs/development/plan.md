@@ -44,7 +44,7 @@ Here the recorder records and the Hub mirrors. Both never read the car together.
 | Step | Why | Size | Done when |
 | --- | --- | --- | --- |
 | 7. Upgrade the installed Hub and let it catch up. **Done** | It proves the package on the real history. Upgraded on 2 January 2027; the history was current after 47 minutes, [equals the recorder's](status.md#where-the-hub-is), and every route arrived | S | `historyFreshness` is `current`, and no drive waits for its route |
-| 8. Mirror for seven days and compare. **Began on 2 January 2027** | It proves the import, the sync and the App before they matter | S | Every drive and charge of the week is equal in both: count, times, distance, energy, cost and address |
+| 8. Mirror for seven days and compare. **Began on 2 January 2027** | It proves the import, the sync and the App before they matter | S | Every drive and charge of the week is equal in both: count, times, distance, energy, cost and address. A charge may begin up to 2 seconds earlier in the Hub, at its first reading |
 | 9. Schedule an encrypted backup to another machine and restore it | A recording Hub holds history that exists nowhere else | S | A restore on a second machine has the same counts, with recording switched off there |
 
 ## The switch

@@ -1,6 +1,8 @@
 # Status
 
-Checked on 1 January 2027 against `main` at commit `5f715d88`, for a household on
+Checked on 1 January 2027 against `main` at commit `5f715d88`. The corrections since
+then, the package proof and the installed Hub are as of 2 January 2027, with `main` at
+`d5275e9e` and the Hub's package built from `a35cf82b`. The page is for a household on
 Linux with the legacy Tesla login: Tesla's Owner API and the legacy stream. "The
 recorder" is the program that [Getting started](../guides/getting-started.md)
 imports from.
