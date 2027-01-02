@@ -1,6 +1,8 @@
 # Status
 
-Checked on 1 January 2027 against `main` at commit `5f715d88`, for a household on
+Checked on 1 January 2027 against `main` at commit `5f715d88`. The corrections since
+then, the package proof and the installed Hub are as of 2 January 2027, with `main` at
+`d5275e9e` and the Hub's package built from `a35cf82b`. The page is for a household on
 Linux with the legacy Tesla login: Tesla's Owner API and the legacy stream. "The
 recorder" is the program that [Getting started](../guides/getting-started.md)
 imports from.
@@ -19,7 +21,9 @@ today's code recording a real car. Two things stand in the way:
    [timer that reports to a monitor](../operations/runbook.md#run-it-every-five-minutes)
    while recording, delivery and the scheduled backups are in order. It is
    [proven on an installed package](package-proof.md), but until the owner sets an
-   address and enables it, nobody is told when recording or a backup stops.
+   address and enables it, nobody is told when recording or a backup stops. It judges
+   a Hub that records. Nothing reports a mirror that stands still: look at
+   `historyFreshness` in `status`.
 
 A third one is corrected, as step 3 of the [plan](plan.md#before-the-car): the
 switch could lose sight of old routes. A Hub that records reads no positions of
@@ -52,14 +56,18 @@ that matters for recording: the sign-in that Tesla's service accepts since June
 2026, the sign-in without a screen, `recording-check`, and support for recorder
 4.6.0.
 
-**The installed Hub.** One Hub of version 2026.36.2 has run as a Debian service
-since 14 December 2026 without a restart. Seen from outside its service account, it
-keeps a connection to a PostgreSQL server, and in a sample of 90 seconds it had no
-connection to any web service. That fits a Hub that only mirrors. Its own status,
-settings and log were not readable for this check, so its mode is **not
-confirmed**. It was built before `main` learned recorder release 4.6.0 (29 December
-2026), so it cannot take in new history from a recorder of that release. Expect its
-copy to stand still until it is upgraded.
+**The installed Hub.** The [tested package](package-proof.md) replaced the earlier
+build on 2 January 2027. The Hub only mirrors; its settings confirm it. The earlier
+build had taken in nothing since 26 December 2026, when the recorder moved to release
+4.6.0, and nobody was told. The new one read the whole history again, over twelve
+million positions, and was current 47 minutes after its start. Then every finished
+drive had the same start, end, distance and duration as in the recorder, and every
+charge the same end, energy and cost. A few charges begin up to 1.5 seconds earlier in
+the Hub, at their first reading. The Hub leaves out drives that the recorder never
+closed. The routes of all imported drives
+had arrived after another 26 minutes. The service's memory peaked at 17 GB with the
+file cache, on a machine with 62 GB; what it needs on a small one is not measured.
+The data before the upgrade is kept until the trial is over.
 
 ## Tests behind this page
 
