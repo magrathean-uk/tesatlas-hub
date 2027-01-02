@@ -58,10 +58,10 @@ that matters for recording: the sign-in that Tesla's service accepts since June
 build on 2 January 2027. The Hub only mirrors; its settings confirm it. The earlier
 build had taken in nothing since 26 December 2026, when the recorder moved to release
 4.6.0, and nobody was told. The new one read the whole history again, over twelve
-million positions, and was current 47 minutes after its start. Then all 3,763 finished
-drives had the same start, end, distance and duration as in the recorder, and all 919
-charges the same end, energy and cost. 14 charges begin up to 1.5 seconds earlier in
-the Hub, at their first reading. The Hub leaves out 84 drives that the recorder never
+million positions, and was current 47 minutes after its start. Then every finished
+drive had the same start, end, distance and duration as in the recorder, and every
+charge the same end, energy and cost. A few charges begin up to 1.5 seconds earlier in
+the Hub, at their first reading. The Hub leaves out drives that the recorder never
 closed. The routes of all imported drives
 had arrived after another 26 minutes. The service's memory peaked at 17 GB with the
 file cache, on a machine with 62 GB; what it needs on a small one is not measured.
