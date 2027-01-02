@@ -35,7 +35,7 @@ the runs.
 
 | Feature | State | Code | Test | Missing |
 | --- | --- | --- | --- | --- |
-| Record all the time on Debian | Working | `runtime/operator/authority.rs` | `owner_sign_in_on_a_signed_out_always_on_hub_starts_collection` | The test runs the program, not the installed package |
+| Record all the time on Debian | Working | `runtime/operator/authority.rs` | `owner_sign_in_on_a_signed_out_always_on_hub_starts_collection` | The test runs the program; the [package proof](package-proof.md) ran the installed service |
 | Record all the time in Docker | Missing | `runtime/operator/authority.rs`, `Dockerfile` | `h5_always_on_starts_only_with_the_account_home` proves the refusal | The image has no account entry that the Hub accepts |
 | Drives: start, end, distance, route | Working | `runtime/lifecycle/drive_and_charge.rs` | `a_restart_mid_drive_gives_the_rows_of_an_uninterrupted_projection` | |
 | Live stream during a drive, with reconnect | Working | `collection/tesla_stream/session.rs` | `collector_m04_t12_outage_fast_phase_then_slow_phase_and_recovery` | No notice when another program takes the stream |

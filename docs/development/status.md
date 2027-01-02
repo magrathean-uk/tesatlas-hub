@@ -15,10 +15,11 @@ today's code recording a real car. Two things stand in the way:
    in several for a reason never proven. Much has changed since, and every result
    for the present code comes from synthetic cars and stand-ins for Tesla. See
    [what only a real car can prove](#what-only-a-real-car-can-prove).
-2. **The alarm is not proven on an installed package.** The package has a
+2. **The alarm is not set up.** The package has a
    [timer that reports to a monitor](../operations/runbook.md#run-it-every-five-minutes)
-   while recording, delivery and the scheduled backups are in order. Until the owner
-   sets an address and enables it, nobody is told when recording or a backup stops.
+   while recording, delivery and the scheduled backups are in order. It is
+   [proven on an installed package](package-proof.md), but until the owner sets an
+   address and enables it, nobody is told when recording or a backup stops.
 
 A third one is corrected, as step 3 of the [plan](plan.md#before-the-car): the
 switch could lose sight of old routes. A Hub that records reads no positions of
@@ -74,7 +75,8 @@ All of it uses synthetic cars.
   all three need Linux: one uses a second loopback address, one expects the Linux
   wording of a hint, and one records all the time, which the Hub never does on a Mac.
 - **Not run for this page:** the 8 switch tests, the tests that exist on Linux only,
-  the package on a real systemd, a Docker build and a real recorder database.
+  a Docker build and a real recorder database. The package on a real systemd ran
+  later: see the [package proof](package-proof.md).
 
 ## What only a real car can prove
 

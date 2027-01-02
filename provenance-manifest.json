@@ -434,7 +434,10 @@
         "fixtures/history-recorder/generate-schema.py",
         "scripts/vm/README.md",
         "scripts/vm/vm.sh",
-        "scripts/vm/journey-probe.py"
+        "scripts/vm/journey-probe.py",
+        "scripts/vm/journey-lib.sh",
+        "scripts/vm/isolated.sh",
+        "scripts/vm/stand-in.mjs"
       ],
       "globs": [
         "scripts/*.py",
@@ -493,6 +496,7 @@
         "REUSE.toml",
         "docs/development/features.md",
         "docs/development/plan.md",
+        "docs/development/package-proof.md",
         "docs/development/status.md",
         "docs/development/v7/compute-over-cap-months.md",
         "docs/development/v7/device-vehicle-scope.md",

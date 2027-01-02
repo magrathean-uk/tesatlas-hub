@@ -846,6 +846,9 @@ if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$
 fi
 grep -Fq 'TESATLAS_PROGRAM_NOT_FROM_PACKAGE' "$test_root/after-rollback-output" \
     || fail 'configure after a rollback does not say that the program is not the package one'
+# apt refuses to reinstall a file whose version dpkg holds as unconfigured ("No file name for ...").
+grep -Fqx '  dpkg -i ./tesatlas-hub_<version>_<arch>.deb' "$test_root/after-rollback-output" \
+    || fail 'configure after a rollback does not name the command that installs the package file again'
 assert_old_hub_files 'configure after a rollback'
 [ ! -s "$systemctl_log" ] || fail 'configure after a rollback touched the running old Hub'
 
