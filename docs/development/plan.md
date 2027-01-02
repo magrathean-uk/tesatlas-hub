@@ -33,8 +33,8 @@ None of these steps touches the car or the login.
 | 1. Review the 34 name exceptions that end on 31 January 2027. **Done** | From 1 February both gates would have failed. The two hidden old names are gone, 18 frozen format names are permanent and held by a digest, and 12 exceptions are due again by 31 July 2027 | S | The name check passes with its date set to 1 February |
 | 2. Say which library tests need Linux. **Done** | The tests run on Linux, and no gate checks a Mac build. A helper that a Mac test needs is back, and three tests no longer expect Linux on a Mac. This was not run on a Mac | S | The library, command-line and PostgreSQL tests pass on Linux |
 | 3. Do not lose imported routes at the switch. **Done** | A recording Hub reads no more positions from the recorder. `status` now counts the drives that still wait for their route, the switch guide lets the Hub fetch them after the last import, and the take-over refuses while some wait | M | A switch test with PostgreSQL has every route afterwards, and a switch with routes missing is refused unless the owner accepts it |
-| 4. Prove the package on a clean Debian machine | The tests run the program, not the service. Install, upgrade from the installed version, import, switch with a stand-in for Tesla, reboot, kill, full disk, roll back | M | One written run on one package, named by commit and digest |
-| 5. Tell the owner when recording or a backup stops | Today a lost sign-in goes unnoticed until somebody looks. The package now ships the `recording-check` timer, off until an address is set, and the check reports a failed or late backup. The proof below is left, on the machine of step 4 | M | In the test machine a stopped collector, a lost login and a failed backup each raise an alarm within 15 minutes |
+| 4. Prove the package on a clean Debian machine. **Done** | The tests run the program, not the service. Every point passed on [one package](package-proof.md): install, upgrade from a build of the installed version, switch with a stand-in for Tesla, reboot, kill, full disk, lost network, restore, roll back | M | One written run on one package, named by commit and digest |
+| 5. Tell the owner when recording or a backup stops. **Done** | A lost sign-in went unnoticed until somebody looked. The package now ships the `recording-check` timer, off until an address is set, and the check reports a failed or late backup. [Proven](package-proof.md) on the machine of step 4 | M | In the test machine a stopped collector, a lost login and a failed backup each raise an alarm within 15 minutes |
 | 6. List what else uses the recorder | Dashboards, a broker, an API or scripts stop with it. An earlier check found such clients | S | The owner has seen the list. Nothing on it is rebuilt in the Hub |
 
 ## Side by side
@@ -43,7 +43,7 @@ Here the recorder records and the Hub mirrors. Both never read the car together.
 
 | Step | Why | Size | Done when |
 | --- | --- | --- | --- |
-| 7. Upgrade the installed Hub and let it catch up | It proves the package on the real history. The first refresh rebuilds the whole history and needs space | S | `historyFreshness` is `current`, and no drive waits for its route |
+| 7. Upgrade the installed Hub and let it catch up | It proves the package on the real history. The recorder must be on release 4.6.0: the new build reads no other. The first refresh rebuilds the whole history and needs space | S | `historyFreshness` is `current`, and no drive waits for its route |
 | 8. Mirror for seven days and compare | It proves the import, the sync and the App before they matter | S | Every drive and charge of the week is equal in both: count, times, distance, energy, cost and address |
 | 9. Schedule an encrypted backup to another machine and restore it | A recording Hub holds history that exists nowhere else | S | A restore on a second machine has the same counts, with recording switched off there |
 
@@ -179,4 +179,4 @@ says what was meant, and no fault is known behind them.
 
 **Unknown.** Whether the old load-only test failures are gone, whether a rebuild can
 resume where it stopped, and whether stale stable rows after a downgrade clear
-themselves. Step 4 covers the last two. The full Linux run of 30 December passed.
+themselves. Step 4 did not settle the last two. The full Linux run of 30 December passed.

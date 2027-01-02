@@ -36,6 +36,8 @@ Use [Build from source](guides/build-from-source.md) for local builds.
 - [Status](development/status.md): can the Hub replace the recorder today?
 - [Features](development/features.md), with the code and the test behind each
 - [Plan](development/plan.md): the way to the replacement, and back
+- [Package proof](development/package-proof.md): one package as a service on clean
+  Debian machines
 
 ## Understand the system
 
