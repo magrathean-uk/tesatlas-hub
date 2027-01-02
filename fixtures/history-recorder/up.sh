@@ -21,7 +21,7 @@
 #   --host H (address clients use; default --bind), --san LIST (comma-separated
 #   IPs and names for the server certificate; default: --host plus localhost),
 #   --scale (also load the 125,849-row scale data), --image I (postgres:16),
-#   --native (no Docker; also the default of the other commands for a native
+#   --native (no Docker, on 127.0.0.1 only; also the default of the other commands for a native
 #   state folder), --hub PATH (a tesatlas-hub binary to run source-check; else $HUB, then
 #   tesatlas-hub on PATH; "none" skips it), --state DIR.
 #
@@ -202,6 +202,8 @@ env)
 esac
 
 command -v openssl >/dev/null 2>&1 || die "openssl is required"
+# The server's own access rules admit loopback clients only, so another address would answer nobody.
+[ "$native" = 0 ] || [ "$bind" = 127.0.0.1 ] || die "--native serves 127.0.0.1 only, not $bind; use Docker for another address"
 refuse_foreign_fixture
 stop_server
 rm -rf "$state"
